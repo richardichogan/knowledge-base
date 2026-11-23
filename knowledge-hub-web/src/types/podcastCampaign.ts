@@ -16,7 +16,7 @@ export interface PodcastCampaignDetail {
     title: string; notes: string[]; excluded: string[]; posts: PodcastPost[];
     accounts: Record<PodcastPost['destination'], string>; linkedinName: string;
     window?: { from: string; to: string } | null; followUp?: boolean;
-    recordingTease?: boolean; transcriptUploadedAt?: string | null;
+    recordingTease?: boolean; resumeRequired?: boolean; transcriptUploadedAt?: string | null;
     assetsRequired?: boolean;
     reviewRequired?: boolean;
     sequenceRequired?: boolean;

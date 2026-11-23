@@ -71,18 +71,19 @@ export async function listPodcastSchedule(db: Pool, includeDrafts = false): Prom
     if (delivery?.status === 'sent') return [];
     const feed = settings.find(item => item.id === (post.destination === 'bluesky' ? 'bluesky' : 'blog-linkedin'));
     if (!feed) throw new ValidationError('Publishing feed settings are missing.');
+    const paused = campaign.state === 'paused' || campaign.plan!.resumeRequired === true;
     return [{
       draftId: identity, noteId: campaign.noteId, title: campaign.plan!.title, label: post.label,
       destination: post.destination, version: campaign.revision, scheduledAt: post.scheduledAt,
-      timezone: 'Europe/London', paused: !feed.enabled || campaign.state === 'paused',
-      campaignPaused: campaign.state === 'paused', deliveryStatus: delivery?.status ?? null,
+      timezone: 'Europe/London', paused: !feed.enabled || paused,
+      campaignPaused: paused, deliveryStatus: delivery?.status ?? null,
       ...(includeDrafts && { origin: campaign.plan!.recordingTease ? 'Podcast recording teaser' : 'Podcast campaign',
         approved: campaign.approvedAt !== null && (campaign.state === 'approved' || campaign.state === 'paused'),
-        status: delivery?.status ?? (campaign.state === 'draft' ? 'Draft · awaiting approval' : campaign.state === 'paused' ? 'Paused' : 'Scheduled'),
+        status: delivery?.status ?? (paused ? 'Paused' : campaign.state === 'draft' ? 'Draft' : 'Scheduled'),
         sources: [{ id: campaign.noteId, title: campaign.plan!.recordingTease ? 'Episode transcript' : 'Show Notes', url: null }] }),
-      reason: delivery?.error || campaign.error || (campaign.state === 'paused'
+      reason: delivery?.error || campaign.error || (paused
         ? 'Campaign paused. Open the campaign to resume delivery.'
-        : campaign.state === 'draft' ? 'Draft campaign; dates are proposed, not authorised for delivery. Review and approve in Campaign.'
+        : campaign.state === 'draft' ? 'Draft campaign; approve it once to schedule its posts.'
         : !feed.enabled ? 'Posting automation is off for this destination.'
           : 'Approved podcast campaign. Posts publish independently of other scheduled content, publishing windows and daily limits.'),
       copy: [post.copy, post.url].filter(Boolean).join('\n\n'), blog: post.blog,
@@ -101,9 +102,6 @@ export async function getPodcastCampaign(db: Pool, noteId: string): Promise<Podc
     ? campaign.plan?.transcriptUploadedAt !== note.transcriptUploadedAt : campaign.sourceRevision !== note.revision);
   const issues = campaign.state === 'draft'
     ? podcastPlanIssues(campaign.plan, new Date(), true, await recordingTeaserForSequence(db, noteId, campaign.plan)) : [];
-  if (campaign.state === 'draft' && sourceChanged) issues.push(note.recordingTease
-    ? 'The transcript changed. Review and save the recording teaser before approving.'
-    : 'The saved Show Notes changed. Prepare the campaign again before approving.');
   return { ...campaign, deliveries: await campaignDeliveries(db, noteId), issues, sourceChanged,
     automaticDelivery: env.NODE_ENV === 'production' && !env.isDevelopment };
 }
@@ -134,7 +132,8 @@ export async function savePodcastLinks(db: Pool, noteId: string, revision: unkno
     } else {
       const campaign = await lockedCampaign(c, noteId, revision);
       await assertCanPrepare(c, campaign);
-      await c.query(`UPDATE podcast_campaigns SET links=$2,plan=NULL,source_revision=NULL,state='draft',
+      await c.query(`UPDATE podcast_campaigns SET links=$2,plan=NULL,source_revision=NULL,
+        state=CASE WHEN state='paused' THEN 'paused' ELSE 'draft' END,
         revision=revision+1,approved_by=NULL,approved_at=NULL,error=NULL,updated_at=NOW() WHERE note_id=$1`, [noteId, JSON.stringify(links)]);
     }
     await event(c, null, actor, 'podcast-links-saved', { noteId });
@@ -167,6 +166,7 @@ export async function replacePodcastYoutubeLink(db: Pool, noteId: string, revisi
       throw new ValidationError('Publication has started. A link replacement cannot change published or in-flight posts.');
     }
     const plan = structuredClone(campaign.plan);
+    if (campaign.state === 'paused') plan.resumeRequired = true;
     replaceSavedLink(plan, oldUrl, newUrl);
     const previousId = new URL(oldUrl).hostname === 'youtu.be' ? new URL(oldUrl).pathname.slice(1) : new URL(oldUrl).searchParams.get('v');
     if (previousId && JSON.stringify(plan).includes(previousId)) throw new ValidationError('Another form of the old YouTube URL remains. Replace all URL forms before saving.');
@@ -231,6 +231,7 @@ export async function preparePodcastCampaign(db: Pool, noteId: string, revision:
       });
     }
     const plan = parsePodcastPlan(selected, links, accountMap, member.name, { authored: true, window, episodeNumber: parent?.episode_number ?? null });
+    if (campaign.state === 'paused') plan.resumeRequired = true;
     await repairPodcastCopy({ ...plan, posts: plan.posts.filter(post => post.destination === 'bluesky') },
       campaign.plan, links, (system, input, tokens, schema) =>
         requestEditorialJson(getFoundryClient('podcast-copy-fitting'), system, input, tokens, schema),
@@ -260,22 +261,21 @@ export async function preparePodcastCampaign(db: Pool, noteId: string, revision:
   }
 }
 
-export async function decidePodcastCampaign(db: Pool, noteId: string, revision: unknown, action: unknown, actor: string): Promise<PodcastCampaignDetail> {
+export async function decidePodcastCampaign(db: Pool, noteId: string, revision: unknown, action: unknown, actor: string,
+  memberLookup: typeof getLinkedInMember = getLinkedInMember): Promise<PodcastCampaignDetail> {
   if (action !== 'approve' && action !== 'pause' && action !== 'resume') throw new ValidationError('Choose approve, pause or resume.');
-  const member = action === 'pause' ? null : await getLinkedInMember();
+  const member = action === 'pause' ? null : await memberLookup();
   await transaction(db, async c => {
     const current = await lockedCampaign(c, noteId, revision);
     await c.query('SELECT id FROM notes WHERE id=$1 FOR SHARE', [noteId]);
-    const note = await episodeNote(c, noteId);
+    await episodeNote(c, noteId);
     if (!current.plan) throw new ValidationError('Prepare the campaign first.');
     if (action === 'approve') {
       if (current.state !== 'draft') throw new ValidationError('Only a draft campaign can be approved.');
       proposePodcastTimes(current.plan);
       const issues = podcastPlanIssues(current.plan, new Date(), true, await recordingTeaserForSequence(c, noteId, current.plan));
-      if (current.plan.recordingTease ? current.plan.transcriptUploadedAt !== note.transcriptUploadedAt : current.sourceRevision !== note.revision) {
-        issues.push(current.plan.recordingTease ? 'The transcript changed. Review and save the teaser before approval.' : 'The Show Notes changed. Prepare the campaign again.');
-      }
       if (issues.length) throw new ValidationError(issues.join('\n'));
+      delete current.plan.resumeRequired;
     }
     if (action === 'resume' && (current.state !== 'paused' || !current.approvedAt)) throw new ValidationError('Only a previously approved, paused campaign can resume.');
     if (action === 'pause' && current.state !== 'approved') throw new ValidationError('Only an approved campaign can be paused.');

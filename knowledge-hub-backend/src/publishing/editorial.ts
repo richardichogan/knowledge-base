@@ -889,6 +889,7 @@ export async function editDraft(db: Pool, id: string, version: unknown, value: u
   consistency?: HookConsistency, tagCorrection?: { tag: string; expectedHooks: Array<{ id: string; version: number }> }): Promise<void> {
   let saved: Record<string, unknown> | undefined;
   await transaction(db, async c => {
+    if (!editorialRevision && !account) await c.query("SELECT pg_advisory_xact_lock(hashtext('athena-publishing-schedule'))");
     if (editorialRevision) {
       await c.query('SELECT id FROM publishing_topics WHERE id=(SELECT topic_id FROM publishing_drafts WHERE id=$1) FOR NO KEY UPDATE', [id]);
       await c.query('SELECT id FROM publishing_drafts WHERE topic_id=(SELECT topic_id FROM publishing_drafts WHERE id=$1) ORDER BY id FOR UPDATE', [id]);
@@ -941,9 +942,13 @@ export async function editDraft(db: Pool, id: string, version: unknown, value: u
     }
     if (consistency) await verifyHookConsistencyHistory(c, d, consistency);
     const next = d.version + 1;
-    await c.query(`UPDATE publishing_drafts SET content=$3,version=$2,review='pending',approval='pending',reviewed_at=NULL,
-      reason='Content changed; review required.',updated_at=NOW() WHERE id=$1`, [id, next, JSON.stringify(content)]);
+    const carryAuthorization = !editorialRevision && !account && d.approval === 'approved';
+    await c.query(`UPDATE publishing_drafts SET content=$3,version=$2,review='pending',
+      approval=CASE WHEN $4 THEN approval ELSE 'pending' END,reviewed_at=NULL,
+      reason=$5,updated_at=NOW() WHERE id=$1`, [id, next, JSON.stringify(content), carryAuthorization,
+      carryAuthorization ? 'Saved edits retain the existing scheduling authorization.' : 'Content changed; review required.']);
     await c.query('INSERT INTO publishing_versions(draft_id,version,content) VALUES($1,$2,$3)', [id, next, JSON.stringify(content)]);
+    if (carryAuthorization) await c.query('UPDATE publishing_schedule SET version=$2 WHERE draft_id=$1 AND version=$3', [id, next, d.version]);
     if (metadataCorrection) {
       const carried = await c.query<{ id: string }>(`UPDATE publishing_drafts SET reviewed_blog_version=$2
         WHERE topic_id=$1 AND destination IN ('linkedin','bluesky') AND variant='blog'
@@ -969,10 +974,12 @@ export async function editDraft(db: Pool, id: string, version: unknown, value: u
       await c.query(`UPDATE publishing_drafts SET review='pending',approval='pending',reviewed_at=NULL,
         reason='Blog changed; hook must be reviewed and approved again.' WHERE topic_id=$1 AND destination IN ('linkedin','bluesky') AND variant='blog'
         AND approval='pending' AND NOT held AND NOT (id=ANY($2::uuid[]))`, [d.topicId, consistency.hooks.map(hook => hook.id)]);
-    } else if (d.destination === 'blog') await c.query(`UPDATE publishing_drafts SET review='pending',approval='pending',reviewed_at=NULL,
-      reason='Blog changed; hook must be reviewed and approved again.' WHERE topic_id=$1 AND destination IN ('linkedin','bluesky') AND variant='blog'
-      AND (NOT $2::boolean OR (approval='pending' AND NOT held))`, [d.topicId, editorialRevision]);
-    await event(c, d.topicId, actor, 'draft-edited', { draftId: id, version: next });
+    } else if (d.destination === 'blog') await c.query(`UPDATE publishing_drafts SET review='pending',
+      approval=CASE WHEN $3 AND approval='approved' THEN approval ELSE 'pending' END,reviewed_at=NULL,
+      reason=CASE WHEN $3 AND approval='approved' THEN 'Blog was edited; existing scheduling authorization retained.'
+        ELSE 'Blog changed; hook must be reviewed and approved again.' END WHERE topic_id=$1 AND destination IN ('linkedin','bluesky') AND variant='blog'
+      AND (NOT $2::boolean OR (approval='pending' AND NOT held))`, [d.topicId, editorialRevision, carryAuthorization]);
+    await event(c, d.topicId, actor, 'draft-edited', { draftId: id, version: next, authorizationCarried: carryAuthorization });
     saved = content;
   });
   if (saved) recordPublishingDraft(db, id, saved, editorialRevision || aiWorkflowAttribution() !== undefined);

@@ -6,6 +6,7 @@ import { localClock } from '../jobs/schedule.js';
 import { blueskyRepeatBlocker, deliveryColumns, draftColumns, event, lastBlueskyPublication, transaction } from './store.js';
 import { PUBLISH_LIMITS, type Delivery, type Destination, type PublishingFeed, type FeedId, type FeedPolicy, type Draft } from './contracts.js';
 import { importPublishingHistory } from './legacyHistory.js';
+import { lockPublishingEditors } from './editorPresence.js';
 
 export class PublicationDeferred extends ConflictError {
   constructor(reason: string) { super(reason, 'PUBLICATION_DEFERRED'); }
@@ -35,24 +36,12 @@ export function destinationAccount(destination: Destination, member?: string): s
   if (destination === 'linkedin') return member ?? '(not connected)';
   return new URL(env.BLOG_POSTS_URL).host;
 }
-export function slotBlock(history: Delivery[], _destination: Destination, _now: Date, _independentSchedule = false): string | null {
-  history = history.filter(delivery => !delivery.identity.startsWith('podcast:'));
-  if (history.some(d => d.status === 'sending' || d.status === 'unconfirmed')) return 'An earlier delivery is unresolved. Reconcile it before sending again.';
-  return null;
-}
 /** Spacing is a scheduling guideline only; it never holds a delivery. */
 export function spacingConflict(history: Delivery[], destination: Destination, at: Date): boolean {
   if (destination === 'blog') return false;
   const spacing = destination === 'bluesky' ? PUBLISH_LIMITS.blueskySpacingHours : PUBLISH_LIMITS.linkedinSpacingHours;
   return history.some(d => d.status === 'sent' && d.publishedAt && !d.identity.startsWith('podcast:')
     && Math.abs(at.getTime() - new Date(d.publishedAt).getTime()) < spacing * MS_PER_HOUR);
-}
-export async function assertSocialOpportunity(db: Pool, destination: 'linkedin' | 'bluesky', account: string, now = new Date(), independentSchedule = false): Promise<void> {
-  await importPublishingHistory(db, destination, account);
-  const history = (await db.query<Delivery>(`SELECT ${deliveryColumns} FROM publishing_deliveries WHERE destination=$1 AND account=$2
-    AND (attempted_at>$3::timestamptz-INTERVAL '2 days' OR published_at>$3::timestamptz-INTERVAL '2 days' OR status IN ('sending','unconfirmed'))`, [destination, account, now.toISOString()])).rows;
-  const blocked = slotBlock(history, destination, now, independentSchedule);
-  if (blocked) throw new PublicationDeferred(blocked);
 }
 export async function reserveDelivery(db: Pool, destination: Destination, account: string, context: DeliveryContext): Promise<Delivery> {
   const now = context.now ?? new Date();
@@ -71,6 +60,11 @@ export async function reserveDelivery(db: Pool, destination: Destination, accoun
     if (existing?.status === 'sent') return existing;
     if (existing?.status === 'sending' || existing?.status === 'unconfirmed') {
       throw new PublicationDeferred('This delivery is unresolved. Reconcile it before sending again.');
+    }
+    if (context.topicId && context.draftId) {
+      await lockPublishingEditors(c, context.topicId);
+      const editors = await c.query('SELECT 1 FROM publishing_editor_presence WHERE topic_id=$1 LIMIT 1', [context.topicId]);
+      if (editors.rowCount) throw new PublicationDeferred('A publishing editor is open. Delivery will resume when editing is finished.');
     }
     if (context.topicId) {
       const topic = await c.query<{ state: string }>('SELECT state FROM publishing_topics WHERE id=$1 FOR NO KEY UPDATE', [context.topicId]);
@@ -100,11 +94,6 @@ export async function reserveDelivery(db: Pool, destination: Destination, accoun
       }
     }
     if (existing?.status === 'failed' && (!existing.nextAttemptAt || new Date(existing.nextAttemptAt) > now)) throw new PublicationDeferred(existing.error ?? 'Delivery is held.');
-    const history = (await c.query<Delivery>(`SELECT ${deliveryColumns} FROM publishing_deliveries
-      WHERE destination=$1 AND account=$2 AND (attempted_at>$3::timestamptz-INTERVAL '2 days' OR published_at>$3::timestamptz-INTERVAL '2 days' OR status IN ('sending','unconfirmed'))`,
-    [destination, account, now.toISOString()])).rows;
-    const blocked = slotBlock(history, destination, now, context.independentSchedule);
-    if (blocked) throw new PublicationDeferred(blocked);
     if (context.topicId) {
       if (destination === 'bluesky' && !context.draftId) {
         const blocker = blueskyRepeatBlocker({ destination, distinctArgument: context.distinctArgument === true },

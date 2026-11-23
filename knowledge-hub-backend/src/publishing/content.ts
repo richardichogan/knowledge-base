@@ -12,6 +12,7 @@ export interface PublishingJobPost extends Omit<ScheduledPost, 'topicId'> {
 }
 
 export function jobPublishingPosts(run: JobRun, slots: JobSlot[] = []): PublishingJobPost[] {
+  const weekly = run.definition.kind === 'weekly-microsoft' && !run.preview;
   const sources = Array.isArray(run.artifacts.sources) ? run.artifacts.sources.map(value => {
     const source = object(value);
     return { id: typeof source.id === 'string' ? source.id : '',
@@ -31,11 +32,12 @@ export function jobPublishingPosts(run: JobRun, slots: JobSlot[] = []): Publishi
       destination, version: run.revision, scheduledAt: (slot?.at ?? new Date(run.scheduledAt)).toISOString(),
       timezone: run.definition.schedule.timezone, paused: false,
       origin: run.definition.kind === 'weekly-microsoft' ? 'Microsoft weekly digest' : 'Scheduled publishing job',
-      approved: run.status !== 'awaiting-approval' && (run.approvedAt !== null || run.definition.approval === 'automatic'),
+      approved: weekly || (run.status !== 'awaiting-approval' && (run.approvedAt !== null || run.definition.approval === 'automatic')),
       status: step?.status === 'unconfirmed' ? 'Awaiting confirmation'
-        : step?.status === 'failed' ? 'Needs attention' : run.status,
+        : step?.status === 'failed' ? 'Needs attention' : weekly && run.status === 'awaiting-approval' ? 'Preparing' : run.status,
       reason: step?.error ?? (typeof run.artifacts.error === 'string' ? run.artifacts.error
-        : run.status === 'awaiting-approval' ? 'Awaiting approval in Jobs; this date is not permission to publish.'
+        : run.status === 'awaiting-approval' ? weekly ? 'The weekly update is automatically approved and will resume.'
+          : 'Awaiting approval in Jobs; this date is not permission to publish.'
           : `Job run: ${run.status}. Publishing is managed by the saved job, not the Discover schedule.`),
       sources, copy: typeof copy === 'string' ? copy : '',
       blog: destination === 'blog' ? blog : null,

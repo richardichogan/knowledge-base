@@ -1,22 +1,20 @@
 import type { Pool } from 'pg';
 import { MS_PER_HOUR, MS_PER_MINUTE } from '../config/constants.js';
-import { occurrences } from '../jobs/schedule.js';
+import { localClock, occurrences, wallInstant } from '../jobs/schedule.js';
 import { env } from '../config/env.js';
 import { object, type JobRun } from '../jobs/contracts.js';
 import { runColumns } from '../jobs/store.js';
-import { destinationAccount, inWindow, slotBlock, spacingConflict } from './delivery.js';
+import { destinationAccount, spacingConflict } from './delivery.js';
 import { PUBLISH_LIMITS, type Delivery, type Draft, type PublishingFeed } from './contracts.js';
 import { blueskyRepeatBlocker, deliveryColumns, draftColumns, event, feeds, transaction } from './store.js';
 
 const LEAD_MINUTES = 15;
-const PLANNING_DAYS = 30;
 const HOURS_PER_DAY = 24;
 const MINUTES_PER_HOUR = 60;
 const CLOCK_DIGITS = 2;
 const LINKEDIN_ORDER = 1;
 const BLUESKY_ORDER = 2;
 const LEAD = LEAD_MINUTES * MS_PER_MINUTE;
-const PLANNING_HOURS = PLANNING_DAYS * HOURS_PER_DAY;
 export interface ScheduledPost {
   draftId: string; topicId: string; title: string; destination: Draft['destination']; version: number;
   scheduledAt: string | null; timezone: string; paused: boolean; reason: string;
@@ -99,7 +97,8 @@ export const activeJobRunsSql = `SELECT ${runColumns} FROM managed_job_runs
  * delays them; their times are reserved so the planner can space other posts around them.
  */
 export function jobSlots(run: JobRun, _history: Delivery[] = [], now = new Date()): JobSlot[] {
-  if (!['queued', 'running'].includes(run.status) || (!run.approvedAt && run.definition.approval !== 'automatic')) return [];
+  if (!['queued', 'running'].includes(run.status)
+    || (!run.approvedAt && run.definition.approval !== 'automatic' && run.definition.kind !== 'weekly-microsoft')) return [];
   const pending = (destination: string): boolean => run.definition.outputs.includes(destination as never)
     && !run.steps.some(s => s.key === destination && s.status === 'succeeded');
   const at = new Date(Math.max(Date.parse(run.scheduledAt), now.getTime()));
@@ -126,7 +125,6 @@ export function planSchedule(candidates: Candidate[], settings: PublishingFeed[]
   function available(draft: Draft, at: Date, spaced = true): boolean {
     const account = String(draft.content.account);
     const relevant = history.filter(d => d.destination === draft.destination && d.account === account && !d.identity.startsWith('podcast:'));
-    if (slotBlock(relevant, draft.destination, at)) return false;
     if (!spaced) return true;
     if (spacingConflict(relevant, draft.destination, at)) return false;
     const reserved = bookings.filter(b => b.draftId !== draft.id && b.destination === draft.destination && b.account === account);
@@ -144,32 +142,18 @@ export function planSchedule(candidates: Candidate[], settings: PublishingFeed[]
       });
       continue;
     }
-    let reason = readiness(draft) ?? blueskyRepeatBlocker(draft, draft.lastBlueskyPublishedAt ?? null);
-    const sameEvent = draft.destination === 'bluesky' ? candidates.filter(other => other.id !== draft.id
-      && other.destination === 'bluesky' && other.content.account === draft.content.account
-      && (other.eventKey ?? other.topicId) === (draft.eventKey ?? draft.topicId)
-      && Boolean(planned.get(other.id)?.scheduledAt || commitments.some(committed => committed.id === other.id))) : [];
-    if (!reason && sameEvent.length && !draft.distinctArgument) reason = 'This topic already has a Bluesky post scheduled. A repeat needs a distinct argument.';
-    if (!reason && draft.variant === 'source' && candidates.some(d => d.topicId === draft.topicId && d.destination === 'blog')) {
-      reason = 'Source promotion is superseded by the blog package.';
-    }
+    let reason = draft.held ? draft.reason || 'Publishing is on hold.'
+      : draft.topicState !== 'ready' ? 'The topic is held or unavailable.' : null;
+    if (!reason && (typeof draft.content.account !== 'string' || !draft.content.account.trim()
+      || draft.content.account === '(not connected)')) reason = 'Destination account is not connected; reconnect it before delivery.';
     const pair = candidates.filter(d => d.topicId === draft.topicId && ['blog', 'linkedin'].includes(d.destination));
-    if (!reason) reason = packageBlocker(draft, candidates);
     const retry = history.find(d => d.draftId === draft.id && d.version === draft.version && d.status === 'failed');
     if (!reason && retry && !retry.nextAttemptAt) reason = 'Delivery failed; reconcile it in History before retrying.';
-    const unresolved = history.some(d => d.destination === draft.destination && d.account === String(draft.content.account)
-      && ['sending', 'unconfirmed'].includes(d.status));
-    if (!reason && unresolved) reason = 'An earlier delivery is unresolved; reconcile it in History.';
     const earliest = Math.max(now.getTime() + LEAD, retry?.nextAttemptAt ? Date.parse(retry.nextAttemptAt) : 0);
     const blog = pair.find(d => d.destination === 'blog');
     const publishedBlog = history.find(d => d.draftId === blog?.id && d.version === blog?.version && d.destination === 'blog' && d.status === 'sent' && d.receipt?.verifiedAt);
     const blogPlan = blog ? planned.get(blog.id) : undefined;
-    let dependency = draft.destination === 'bluesky' && draft.lastBlueskyPublishedAt
-      ? Date.parse(draft.lastBlueskyPublishedAt) + PUBLISH_LIMITS.sameTopicHours * MS_PER_HOUR : 0;
-    for (const other of sameEvent) {
-      dependency = Math.max(dependency, Date.parse(planned.get(other.id)?.scheduledAt ?? other.scheduledAt!)
-        + PUBLISH_LIMITS.sameTopicHours * MS_PER_HOUR);
-    }
+    let dependency = 0;
     if (!reason && draft.variant === 'blog' && draft.destination !== 'blog' && !publishedBlog) {
       if (!blogPlan?.scheduledAt) reason = 'Waiting for the blog to be scheduled and its public URL verified.';
       else dependency = Math.max(dependency, Date.parse(blogPlan.scheduledAt) + LEAD);
@@ -184,27 +168,35 @@ export function planSchedule(candidates: Candidate[], settings: PublishingFeed[]
     }
     let at: Date | undefined;
     if (!reason) {
-      const until = new Date(now.getTime() + PLANNING_HOURS * MS_PER_HOUR);
+      const localDay = localClock(now, feed.policy.timezone).day;
+      const afterTomorrow = new Date(Date.parse(`${localDay}T12:00:00Z`) + 2 * HOURS_PER_DAY * MS_PER_HOUR).toISOString().slice(0, 10);
+      const until = wallInstant(afterTomorrow, '00:00', feed.policy.timezone);
       const prior = draft.scheduledAt ? new Date(draft.scheduledAt) : undefined;
       const overdue = prior !== undefined && prior.getTime() <= now.getTime();
       const due = prior && prior.getTime() >= dependency
         && (!retry?.nextAttemptAt || prior.getTime() >= Date.parse(retry.nextAttemptAt));
+      const first = new Date(Math.max(earliest, dependency));
+      const spacing = (draft.destination === 'bluesky' ? PUBLISH_LIMITS.blueskySpacingHours : PUBLISH_LIMITS.linkedinSpacingHours) * MS_PER_HOUR;
+      const relatedBookings = bookings.filter(b => b.destination === draft.destination && b.account === String(draft.content.account));
+      const relatedHistory = history.filter(d => d.destination === draft.destination && d.account === String(draft.content.account)
+        && d.status === 'sent' && d.publishedAt && !d.identity.startsWith('podcast:'));
       const options = [
         ...(due ? [prior] : []),
-        ...(draft.destination === 'linkedin' && dependency >= earliest ? [new Date(dependency)] : []),
+        first,
         ...slots(feed, draft.destination, new Date(Math.max(earliest, dependency)), until),
-      ];
+        ...relatedBookings.map(b => new Date(Math.max(first.getTime(), b.at.getTime() + spacing))),
+        ...relatedHistory.map(d => new Date(Math.max(first.getTime(), Date.parse(d.publishedAt!) + spacing))),
+      ].sort((a, b) => a.getTime() - b.getTime());
       const hook = pair.find(d => d.destination === 'linkedin');
-      const fits = (spaced: boolean) => (time: Date): boolean => time < until && inWindow(feed.policy, time) && available(draft, time, spaced)
+      const fits = (spaced: boolean) => (time: Date): boolean => time < until && available(draft, time, spaced)
         && (draft.destination !== 'blog' || (hook !== undefined
-          && inWindow(feed.policy, new Date(time.getTime() + LEAD)) && available(hook, new Date(time.getTime() + LEAD), spaced)));
-      at = overdue && due ? prior : due && fits(false)(prior) ? prior : options.find(fits(true)) ?? options.find(fits(false));
+          && available(hook, new Date(time.getTime() + LEAD), spaced)));
+      at = overdue && due ? prior : due && fits(false)(prior) ? prior : options.find(fits(true)) ?? options.find(fits(false)) ?? first;
       const effectiveAt = at && new Date(Math.max(at.getTime(), now.getTime(), dependency,
         retry?.nextAttemptAt ? Date.parse(retry.nextAttemptAt) : 0));
-      const canReserve = effectiveAt !== undefined && inWindow(feed.policy, effectiveAt) && available(draft, effectiveAt, false);
+      const canReserve = effectiveAt !== undefined && available(draft, effectiveAt, false);
       if (at && at.getTime() <= now.getTime()) reason = 'Overdue; sends at the next delivery check.';
-      if (!at) reason = 'No slot in the next 30 days fits the publishing window and package dependencies. Adjust the publishing window or resolve earlier queued items, then refresh. This draft remains queued.';
-      else if (canReserve) {
+      if (canReserve) {
         const reservation = bookings.find(b => b.draftId === draft.id);
         if (reservation) reservation.at = at;
         else bookings.push({ draftId: draft.id, destination: draft.destination, account: String(draft.content.account), at });
@@ -262,14 +254,16 @@ export async function listSchedule(db: Pool, includeDrafts = false): Promise<Sch
     && (includeDrafts || d.approval === 'approved') && !completed(d, history)).map(d => {
     const feed = feedFor(d, settings);
     const committed = d.approval === 'approved' && Boolean(d.scheduledAt) && !d.held;
-    const blocker = committed ? null : readiness(d) ?? packageBlocker(d, candidates) ?? blueskyRepeatBlocker(d, d.lastBlueskyPublishedAt ?? null);
+    const blocker = committed ? null : d.approval === 'approved'
+      ? d.held ? d.reason || 'Publishing is on hold.' : d.scheduleReason
+      : readiness(d) ?? packageBlocker(d, candidates) ?? blueskyRepeatBlocker(d, d.lastBlueskyPublishedAt ?? null);
     return { draftId: d.id, topicId: d.topicId, title: String(d.content.title ?? d.title), destination: d.destination,
       version: d.version, scheduledAt: blocker || !d.scheduledAt ? null : new Date(d.scheduledAt).toISOString(), timezone: feed.policy.timezone,
       paused: !feed.enabled, reason: blocker ?? d.scheduleReason ?? 'Refresh the schedule to assign a slot.',
       ...(blocker && { status: 'Blocked' }),
       ...(includeDrafts && { origin: 'Discover', approved: d.approval === 'approved', status: committed ? 'Scheduled' : d.approval === 'rejected' ? 'Rejected' : d.held ? 'Held'
-        : d.review !== 'pass' ? `Review: ${d.review}` : d.approval !== 'approved' ? 'Awaiting approval'
-          : blocker ? 'Blocked' : !d.scheduledAt ? 'Needs scheduling' : 'Scheduled',
+        : d.approval === 'approved' ? 'Needs attention'
+          : d.review !== 'pass' ? `Review: ${d.review}` : 'Awaiting approval',
       sources: sources.filter(s => s.topicId === d.topicId).map(({ id, title, url }) => ({ id, title, url })) }) };
   }).sort((a, b) => (a.scheduledAt ?? 'z').localeCompare(b.scheduledAt ?? 'z'));
 }

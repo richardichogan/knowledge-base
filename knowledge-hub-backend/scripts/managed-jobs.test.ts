@@ -406,6 +406,19 @@ test('unique leases exclude simultaneous worker/device claims and expired leases
     await assert.rejects(store.persistRun(db, run, claim!.lease), /lease expired/);
   } finally { await pg.close(); }
 });
+test('a weekly editorial retry waits until its retry time without occupying the worker', async () => {
+  const { pg, db } = await fixture();
+  try {
+    const job = await store.saveJob(db, undefined, 0, definition({ kind: 'weekly-microsoft' }), true, 'user');
+    const run = await store.enqueue(db, job, new Date(), 'manual:weekly-review-retry', false, 'user');
+    await pg.query('UPDATE managed_job_runs SET artifacts=$2 WHERE id=$1',
+      [run.id, JSON.stringify({ editorialRetryAt: new Date(Date.now() + 60_000).toISOString() })]);
+    assert.equal(await store.leaseRun(db), null);
+    await pg.query('UPDATE managed_job_runs SET artifacts=$2 WHERE id=$1',
+      [run.id, JSON.stringify({ editorialRetryAt: new Date(Date.now() - 60_000).toISOString() })]);
+    assert.equal((await store.leaseRun(db))?.run.id, run.id);
+  } finally { await pg.close(); }
+});
 test('approval is bound to the saved run revision and edits invalidate pending approval', async () => {
   const { pg, db } = await fixture();
   try {

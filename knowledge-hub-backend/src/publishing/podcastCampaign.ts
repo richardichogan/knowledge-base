@@ -54,6 +54,7 @@ export interface PodcastPlan {
   accounts: Record<Destination, string>; linkedinName: string;
   window?: PodcastWindow | null; followUp?: boolean;
   recordingTease?: boolean;
+  resumeRequired?: boolean;
   transcriptUploadedAt?: string | null;
   assetsRequired?: boolean;
   reviewRequired?: boolean;
@@ -276,13 +277,13 @@ export function podcastPlanIssues(plan: PodcastPlan | null, _now = new Date(), i
   if (!plan) return ['Prepare a campaign from the saved Show Notes first.'];
   const issues: string[] = podcastSequenceIssues(plan, recordingTeaser);
   if (includeReview && plan.reviewRequired) {
-    if (!plan.review || plan.review.status === 'pending') issues.push('Independent image and post review is pending. Approval is blocked until it passes.');
+    if (!plan.review || plan.review.status === 'pending') issues.push('Independent image and post review is pending. Scheduling is blocked until it passes.');
     else if (plan.review.status === 'fail') issues.push(...(plan.review.findings.length ? plan.review.findings.map(finding => {
       const post = plan.posts.find(post => post.id === finding.postId);
       return `${post ? `${post.label}: ` : ''}${finding.message}`;
-    }) : ['Independent publication review failed. Approval remains blocked.']));
+    }) : ['Independent publication review failed. Scheduling remains blocked.']));
     else if (plan.review.status !== 'pass' || !plan.review.reviewer || plan.review.findings.length
-      || plan.review.fingerprint !== podcastReviewFingerprint(plan)) issues.push('The posts or artwork changed after independent review. Review the current version before approval.');
+      || plan.review.fingerprint !== podcastReviewFingerprint(plan)) issues.push('The posts or artwork changed after independent review. Review the current version before scheduling.');
   }
   for (const post of plan.posts) {
     if (plan.assetsRequired && !post.asset) issues.push(`${post.label}: its review image has not been generated.`);

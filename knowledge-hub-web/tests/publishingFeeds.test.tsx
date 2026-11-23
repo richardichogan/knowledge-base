@@ -9,7 +9,7 @@ import type { PublishingFeed, PublishingDraft, PublishingTopic, PublishingDetail
 
 const policy = { timezone: 'Europe/London', startHour: 8, endHour: 20, days: [0, 1, 2, 3, 4, 5, 6], expiryHours: 48, guidance: '' };
 const feeds: PublishingFeed[] = [{ id: 'bluesky', revision: 1, enabled: false, policy }, { id: 'blog-linkedin', revision: 1, enabled: false, policy: { ...policy, expiryHours: 168 } }];
-test('Scheduling requires approval and an assigned time; approved but unassigned entries stay actionable in Drafts', () => {
+test('sent posts remain in Scheduling even when an actual blocker needs attention', () => {
   const base = { title: 'Microsoft update', destination: 'linkedin' as const, version: 1,
     scheduledAt: '2099-01-01T08:00:00Z', timezone: 'Europe/London', paused: false, reason: '', origin: 'Discover' };
   const posts: PublishingScheduleEntry[] = [
@@ -25,10 +25,10 @@ test('Scheduling requires approval and an assigned time; approved but unassigned
       approved: false, origin: 'Microsoft weekly digest', status: 'awaiting-approval' },
   ];
   const drafts = publishingContentForView(posts, 'drafts');
-  assert.deepEqual(drafts.map(p => p.draftId), ['pending', 'blog', 'approved', 'campaign', 'job']);
-  assert.deepEqual(publishingContentForView(posts, 'schedule').map(p => p.draftId), ['committed']);
+  assert.deepEqual(drafts.map(p => p.draftId), ['pending', 'blog', 'campaign', 'job']);
+  assert.deepEqual(publishingContentForView(posts, 'schedule').map(p => p.draftId), ['approved', 'committed']);
   const html = renderToStaticMarkup(<PublishingContentDraftList posts={drafts} selected="pending" onSelect={() => {}} />);
-  assert.equal([...html.matchAll(/class="kh-publishing__draft-row"/g)].length, 4);
+  assert.equal([...html.matchAll(/class="kh-publishing__draft-row"/g)].length, 3);
   assert.ok(html.includes('LinkedIn / Blog'));
   assert.ok(html.includes('Podcast campaign'));
   assert.ok(html.includes('Microsoft weekly digest'));
@@ -69,8 +69,7 @@ test('publishing presents exactly one accessible automation switch per coordinat
   assert.equal([...html.matchAll(/role="switch"/g)].length, 2);
   assert.equal([...html.matchAll(/aria-checked="false"/g)].length, 2);
   assert.match(html, /Bluesky posting automation/); assert.match(html, /Blog \/ LinkedIn posting automation/);
-  assert.match(html, /One package approval covers Blog and LinkedIn/); assert.match(html, /Up to 4 posts\/day/);
-  assert.match(html, /Up to 3 LinkedIn posts\/day/);
+  assert.match(html, /Send the package for scheduling once/); assert.match(html, /spacing is preferred but does not block delivery/);
   assert.equal([...html.matchAll(/<details class="kh-publishing__policy">/g)].length, 2);
   assert.equal(writes, 0);
 });
@@ -161,6 +160,23 @@ test('blog and LinkedIn share one package approval even after a legacy partial a
   assert.ok(!html.includes('must both be approved'));
   query.clear();
 });
+test('draft review hides published destinations while retaining an unpublished companion', () => {
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  const blog: PublishingDraft = { ...savedDraft, id: 'blog', destination: 'blog', approval: 'approved',
+    content: { title: 'Published article', summary: 'Published summary', content: '<p>Published article.</p>' } };
+  const blue: PublishingDraft = { ...savedDraft, id: 'blue', destination: 'bluesky', variant: 'blog' };
+  const topic: PublishingTopic = { id: 'topic', title: 'A publishing package', rationale: '', priority: 90, state: 'ready', error: null, drafts: [blog, blue], deliveries: [] };
+  const delivery = { id: 'delivery', destination: 'blog', status: 'sent', account: 'blog', topicId: 'topic',
+    draftId: 'blog', version: 1, attemptedAt: '2026-01-01T00:00:00Z', publishedAt: '2026-01-01T00:01:00Z',
+    nextAttemptAt: null, receipt: null, error: null };
+  query.setQueryData(['publishing', 'topic', 'topic'], { topic, drafts: topic.drafts, sources: [], deliveries: [delivery], events: [], versions: [] } satisfies PublishingDetail);
+  const html = renderToStaticMarkup(<QueryClientProvider client={query}><TopicReview id="topic" initialDestination="bluesky"
+    unpublishedOnly feeds={feeds} busy={false} act={async () => true} /></QueryClientProvider>);
+  assert.match(html, /The complete saved copy/);
+  assert.ok(!html.includes('Published article'));
+  assert.ok(!html.includes('>Blog</button>'));
+  query.clear();
+});
 test('a failed Blog/LinkedIn companion remains recoverable from either tab despite an approved Bluesky copy', () => {
   for (const destination of ['blog', 'linkedin'] as const) {
     const query = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
@@ -189,7 +205,7 @@ test('an assigned package does not offer preparation recovery when another revie
   query.setQueryData(['publishing', 'topic', 'topic'], { topic, drafts: [ready], sources: [], deliveries: [], events: [], versions: [],
     schedule: [{ draftId: ready.id, version: 1, scheduledAt: '2099-01-01T08:00:00Z', reason: 'Scheduled.' }] } satisfies PublishingDetail);
   const html = renderToStaticMarkup(<QueryClientProvider client={query}><TopicReview id="topic" feeds={feeds} busy={false} act={async () => true} /></QueryClientProvider>);
-  assert.match(html, /Preparation and editorial checks are complete/);
+  assert.match(html, /Scheduled<\/button>/);
   assert.ok(!html.includes('Rewrite from source</button>'));
   assert.ok(!html.includes('Retry preparation</button>'));
   query.clear();

@@ -13,11 +13,12 @@ process.env.BLOG_POSTS_URL = 'https://blog.fixture.invalid/api/posts';
 process.env.BLUESKY_IDENTIFIER = 'fixture.bsky.social';
 const store = await import('../src/publishing/store.js');
 const editorial = await import('../src/publishing/editorial.js');
-const { reserveDelivery, deliver, inWindow, slotBlock, spacingConflict, PublicationDeferred, PublicationUnconfirmed } = await import('../src/publishing/delivery.js');
+const { reserveDelivery, deliver, inWindow, spacingConflict, PublicationDeferred, PublicationUnconfirmed } = await import('../src/publishing/delivery.js');
 const { importPublishingHistory } = await import('../src/publishing/legacyHistory.js');
 const { parsePolicy } = await import('../src/publishing/contracts.js');
 const { verifyBlog, tickPublishing, publishDraft, recoverBlogPublication } = await import('../src/publishing/worker.js');
 const { refreshSchedule, listSchedule, planSchedule } = await import('../src/publishing/schedule.js');
+const { setPublishingEditorPresence, publishingEditorSnapshot, releasePublishingEditors } = await import('../src/publishing/editorPresence.js');
 const { refreshPublishingDrafts, publishingRefreshStatus } = await import('../src/publishing/refresh.js');
 const { jobPublishingPosts } = await import('../src/publishing/content.js');
 const { IntegrationError, AiOutputLimitError } = await import('../src/types/errors.js');
@@ -106,7 +107,9 @@ test('weekly digest content excludes published outputs while retaining unpublish
   assert.equal(entries[0]!.sources?.[0]?.title, 'Microsoft announcement');
   assert.equal(entries[0]!.origin, 'Microsoft weekly digest');
   assert.equal(entries[0]!.approved, true);
-  assert.equal(jobPublishingPosts({ ...run, status: 'awaiting-approval', approvedAt: null })[0]!.approved, false);
+  assert.equal(jobPublishingPosts({ ...run, status: 'awaiting-approval', approvedAt: null })[0]!.approved, true);
+  assert.equal(jobPublishingPosts({ ...run, definition: { ...run.definition, kind: 'prompt' },
+    status: 'awaiting-approval', approvedAt: null })[0]!.approved, false);
 });
 
 test('discard rejects only the pending Blog/LinkedIn package and retains source articles and other drafts', async () => {
@@ -1242,6 +1245,39 @@ test('pause, missing approval and stale version fail closed without repeating sc
     assert.equal((await f.db.query('SELECT * FROM publishing_deliveries')).rows.length, 0);
   } finally { await f.close(); }
 });
+test('open editors defer delivery, and saved edits retain the existing scheduling authorization and time', async () => {
+  const f = await publishingFixture();
+  try {
+    const t = await topic(f.db); await source(f.db, t.id); const d = await draft(f.db, t.id); await enable(f.db);
+    const editorId = randomUUID(), registrationId = randomUUID(), owner = 'fixture-owner';
+    const before = (await f.db.query<{ scheduledAt: string }>('SELECT scheduled_at::text AS "scheduledAt" FROM publishing_schedule WHERE draft_id=$1', [d.id])).rows[0]!;
+    await setPublishingEditorPresence(f.db, d.id, d.version, editorId, registrationId, owner, true);
+    await assert.rejects(reserveDelivery(f.db, 'bluesky', 'fixture.bsky.social', context(d)), /editor is open/);
+    await editorial.editDraft(f.db, d.id, d.version, { copy: 'Saved updated copy.' }, 'human');
+    const revised = (await store.topicDetail(f.db, t.id)).drafts.find(item => item.id === d.id)!;
+    assert.equal(revised.approval, 'approved');
+    assert.equal(revised.version, d.version + 1);
+    const schedule = (await f.db.query<{ version: number; scheduledAt: string }>('SELECT version,scheduled_at::text AS "scheduledAt" FROM publishing_schedule WHERE draft_id=$1', [d.id])).rows[0]!;
+    assert.equal(schedule.version, revised.version);
+    assert.equal(schedule.scheduledAt, before.scheduledAt);
+    await assert.rejects(reserveDelivery(f.db, 'bluesky', 'fixture.bsky.social', context(revised)), /editor is open/);
+    await setPublishingEditorPresence(f.db, d.id, d.version, editorId, registrationId, owner, false);
+    await reserveDelivery(f.db, 'bluesky', 'fixture.bsky.social', context(revised));
+  } finally { await f.close(); }
+});
+test('clearing an old editor snapshot cannot release a newer registration', async () => {
+  const f = await publishingFixture();
+  try {
+    const t = await topic(f.db); const d = await draft(f.db, t.id);
+    const editorId = randomUUID(), owner = 'fixture-owner';
+    await setPublishingEditorPresence(f.db, d.id, d.version, editorId, randomUUID(), owner, true);
+    const snapshot = await publishingEditorSnapshot(f.db, d.id, owner);
+    const currentRegistration = randomUUID();
+    await setPublishingEditorPresence(f.db, d.id, d.version, editorId, currentRegistration, owner, true);
+    await releasePublishingEditors(f.db, d.id, owner, snapshot);
+    assert.deepEqual(await publishingEditorSnapshot(f.db, d.id, owner), [{ editorId, registrationId: currentRegistration }]);
+  } finally { await f.close(); }
+});
 test('an approved version is not reopened just because its passed review is older than a day', async () => {
   const f = await publishingFixture();
   try {
@@ -1284,14 +1320,13 @@ test('a passed review never expires: an old pass can still be approved and deliv
     assert.equal((await f.db.query('SELECT * FROM publishing_deliveries')).rows.length, 1);
   } finally { await f.close(); }
 });
-test('simultaneous claims share an account slot and uncertainty blocks every later post', async () => {
+test('uncertainty blocks the same post but not another post on the account', async () => {
   const f = await publishingFixture();
   try {
-    const results = await Promise.allSettled([reserveDelivery(f.db, 'bluesky', 'account', { identity: 'a' }), reserveDelivery(f.db, 'bluesky', 'account', { identity: 'b' })]);
-    assert.equal(results.filter(x => x.status === 'fulfilled').length, 1);
-    assert.ok(results.some(x => x.status === 'rejected' && x.reason instanceof PublicationDeferred));
+    await reserveDelivery(f.db, 'bluesky', 'account', { identity: 'a' });
     await f.db.query("UPDATE publishing_deliveries SET status='unconfirmed',attempted_at=NOW()-INTERVAL '10 days'");
-    await assert.rejects(reserveDelivery(f.db, 'bluesky', 'account', { identity: 'c' }), /unresolved/);
+    await assert.rejects(reserveDelivery(f.db, 'bluesky', 'account', { identity: 'a' }), /unresolved/);
+    await reserveDelivery(f.db, 'bluesky', 'account', { identity: 'b' });
   } finally { await f.close(); }
 });
 test('successful delivery uses actual publication time and returns the stored receipt without resending', async () => {
@@ -1304,7 +1339,6 @@ test('successful delivery uses actual publication time and returns the stored re
     assert.equal(sends, 1);
     const rows = (await f.db.query<Delivery>(`SELECT ${store.deliveryColumns} FROM publishing_deliveries`)).rows;
     assert.ok(rows[0]!.publishedAt);
-    assert.equal(slotBlock(rows, 'bluesky', new Date()), null);
     assert.ok(spacingConflict(rows, 'bluesky', new Date()));
   } finally { await f.close(); }
 });
@@ -1315,18 +1349,6 @@ test('there are no daily caps and spacing is only a planning guideline', () => {
   assert.equal(spacingConflict(history.slice(0, 3), 'linkedin', now), false);
   assert.equal(spacingConflict(history.map(d => ({ ...d, status: 'failed' })), 'bluesky', now), false);
   assert.equal(spacingConflict(history.map(d => ({ ...d, identity: `podcast:${d.identity}` })), 'bluesky', now), false);
-});
-test('spacing never blocks a delivery; unresolved deliveries always do', () => {
-  const now = new Date('2026-11-02T11:30Z');
-  const history = [0, 1, 2, 3].map(i => ({
-    identity: `fixture:${i}`, status: 'sent', publishedAt: '2026-11-02T11:29Z',
-  } as Delivery));
-  assert.ok(spacingConflict(history, 'bluesky', now));
-  assert.equal(slotBlock(history, 'bluesky', now), null);
-  assert.equal(slotBlock(history, 'bluesky', now, true), null);
-  for (const status of ['sending', 'unconfirmed'] as const) {
-    assert.match(slotBlock([{ ...history[0]!, status }], 'bluesky', now, true)!, /unresolved/);
-  }
 });
 test('manual Discover posts bypass interval pacing while preserving duplicate and uncertain-delivery protection', async () => {
   const route = await readFile(new URL('../src/routes/discover.ts', import.meta.url), 'utf8');
@@ -1346,16 +1368,18 @@ test('manual Discover posts bypass interval pacing while preserving duplicate an
       assert.equal(sends, 3, 'spacing never holds a post, but the same delivery is not sent twice');
       await assert.rejects(deliver(f.db, destination, account, { identity: `manual-${destination}-uncertain`, independentSchedule: true },
         async () => { throw new PublicationUnconfirmed('Receipt unavailable.'); }));
-      await assert.rejects(reserveDelivery(f.db, destination, account, { identity: `manual-${destination}-next`, independentSchedule: true }), /unresolved/);
+      await assert.rejects(reserveDelivery(f.db, destination, account, { identity: `manual-${destination}-uncertain`, independentSchedule: true }), /unresolved/);
+      await reserveDelivery(f.db, destination, account, { identity: `manual-${destination}-next`, independentSchedule: true });
     }
   } finally { await f.close(); }
 });
-test('unknown outcomes reserve capacity; only definite transient failures get bounded retries', async () => {
+test('unknown outcomes prevent resending the same post without blocking other posts', async () => {
   const f = await publishingFixture();
   try {
     await assert.rejects(deliver(f.db, 'linkedin', 'member', { identity: 'uncertain' }, async () => { throw new PublicationUnconfirmed('Timed out'); }));
     assert.equal((await f.db.query<Delivery>(`SELECT ${store.deliveryColumns} FROM publishing_deliveries WHERE identity='uncertain'`)).rows[0]!.status, 'unconfirmed');
-    await assert.rejects(reserveDelivery(f.db, 'linkedin', 'member', { identity: 'later' }), /unresolved/);
+    await assert.rejects(reserveDelivery(f.db, 'linkedin', 'member', { identity: 'uncertain' }), /unresolved/);
+    await reserveDelivery(f.db, 'linkedin', 'member', { identity: 'later' });
     await assert.rejects(deliver(f.db, 'linkedin', 'other', { identity: 'rate' }, async () => { throw new IntegrationError('linkedin', 'HTTP 429'); }));
     const retry = (await f.db.query<Delivery>(`SELECT ${store.deliveryColumns} FROM publishing_deliveries WHERE identity='rate'`)).rows[0]!;
     assert.equal(retry.status, 'failed'); assert.ok(retry.nextAttemptAt);
@@ -1373,7 +1397,7 @@ test('unknown outcomes reserve capacity; only definite transient failures get bo
     assert.equal((await f.db.query<Delivery>(`SELECT ${store.deliveryColumns} FROM publishing_deliveries WHERE identity='bad-config'`)).rows[0]!.nextAttemptAt, null);
   } finally { await f.close(); }
 });
-test('Blog and LinkedIn cannot bypass package approval and a blog edit invalidates the hook', async () => {
+test('Blog and LinkedIn require package approval and retain it after a blog edit', async () => {
   const f = await publishingFixture();
   try {
     const t = await topic(f.db); await source(f.db, t.id); await enable(f.db);
@@ -1383,7 +1407,7 @@ test('Blog and LinkedIn cannot bypass package approval and a blog edit invalidat
     await store.approvePackage(f.db, t.id, { blog: 1, linkedin: 1 }, 'human', member);
     await editorial.editDraft(f.db, b.id, 1, { ...blog, title: 'The revised practical argument' }, 'human');
     const changed = (await f.db.query<Draft>(`SELECT ${store.draftColumns} FROM publishing_drafts WHERE topic_id=$1`, [t.id])).rows;
-    assert.ok(changed.every(x => x.approval === 'pending' && x.review === 'pending'));
+    assert.ok(changed.every(x => x.approval === 'approved' && x.review === 'pending'));
     assert.equal(changed.find(x => x.id === b.id)!.version, 2);
     assert.equal(changed.find(x => x.id === b.id)!.content.account, 'blog.fixture.invalid');
     await assert.rejects(store.decideDraft(f.db, b.id, 1, 'approve', 'human', ''), /changed/);
@@ -1408,7 +1432,7 @@ test('one package approval covers both exact versions atomically and rejects sta
     assert.equal((await f.db.query('SELECT * FROM publishing_deliveries')).rows.length, 0);
   } finally { await f.close(); }
 });
-test('source supersession and same-topic duplicate protection run before slot assignment', async () => {
+test('approved posts are scheduled without repeating source or duplicate checks', async () => {
   const f = await publishingFixture();
   try {
     const t = await topic(f.db); await source(f.db, t.id); await enable(f.db);
@@ -1416,15 +1440,28 @@ test('source supersession and same-topic duplicate protection run before slot as
     const b = await draft(f.db, t.id, 'blog', 'blog');
     const settings = await store.feeds(f.db);
     const candidate = { ...blue, title: t.title, topicState: 'ready', scheduledAt: null, scheduleReason: null };
-    const superseded = planSchedule([candidate, { ...b, title: t.title, topicState: 'ready', scheduledAt: null, scheduleReason: null }], settings, [])[0]!;
-    assert.equal(superseded.scheduledAt, null);
-    assert.match(superseded.reason, /superseded/);
+    const plan = planSchedule([candidate, { ...b, title: t.title, topicState: 'ready', scheduledAt: null, scheduleReason: null }], settings, []);
+    assert.ok(plan.find(post => post.draftId === blue.id)!.scheduledAt);
     const repeated = planSchedule([{ ...candidate, lastBlueskyPublishedAt: new Date(Date.now() - 25 * 3600000).toISOString() }], settings, [])[0]!;
-    assert.equal(repeated.scheduledAt, null);
-    assert.match(repeated.reason, /distinct argument/);
+    assert.ok(repeated.scheduledAt);
   } finally { await f.close(); }
 });
-test('old same-event Bluesky deliveries block approval and scheduling before delivery is attempted', async () => {
+test('a failed preparation cannot hold an approved post that is not yet assigned a time', async () => {
+  const f = await publishingFixture();
+  try {
+    const t = await topic(f.db);
+    const approved = await draft(f.db, t.id);
+    await f.db.query('DELETE FROM publishing_schedule WHERE draft_id=$1', [approved.id]);
+    await store.holdTopic(f.db, t.id, false, 'review-worker', 'Another draft failed review.');
+    const row = (await f.db.query<{ held: boolean; approval: string; state: string }>(
+      'SELECT d.held,d.approval,t.state FROM publishing_drafts d JOIN publishing_topics t ON t.id=d.topic_id WHERE d.id=$1',
+      [approved.id])).rows[0]!;
+    assert.equal(row.held, false);
+    assert.equal(row.approval, 'approved');
+    assert.equal(row.state, 'ready');
+  } finally { await f.close(); }
+});
+test('old same-event Bluesky deliveries are checked before approval, not after approval', async () => {
   const f = await publishingFixture();
   try {
     const original = await topic(f.db);
@@ -1441,11 +1478,10 @@ test('old same-event Bluesky deliveries block approval and scheduling before del
     await f.db.query("UPDATE publishing_drafts SET approval='approved' WHERE id=$1", [blue.id]);
     await f.db.query("INSERT INTO publishing_schedule(draft_id,version,scheduled_at) VALUES($1,$2,NULL)", [blue.id, blue.version]);
     const before = (await listSchedule(f.db, true)).find(post => post.draftId === blue.id)!;
-    assert.equal(before.status, 'Blocked', 'inspection must not repeat the stale overdue promise');
+    assert.equal(before.status, 'Needs attention');
     assert.equal(before.scheduledAt, null);
-    assert.match(before.reason, /already been posted/);
     await refreshSchedule(f.db);
-    assert.equal((await f.db.query('SELECT scheduled_at FROM publishing_schedule WHERE draft_id=$1', [blue.id])).rows[0]!.scheduled_at, null);
+    assert.ok((await f.db.query('SELECT scheduled_at FROM publishing_schedule WHERE draft_id=$1', [blue.id])).rows[0]!.scheduled_at);
     assert.equal((await f.db.query('SELECT * FROM publishing_deliveries')).rowCount, 1, 'planning must not send anything');
   } finally { await f.close(); }
 });
@@ -1695,6 +1731,21 @@ test('blog-flow slots follow Blog then LinkedIn then Bluesky while standalone Bl
   } finally { await f.close(); }
 });
 
+test('approved dependent posts retain a scheduled time when an existing commitment is beyond tomorrow', async () => {
+  const f = await publishingFixture();
+  try {
+    const t = await topic(f.db);
+    const blogDraft = await draft(f.db, t.id, 'blog', 'blog');
+    const linkedIn = await draft(f.db, t.id, 'linkedin', 'blog');
+    const base = { title: t.title, topicState: 'ready', scheduleReason: null };
+    const plan = planSchedule([
+      { ...blogDraft, ...base, approval: 'approved', scheduledAt: '2026-11-16T10:00:00Z' },
+      { ...linkedIn, ...base, approval: 'approved', scheduledAt: null },
+    ], await store.feeds(f.db), [], new Date('2026-11-13T10:00:00Z'));
+    assert.equal(plan.find(post => post.draftId === linkedIn.id)!.scheduledAt, '2026-11-16T10:15:00.000Z');
+  } finally { await f.close(); }
+});
+
 test('held drafts do not reserve slots and overdue commitments are not silently rebooked', async () => {
   const f = await publishingFixture();
   try {
@@ -1721,6 +1772,26 @@ test('held drafts do not reserve slots and overdue commitments are not silently 
       'A blocked source must not consume the next available slot');
   } finally { await f.close(); }
 });
+test('new approved posts prefer spacing, can use hours outside the window, and keep existing commitments', async () => {
+  const f = await publishingFixture();
+  try {
+    const t = await topic(f.db); const blue = await draft(f.db, t.id);
+    const settings = (await store.feeds(f.db)).map(feed => ({ ...feed, policy: { ...feed.policy,
+      timezone: 'Europe/London', startHour: 8, endHour: 9, days: [1, 2, 3, 4, 5] } }));
+    const now = new Date('2026-10-30T21:00:00Z');
+    const base = { ...blue, title: 'Update', topicState: 'ready', scheduleReason: null, scheduledAt: null };
+    const committed = { ...base, id: randomUUID(), topicId: randomUUID(), scheduledAt: '2026-10-30T21:30:00Z' };
+    const first = { ...base, id: randomUUID(), topicId: randomUUID() };
+    const second = { ...base, id: randomUUID(), topicId: randomUUID() };
+    const result = planSchedule([committed, first, second], settings, [], now);
+    assert.equal(result.find(post => post.draftId === committed.id)!.scheduledAt, '2026-10-30T21:30:00.000Z');
+    const firstAt = Date.parse(result.find(post => post.draftId === first.id)!.scheduledAt!);
+    const secondAt = Date.parse(result.find(post => post.draftId === second.id)!.scheduledAt!);
+    assert.ok(firstAt >= Date.parse('2026-10-30T23:30:00Z'));
+    assert.ok(secondAt - firstAt >= 2 * 60 * 60 * 1000);
+    assert.ok(secondAt < Date.parse('2026-11-01T00:00:00Z'));
+  } finally { await f.close(); }
+});
 test('duplicate and overdue posts cannot push approved Friday slots into Monday', async () => {
   const f = await publishingFixture();
   try {
@@ -1733,7 +1804,7 @@ test('duplicate and overdue posts cannot push approved Friday slots into Monday'
       scheduledAt: '2026-11-13T14:00:00Z', lastBlueskyPublishedAt: null };
     for (const at of ['2026-11-13T12:00:44Z', '2026-11-13T14:00:50Z', '2026-11-13T16:00:35Z']) {
       const plan = planSchedule([candidate, eligible], settings, [], new Date(at));
-      assert.equal(plan.find(post => post.draftId === candidate.id)!.scheduledAt, null);
+      assert.ok(plan.find(post => post.draftId === candidate.id)!.scheduledAt);
       assert.equal(plan.find(post => post.draftId === eligible.id)!.scheduledAt, '2026-11-13T14:00:00.000Z');
     }
     const now = new Date('2026-11-13T12:00:44Z');
@@ -1745,7 +1816,7 @@ test('duplicate and overdue posts cannot push approved Friday slots into Monday'
       'a genuine overdue post reserves its saved time, not a moving slot at now');
   } finally { await f.close(); }
 });
-test('a distinct Bluesky follow-up is scheduled after the same-topic cooldown', async () => {
+test('an approved Bluesky follow-up does not repeat the same-topic approval check', async () => {
   const f = await publishingFixture();
   try {
     const t = await topic(f.db);
@@ -1754,7 +1825,7 @@ test('a distinct Bluesky follow-up is scheduled after the same-topic cooldown', 
     const candidate = { ...blue, distinctArgument: true, title: 'Distinct follow-up', topicState: 'ready', scheduleReason: null,
       scheduledAt: null, lastBlueskyPublishedAt: '2026-11-12T12:00:00Z' };
     const post = planSchedule([candidate], settings, [], new Date('2026-11-13T10:01:00Z'))[0]!;
-    assert.equal(post.scheduledAt, '2026-11-13T12:00:00.000Z');
+    assert.equal(post.scheduledAt, '2026-11-13T10:16:00.000Z');
   } finally { await f.close(); }
 });
 

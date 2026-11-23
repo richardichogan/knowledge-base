@@ -9,7 +9,7 @@ import { runPodcastCreationReview } from '../../publishing/podcastCampaignReview
 registerSpecialist({
   id: 'podcast-publication-reviewer',
   name: 'Independent podcast publication reviewer',
-  description: 'Inspects finished PNGs and exact saved posts against episode source using a different model from creation. Saves concrete findings and blocks approval until the current version passes. Never edits copy, artwork or dates, and never publishes.',
+  description: 'Inspects finished PNGs and exact saved posts against episode source using a different model from creation. Saves concrete findings and blocks scheduling until the current version passes. Never edits copy, artwork or dates, and never publishes.',
   subjectType: 'podcast-campaign',
   resolveSubject: async (db, id) => {
     const campaign = await getPodcastCampaign(db, id);
@@ -24,7 +24,7 @@ registerSpecialist({
   run: async context => {
     await runPodcastCreationReview(context);
     return { data: { noteId: context.subjectId, revision: context.input.revision },
-      summary: 'A separate model inspected the finished images and posts. This version passed independent review and still requires your manual approval.' };
+      summary: 'A separate model inspected the finished images and posts. This version passed independent review.' };
   },
 });
 
@@ -46,7 +46,7 @@ registerSpecialist({
   run: async context => {
     await prepareRecordingTeaser(context);
     return { data: { noteId: context.subjectId, url: `/think?episode=${encodeURIComponent(context.subjectId)}&tab=campaign` },
-      summary: 'The recording teaser is saved in Campaign. Independent image/post review is queued; manual approval stays blocked until it passes.' };
+      summary: 'The recording teaser is saved in Campaign. Independent image/post review is queued; approve it once when ready to schedule.' };
   },
 });
 

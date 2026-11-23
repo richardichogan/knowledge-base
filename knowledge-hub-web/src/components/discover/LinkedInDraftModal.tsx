@@ -52,9 +52,6 @@ export const LinkedInDraftModal: React.FC<{ itemId: string; title: string; initi
 
   async function postToBluesky(): Promise<void> {
     if (!post.trim() || tooLongForBluesky) return;
-    const ok = await confirmDialog('Post this to Bluesky as @richardihogan.bsky.social now, with the original article link? The article will move to Published.',
-      { title: 'Post to Bluesky', confirmLabel: 'Post now' });
-    if (!ok) return;
     setPosting('bluesky');
     setCopyError(null);
     try {

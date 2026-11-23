@@ -9,19 +9,14 @@ import { deliveryColumns, event, transaction } from './store.js';
 import { PUBLISH_LIMITS, type Delivery } from './contracts.js';
 import { inspectAcceptedBlog, publishBlogWithVerification, type PublishingServices } from './worker.js';
 import { campaignColumns, campaignDeliveries, podcastDeliveryPost } from './podcastCampaignStore.js';
-import { podcastIdentity, podcastReviewFingerprint, type PodcastCampaign, type PodcastPost } from './podcastCampaign.js';
+import { podcastIdentity, type PodcastCampaign, type PodcastPost } from './podcastCampaign.js';
 import { loadPodcastImage } from './podcastCampaignAssets.js';
 
 const services: PublishingServices = { blog: sendToBlog, bluesky: postToBluesky, linkedin: postToLinkedIn, read: readPublicPage, member: getLinkedInMember };
-
 async function authorizePost(c: PoolClient, snapshot: PodcastCampaign, post: PodcastPost): Promise<void> {
   const campaign = (await c.query<PodcastCampaign>(`SELECT ${campaignColumns} FROM podcast_campaigns WHERE note_id=$1 FOR UPDATE`, [snapshot.noteId])).rows[0];
   if (!campaign?.plan || campaign.state !== 'approved' || campaign.revision !== snapshot.revision || !campaign.approvedAt) {
     throw new PublicationDeferred('The campaign changed or was paused before delivery.');
-  }
-  if (campaign.plan.reviewRequired && (campaign.plan.review?.status !== 'pass' || !campaign.plan.review.reviewer
-    || campaign.plan.review.findings.length || campaign.plan.review.fingerprint !== podcastReviewFingerprint(campaign.plan))) {
-    throw new PublicationDeferred('The current campaign has not passed independent publication review. No post was sent.');
   }
   const active = await c.query(`SELECT id FROM notes WHERE id=$1 AND status='active'
     AND note_list_metadata(content)->>'contentType'= $2 FOR SHARE`, [snapshot.noteId, campaign.plan.recordingTease ? 'podcast-episode' : 'podcast-show-notes']);

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { InlineLoading } from '@carbon/react';
 import { Launch, Upload } from '@carbon/icons-react';
-import { alertDialog, confirmDialog } from '../services/appDialogs';
+import { alertDialog } from '../services/appDialogs';
 import { api, type BlogDraft, type NoteBlogPackage } from '../services/api';
 import { describeApiError } from '../services/apiError';
 import { AppDialog } from '../components/AppDialog';
@@ -57,12 +57,6 @@ const NoteBlogDraftEditor: React.FC<{ noteId: string; title: string; initial: No
     if (!categories.data || invalidCategories.length > 0) {
       setError('Choose only accepted blog categories before sending. Other topics belong in tags.');
       return;
-    }
-    if (status === 'published') {
-      const warning = value.postType === 'newsletter' ? ' This is a newsletter, so subscribers will be emailed.' : '';
-      const ok = await confirmDialog(`Publish "${value.title.trim()}" live on themicrosoftcloudblog.com now?${warning}`,
-        { title: 'Publish live', confirmLabel: 'Publish live' });
-      if (!ok) return;
     }
     setPublishing(true);
     setError(null);

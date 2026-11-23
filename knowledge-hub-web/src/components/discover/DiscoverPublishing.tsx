@@ -22,7 +22,7 @@ function sourceLink(value: string): string | undefined {
 }
 export function PublishingFeedControls({ feeds, act, busy }: { feeds: PublishingFeed[]; act: Action; busy: boolean }): React.ReactElement {
   return <>{feeds.map(feed => <section className="kh-publishing__feed" key={feed.id}>
-    <div><h3>{names[feed.id]}</h3><p>{feed.id === 'bluesky' ? 'Microsoft-first updates and coordinated blog promotion. Human approval required. Up to 4 posts/day, at least 2 hours apart.' : 'Selective Microsoft-focused analysis, blog first. One package approval covers Blog and LinkedIn. Up to 3 LinkedIn posts/day, at least 3 hours apart.'}</p></div>
+    <div><h3>{names[feed.id]}</h3><p>{feed.id === 'bluesky' ? 'Microsoft-first updates and coordinated blog promotion. Send a draft for scheduling once; spacing is preferred but does not block delivery.' : 'Selective Microsoft-focused analysis, blog first. Send the package for scheduling once; spacing is preferred but does not block delivery.'}</p></div>
     <button type="button" role="switch" className="kh-publishing__switch" aria-label={`${names[feed.id]} posting automation`} aria-checked={feed.enabled} disabled={busy}
       onClick={() => { void act(`/feeds/${feed.id}`, 'PUT', { ...feed, enabled: !feed.enabled }); }}><span aria-hidden="true" />{feed.enabled ? 'On' : 'Off'}</button>
     <details className="kh-publishing__policy"><summary>Schedule and guidance</summary><PolicyEditor key={feed.revision} feed={feed} act={act} busy={busy} /></details>
@@ -46,25 +46,123 @@ function PolicyEditor({ feed, act, busy }: { feed: PublishingFeed; act: Action; 
     <button disabled={busy} type="submit">Save policy</button>
   </form>;
 }
-function DraftEditor({ draft, act, busy, onDone }: { draft: PublishingDraft; act: Action; busy: boolean; onDone: () => void }): React.ReactElement {
+function DraftEditor({ draft, busy, onDone }: { draft: PublishingDraft; busy: boolean; onDone: () => void }): React.ReactElement {
+  const qc = useQueryClient();
   const [content, setContent] = useState(draft.content);
-  const field = (key: string, value: unknown): void => setContent(p => ({ ...p, [key]: value }));
+  const [ready, setReady] = useState(false);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const dirty = useRef(false);
+  const closed = useRef(false);
+  const identity = useRef<{ editorId: string; registrationId: string } | null>(null);
+  const key = `athena-publishing-draft:${draft.id}`;
+  useEffect(() => {
+    let active = true;
+    let unlock = (): void => {};
+    const start = (async (): Promise<void> => {
+      const saved = sessionStorage.getItem(key);
+      if (saved) {
+        const recovery: unknown = JSON.parse(saved);
+        if (!recovery || typeof recovery !== 'object' || !('version' in recovery) || !('content' in recovery)
+          || recovery.version !== draft.version || !recovery.content || typeof recovery.content !== 'object' || Array.isArray(recovery.content)) {
+          throw new Error('The saved local draft needs its original version. Your local edits have been retained.');
+        }
+        dirty.current = true;
+        if (active) setContent(recovery.content as Record<string, unknown>);
+      }
+      const identityKey = `${key}:editor`;
+      let editorId = sessionStorage.getItem(identityKey) ?? crypto.randomUUID();
+      if (navigator.locks) {
+        const release = await new Promise<(() => void) | null>((resolve, reject) => {
+          void navigator.locks.request(`athena-publishing-editor:${editorId}`, { ifAvailable: true }, async lock => {
+            if (!lock) { resolve(null); return; }
+            await new Promise<void>(done => resolve(done));
+          }).catch(reject);
+        });
+        if (release) unlock = release;
+        else editorId = crypto.randomUUID();
+      } else editorId = crypto.randomUUID();
+      sessionStorage.setItem(identityKey, editorId);
+      const registrationId = crypto.randomUUID();
+      await api.publishing(`/drafts/${draft.id}/editor-presence`, 'POST', { version: draft.version, editorId, registrationId, open: true });
+      identity.current = { editorId, registrationId };
+      if (active) setReady(true);
+    })().catch((failure: unknown) => {
+      if (active) setError(`Editing could not start: ${describeApiError(failure)}`);
+      unlock();
+    });
+    return () => {
+      active = false;
+      void start.then(async () => {
+        const registered = identity.current;
+        if (!closed.current && !dirty.current && registered) {
+          try {
+            await api.publishing(`/drafts/${draft.id}/editor-presence`, 'POST', { version: draft.version, ...registered, open: false });
+          } catch (failure) { console.error('[Publishing] Could not close editor:', failure); }
+        }
+        unlock();
+      });
+    };
+  }, [draft.id, draft.version, key]);
+  const field = (name: string, value: unknown): void => {
+    const next = { ...content, [name]: value };
+    try {
+      sessionStorage.setItem(key, JSON.stringify({ version: draft.version, content: next }));
+      dirty.current = true;
+      setContent(next);
+    } catch (failure) { setError(`The local draft could not be saved: ${describeApiError(failure)}`); }
+  };
+  async function finish(discard: boolean): Promise<void> {
+    try {
+      const registered = identity.current;
+      if (registered) await api.publishing(`/drafts/${draft.id}/editor-presence`, 'POST', { version: draft.version, ...registered, open: false });
+      closed.current = true;
+      if (discard || dirty.current) sessionStorage.removeItem(key);
+      sessionStorage.removeItem(`${key}:editor`);
+      dirty.current = false;
+      onDone();
+      if (saved) void qc.invalidateQueries({ queryKey: ['publishing'] });
+    } catch (failure) { setError(`Could not finish editing: ${describeApiError(failure)}`); }
+  }
+  async function save(): Promise<void> {
+    setSaving(true); setError('');
+    try {
+      await api.publishing(`/drafts/${draft.id}`, 'PUT', { version: draft.version, content });
+      setSaved(true);
+      dirty.current = false;
+      sessionStorage.removeItem(key);
+      const registered = identity.current;
+      if (!registered) throw new Error('The saved editor registration is unavailable.');
+      await api.publishing(`/drafts/${draft.id}/editor-presence`, 'POST', { version: draft.version, ...registered, open: false });
+      closed.current = true;
+      sessionStorage.removeItem(`${key}:editor`);
+      onDone();
+      void qc.invalidateQueries({ queryKey: ['publishing'] });
+    } catch (failure) { setError(`Could not finish saving: ${describeApiError(failure)}`); }
+    finally { setSaving(false); }
+  }
   return <form className="kh-publishing__form" onSubmit={e => {
-    e.preventDefault(); void act(`/drafts/${draft.id}`, 'PUT', { version: draft.version, content }).then(saved => { if (saved) onDone(); });
+    e.preventDefault();
+    if (ready && !busy && !saving && !saved) void save();
   }}>
+    {error && <p role="alert" className="kh-publishing__error">{error}</p>}
+    {!ready && !error && <p role="status">Preparing the editor…</p>}
     {draft.destination === 'blog' ? <>
       {['title', 'slug', 'excerpt', 'summary'].map(key => <label key={key}>{key === 'title' ? 'Title' : key === 'slug' ? 'Slug' : key === 'excerpt' ? 'Excerpt' : 'Summary'}
-        <textarea required={key !== 'excerpt'} rows={key === 'summary' ? 3 : 2} value={String(content[key] ?? '')} onChange={e => field(key, e.target.value)} />
+        <textarea disabled={!ready || busy || saving || saved} required={key !== 'excerpt'} rows={key === 'summary' ? 3 : 2} value={String(content[key] ?? '')} onChange={e => field(key, e.target.value)} />
       </label>)}
-      <BlogPostEditor value={String(content.content ?? '')} onChange={value => field('content', value)} disabled={busy} />
-      <label>Key takeaways (one per line)<textarea rows={4} value={Array.isArray(content.keyTakeaways) ? content.keyTakeaways.join('\n') : ''}
+      <BlogPostEditor value={String(content.content ?? '')} onChange={value => field('content', value)} disabled={!ready || busy || saving || saved} />
+      <label>Key takeaways (one per line)<textarea disabled={!ready || busy || saving || saved} rows={4} value={Array.isArray(content.keyTakeaways) ? content.keyTakeaways.join('\n') : ''}
         onChange={e => field('keyTakeaways', e.target.value.split('\n').filter(Boolean))} /></label>
       {['categories', 'tags'].map(key => <label key={key}>{key === 'categories' ? 'Categories' : 'Tags'} (comma-separated)
-        <input value={Array.isArray(content[key]) ? content[key].join(', ') : ''} onChange={e => field(key, e.target.value.split(',').map(s => s.trim()).filter(Boolean))} />
+        <input disabled={!ready || busy || saving || saved} value={Array.isArray(content[key]) ? content[key].join(', ') : ''} onChange={e => field(key, e.target.value.split(',').map(s => s.trim()).filter(Boolean))} />
       </label>)}
-    </> : <label>{names[draft.destination]} copy<textarea required rows={5} value={String(content.copy ?? '')} onChange={e => field('copy', e.target.value)} /></label>}
-    <p className="kh-publishing__meta">Saving creates a new version and clears approval. Blog edits also invalidate hook review and approval.</p>
-    <div className="kh-publishing__actions"><button type="submit" disabled={busy}>Save new version</button><button type="button" disabled={busy} onClick={onDone}>Cancel edit</button></div>
+    </> : <label>{names[draft.destination]} copy<textarea disabled={!ready || busy || saving || saved} required rows={5} value={String(content.copy ?? '')} onChange={e => field('copy', e.target.value)} /></label>}
+    <p className="kh-publishing__meta">{draft.approval === 'approved'
+      ? 'Saving creates a new version and retains its existing scheduling authorization.'
+      : 'Saving creates a new version. Blog edits also invalidate hook review.'}</p>
+    <div className="kh-publishing__actions"><button type="submit" disabled={!ready || busy || saving || saved}>Save new version</button><button type="button" disabled={busy || saving || (!ready && !error)} onClick={() => { void finish(!saved); }}>{saved ? 'Finish editing' : 'Cancel edit'}</button></div>
   </form>;
 }
 export function PublishingDraftPreview({ draft }: { draft: Pick<PublishingDraft, 'destination' | 'content'> }): React.ReactElement {
@@ -117,14 +215,16 @@ export function publishingApprovalBlocker(draft: PublishingDraft): string | null
     : `This draft did not pass its checks.${why ? ` ${why}` : ''} Use Rewrite from source to have Athena draft it again.`;
   return null;
 }
-export function TopicReview({ id, act, busy, feeds, readyOnly = false, initialDestination = null }: { id: string; act: Action; busy: boolean; feeds: PublishingFeed[]; readyOnly?: boolean; initialDestination?: PublishingDraft['destination'] | null }): React.ReactElement {
+export function TopicReview({ id, act, busy, feeds, readyOnly = false, unpublishedOnly = false, initialDestination = null }: { id: string; act: Action; busy: boolean; feeds: PublishingFeed[]; readyOnly?: boolean; unpublishedOnly?: boolean; initialDestination?: PublishingDraft['destination'] | null }): React.ReactElement {
   const { setAthenaContext } = useAthenaContext();
   const [editing, setEditing] = useState<string | null>(null);
   const [destination, setDestination] = useState<PublishingDraft['destination'] | null>(initialDestination);
   const [reason, setReason] = useState('');
+  const [presenceError, setPresenceError] = useState('');
   const detail = useQuery({ queryKey: ['publishing', 'topic', id], queryFn: () => api.publishing<PublishingDetail>(`/topics/${id}`), refetchInterval: editing ? false : 30000 });
   const d = detail.data;
-  const visibleDrafts = (d?.drafts ?? []).filter(draft => !readyOnly || isReadyDraft(draft));
+  const visibleDrafts = (d?.drafts ?? []).filter(draft => (!readyOnly || isReadyDraft(draft))
+    && (!unpublishedOnly || !d?.deliveries.some(delivery => delivery.draftId === draft.id && delivery.version === draft.version && delivery.status === 'sent')));
   const current = visibleDrafts.find(draft => draft.destination === destination)
     ?? visibleDrafts.find(draft => draft.approval !== 'approved') ?? visibleDrafts[0];
   const currentId = current?.id;
@@ -142,8 +242,21 @@ export function TopicReview({ id, act, busy, feeds, readyOnly = false, initialDe
   if (detail.isError) return <p role="alert" className="kh-publishing__error">{describeApiError(detail.error)}</p>;
   if (!d) return <p role="status">Loading evidence and drafts…</p>;
   function decide(draft: PublishingDraft, action: string): void { void act(`/drafts/${draft.id}/decision`, 'POST', { version: draft.version, action, reason }); }
+  async function releaseEditors(draftId: string): Promise<void> {
+    setPresenceError('');
+    try {
+      const editors = await api.publishing<Array<{ editorId: string; registrationId: string }>>(`/drafts/${draftId}/editors`);
+      if (!editors.length) { setPresenceError('No editor registrations need clearing.'); return; }
+      if (!await confirmDialog('Confirm that every editor for this draft on every device is saved or its edits have been discarded. Publishing may resume after this.', {
+        title: 'Clear disconnected editors', confirmLabel: 'Editors are finished',
+      })) return;
+      await act(`/drafts/${draftId}/editors/release`, 'POST', { editors });
+    } catch (failure) { setPresenceError(describeApiError(failure)); }
+  }
   return <div className="kh-publishing__review">
     <h3 className="kh-publishing__review-title">{d.topic.title}</h3>
+    {presenceError && <p role="alert" className="kh-publishing__error">{presenceError}</p>}
+    {d.editors?.some(editor => editor.count > 0) && <p className="kh-publishing__notice" role="status">Delivery is waiting for open or disconnected editors in this package to finish.</p>}
     {d.topic.error && <div className="kh-publishing__notice kh-publishing__stopped" role="status">
       <p><strong>Preparation stopped.</strong> {d.topic.error}</p>
       {d.topic.state === 'held' && d.drafts.some(item => item.approval === 'rejected') && d.deliveries.length === 0
@@ -170,24 +283,25 @@ export function TopicReview({ id, act, busy, feeds, readyOnly = false, initialDe
           ? `${names[candidate.destination]}: ${publishingApprovalBlocker(candidate)}` : null).find(Boolean)
           ?? (linkedin.reviewedBlogVersion !== blog.version ? 'The LinkedIn hook has not been checked against this blog version.' : null);
       const assigned = d.schedule?.find(post => post.draftId === draft.id && post.version === draft.version && post.scheduledAt !== null);
-      const blocker = assigned && draft.approval === 'approved' && !draft.held ? null
-        : packageDraft ? packageBlocker : publishingApprovalBlocker(draft);
       const approved = packageDraft ? pair.every(candidate => candidate?.approval === 'approved') : draft.approval === 'approved';
+      const blocker = approved && !draft.held
+        ? assigned ? null : d.schedule?.find(post => post.draftId === draft.id)?.reason ?? 'Scheduling needs attention.'
+        : packageDraft ? packageBlocker : publishingApprovalBlocker(draft);
       const canApprove = blocker === null && !sent;
       const canRewrite = canPrepare && d.drafts.some(item => item.held || item.review === 'hold' || item.review === 'revise' || d.topic.state === 'held');
       const feedId = draft.destination === 'bluesky' ? 'bluesky' : 'blog-linkedin';
       const feed = feeds.find(f => f.id === feedId);
       return <section className="kh-publishing__draft" key={draft.id}>
         <div className="kh-publishing__draft-heading"><h3>{names[draft.destination]} <span>v{draft.version}</span></h3>
-          <span className="kh-publishing__meta">{sent?.status ?? (draft.held ? 'Needs attention' : assigned ? 'Scheduled' : approved ? 'Approved · awaiting slot' : blocker ? 'Needs review' : 'Ready for approval')}</span></div>
+          <span className="kh-publishing__meta">{sent?.status ?? (draft.held ? 'Needs attention' : assigned ? 'Scheduled' : approved ? 'Needs attention' : blocker ? 'Needs review' : 'Ready for scheduling')}</span></div>
         <p className="kh-publishing__meta">Account: {String(draft.content.accountName ?? draft.content.account ?? 'Not connected')}</p>
-        {editing === draft.id ? <DraftEditor key={`${draft.id}:${draft.version}`} draft={draft} act={act} busy={busy} onDone={() => setEditing(null)} /> : <>
+        {editing === draft.id ? <DraftEditor key={`${draft.id}:${draft.version}`} draft={draft} busy={busy} onDone={() => setEditing(null)} /> : <>
           <div className="kh-publishing__actions kh-publishing__draft-actions">
             {!blocker && <button type="button" className="kh-publishing__primary" disabled={busy || !canApprove || approved} onClick={() => {
               if (packageDraft && blog && linkedin) void act(`/topics/${id}/approve`, 'POST', { versions: { blog: blog.version, linkedin: linkedin.version } });
               else decide(draft, 'approve');
             }}>
-              {approved ? assigned ? 'Scheduled' : 'Approved · awaiting slot' : packageDraft ? 'Send package for scheduling' : 'Send for scheduling'}</button>}
+              {approved ? assigned ? 'Scheduled' : 'Needs attention' : packageDraft ? 'Send package for scheduling' : 'Send for scheduling'}</button>}
             {canRewrite && <button type="button" className="kh-publishing__primary" disabled={busy}
               onClick={() => { void act(`/topics/${id}/decision`, 'POST', { action: 'regenerate' }); }}>Rewrite from source</button>}
             {hasSavedDraftText(draft) && <button type="button" disabled={busy || Boolean(sent)} onClick={() => setEditing(draft.id)}>Edit draft</button>}
@@ -212,11 +326,12 @@ export function TopicReview({ id, act, busy, feeds, readyOnly = false, initialDe
               {!draft.held && <button type="button" disabled={busy || Boolean(sent)} onClick={() => decide(draft, 'hold')}>Hold draft</button>}
               {draft.held && <button type="button" disabled={busy || Boolean(sent)} onClick={() => decide(draft, 'resume')}>Resume draft</button>}
               <button type="button" disabled={busy || Boolean(sent)} onClick={() => { void act(`/drafts/${draft.id}/account`, 'POST', { version: draft.version }); }}>Rebind account</button>
+              <button type="button" disabled={busy || Boolean(editing)} onClick={() => { void releaseEditors(draft.id); }}>Clear disconnected editors</button>
               <button type="button" className="kh-publishing__danger" disabled={busy || Boolean(sent)} onClick={() => decide(draft, 'reject')}>Reject this destination</button>
             </div></details>
           </div>
-          {!sent && <p className="kh-publishing__notice">{blocker ?? (assigned ? `Scheduled for ${when(assigned.scheduledAt)}. Preparation and editorial checks are complete.`
-            : approved ? d.schedule?.find(post => post.draftId === draft.id)?.reason || 'Approved, but no slot has been assigned. This remains in Drafts until scheduling succeeds.'
+          {!sent && <p className="kh-publishing__notice">{blocker ?? (assigned ? `Scheduled for ${when(assigned.scheduledAt)}.`
+            : approved ? d.schedule?.find(post => post.draftId === draft.id)?.reason || 'Scheduling needs attention. See Scheduling for details.'
             : packageDraft ? 'Read the Blog and LinkedIn tabs, then send the package for scheduling once. This approves both saved versions together.'
               : 'Editorial checks passed. Read the draft, then send this exact version for scheduling.')}
             {feed?.enabled === false ? ` ${names[feedId]} automation is off; planned times are paused, not promised delivery times.`
@@ -337,7 +452,7 @@ export function PublishingSchedule({ posts, selected, onSelect }: { posts: Publi
   for (const post of posts) {
     const day = post.scheduledAt ? `${new Date(post.scheduledAt).toLocaleDateString('en-GB', {
       timeZone: post.timezone, weekday: 'long', day: 'numeric', month: 'short', year: 'numeric',
-    })} · ${post.timezone}` : 'Drafts and items without an authorised slot';
+    })} · ${post.timezone}` : 'Needs attention';
     groups.set(day, [...(groups.get(day) ?? []), post]);
   }
   return <aside className="kh-publishing__agenda" aria-label="Prepared publishing posts">
@@ -362,8 +477,7 @@ export function PublishingSchedule({ posts, selected, onSelect }: { posts: Publi
 }
 export function publishingContentForView(posts: PublishingScheduleEntry[], view: 'drafts' | 'schedule'): PublishingScheduleEntry[] {
   return posts.filter(post => post.status !== 'Rejected' && post.status !== 'Published'
-    && (view === 'schedule' ? post.approved === true && Boolean(post.scheduledAt)
-      : post.approved === false || post.approved === true && !post.scheduledAt));
+    && (view === 'schedule' ? post.approved === true : post.approved === false));
 }
 export function PublishingContentDraftList({ posts, selected, onSelect }: {
   posts: PublishingScheduleEntry[]; selected: string | undefined; onSelect: (id: string) => void;
@@ -444,7 +558,7 @@ export function DiscoverPublishing({ onClose }: { onClose: () => void }): React.
         : path.endsWith('/review') ? 'Review queued. Your saved copy is unchanged; approval will be needed after review.'
         : path.endsWith('/approve') ? 'Package sent for scheduling. Blog and LinkedIn approved together; the blog publishes first.'
         : path.endsWith('/decision') && typeof body === 'object' && body !== null && 'action' in body && body.action === 'approve'
-          ? 'Approval saved. Scheduling shows assigned times only; anything awaiting a slot remains in Drafts. Automation remains unchanged.'
+          ? 'Sent for scheduling. See Scheduling for its time or any delivery issue. Automation remains unchanged.'
         : path === '/schedule/refresh' ? 'Unassigned posts checked for scheduling. Existing assigned times and posting switches are unchanged.'
         : path.endsWith('/decision') ? 'Decision saved.'
           : 'Saved. Changes apply to the next unclaimed publishing opportunity.'); return true;
@@ -469,7 +583,7 @@ export function DiscoverPublishing({ onClose }: { onClose: () => void }): React.
   return <AppDialog title="Publishing" wide settings onClose={onClose}
     actions={<button className="kh-dialog__button" type="button" onClick={onClose}>Close</button>}>
     <div className="kh-publishing" aria-busy={busy}>
-      <p className="kh-publishing__meta">Drafts contains content awaiting preparation, approval or a slot. Discover Blog / LinkedIn packages count as one entry. Scheduling contains only approved, unpublished posts with an assigned time.</p>
+      <p className="kh-publishing__meta">Drafts contains content awaiting preparation or approval. Discover Blog / LinkedIn packages count as one entry. Scheduling contains approved, unpublished posts.</p>
       <details className="kh-publishing__settings">
       <summary>Automation and schedule{feeds.data ? ` · Bluesky ${feeds.data.find(feed => feed.id === 'bluesky')?.enabled ? 'on' : 'off'} · Blog / LinkedIn ${feeds.data.find(feed => feed.id === 'blog-linkedin')?.enabled ? 'on' : 'off'}` : ''}</summary>
       <div className="kh-publishing__feeds" aria-label="Posting automation">
@@ -506,7 +620,7 @@ export function DiscoverPublishing({ onClose }: { onClose: () => void }): React.
       </div>}
       {shown.isLoading && <p role="status">Loading publishing {tab}…</p>}
       {shown.isError && <div className="kh-publishing__error" role="alert"><p>{describeApiError(shown.error)}</p><button type="button" onClick={() => { void shown.refetch(); }}>Retry loading</button></div>}
-      {!shown.isLoading && !shown.isError && (tab === 'picks' ? !pickList.length : tab === 'review' ? !drafts.length : tab === 'upcoming' ? !schedule.length : active.data?.length === 0) && <p className="kh-publishing__empty">{tab === 'picks' ? (picks.data?.note ?? (picks.data?.removed ? 'You have dealt with today\u2019s picks. Re-pick to choose again.' : 'No picks yet. Re-pick to choose now.')) : tab === 'history' ? 'No delivery attempts yet.' : tab === 'audit' ? 'No publishing events yet.' : tab === 'upcoming' ? 'No posts have an assigned time. Content awaiting preparation, approval or a slot is in Drafts.' : 'No content awaiting preparation, approval or a slot.'}</p>}
+      {!shown.isLoading && !shown.isError && (tab === 'picks' ? !pickList.length : tab === 'review' ? !drafts.length : tab === 'upcoming' ? !schedule.length : active.data?.length === 0) && <p className="kh-publishing__empty">{tab === 'picks' ? (picks.data?.note ?? (picks.data?.removed ? 'You have dealt with today\u2019s picks. Re-pick to choose again.' : 'No picks yet. Re-pick to choose now.')) : tab === 'history' ? 'No delivery attempts yet.' : tab === 'audit' ? 'No publishing events yet.' : tab === 'upcoming' ? 'No posts have been sent for scheduling.' : 'No drafts awaiting preparation or scheduling.'}</p>}
       {tab === 'review' && <ReviewWorkspace storageKey="discover-publishing" label="Publishing drafts"
         context={{ type: 'publishing', title: draft?.title ?? 'Drafts', ...(draft ? { id: draft.draftId } : {}),
           detail: `Selected saved draft:\n${JSON.stringify(draft ?? null)}\nDraft preparation state:\n${JSON.stringify(refresh.data ?? null)}\nFeed settings:\n${JSON.stringify(feeds.data ?? null)}` }}
@@ -515,7 +629,7 @@ export function DiscoverPublishing({ onClose }: { onClose: () => void }): React.
           {draft && <><PublishingSources post={draft} />
             {'jobId' in draft ? <PublishingJobPreview post={draft} onOpen={onClose} />
               : 'noteId' in draft ? <ScheduledPodcastPreview post={draft} onOpen={onClose} />
-                : <TopicReview key={draft.draftId} id={draft.topicId} initialDestination={draft.destination} act={act} busy={busy} feeds={feeds.data ?? []} />}
+                : <TopicReview key={draft.draftId} id={draft.topicId} initialDestination={draft.destination} unpublishedOnly act={act} busy={busy} feeds={feeds.data ?? []} />}
           </>}
           {!draft && <p className="kh-publishing__empty">No draft is selected.</p>}
         </article>} />}
@@ -528,7 +642,7 @@ export function DiscoverPublishing({ onClose }: { onClose: () => void }): React.
             <PublishingSources post={pickEntry} />
             {'jobId' in pickEntry ? <PublishingJobPreview post={pickEntry} onOpen={onClose} />
               : 'noteId' in pickEntry ? <ScheduledPodcastPreview post={pickEntry} onOpen={onClose} />
-                : <TopicReview key={pickEntry.draftId} id={pickEntry.topicId} initialDestination={pickEntry.destination} act={act} busy={busy} feeds={feeds.data ?? []} />}
+                : <TopicReview key={pickEntry.draftId} id={pickEntry.topicId} initialDestination={pickEntry.destination} unpublishedOnly act={act} busy={busy} feeds={feeds.data ?? []} />}
           </>}
           {!pickEntry && <p className="kh-publishing__empty">{content.isLoading ? 'Loading draft…' : 'This draft is no longer awaiting approval.'}</p>}
         </article>} />}

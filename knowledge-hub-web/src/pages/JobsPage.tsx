@@ -166,7 +166,7 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
           <CalendarTools size={20} className="kh-jobs__row-icon" />
           <div className="kh-jobs__identity"><button className="kh-jobs__name" type="button" onClick={() => edit(job)}>{d.name}</button>
             <p className="kh-jobs__muted">{jobKinds[d.kind]}{d.outputs.length > 0 && ` · ${d.outputs.map(output => outputNames[output]).join(', ')}`}</p>
-            {d.outputs.some(output => ['slack', 'blog', 'bluesky', 'linkedin'].includes(output)) && <span className="kh-jobs__meta">{d.approval === 'required' ? 'Approval before publishing' : 'Automatic publishing'}</span>}
+            {d.outputs.some(output => ['slack', 'blog', 'bluesky', 'linkedin'].includes(output)) && <span className="kh-jobs__meta">{d.kind === 'weekly-microsoft' || d.approval === 'automatic' ? 'Automatic publishing' : 'Approval before publishing'}</span>}
           </div>
           <div className="kh-jobs__schedule"><span>{scheduleLabel(d.schedule)}</span>
             <span className="kh-jobs__meta">{d.schedule.timezone}</span>
@@ -183,7 +183,7 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
                 onClick={() => { setMenu(null); menuTrigger.current?.focus(); }}>
                 <button type="button" onClick={() => discuss(job)}>Design with Athena</button>
                 {job.enabled && <button type="button" disabled={busy} onClick={() => { void act(async () => {
-                  if (await confirmDialog('Run this job now with its saved settings? It goes through editorial review and approval exactly like a scheduled run, then delivers to its saved destinations.', { title: d.name, confirmLabel: 'Run now' })) {
+                  if (await confirmDialog(d.kind === 'weekly-microsoft' ? 'Run the saved weekly update now? It will be reviewed and then delivered to its configured destinations.' : 'Run this job now with its saved settings? It uses the saved review and approval settings before delivering to its destinations.', { title: d.name, confirmLabel: 'Run now' })) {
                     setView(await api.jobs<JobRun>(`/${job.id}/run`, 'POST', { preview: false }));
                   }
                 }); }}>Run now</button>}
@@ -253,7 +253,8 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
         </section>
         {generates && <section className="kh-jobs__form-section"><h3>Output & publishing</h3>
         <fieldset><legend>Save or send to</legend><div className="kh-jobs__choices">{outputChoices.map(o => <label key={o}><input type="checkbox" checked={definition.outputs.includes(o)} onChange={e => setDefinition({ ...definition, outputs: e.target.checked ? [...definition.outputs, o] : definition.outputs.filter(x => x !== o) })} />{outputNames[o]}</label>)}</div></fieldset>
-        {publishes && <label>Publishing mode<select value={definition.approval} onChange={e => setDefinition({ ...definition, approval: e.target.value as JobDefinition['approval'] })}>
+        {publishes && definition.kind === 'weekly-microsoft' && <p className="kh-jobs__muted">The saved weekly schedule authorizes automatic delivery after preparation.</p>}
+        {publishes && definition.kind !== 'weekly-microsoft' && <label>Publishing mode<select value={definition.approval} onChange={e => setDefinition({ ...definition, approval: e.target.value as JobDefinition['approval'] })}>
           <option value="required">Require approval before delivery</option><option value="automatic">Automatically deliver to configured destinations</option></select></label>
         }</section>}
         {localFiles && <section className="kh-jobs__form-section"><h3>Desktop files</h3>
@@ -279,7 +280,7 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
     </AppDialog>}
     {view && <AppDialog title={`${view.definition.name} — ${runStatusLabel(view)}`} settings onClose={closeRun} actions={<>
       <button className="kh-dialog__button" type="button" onClick={() => { void act(async () => setView(await api.jobs<JobRun>(`/runs/${view.id}`))); }}>Refresh</button>
-      {view.status === 'awaiting-approval' && <><button className="kh-dialog__button" disabled={busy} type="button" onClick={() => { void act(async () => setView(await api.jobs<JobRun>(`/runs/${view.id}/decision`, 'POST', { approve: false }))); }}>Reject</button>
+      {view.status === 'awaiting-approval' && view.definition.kind !== 'weekly-microsoft' && <><button className="kh-dialog__button" disabled={busy} type="button" onClick={() => { void act(async () => setView(await api.jobs<JobRun>(`/runs/${view.id}/decision`, 'POST', { approve: false }))); }}>Reject</button>
         <button className="kh-dialog__button kh-dialog__button--primary" disabled={busy} type="button" onClick={() => { void act(async () => setView(await api.jobs<JobRun>(`/runs/${view.id}/decision`, 'POST', { approve: true }))); }}>Approve shown content</button></>}
       {['failed', 'partial'].includes(view.status) && <button className="kh-dialog__button" disabled={busy} type="button" onClick={() => { void act(async () => { await api.jobs(`/runs/${view.id}/retry`, 'POST', {}); setView(await api.jobs<JobRun>(`/runs/${view.id}`)); }); }}>Re-run</button>}
     </>}>
@@ -300,7 +301,9 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
           </div>)}
           {!waitingForInput && <p className="kh-jobs__muted">{view.diagnostics.note}</p>}
         </section> : <p className="kh-jobs__muted">Timing and source-coverage diagnostics are unavailable from this server.</p>}
-        {view.status === 'awaiting-approval' && <p>Approve the exact payloads below. The confirmed public blog URL will be appended to the shown social copy after blog publication.</p>}
+        {view.status === 'awaiting-approval' && <p>{view.definition.kind === 'weekly-microsoft'
+          ? 'The saved weekly schedule authorizes this update; it will resume automatically.'
+          : 'Approve the exact payloads below. The confirmed public blog URL will be appended to the shown social copy after blog publication.'}</p>}
         {view.steps.map(s => <div className="kh-jobs__event" key={s.key}><strong>{s.key} · {s.status}</strong>
           <p className="kh-jobs__muted">Started: {s.startedAt ? date(s.startedAt) : 'Not recorded'} · Finished: {s.finishedAt ? date(s.finishedAt) : 'Not recorded'}</p>{s.error && <p>{s.error}</p>}
           {s.result !== undefined && <details><summary>Step output</summary><JobArtifacts value={s.result} /></details>}</div>)}

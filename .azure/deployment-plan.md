@@ -2,6 +2,40 @@
 
 **Status:** Validated
 
+**Current release — publishing approval and scheduling**
+
+- Reuse the existing production subscription, container app, registry and
+  static web app; no infrastructure, dependency, identity or RBAC changes.
+- Apply migration 168 for publishing-editor presence. The user confirmed all
+  publishing editors are saved and closed; existing tabs must be refreshed.
+- Approved content proceeds without another approval; weekly updates are
+  automatically approved and podcast campaigns retain explicit approval.
+
+**All validation checks pass — current release:**
+- [x] Azure CLI, existing production targets, ingress and next image tag checked.
+- [x] Fetched/merged origin/main; both TypeScript checks and builds passed.
+- [x] Bicep compiled; resource-group policy and unchanged roles checked.
+- [x] Release checks completed, including affected publishing regressions.
+- [x] Backend Docker context verified by an ACR no-push build.
+
+**Section 7: Validation Proof — publishing release (2026-11-23T11:23Z):**
+- `git fetch origin && git merge --no-edit origin/main` was current.
+  Both `npx tsc --noEmit` checks, both `npm run build` commands and
+  `git diff --check` passed.
+- The frontend isolated suite had one stale assertion; the corrected
+  publishing feed file passed all 15 cases. The backend suite was interrupted
+  after a stale publishing assertion stalled; its reported cases, the
+  remaining 250 cases, the corrected 85 publishing cases and all 34 podcast
+  cases passed. Two files with truncated force-exit output passed directly:
+  model-call control (35) and diagrams (42).
+- `az bicep build --file infra/main.bicep --stdout` passed. No infrastructure
+  or role definitions changed, and there are no resource-group policy
+  assignments. Registry pulls use the existing configured credentials.
+  Backend v361 is active and v362 was not already present.
+- ACR no-push build `cabe` succeeded. The existing Dockerfile includes
+  numbered database migrations. Production publishing and Athena integration
+  have not been verified end to end; no browser was opened.
+
 **Current release — research-to-draft handoff**
 
 - Reuse the existing production subscription, container app, registry and

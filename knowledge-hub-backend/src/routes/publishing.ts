@@ -20,6 +20,7 @@ import { listPodcastSchedule, podcastDeliveryPost } from '../publishing/podcastC
 import { publishingRefreshStatus, startPublishingDraftRefresh } from '../publishing/refresh.js';
 import { listPublishingContent } from '../publishing/content.js';
 import { getPublishingPicks, holdColdDrafts, refreshPublishingPicks } from '../publishing/picks.js';
+import { publishingEditorSnapshot, releasePublishingEditors, setPublishingEditorPresence } from '../publishing/editorPresence.js';
 
 export function publishingProduction(): void {
   if (env.NODE_ENV !== 'production' && !env.isDevelopment) throw new ValidationError('Publishing changes require an application server or an isolated production-mode test.');
@@ -87,6 +88,23 @@ export function createPublishingRouter(getDb: () => Pool = defaultGetDb): Router
   };
   router.get('/feeds', route(() => feeds(getDb())));
   router.get('/drafts/refresh', route(() => publishingRefreshStatus(getDb())));
+  router.get('/drafts/:id/editors', route(req => publishingEditorSnapshot(getDb(), uuid(req.params.id), actor(req))));
+  router.post('/drafts/:id/editor-presence', route(async req => {
+    const body = object(req.body);
+    if (typeof body.open !== 'boolean') throw new ValidationError('Provide the editor state.');
+    await setPublishingEditorPresence(getDb(), uuid(req.params.id), body.version, uuid(body.editorId), uuid(body.registrationId), actor(req), body.open);
+    return { registered: body.open };
+  }));
+  router.post('/drafts/:id/editors/release', route(async req => {
+    const body = object(req.body);
+    if (!Array.isArray(body.editors)) throw new ValidationError('Provide the editor registrations to release.');
+    const snapshot = body.editors.map(value => {
+      const entry = object(value);
+      return { editorId: uuid(entry.editorId), registrationId: uuid(entry.registrationId) };
+    });
+    await releasePublishingEditors(getDb(), uuid(req.params.id), actor(req), snapshot);
+    return { released: true };
+  }));
   router.post('/drafts/refresh', route(async req => {
     publishingProduction();
     await startPublishingDraftRefresh(getDb(), actor(req));

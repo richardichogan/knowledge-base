@@ -151,7 +151,7 @@ export async function queuePodcastCreationReview(db: Pool, noteId: string, revis
     const campaign = await getPodcastCampaign(db, noteId);
     if (campaign.revision !== revision || !campaign.plan) throw error;
     campaign.plan.review = { status: 'fail', fingerprint: podcastReviewFingerprint(campaign.plan), reviewer: null, checkedAt: null,
-      findings: [{ postId: null, message: `Independent review was not started: ${error instanceof Error ? error.message : 'Queue failed.'} Retry review; approval remains blocked.` }] };
+      findings: [{ postId: null, message: `Independent review was not started: ${error instanceof Error ? error.message : 'Queue failed.'} Retry review; scheduling remains blocked.` }] };
     await db.query("UPDATE podcast_campaigns SET plan=$3 WHERE note_id=$1 AND revision=$2 AND state='draft'",
       [noteId, revision, JSON.stringify(campaign.plan)]);
   }
@@ -181,7 +181,7 @@ export async function runPodcastCreationReview(context: SpecialistContext): Prom
     await client.query(`SELECT id FROM notes WHERE id=$1 OR id IN
       (SELECT show_notes_note_id FROM podcast_episodes WHERE note_id=$1) FOR SHARE`, [subjectId]);
     if (source !== null && await podcastReviewSource(client, subjectId, current.plan) !== source) {
-      review = { ...review, status: 'fail', findings: [{ postId: null, message: 'The source changed during review. Retry review of the saved source; approval remains blocked.' }] };
+      review = { ...review, status: 'fail', findings: [{ postId: null, message: 'The source changed during review. Retry review of the saved source; scheduling remains blocked.' }] };
     }
     current.plan.review = review;
     await client.query('UPDATE podcast_campaigns SET plan=$2,updated_at=NOW() WHERE note_id=$1', [subjectId, JSON.stringify(current.plan)]);

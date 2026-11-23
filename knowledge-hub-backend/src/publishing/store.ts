@@ -118,7 +118,7 @@ export async function listTopics(db: Pool, offset = 0, shortlist = false): Promi
 export async function topicDetail(db: Pool, id: string): Promise<unknown> {
   const topic = (await db.query<Topic>(`SELECT ${topicColumns} FROM publishing_topics WHERE id=$1`, [id])).rows[0];
   if (!topic) throw new NotFoundError('Publishing topic');
-  const [sources, drafts, versions, attempts, events, schedule] = await Promise.all([
+  const [sources, drafts, versions, attempts, events, schedule, editors] = await Promise.all([
     db.query<Source>(`SELECT ${sourceColumns} FROM publishing_sources WHERE topic_id=$1`, [id]),
     db.query<Draft>(`SELECT ${draftColumns} FROM publishing_drafts WHERE topic_id=$1`, [id]),
     db.query<Record<string, unknown>>(`SELECT v.* FROM publishing_versions v JOIN publishing_drafts d ON d.id=v.draft_id WHERE d.topic_id=$1 ORDER BY v.version DESC`, [id]),
@@ -126,8 +126,10 @@ export async function topicDetail(db: Pool, id: string): Promise<unknown> {
     db.query<Record<string, unknown>>('SELECT id,actor,event,detail,created_at FROM publishing_events WHERE topic_id=$1 ORDER BY id DESC LIMIT 50', [id]),
     db.query<{ draftId: string; version: number; scheduledAt: string | null; reason: string }>(`SELECT s.draft_id AS "draftId",s.version,s.scheduled_at::text AS "scheduledAt",s.reason
       FROM publishing_schedule s JOIN publishing_drafts d ON d.id=s.draft_id AND d.version=s.version WHERE d.topic_id=$1`, [id]),
+    db.query<{ draftId: string; count: number }>(`SELECT draft_id AS "draftId",COUNT(*)::integer AS count
+      FROM publishing_editor_presence WHERE topic_id=$1 GROUP BY draft_id`, [id]),
   ]);
-  return { topic, sources: sources.rows, drafts: drafts.rows, versions: versions.rows, deliveries: attempts.rows, events: events.rows, schedule: schedule.rows };
+  return { topic, sources: sources.rows, drafts: drafts.rows, versions: versions.rows, deliveries: attempts.rows, events: events.rows, schedule: schedule.rows, editors: editors.rows };
 }
 export async function intake(db: Pool): Promise<void> {
   const rows = (await db.query<{ id: string; title: string; url: string; discoveredAt: string }>(`
@@ -235,7 +237,7 @@ export async function decideDraft(db: Pool, id: string, version: unknown, action
           if (pair.some(companion => companion.approval !== 'approved')) throw new ValidationError('Approve the Blog/LinkedIn package before scheduling its Bluesky promotion.');
         }
       }
-      if (d.destination === 'bluesky') {
+      if (action === 'approve' && d.destination === 'bluesky') {
         const blocker = blueskyRepeatBlocker(d, await lastBlueskyPublication(c, d.topicId, String(d.content.account)));
         if (blocker) throw new ValidationError(blocker);
       }
@@ -370,11 +372,11 @@ export async function holdTopic(db: Pool, id: string, rejected: boolean, actor: 
   await transaction(db, async c => {
     if (['review-worker', 'editorial-worker'].includes(actor)) {
       await c.query('SELECT id FROM publishing_topics WHERE id=$1 FOR NO KEY UPDATE', [id]);
-      const scheduled = await c.query(`SELECT s.draft_id FROM publishing_schedule s
-        JOIN publishing_drafts d ON d.id=s.draft_id AND d.version=s.version
-        WHERE d.topic_id=$1 AND s.scheduled_at IS NOT NULL`, [id]);
-      if (scheduled.rowCount) {
-        await event(c, id, actor, 'preparation-skipped', { reason: 'The package is already scheduled.' });
+      const protectedDrafts = await c.query(`SELECT d.id FROM publishing_drafts d
+        LEFT JOIN publishing_schedule s ON s.draft_id=d.id AND s.version=d.version
+        WHERE d.topic_id=$1 AND (d.approval='approved' OR s.scheduled_at IS NOT NULL)`, [id]);
+      if (protectedDrafts.rowCount) {
+        await event(c, id, actor, 'preparation-skipped', { reason: 'The package contains an approved or scheduled post.' });
         return;
       }
     }

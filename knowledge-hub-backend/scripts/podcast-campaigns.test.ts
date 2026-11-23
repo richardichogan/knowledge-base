@@ -425,7 +425,7 @@ test('Scheduling projects approved campaign posts without creating jobs or alter
     const drafts = await store.listPodcastSchedule(f.db, true);
     assert.equal(drafts.length, 3, 'combined publishing includes every destination from draft campaigns');
     assert.ok(drafts.some(post => post.destination === 'linkedin'));
-    assert.ok(drafts.every(post => post.status === 'Draft · awaiting approval' && post.origin === 'Podcast campaign'));
+    assert.ok(drafts.every(post => post.status === 'Draft' && post.approved === false && post.origin === 'Podcast campaign'));
     assert.deepEqual(drafts[0]!.sources, [{ id: f.noteId, title: 'Show Notes', url: null }]);
     await f.db.query("UPDATE podcast_campaigns SET state='approved',approved_at=NOW() WHERE note_id=$1", [f.noteId]);
     const before = (await f.db.query('SELECT * FROM podcast_campaigns WHERE note_id=$1', [f.noteId])).rows;

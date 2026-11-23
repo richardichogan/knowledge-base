@@ -278,13 +278,13 @@ reduction would be incoherent; complete sentences and material qualifications
 must survive. The original Show Notes, valid posts, image quotations,
 attribution, listening links and dates stay unchanged. Each adapted draft retains
 its original source copy, is identified in preparation notes, and must pass the
-separate review for meaning/factual fidelity before manual approval.
+separate review for meaning/factual fidelity before scheduling.
 Campaign dates stay authored.
 Newly prepared campaigns require Teaser, episode Launch, Blog Post, then Quotes
 and fuller/generic posts, across the authored days rather than necessarily on one
 day. Posts with identical authored times are ordered by stage before the existing
 30-minute spacing is applied. Explicit times and dates that violate this order
-are flagged in Campaign and block approval; dates are never silently shifted.
+are flagged in Campaign and block scheduling; dates are never silently shifted.
 The linked recording teaser's times are included when checking the release plan.
 This requirement is recorded only on newly prepared plans; existing approved
 campaigns, including this week's posts, are not rewritten or rescheduled.
@@ -303,7 +303,7 @@ ahead) when prepared/reviewed later that weekend, without checking other booking
 daily caps, spacing or publishing windows. Other scheduled content is never moved,
 deleted or deferred. Due podcast posts deliver independently: a tease need not
 wait for the launch blog, and another post's failure does not stop the rest.
-Human approval, explicit pause/automation-off controls, account/revision checks,
+One explicit campaign approval authorizes scheduling. Explicit pause/automation-off controls, account/revision checks,
 provider content limits and per-post duplicate/uncertain-send protection remain.
 Publication dates are read directly from saved campaign headings; the application
 adds the configured account time and resolves its timezone, retaining explicit
@@ -312,10 +312,12 @@ not ask the model for timestamps or require the user to supply/repair them.
 Only the recording teaser has a flexible date: recording Friday, or Saturday/
 Sunday before the Monday release when the transcript/review is ready later.
 The launch and subsequent authored campaign dates are never shifted by this rule.
-The recording teaser is queued automatically when the transcript is uploaded.
+The recording teaser is prepared automatically when the transcript is uploaded,
+but preparation does not authorize scheduling.
 It uses existing recording-day Show Notes copy when available, otherwise the
 transcript, and includes complete personal LinkedIn and Bluesky copy but no
-episode URLs. It appears in the same Campaign tab for separate approval. An
+episode URLs. It appears in the same Campaign tab. An automatically prepared
+teaser can be sent for scheduling there. An
 existing teaser is never regenerated, and its posts are excluded from the later
 Monday launch, weekday quote posts and fuller posts across the two-week campaign.
 Create campaign generates a PNG and editable SVG for every existing post, with
@@ -324,8 +326,7 @@ Quotes, presenter names and timestamps are selected from the authored campaign,
 not invented from the transcript. Quote cards are square; launch, teaser and fuller
 post images are landscape. IBM Plex fonts and the supplied podcast mark are
 bundled for identical local/container rendering, with no image-model call per card.
-Each image appears with its post for manual review and approval. No automatic
-campaign/image approval is enabled for the initial episode-review phase.
+Each image appears with its post for review.
 Every newly prepared campaign/teaser and every supported copy/artwork mutation
 queues a separate persistent podcast-publication-reviewer job. The reviewer uses
 the existing GPT-6 Astra route, not the GPT-5.4 creator, and receives the actual
@@ -380,7 +381,7 @@ content type. It does not promote blog, newsletter or podcast suitability.
 Zero audience relevance, zero novelty, advertorial exclusions and already-covered
 stories cannot use this low-composite exception. Existing scores are not
 automatically rewritten or rescored.
-An assigned Discover slot is an exact-version publishing commitment. All copy,
+An assigned Discover slot is a publishing commitment. All copy,
 editorial, account, duplicate and package-readiness checks finish before assignment.
 Refresh and inspection do not repeat those checks, withdraw the slot or move it
 when policy, guidance, source evidence or another review state changes. Overdue
@@ -389,7 +390,15 @@ do not delay them. Explicit holds, approval withdrawal, feed pauses, duplicate-s
 protection, retry deadlines and actual delivery outcomes still apply. Blog-linked
 posts consume the saved verified blog receipt without fetching or reviewing the
 article again; confirmed Blog then LinkedIn delivery establishes the promotion order.
-Schedule inspection does not send posts.
+Saving an explicit user edit while a publishing editor is open carries the existing
+scheduling authorization and time to the new version without claiming that the edit
+was independently reviewed. Delivery waits until open editors finish; disconnected
+editor registrations remain blocking until recovered or explicitly cleared.
+New posts prefer reasonable spacing, including outside configured hours, and use
+the next local day when necessary. Spacing alone never blocks a delivery. Posts
+sent for scheduling appear in Scheduling, including any genuine blockers; they do
+not return to Drafts just because no time could be assigned. Schedule inspection
+does not send posts.
 
 **Draft script from prep** queues the Podcast script writer through Athena's persistent
 specialist worker system. Script generation and its synopsis style pass run in the background,
@@ -725,14 +734,15 @@ or enable publishing. Discussing a possible job does not enable one.
 over the current workspace, preserving its editors, selection and return
 location. Discover no longer has a Publishing menu action; existing
 `/discover?publishing=1` links remain compatible.
-Publishing's **Drafts** view contains unapproved or approved-but-unassigned content, grouped
+Publishing's **Drafts** view contains unapproved content, grouped
 by topic so Blog / LinkedIn packages remain one entry, plus unapproved podcast
 campaign and recording-teaser posts and publishing job outputs. Preparation,
 review and hold states remain visible without granting approval.
-**Scheduling** contains only approved, unpublished content with assigned times across those same
+**Scheduling** contains approved, unpublished content across those same
 sources. Publishing jobs include the latest 50 outstanding runs, including
-Microsoft weekly digests. Typed approval state, not a proposed date or status
-label, determines approval; an assigned time is additionally required for Scheduling.
+Microsoft weekly digests. Weekly updates are automatically authorized by their
+saved schedule; their editorial review retries automatically when necessary.
+Typed approval state, not a proposed date or status label, determines approval.
 An unfinished Blog/LinkedIn package remains operable from either existing tab.
 Athena automatically recovers worker-stopped, unscheduled packages with bounded
 attempts, even when a companion was already approved. Retry and Rewrite from source

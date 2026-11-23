@@ -20,7 +20,8 @@ export function usePodcastCampaign(noteId: string, noteRevision: number, enabled
   return useQuery({
     queryKey: queryKey(noteId), queryFn: () => api.publishing<PodcastCampaignDetail>(`/podcasts/${noteId}`),
     enabled,
-    refetchInterval: query => query.state.data?.plan?.review?.status === 'pending' ? 5000 : query.state.data?.state === 'approved' ? 30_000 : false,
+    refetchInterval: query => query.state.data?.state === 'draft' && query.state.data?.plan
+      && query.state.data.plan.review?.status !== 'fail' ? 5000 : query.state.data?.state === 'approved' ? 30_000 : false,
   });
 }
 function campaignStarted(data: PodcastCampaignDetail): boolean {
@@ -137,17 +138,13 @@ export function PodcastCampaign({ noteId, noteRevision, beforePrepare, recording
   async function act(action: 'prepare' | 'approve' | 'pause' | 'resume' | 'review'): Promise<void> {
     if (!data) return;
     setError(null);
-    if (action === 'approve' && !await confirmDialog(
-      `Approve scheduling all ${data.plan?.posts.length ?? 0} existing posts with their reviewed image assets, exact copy${recordingTease ? ' (no episode URLs)? The recording teaser can run on Friday, Saturday or Sunday before Monday’s release.' : ' and listening URLs? The Monday launch and subsequent campaign dates stay as defined in Show Notes.'} Other bookings do not block these posts. LinkedIn uses your personal account. After publication starts, this campaign's copy and links are locked.`,
-      { title: recordingTease ? 'Approve recording teaser' : 'Approve episode campaign', confirmLabel: recordingTease ? 'Approve teaser' : 'Approve campaign' },
-    )) return;
     if (action === 'resume' && !await confirmDialog(
       'Resume automatic delivery of the approved campaign? Other scheduled content, publishing windows and daily limits do not delay podcast posts.',
       { title: 'Resume campaign', confirmLabel: 'Resume delivery' },
     )) return;
     setBusy(action);
     try {
-      if ((action === 'prepare' || action === 'approve') && !await beforePrepare()) throw new Error('Save or resolve the open note before continuing.');
+      if (action === 'prepare' && !await beforePrepare()) throw new Error('Save or resolve the open note before continuing.');
       if (action === 'prepare' && recordingTease) {
         if (!prepareTeaser) throw new Error('The recording teaser worker is unavailable.');
         await prepareTeaser();
@@ -163,29 +160,26 @@ export function PodcastCampaign({ noteId, noteRevision, beforePrepare, recording
   return <div className="notes-podcast" aria-busy={busy !== null}>
     <div className="notes-podcast__heading">
       <h3>{recordingTease ? 'Recording teaser' : 'Episode campaign'}</h3>
-      <span className="notes-podcast__state">{completed ? 'Published' : data.state === 'approved' ? 'Approved' : data.state === 'paused' ? 'Paused' : 'Draft'}</span>
+      <span className="notes-podcast__state">{completed ? 'Published' : data.plan?.resumeRequired || data.state === 'paused' ? 'Paused' : data.state === 'approved' ? 'Scheduled' : 'Draft'}</span>
     </div>
     <p className="notes-podcast__help">{recordingTease
-      ? 'Prepared as soon as the transcript is uploaded: complete personal LinkedIn and Bluesky teaser copy, without episode URLs. Approve it separately; it will not be repeated in the launch campaign.'
-      : 'Create the campaign from existing Show Notes copy and generate every image asset. Review each post, artwork and date here, then approve scheduling once. Nothing is automatically approved. Edit the source note to change an unpublished draft.'}</p>
-    {!data.automaticDelivery && <p className="notes-podcast__notice">Local automatic delivery is off. Drafts and approvals use the shared database; delivery requires the production campaign worker.</p>}
+      ? 'Prepared from the transcript for personal LinkedIn and Bluesky, without episode URLs. A teaser created automatically from a transcript is not scheduled until you send it for scheduling.'
+      : 'Create the campaign from existing Show Notes copy and generate its image assets. Approve the campaign once to schedule it.'}</p>
+    {!data.automaticDelivery && <p className="notes-podcast__notice">Local automatic delivery is off. Campaigns use the shared database; delivery requires the production campaign worker.</p>}
     {!recordingTease && (!completeLinks || data.revision === 0) ? <p className="notes-podcast__notice">Check and save all three episode links in Metadata first.</p> : null}
-    {data.sourceChanged && <p className="notes-podcast__notice">{data.state === 'draft'
-      ? recordingTease ? 'The transcript changed. Ask Athena to review and update this draft before approval.' : 'Show Notes changed since preparation. Prepare again before approval.'
-      : 'Show Notes changed. The approved campaign remains a fixed copy; your note edits do not rewrite scheduled posts.'}</p>}
+    {data.sourceChanged && <p className="notes-podcast__notice">The source changed. The campaign uses its saved copy; source edits do not rewrite its posts.</p>}
     <div className="notes-podcast__actions">
+      {data.state === 'draft' && data.plan && <button type="button"
+        className="notes-podcast__button notes-podcast__button--primary" disabled={busy !== null || data.issues.length > 0}
+        onClick={() => { void act('approve'); }}>{data.plan.resumeRequired ? 'Resume delivery' : recordingTease ? 'Send teaser for scheduling' : 'Approve campaign'}</button>}
       {!started && data.state !== 'approved' && (!recordingTease || !data.plan) && <button type="button" className="notes-podcast__button"
         disabled={busy !== null || preparingTeaser || (!recordingTease && (!completeLinks || data.revision === 0))} onClick={() => { void act('prepare'); }}>
         {recordingTease ? preparingTeaser || busy === 'prepare' ? 'Preparing teaser...' : 'Prepare recording teaser'
           : busy === 'prepare' ? 'Creating campaign and images...' : data.plan ? 'Refresh campaign from note' : 'Create campaign'}
       </button>}
-      {data.plan && data.state === 'draft' && <button type="button" className="notes-podcast__button notes-podcast__button--primary"
-        disabled={busy !== null || data.issues.length > 0} onClick={() => { void act('approve'); }}>
-        {busy === 'approve' ? 'Approving...' : recordingTease ? 'Approve recording teaser' : 'Approve complete campaign'}
-      </button>}
       {data.state === 'approved' && !completed && <button type="button" className="notes-podcast__button" disabled={busy !== null}
         onClick={() => { void act('pause'); }}>{busy === 'pause' ? 'Pausing...' : 'Pause delivery'}</button>}
-      {data.state === 'paused' && !completed && <button type="button" className="notes-podcast__button notes-podcast__button--primary" disabled={busy !== null}
+      {data.state === 'paused' && data.plan && data.approvedAt && !completed && <button type="button" className="notes-podcast__button notes-podcast__button--primary" disabled={busy !== null}
         onClick={() => { void act('resume'); }}>{busy === 'resume' ? 'Resuming...' : 'Resume delivery'}</button>}
     </div>
     {error && <Failure error={error} />}
@@ -196,10 +190,10 @@ export function PodcastCampaign({ noteId, noteRevision, beforePrepare, recording
         <h4>Independent image and post review</h4>
         <p className="notes-podcast__help" role={data.plan.review?.status === 'fail' ? 'alert' : 'status'}>
           {data.plan.review?.status === 'pass'
-            ? `Passed by a separate reviewer using ${data.plan.review.reviewer}. Manual approval is still required.`
+            ? `Passed by a separate reviewer using ${data.plan.review.reviewer}.${data.plan.resumeRequired ? ' Delivery remains paused.' : data.state === 'draft' ? ' Send it for scheduling when ready.' : ''}`
             : data.plan.review?.status === 'fail'
-              ? 'Review found a problem or could not complete. Approval is blocked; see the findings below.'
-              : 'A separate model is inspecting the actual rendered images and authored posts. Approval is blocked until this version passes.'}
+              ? 'Review found a problem or could not complete. See the findings below.'
+              : 'A separate model is inspecting the actual rendered images and authored posts before scheduling.'}
         </p>
         {data.state === 'draft' && <button type="button" className="notes-podcast__button"
           disabled={busy !== null} onClick={() => { void act('review'); }}>{busy === 'review' ? 'Starting review...' : 'Retry independent review'}</button>}
@@ -208,8 +202,8 @@ export function PodcastCampaign({ noteId, noteRevision, beforePrepare, recording
         {recordingTease ? 'The recording teaser can run on recording Friday or the Saturday/Sunday before Monday’s release.'
           : 'The Monday launch, weekday quote posts and fuller posts retain their dates from Show Notes.'} Other scheduled content does not block podcast posts, and confirmed posts are never resent.</p>
       <p className="notes-podcast__help">LinkedIn: {data.plan.linkedinName} (personal) · Bluesky: {data.plan.accounts.bluesky}</p>
-      {data.issues.length > 0 && <section className="notes-podcast__notice" aria-label="Resolve before approval">
-        <h4>Resolve before approval</h4><ul>{data.issues.map((issue, index) => <li key={index}>{issue}</li>)}</ul>
+      {data.issues.length > 0 && <section className="notes-podcast__notice" aria-label="Scheduling issues">
+        <h4>Scheduling issues</h4><ul>{data.issues.map((issue, index) => <li key={index}>{issue}</li>)}</ul>
       </section>}
       {data.plan.notes.length > 0 && <section><h4>Preparation notes</h4><ul>{data.plan.notes.map((note, index) => <li key={index}>{note}</li>)}</ul></section>}
       <div className="notes-podcast__posts">{data.plan.posts.map(post => {
@@ -237,7 +231,7 @@ export function PodcastCampaign({ noteId, noteRevision, beforePrepare, recording
         <ul>{data.plan.excluded.map((reason, index) => <li key={index}>{reason}</li>)}</ul>
       </details>}
     </> : <p className="notes-podcast__empty">{recordingTease
-      ? preparingTeaser ? 'The transcript worker is preparing the recording teaser. No post will publish without your approval.' : 'No teaser saved yet. Prepare it from the transcript; no episode URLs are needed.'
+      ? preparingTeaser ? 'The transcript worker is preparing the recording teaser.' : 'No teaser saved yet. Prepare it from the transcript; no episode URLs are needed.'
       : 'No campaign prepared. Your original Show Notes and current publishing cycle are unchanged.'}</p>}
   </div>;
 }

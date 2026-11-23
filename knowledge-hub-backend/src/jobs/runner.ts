@@ -17,7 +17,7 @@ import { checkJobLoop } from '../goals/loopBreaker.js';
 import type { JobRun } from './contracts.js';
 import { object, text, JOB_LIMITS } from './contracts.js';
 import { MS_PER_MINUTE } from '../config/constants.js';
-import { assertSocialOpportunity, deliver, destinationAccount, PublicationDeferred, PublicationUnconfirmed } from '../publishing/delivery.js';
+import { deliver, destinationAccount, PublicationDeferred, PublicationUnconfirmed } from '../publishing/delivery.js';
 import { verifyBlog, verifyBlogForPromotion } from '../publishing/worker.js';
 import { readPublicPage } from '../utils/articleReading.js';
 import { reviewWeeklyJob } from './editorial.js';
@@ -248,34 +248,49 @@ export async function executeRun(db: Pool, run: JobRun, lease: string, delivery:
       } else if (!run.artifacts.markdown) {
         run.artifacts = object(run.steps.find(s => s.key === 'generate')!.result);
       }
-      if (run.definition.kind === 'weekly-microsoft' && !run.steps.some(s => s.key === 'editorial' && s.status === 'succeeded')) {
-        if (run.approvedAt) {
-          await db.query('UPDATE managed_job_runs SET approved_at=NULL WHERE id=$1 AND lease=$2 AND lease_until>NOW()', [run.id, lease]);
-          run.approvedAt = null;
-          await audit(db, run.jobId, run.id, 'editorial-review', 'approval-reset', { reason: 'The outgoing weekly update must complete editorial review before approval.' });
-        }
-        await step(db, run, lease, 'editorial', async () => {
-          const passed = await reviewWeeklyJob(db, run.artifacts, run.definition.prompt, async (content, review) => {
-            const { slackText, bluesky, linkedin, markdown, ...blog } = content;
-            if (run.artifacts.blog) run.artifacts.blog = blog;
-            if (slackText !== undefined) run.artifacts.slackText = slackText;
-            if (bluesky !== undefined) run.artifacts.bluesky = bluesky;
-            if (linkedin !== undefined) run.artifacts.linkedin = linkedin;
-            const previous: unknown[] = Array.isArray(run.artifacts.editorialReviews) ? run.artifacts.editorialReviews : [];
-            run.artifacts.editorialReviews = [...previous, { ...review, content }];
-            run.artifacts.editorialOutcome = review.outcome;
-            run.artifacts.markdown = run.artifacts.blog ? markdown : blog.content;
-            await persistRun(db, run, lease);
-            await audit(db, run.jobId, run.id, 'editorial-review', `review-${review.outcome}`, review);
+      if (run.definition.kind === 'weekly-microsoft' && !run.approvedAt
+        && !run.steps.some(s => s.key === 'editorial' && s.status === 'succeeded')) {
+        try {
+          await step(db, run, lease, 'editorial', async () => {
+            const passed = await reviewWeeklyJob(db, run.artifacts, run.definition.prompt, async (content, review) => {
+              const { slackText, bluesky, linkedin, markdown, ...blog } = content;
+              if (run.artifacts.blog) run.artifacts.blog = blog;
+              if (slackText !== undefined) run.artifacts.slackText = slackText;
+              if (bluesky !== undefined) run.artifacts.bluesky = bluesky;
+              if (linkedin !== undefined) run.artifacts.linkedin = linkedin;
+              const previous: unknown[] = Array.isArray(run.artifacts.editorialReviews) ? run.artifacts.editorialReviews : [];
+              run.artifacts.editorialReviews = [...previous, { ...review, content }];
+              run.artifacts.editorialOutcome = review.outcome;
+              run.artifacts.markdown = run.artifacts.blog ? markdown : blog.content;
+              await persistRun(db, run, lease);
+              await audit(db, run.jobId, run.id, 'editorial-review', `review-${review.outcome}`, review);
+            });
+            if (!passed) throw new Error(run.artifacts.editorialOutcome === 'hold'
+              ? 'Editorial review found an unresolved problem. The saved update will be reviewed again automatically.'
+              : 'Editorial repairs did not clear every finding. The saved update will be reviewed again automatically.');
+            return { outcome: 'pass' };
           });
-          if (!passed) throw new Error(run.artifacts.editorialOutcome === 'hold'
-            ? 'Editorial review held this weekly update. The draft and passage-level findings are saved; nothing was sent. Review the findings before retrying.'
-            : 'Editorial repairs improved the draft but did not clear every finding. The repaired draft is saved and nothing was sent; Re-run continues from it.');
-          return { outcome: 'pass' };
-        });
+          delete run.artifacts.editorialRetryAt;
+          delete run.artifacts.editorialRetryAttempts;
+          delete run.artifacts.error;
+        } catch (error) {
+          if (run.preview) throw error;
+          const attempts = typeof run.artifacts.editorialRetryAttempts === 'number' ? run.artifacts.editorialRetryAttempts : 0;
+          const delay = PUBLISH_LIMITS.retryMinutes[Math.min(attempts, PUBLISH_LIMITS.retryMinutes.length - 1)]!;
+          run.artifacts.editorialRetryAttempts = attempts + 1;
+          run.artifacts.editorialRetryAt = new Date(Date.now() + delay * MS_PER_MINUTE).toISOString();
+          run.artifacts.error = error instanceof Error ? error.message : 'Weekly editorial review failed.';
+          run.status = 'queued';
+          console.error(`[Jobs] Weekly review ${run.id} will retry automatically:`, run.artifacts.error);
+          return;
+        }
       }
-      if (run.definition.kind === 'weekly-microsoft' && run.artifacts.editorialOutcome !== 'pass') {
-        throw new Error('The weekly update has not passed editorial review. No delivery is permitted.');
+      if (run.definition.kind === 'weekly-microsoft' && !run.preview && !run.approvedAt) {
+        const authorized = await db.query<{ approvedAt: string }>(`UPDATE managed_job_runs SET approved_at=NOW()
+          WHERE id=$1 AND lease=$2 AND lease_until>NOW() AND approved_at IS NULL RETURNING approved_at::text AS "approvedAt"`, [run.id, lease]);
+        if (!authorized.rows[0]) throw new Error('The weekly update could not be authorized under its current run lease.');
+        run.approvedAt = authorized.rows[0].approvedAt;
+        await audit(db, run.jobId, run.id, 'scheduler', 'weekly-creation-authorized', { revision: run.revision });
       }
       if (run.definition.kind === 'weekly-microsoft' && run.definition.outputs.includes('linkedin') && !run.artifacts.linkedinAccount) {
         run.artifacts.linkedinAccount = await getLinkedInMember();
@@ -310,9 +325,6 @@ export async function executeRun(db: Pool, run: JobRun, lease: string, delivery:
       const job = await getJob(db, run.jobId);
       if (job.revision !== run.revision || !job.enabled) { run.status = 'rejected'; return; }
       if (outputs.includes('blog')) {
-        if (outputs.includes('linkedin') && !run.artifacts.blogReceipt && !run.steps.some(s => s.key === 'blog' && s.status === 'succeeded')) {
-          await assertSocialOpportunity(db, 'linkedin', text(object(run.artifacts.linkedinAccount).id, 'LinkedIn account'), undefined, options.independentSchedule);
-        }
         const result = await step(db, run, lease, 'blog', async () => {
           const targets = object(run.artifacts.publishTargets);
           if (targets.blogHost !== new URL(env.BLOG_POSTS_URL).host) throw new Error('The blog destination changed. Generate and approve a new run.');
@@ -440,6 +452,12 @@ export async function tickManagedJobs(db: Pool): Promise<void> {
   ticking = true;
   try {
     await scheduleDueJobs(db);
+    const resumed = await db.query<{ id: string; jobId: string; revision: number }>(`UPDATE managed_job_runs r
+      SET status='queued',updated_at=NOW()
+      FROM managed_jobs j WHERE r.job_id=j.id AND r.revision=j.revision AND j.enabled AND NOT j.archived
+        AND r.status='awaiting-approval' AND NOT r.preview AND r.definition->>'kind'='weekly-microsoft'
+      RETURNING r.id,r.job_id AS "jobId",r.revision`);
+    for (const run of resumed.rows) await audit(db, run.jobId, run.id, 'scheduler', 'weekly-run-resumed', { revision: run.revision });
     if (activeRuns >= JOB_LIMITS.workers) return;
     const claimed = await leaseRun(db, undefined, isSyncInProgress() || isConnectionCheckInProgress());
     if (!claimed) return;
