@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AppDialog } from '../components/AppDialog';
+import { BlockingProgress } from '../components/BlockingProgress';
 import { DataNotice } from '../components/DataNotice';
 import { api } from '../services/api';
 import { requireApiData } from '../services/apiError';
@@ -25,6 +26,7 @@ export const NoteRecoveryCentre: React.FC<{ onClose: () => void; onOpenNote: (id
   const [previewFailed, setPreviewFailed] = useState(false);
   const [previewGeneration, setPreviewGeneration] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<string | null>(null);
   const pending = useRef(false);
   const archives = useInfiniteQuery({
     queryKey: ['notes-archive', search],
@@ -59,13 +61,14 @@ export const NoteRecoveryCentre: React.FC<{ onClose: () => void; onOpenNote: (id
       if (!await confirmDialog('Restore this archived note to Think? Writing, History, workstream, tags, links and GitHub settings stay unchanged. Normal indexing resumes; this does not publish anything.', {
         title: 'Restore archived note', confirmLabel: 'Restore note',
       })) return;
+      setProgress('Restoring note...');
       const result = requireApiData(await api.restoreArchivedNote(reviewed.id, reviewed.revision ?? 0));
       setNotice(result.restored ? 'Note restored. Indexing is queued; linked views may take a little time to update.' : 'This note is already active. No writing or metadata was changed.');
       setSelectedId(null);
       await queryClient.invalidateQueries({ queryKey: ['notes-list'] });
       await archives.refetch({ throwOnError: true });
     } catch (failure) { setError(failure); }
-    finally { pending.current = false; setBusy(false); }
+    finally { pending.current = false; setBusy(false); setProgress(null); }
   }
   function draftSnapshot(): { draft: NoteDraft; raw: string } {
     if (!identity || noteDraftIdentity.get() !== identity || !selectedDraft) throw new Error('The original account and a selected local copy are required.');
@@ -96,6 +99,7 @@ export const NoteRecoveryCentre: React.FC<{ onClose: () => void; onOpenNote: (id
       if (!await confirmDialog(`Restore “${canvas.title}” to the Canvas list? Its content, links, assets and saved revisions will be available again.`, {
         title: 'Restore canvas', confirmLabel: 'Restore canvas',
       })) return;
+      setProgress('Restoring canvas...');
       const result = requireApiData(await api.restoreCanvas(canvas.id));
       setNotice(result.restored ? `“${result.canvas.title}” restored to Canvas.` : `“${result.canvas.title}” was already restored.`);
       await Promise.all([
@@ -103,7 +107,7 @@ export const NoteRecoveryCentre: React.FC<{ onClose: () => void; onOpenNote: (id
         recycledCanvases.refetch({ throwOnError: true }),
       ]);
     } catch (failure) { setError(failure); }
-    finally { pending.current = false; setBusy(false); }
+    finally { pending.current = false; setBusy(false); setProgress(null); }
   }
   async function permanentlyDeleteCanvas(canvas: CanvasSummaryApi): Promise<void> {
     if (pending.current) return;
@@ -112,17 +116,19 @@ export const NoteRecoveryCentre: React.FC<{ onClose: () => void; onOpenNote: (id
       if (!await confirmDialog(`Permanently delete “${canvas.title}”? This removes all content, links, uploaded assets and saved revisions. Azure database backups are not an in-app recovery method.`, {
         title: 'Permanently delete canvas', confirmLabel: 'Delete permanently', tone: 'danger',
       })) return;
+      setProgress('Deleting canvas...');
       await api.permanentlyDeleteCanvas(canvas.id);
       setNotice(`“${canvas.title}” permanently deleted.`);
       await recycledCanvases.refetch({ throwOnError: true });
     } catch (failure) { setError(failure); }
-    finally { pending.current = false; setBusy(false); }
+    finally { pending.current = false; setBusy(false); setProgress(null); }
   }
   const owned = identity !== null && noteDraftIdentity.get() === identity;
   const seen = new Set<string>();
   const rows = archives.data?.pages.flatMap(page => page.items).filter(row => !seen.has(row.id) && Boolean(seen.add(row.id))) ?? [];
   return <AppDialog title="Think recovery & recycle bin" wide onClose={() => { if (!pending.current) onClose(); }}
     actions={<button type="button" className="kh-dialog__button" disabled={busy} onClick={onClose}>Close recovery</button>}>
+    <BlockingProgress message={progress} />
     <div className="note-recovery note-recovery--centre">
       <p>Recovery is separate from backups. Opening this centre keeps your current editor mounted.</p>
       <section aria-label="Recently archived notes">

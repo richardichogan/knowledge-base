@@ -5,6 +5,7 @@ import { api, type SocialDraft } from '../../services/api';
 import { describeApiError } from '../../services/apiError';
 import { confirmDialog } from '../../services/appDialogs';
 import { AppDialog } from '../AppDialog';
+import { BlockingProgress } from '../BlockingProgress';
 import { BLUESKY_POST_LIMIT, LINKEDIN_POST_LIMIT, SHORT_POST_LIMIT, blueskyLength, linkedinLength, socialLength } from './socialLength';
 
 export const LinkedInDraftModal: React.FC<{ itemId: string; title: string; initialFormat?: 'linkedin' | 'short'; onClose: () => void }> = ({ itemId, title, initialFormat = 'linkedin', onClose }) => {
@@ -16,6 +17,7 @@ export const LinkedInDraftModal: React.FC<{ itemId: string; title: string; initi
   const [format, setFormat] = useState<'linkedin' | 'short'>(initialFormat);
   const [edits, setEdits] = useState<Partial<Record<'linkedin' | 'short', string>>>({});
   const [posting, setPosting] = useState<'bluesky' | 'linkedin' | null>(null);
+  const [sending, setSending] = useState<'bluesky' | 'linkedin' | null>(null);
   const [blueskyUrl, setBlueskyUrl] = useState<string | null>(null);
   const [linkedinUrl, setLinkedinUrl] = useState<string | null>(null);
   const [linkedinWarning, setLinkedinWarning] = useState<string | null>(null);
@@ -53,6 +55,7 @@ export const LinkedInDraftModal: React.FC<{ itemId: string; title: string; initi
   async function postToBluesky(): Promise<void> {
     if (!post.trim() || tooLongForBluesky) return;
     setPosting('bluesky');
+    setSending('bluesky');
     setCopyError(null);
     try {
       const result = await api.postDiscoverToBluesky(itemId, post.trim());
@@ -63,6 +66,7 @@ export const LinkedInDraftModal: React.FC<{ itemId: string; title: string; initi
       setCopyError(`Bluesky: ${describeApiError(error)}`);
     } finally {
       setPosting(null);
+      setSending(null);
     }
   }
 
@@ -78,6 +82,7 @@ export const LinkedInDraftModal: React.FC<{ itemId: string; title: string; initi
         { title: 'Post to LinkedIn', confirmLabel: 'Post now' },
       );
       if (!ok) return;
+      setSending('linkedin');
       const result = await api.postDiscoverToLinkedIn(itemId, post.trim(), account.data.id);
       if (!result.success) throw new Error(result.error?.message ?? 'Could not post to LinkedIn.');
       setLinkedinUrl(result.data.url);
@@ -90,6 +95,7 @@ export const LinkedInDraftModal: React.FC<{ itemId: string; title: string; initi
       void queryClient.invalidateQueries({ queryKey: ['discover-linkedin-draft', itemId] });
     } finally {
       setPosting(null);
+      setSending(null);
     }
   }
 
@@ -143,6 +149,7 @@ export const LinkedInDraftModal: React.FC<{ itemId: string; title: string; initi
         {copied ? <Checkmark size={16} /> : <Copy size={16} />} {copied ? 'Copied' : 'Copy post + link'}
       </button>
     </>}>
+    <BlockingProgress message={sending === 'bluesky' ? 'Posting to Bluesky...' : sending === 'linkedin' ? 'Posting to LinkedIn...' : null} />
     <p className="dc-linkedin__source-title">{title}</p>
     <div className="dc-linkedin__formats" role="group" aria-label="Social post format">
       <button type="button" disabled={busy} aria-pressed={format === 'linkedin'} onClick={() => { setFormat('linkedin'); }}>LinkedIn</button>

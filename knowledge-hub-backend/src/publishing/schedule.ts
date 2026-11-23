@@ -6,7 +6,7 @@ import { object, type JobRun } from '../jobs/contracts.js';
 import { runColumns } from '../jobs/store.js';
 import { destinationAccount, spacingConflict } from './delivery.js';
 import { PUBLISH_LIMITS, type Delivery, type Draft, type PublishingFeed } from './contracts.js';
-import { blueskyRepeatBlocker, deliveryColumns, draftColumns, event, feeds, transaction } from './store.js';
+import { blueskyRepeatBlocker, deliveryColumns, draftColumns, event, feeds, isDiscardedDraft, transaction } from './store.js';
 
 const LEAD_MINUTES = 15;
 const HOURS_PER_DAY = 24;
@@ -154,17 +154,17 @@ export function planSchedule(candidates: Candidate[], settings: PublishingFeed[]
     const publishedBlog = history.find(d => d.draftId === blog?.id && d.version === blog?.version && d.destination === 'blog' && d.status === 'sent' && d.receipt?.verifiedAt);
     const blogPlan = blog ? planned.get(blog.id) : undefined;
     let dependency = 0;
-    if (!reason && draft.variant === 'blog' && draft.destination !== 'blog' && !publishedBlog) {
+    if (!reason && draft.variant === 'blog' && draft.destination !== 'blog' && !isDiscardedDraft(blog) && !publishedBlog) {
       if (!blogPlan?.scheduledAt) reason = 'Waiting for the blog to be scheduled and its public URL verified.';
       else dependency = Math.max(dependency, Date.parse(blogPlan.scheduledAt) + LEAD);
     }
-    if (!reason && draft.variant === 'blog' && draft.destination === 'bluesky') {
+    if (!reason && draft.variant === 'blog' && draft.destination === 'bluesky' && !isDiscardedDraft(blog)) {
       const linkedin = pair.find(d => d.destination === 'linkedin');
       const publishedLinkedIn = history.find(d => d.draftId === linkedin?.id && d.version === linkedin?.version
         && d.destination === 'linkedin' && d.status === 'sent');
       const linkedinAt = publishedLinkedIn?.publishedAt ?? (linkedin ? planned.get(linkedin.id)?.scheduledAt : null);
-      if (!linkedinAt) reason = 'Waiting for LinkedIn to be scheduled and its delivery confirmed before Bluesky.';
-      else dependency = Math.max(dependency, Date.parse(linkedinAt) + LEAD);
+      if (!linkedinAt && !isDiscardedDraft(linkedin)) reason = 'Waiting for LinkedIn to be scheduled and its delivery confirmed before Bluesky.';
+      else if (linkedinAt) dependency = Math.max(dependency, Date.parse(linkedinAt) + LEAD);
     }
     let at: Date | undefined;
     if (!reason) {

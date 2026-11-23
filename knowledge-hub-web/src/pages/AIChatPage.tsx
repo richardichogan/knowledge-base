@@ -1291,6 +1291,10 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
         );
         if (result.success) designChanged = result.data.designChanged !== undefined || result.data.podcastChanged !== undefined
           || result.data.workChanged !== undefined || result.data.buildChanged !== undefined || result.data.useCaseChanged !== undefined;
+        if (result.success && result.data.publishingChanged) {
+          void queryClient.invalidateQueries({ queryKey: ['publishing'] });
+          void queryClient.invalidateQueries({ queryKey: ['podcast-campaign'] });
+        }
         if (result.success) {
           const remaining = ATHENA_MIN_THINK_MS - (Date.now() - startedAt);
           if (remaining > 0) await new Promise<void>(resolve => { window.setTimeout(resolve, remaining); });

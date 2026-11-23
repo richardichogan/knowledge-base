@@ -37,6 +37,7 @@ import { alertDialog } from '../services/appDialogs';
 import { requireApiSuccess, describeApiError } from '../services/apiError';
 import { DataNotice } from '../components/DataNotice';
 import { AppDialog } from '../components/AppDialog';
+import { BlockingProgress } from '../components/BlockingProgress';
 import { PageHeader } from '../components/PageHeader';
 
 // Same cap as Think notes: enough for long specs, bounded for the model.
@@ -552,6 +553,7 @@ export const DocumentsPage: React.FC = () => {
               {uploadLoading ? 'Uploading…' : 'Upload'}
             </button>
           </>}>
+          <BlockingProgress message={uploadLoading ? 'Uploading document...' : null} />
           <p className="kh-dialog__intro">PDF, DOCX, XLSX, or PPTX files will be stored in Sources under the selected workstream and indexed automatically.</p>
           <div className="kh-dialog__field">
             <span className="kh-dialog__field-label">File</span>

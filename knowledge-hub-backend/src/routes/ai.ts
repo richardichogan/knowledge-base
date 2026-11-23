@@ -82,6 +82,7 @@ export interface ChatTurnResult {
   taskStatusChanges?: TaskStatusProposal[];
   workChanged?: { noteIds: string[] };
   podcastChanged?: { noteId: string };
+  publishingChanged?: boolean;
   designChanged?: { parentNoteId: string; noteIds: string[] };
   buildChanged?: { specId: string };
   useCaseChanged?: { useCaseId: string };
@@ -390,6 +391,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
       localFileWrites,
       ...(designOwner && designState.changedNoteIds.length > 0 ? { designChanged: { parentNoteId: designOwner, noteIds: [...new Set(designState.changedNoteIds)] } } : {}),
       ...(podcastOwner && podcastState.changed ? { podcastChanged: { noteId: podcastOwner } } : {}),
+      ...(podcastState.publishingChanged ? { publishingChanged: true } : {}),
       ...(workState.changedNoteIds.length ? { workChanged: { noteIds: [...new Set(workState.changedNoteIds)] } } : {}),
       ...(buildState.changed && buildSpecId ? { buildChanged: { specId: buildSpecId } } : {}),
       ...(useCaseState.changed && useCaseId ? { useCaseChanged: { useCaseId } } : {}),

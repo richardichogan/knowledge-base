@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../services/api';
 import { requireApiData } from '../../services/apiError';
 import { AppDialog } from '../AppDialog';
+import { BlockingProgress } from '../BlockingProgress';
 import { DataNotice } from '../DataNotice';
 import { ReviewWorkspace, ReviewItem } from '../ReviewWorkspace';
 import { useAthenaContext } from '../../context/AthenaContext';
@@ -144,6 +145,7 @@ const WatchlistForm: React.FC<{ existing: Watchlist | null; onClose: () => void;
     <button type="button" className="dw-button" disabled={save.isPending} onClick={close}>Close</button>
     <button type="button" className="dw-button dw-button--primary" disabled={save.isPending} onClick={submit}>{save.isPending ? 'Saving…' : 'Save watchlist'}</button>
   </>}>
+    <BlockingProgress message={save.isPending ? 'Saving watchlist...' : null} />
     <form ref={formRef} id="watchlist-form" className="dw-form" noValidate onSubmit={e => { e.preventDefault(); submit(); }}>
       <p className="dw-hint">Enter the competitors you want to follow and your monitoring question. Every run searches the web for those names. Empty extra rows are ignored.</p>
       {!draftError && <p className="dw-hint" role="status">{initial.restored ? 'Your previous draft has been restored. ' : ''}Entries are retained in this browser tab until saved, including if you close this form or reload.</p>}

@@ -3,7 +3,7 @@ import { env } from '../config/env.js';
 import { MS_PER_HOUR, MS_PER_MINUTE } from '../config/constants.js';
 import { ConflictError, IntegrationError, ValidationError } from '../types/errors.js';
 import { localClock } from '../jobs/schedule.js';
-import { blueskyRepeatBlocker, deliveryColumns, draftColumns, event, lastBlueskyPublication, transaction } from './store.js';
+import { blueskyRepeatBlocker, deliveryColumns, draftColumns, event, isDiscardedDraft, lastBlueskyPublication, transaction } from './store.js';
 import { PUBLISH_LIMITS, type Delivery, type Destination, type PublishingFeed, type FeedId, type FeedPolicy, type Draft } from './contracts.js';
 import { importPublishingHistory } from './legacyHistory.js';
 import { lockPublishingEditors } from './editorPresence.js';
@@ -83,13 +83,15 @@ export async function reserveDelivery(db: Pool, destination: Destination, accoun
       if (draft.variant === 'blog' && destination !== 'blog') {
         const blog = topicDrafts.find(d => d.destination === 'blog');
         if (!blog) throw new PublicationDeferred('The scheduled blog is unavailable.');
-        const published = await c.query<{ receipt: Record<string, unknown> }>("SELECT receipt FROM publishing_deliveries WHERE draft_id=$1 AND version=$2 AND destination='blog' AND status='sent'", [blog.id, blog.version]);
-        if (!published.rows[0]?.receipt.verifiedAt) throw new PublicationDeferred('The public blog has not been verified.');
-        if (destination === 'bluesky') {
+        const published = isDiscardedDraft(blog) ? null : await c.query<{ receipt: Record<string, unknown> }>("SELECT receipt FROM publishing_deliveries WHERE draft_id=$1 AND version=$2 AND destination='blog' AND status='sent'", [blog.id, blog.version]);
+        if (!isDiscardedDraft(blog) && !published?.rows[0]?.receipt.verifiedAt) throw new PublicationDeferred('The public blog has not been verified.');
+        if (destination === 'bluesky' && !isDiscardedDraft(blog)) {
           const linkedin = topicDrafts.find(d => d.destination === 'linkedin');
           if (!linkedin) throw new PublicationDeferred('The scheduled LinkedIn post is unavailable.');
-          const posted = await c.query("SELECT id FROM publishing_deliveries WHERE draft_id=$1 AND version=$2 AND destination='linkedin' AND status='sent'", [linkedin.id, linkedin.version]);
-          if (!posted.rowCount) throw new PublicationDeferred('Waiting for the approved LinkedIn post to be confirmed before Bluesky.');
+          if (!isDiscardedDraft(linkedin)) {
+            const posted = await c.query("SELECT id FROM publishing_deliveries WHERE draft_id=$1 AND version=$2 AND destination='linkedin' AND status='sent'", [linkedin.id, linkedin.version]);
+            if (!posted.rowCount) throw new PublicationDeferred('Waiting for the approved LinkedIn post to be confirmed before Bluesky.');
+          }
         }
       }
     }

@@ -11,6 +11,7 @@
 import React, { useEffect, useState } from 'react';
 import { TextInput } from '@carbon/react';
 import { KhModal as Modal } from '../components/KhModal';
+import { BlockingProgress } from '../components/BlockingProgress';
 import { api } from '../services/api';
 import { describeApiError } from '../services/apiError';
 import {
@@ -180,6 +181,7 @@ export const GitHubConflictModal: React.FC<{
     primaryButtonDisabled={busy} secondaryButtonText="Cancel"
     onRequestClose={() => { if (!busy) onClose(); }}
     onRequestSubmit={() => { onConfirm(choice); }}>
+    <BlockingProgress message={busy ? 'Applying the selected version...' : null} />
     <p className="notes-github-help">Think remains the master note. Accepting GitHub replaces its writing and keeps the previous writing in History. Publishing Think replaces the reviewed GitHub version.</p>
     <div className="notes-github-versions">
       <label>

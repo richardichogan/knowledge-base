@@ -91,7 +91,7 @@ const NOTE_EDIT_REVIEW_TIMEOUT_MS = 25_000;
 const rejectedRewrites = new WeakSet<object>();
 const NOTE_EDIT_REVIEW_TOKENS = 1800;
 import { prepareAutomaticTaskAssistance } from '../work/taskAssistanceQueue.js';
-import { loadNoteBlogPackage } from '../services/noteBlogPackage.js';
+import { assertBlogNote, assertNoteBlogNotPublished, getNoteBlogPublication, loadNoteBlogPackage } from '../services/noteBlogPackage.js';
 import { parsePublishBody, sendToBlog } from '../services/blogPublisher.js';
 import { TRACE_TOOLS, TRACE_TOOL_NAMES, executeTraceTool } from './traceTools.js';
 import { LEDGER_TOOLS, LEDGER_TOOL_NAMES, executeLedgerTool } from './ledgerTools.js';
@@ -163,6 +163,14 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
       },
     },
     REVIEW_DECISIONS_DEFINITION,
+    {
+      type: 'function',
+      function: {
+        name: 'read_note_blog_publication',
+        description: 'Read the open Blog note’s saved weekly-update publication receipt. Use when asked whether it was published or why Publish to blog is unavailable. A missing receipt is not proof it was never published elsewhere.',
+        parameters: { type: 'object', properties: {}, additionalProperties: false },
+      },
+    },
     {
       type: 'function',
       function: {
@@ -1156,7 +1164,17 @@ export async function executeToolCall(
   if (name === 'manage_scheduled_jobs') return executeJobTool(db, args, turn.sessionId);
   if (name === 'read_discover_picks') return (await getDiscoverPicks(db)) ?? { picks: [], note: 'No picks have been chosen yet.' };
   if (name === 'refresh_discover_picks') { await refreshDiscoverPicks(db, 'athena'); return getDiscoverPicks(db); }
-  if (name === 'manage_publishing_feeds') return executePublishingTool(db, args, turn.sessionId);
+  if (name === 'manage_publishing_feeds') {
+    if (['read_podcast', 'delete_podcast_draft', 'delete_draft'].includes(String(args.action))
+      && turn.retrievalScope && Object.keys(turn.retrievalScope.filter).length > 0) {
+      return { error: 'Publishing draft operations are outside this request’s enforced collection scope.', code: 'scope_mismatch' };
+    }
+    return executePublishingTool(db, args, turn.sessionId, {
+      ...(turn.podcastState && { state: turn.podcastState }), ...(turn.readOnly !== undefined && { readOnly: turn.readOnly }),
+      ...(turn.excludedIds && { excludedIds: turn.excludedIds }), ...(turn.exclusionsFailed !== undefined && { exclusionsFailed: turn.exclusionsFailed }),
+      ...(turn.strictProjectId !== undefined && { strictProjectId: turn.strictProjectId }),
+    });
+  }
   if (name === 'manage_goals') return executeGoalsTool(db, args);
   if (name === 'manage_proactive') return executeProactiveTool(db, args);
   if (name === 'manage_decide_queue') return executeDecideTool(db, args);
@@ -1276,6 +1294,16 @@ export async function executeToolCall(
   if (LOCAL_FILE_TOOL_NAMES.has(name)) return executeLocalFileTool(db, name, args, turn.localFolders ?? [], turn.localFileWrites);
 
   switch (name) {
+    case 'read_note_blog_publication': {
+      const noteId = turn.noteId;
+      if (!noteId || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(noteId)) return { error: 'Open the Blog note first.' };
+      if (turn.exclusionsFailed || turn.excludedIds?.has(noteId.toLowerCase())) return { error: 'This note is unavailable in this conversation.' };
+      if (turn.retrievalScope && Object.keys(turn.retrievalScope.filter).length > 0) return { error: 'Publication status is outside this request’s enforced collection scope.', code: 'scope_mismatch' };
+      const access = await executeReadKnowledgeRecord(db, { kind: 'note', id: noteId, maxChars: 256 }, turn);
+      if (!access || typeof access !== 'object' || !('record' in access)) return access;
+      await assertBlogNote(db, noteId);
+      return { ...(await getNoteBlogPublication(db, noteId)), note: 'published=false means no saved weekly publication receipt was found; it does not prove publication did not occur elsewhere.' };
+    }
     case 'publish_blog_note': {
       if (turn.readOnly) return { error: 'This turn is read-only. Nothing was published.' };
       const noteId = typeof args['noteId'] === 'string' ? args['noteId'] : '';
@@ -1283,6 +1311,8 @@ export async function executeToolCall(
       if (turn.excludedIds?.has(noteId.toLowerCase()) || turn.exclusionsFailed) return { error: 'This note is unavailable in this conversation. Nothing was published.' };
       try {
         await turn.beforeNoteEdit?.();
+        await assertBlogNote(db, noteId);
+        await assertNoteBlogNotPublished(db, noteId);
         const pkg = await loadNoteBlogPackage(db, noteId);
         const status = args['status'] === 'published' ? 'published' : 'draft';
         const post = parsePublishBody({ ...pkg, status });

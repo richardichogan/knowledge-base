@@ -2,6 +2,7 @@ import React, { useEffect, useId, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link as LinkIcon } from '@carbon/icons-react';
 import { AppDialog } from '../AppDialog';
+import { BlockingProgress } from '../BlockingProgress';
 import { api } from '../../services/api';
 import type { Relationship, RelationshipScope, RelationshipType } from '../../types/entityRelationships';
 
@@ -134,6 +135,7 @@ export const EntityLinks: React.FC<{
     {error && !open && <p role="alert" className="entity-links__error">{error}</p>}
     {open && <AppDialog title="Manage links" wide onClose={() => { if (!busy) setOpen(false); }}
       actions={<button type="button" className="kh-dialog__button kh-dialog__button--primary" disabled={busy} onClick={() => { setOpen(false); }}>Done</button>}>
+      <BlockingProgress message={busy ? 'Saving links...' : null} />
       <div className="entity-links entity-links--modal">
         <p className="entity-links__context">{source.elementId ? 'Links for the selected diagram element.' : `Links for this ${LABELS[source.type]?.toLowerCase()}.`} Note, diagram and task links are visible from both items. Changes save immediately.</p>
         <h3 className="entity-links__heading">Linked items</h3>

@@ -331,6 +331,7 @@ export interface ChatResponse {
   taskStatusChanges?: Array<{ taskId: string; title: string; from: string; to: string; note: string; waitingOn?: string }>;
   workChanged?: { noteIds: string[] };
   podcastChanged?: { noteId: string };
+  publishingChanged?: boolean;
   designChanged?: { parentNoteId: string; noteIds: string[] };
   buildChanged?: { specId: string };
   useCaseChanged?: { useCaseId: string };

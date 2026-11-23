@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { isDeepStrictEqual } from 'node:util';
 import { env } from '../config/env.js';
 import { getFoundryClient, type LlmContentPart, type LlmToolDefinition } from '../ai/foundryClient.js';
 import { findModelChoice, type ModelChoice } from '../ai/modelChoices.js';
@@ -44,6 +45,7 @@ Full campaigns retain the Monday release, authored weekday quotes and fuller pos
 Only the separately approved recording teaser can run recording Friday or Saturday/Sunday BEFORE Monday release. No listening URLs are required or allowed for that teaser. Do not treat old source Friday labels as the actual scheduled Sunday time.
 For a transcript-derived teaser, check evidence and accuracy, not verbatim authored copy. No fabricated quotation, topic or attribution.
 In the first batch also check completeness of the selected campaign against the source's intended personal LinkedIn/Bluesky/blog posts. Exclude X/Twitter and podcast-account LinkedIn. Full campaign excludes the separately prepared recording teaser.
+Posts listed in deletedPosts were deliberately removed by the user. Do not flag their absence or demand replacements.
 Do not invent stylistic requirements or reject approved dark Carbon design solely on taste. Flag concrete publication defects.
 Return exactly one report_podcast_review call, with one result per supplied post ID.
 For each post, findings must contain concrete defects that block publication, or [] if none. Do not put praise, observations, suggestions or "passed" statements in findings. Do not supply a separate pass/fail flag; the application derives it from findings. Report campaign-level defects separately.`;
@@ -91,6 +93,7 @@ export async function inspectPodcastCreation(plan: PodcastPlan, source: string, 
       const content: LlmContentPart[] = [{ type: 'text', text: JSON.stringify({
         source, campaignTitle: plan.title, recordingTease: !!plan.recordingTease,
         reviewCampaignCompleteness: offset === 0,
+        deletedPosts: plan.deletedPosts ?? [],
         overview: plan.posts.map(post => ({ id: post.id, label: post.label, destination: post.destination, scheduledAt: post.scheduledAt, assetSpec: post.assetSpec })),
         posts: posts.map(({ asset, ...post }) => ({ ...post, asset: asset ? {
           width: asset.width, height: asset.height, alt: asset.alt, imageId: asset.imageId, contentHash: asset.contentHash,
@@ -160,7 +163,12 @@ export async function queuePodcastCreationReview(db: Pool, noteId: string, revis
 export async function runPodcastCreationReview(context: SpecialistContext): Promise<void> {
   const { db, subjectId, input, signal } = context;
   const campaign = await getPodcastCampaign(db, subjectId);
-  if (!campaign.plan || campaign.revision !== input.revision || campaign.state !== 'draft') throw new ConflictError('The draft changed before independent review.', 'PODCAST_CONFLICT');
+  if (!campaign.plan || campaign.state !== 'draft'
+    || (campaign.revision !== input.revision && (campaign.plan.review?.status !== 'pending'
+      || campaign.plan.review.deletionBaseRevision !== input.revision
+      || campaign.plan.review.fingerprint !== podcastReviewFingerprint(campaign.plan)))) {
+    throw new ConflictError('The draft changed before independent review.', 'PODCAST_CONFLICT');
+  }
   let source: string | null = null;
   let review: PodcastCreationReview;
   try {
@@ -175,8 +183,22 @@ export async function runPodcastCreationReview(context: SpecialistContext): Prom
   await transaction(db, async client => {
     await lockAgentAttempt(client);
     const current = (await client.query<PodcastCampaign>(`SELECT ${campaignColumns} FROM podcast_campaigns WHERE note_id=$1 FOR UPDATE`, [subjectId])).rows[0];
-    if (!current?.plan || current.revision !== campaign.revision || current.state !== 'draft'
-      || podcastReviewFingerprint(current.plan) !== review.fingerprint) throw new ConflictError('The draft changed during review. No stale review was applied.', 'PODCAST_CONFLICT');
+    if (!current?.plan || current.state !== 'draft') throw new ConflictError('The draft changed during review. No stale review was applied.', 'PODCAST_CONFLICT');
+    if (current.revision !== campaign.revision) {
+      const currentIds = new Set(current.plan.posts.map(post => post.id));
+      const remaining = { ...campaign.plan!, posts: campaign.plan!.posts.filter(post => currentIds.has(post.id)),
+        ...(current.plan.deletedPosts && { deletedPosts: current.plan.deletedPosts }), review: current.plan.review };
+      if (current.plan.review?.status !== 'pending' || current.plan.review.deletionBaseRevision !== input.revision
+        || current.plan.review.fingerprint !== podcastReviewFingerprint(current.plan)
+        || !isDeepStrictEqual(remaining, current.plan)) {
+        throw new ConflictError('The draft changed during review. No stale review was applied.', 'PODCAST_CONFLICT');
+      }
+      const findings = review.findings.filter(finding => finding.postId === null || currentIds.has(finding.postId));
+      review = { ...review, fingerprint: podcastReviewFingerprint(current.plan), findings,
+        status: findings.length || !review.reviewer ? 'fail' : 'pass' };
+    } else if (podcastReviewFingerprint(current.plan) !== review.fingerprint) {
+      throw new ConflictError('The draft changed during review. No stale review was applied.', 'PODCAST_CONFLICT');
+    }
     await client.query('SELECT note_id FROM podcast_episodes WHERE note_id=$1 FOR SHARE', [subjectId]);
     await client.query(`SELECT id FROM notes WHERE id=$1 OR id IN
       (SELECT show_notes_note_id FROM podcast_episodes WHERE note_id=$1) FOR SHARE`, [subjectId]);

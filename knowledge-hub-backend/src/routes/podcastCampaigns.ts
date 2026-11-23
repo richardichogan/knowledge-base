@@ -4,7 +4,7 @@ import type { Pool } from 'pg';
 import type { AuthenticatedRequest } from '../middleware/auth.js';
 import { object } from '../jobs/contracts.js';
 import { uuid } from '../publishing/contracts.js';
-import { decidePodcastCampaign, getPodcastCampaign, preparePodcastCampaign, savePodcastLinks, replacePodcastYoutubeLink, saveRecordingTeaserCopy, savePodcastImageSpec, retryPodcastCreationReview } from '../publishing/podcastCampaignStore.js';
+import { decidePodcastCampaign, deletePodcastDraftPost, getPodcastCampaign, preparePodcastCampaign, savePodcastLinks, replacePodcastYoutubeLink, saveRecordingTeaserCopy, savePodcastImageSpec, retryPodcastCreationReview } from '../publishing/podcastCampaignStore.js';
 import { loadPodcastArtworkSource } from '../publishing/podcastCampaignAssets.js';
 import { NotFoundError } from '../types/errors.js';
 
@@ -30,6 +30,10 @@ export function createPodcastCampaignRouter(getDb: () => Pool): Router {
     void saved.then(() => recordAiDecision(getDb(), { kind: 'edit', agent: 'podcast-copy-fitting', targetType: 'podcast-post', targetId: uuid(req.params.postId),
       finalContent: typeof body.copy === 'string' ? body.copy : JSON.stringify(body.copy), details: { campaignId: uuid(req.params.id) } }), () => undefined);
     return saved;
+  }));
+  router.post('/:id/posts/:postId/delete', route(req => {
+    const body = object(req.body);
+    return deletePodcastDraftPost(getDb(), uuid(req.params.id), body.revision, uuid(req.params.postId), actor(req));
   }));
   router.put('/:id/posts/:postId/image', route(req => {
     const body = object(req.body);

@@ -9,6 +9,7 @@ import { isAxiosError } from 'axios';
 import { api, type BuildSpecWithTasks } from '../../services/api';
 import type { ApiResponse } from '../../types/apiResponse';
 import { AppDialog } from '../../components/AppDialog';
+import { BlockingProgress } from '../../components/BlockingProgress';
 
 const REPO_LIST_STALE_MS = 5 * 60_000;
 
@@ -137,6 +138,7 @@ export const SendToBuildDialog: React.FC<{ source: Source; onClose: () => void }
         <button type="button" className="kh-dialog__button" onClick={onClose}>Cancel</button>
         <button type="button" className="kh-dialog__button kh-dialog__button--primary" disabled={busy || repo === ''} onClick={send}>{busy ? 'Creating…' : 'Create spec'}</button>
       </>}>
+      <BlockingProgress message={busy ? 'Creating build spec...' : null} />
       <p className="kh-dialog__intro">
         Creates a build spec from this {source.kind === 'note' ? 'note' : 'output'}. You can review it and decompose it into agent tasks before anything is sent to GitHub.
       </p>

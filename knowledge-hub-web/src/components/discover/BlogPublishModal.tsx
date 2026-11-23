@@ -7,6 +7,7 @@ import { api, type BlogDraft, type BlogJobResult } from '../../services/api';
 import type { ApiResponse } from '../../types';
 import { describeApiError, requireApiData } from '../../services/apiError';
 import { AppDialog } from '../AppDialog';
+import { BlockingProgress } from '../BlockingProgress';
 import { BlogPostEditor } from './BlogPostEditor';
 import { rememberAgentJob } from '../../services/agentJobStore';
 
@@ -335,10 +336,10 @@ export const BlogDraftEditor: React.FC<Props & { jobId: string; initial: BlogJob
           <Launch size={16} /> Publish live
         </button>
     </>}>
+    <BlockingProgress message={publishing ? 'Sending to The Microsoft Cloud Blog...' : null} />
     <div className="dc-blog-review">
     <p className="dc-blog-review__source">Source: {title}</p>
     {checking && <div className="dc-loading" role="status"><InlineLoading description="Starting the draft recheck..." /></div>}
-    {publishing && <div className="dc-loading" role="status"><InlineLoading description="Sending to The Microsoft Cloud Blog..." /></div>}
     {!verified && <div className="dc-blog-verification" role="status">
       <p>{job.verifiedSignature && job.verifiedSignature !== signature
         ? 'Draft changed. Recheck before sending.'

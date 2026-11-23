@@ -10,7 +10,7 @@ import type { Pool } from 'pg';
 import { marked } from 'marked';
 import { noteMarkdown } from './noteMarkdown.js';
 import { parseWriting } from './noteVersionService.js';
-import { NotFoundError, ValidationError } from '../types/errors.js';
+import { ConflictError, NotFoundError, ValidationError } from '../types/errors.js';
 import { POST_TYPES, type PostType } from '../ai/blogDraft.js';
 
 export interface NoteBlogPackage {
@@ -141,6 +141,30 @@ async function requireBlogNote(db: Pool, noteId: string): Promise<{ content: str
 
 export function assertBlogNote(db: Pool, noteId: string): Promise<unknown> {
   return requireBlogNote(db, noteId);
+}
+
+export interface NoteBlogPublication {
+  published: boolean;
+  url: string | null;
+  runId: string | null;
+}
+
+export async function getNoteBlogPublication(db: Pick<Pool, 'query'>, noteId: string): Promise<NoteBlogPublication> {
+  const result = await db.query<{ id: string; receipt: Record<string, unknown> | null; stepReceipt: Record<string, unknown> | null }>(`
+    SELECT id::text, artifacts->'blogReceipt' AS receipt,
+      (SELECT step->'result' FROM jsonb_array_elements(steps) step
+        WHERE step->>'key'='blog' AND step->>'status'='succeeded' LIMIT 1) AS "stepReceipt"
+    FROM managed_job_runs WHERE id::text=$1 AND definition->>'kind'='weekly-microsoft' AND NOT preview`, [noteId]);
+  const run = result.rows[0];
+  const receipt = [run?.receipt, run?.stepReceipt].find(item => item?.status === 'published');
+  return { published: Boolean(receipt), url: typeof receipt?.url === 'string' ? receipt.url : null, runId: run?.id ?? null };
+}
+
+export async function assertNoteBlogNotPublished(db: Pick<Pool, 'query'>, noteId: string): Promise<void> {
+  const publication = await getNoteBlogPublication(db, noteId);
+  if (publication.published) {
+    throw new ConflictError(`This weekly update is already published${publication.url ? `: ${publication.url}` : '.'} It will not be sent again.`, 'BLOG_ALREADY_PUBLISHED');
+  }
 }
 
 /** Loads a blog note and returns its parsed CMS draft fields. */

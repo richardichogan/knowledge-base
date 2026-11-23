@@ -6,6 +6,7 @@
 import React, { useEffect, useState } from 'react';
 import { InlineLoading, InlineNotification } from '@carbon/react';
 import { KhModal as Modal } from '../../components/KhModal';
+import { BlockingProgress } from '../../components/BlockingProgress';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, type PlanReviewAction, type PlanReviewProposal } from '../../services/api';
 import { toISODateString } from '../../utils/dates';
@@ -98,6 +99,7 @@ export const PlanReviewModal: React.FC<{ open: boolean; onClose: () => void }> =
       onRequestSubmit={() => { setApplyError(null); apply.mutate(chosen); }}
       size="md"
     >
+      <BlockingProgress message={apply.isPending ? 'Applying selected changes...' : null} />
       <div className="plan-review">
         {review.isPending && <InlineLoading description="Athena is reviewing your open tasks…" />}
         {review.isError && (

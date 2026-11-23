@@ -7,6 +7,7 @@ import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Button, TextInput, TextArea, Select, SelectItem, InlineNotification, Checkbox, ComboBox, FilterableMultiSelect } from '@carbon/react';
 import { KhModal as Modal } from '../components/KhModal';
+import { BlockingProgress } from '../components/BlockingProgress';
 import { Add, Edit, TrashCan, LogoGithub, Launch } from '@carbon/icons-react';
 import {
   useProjects,
@@ -254,6 +255,7 @@ const ProjectModal: React.FC<ProjectModalProps> = ({ open, initial, groups, offe
       onSecondarySubmit={() => { if (!saving) onClose(); }}
       size="sm"
     >
+      <BlockingProgress message={open && saving ? 'Saving workstream...' : null} />
       <fieldset className="proj-modal-body" disabled={saving} aria-label="Workstream fields">
         {err && (
           <InlineNotification kind="error" title={err} lowContrast hideCloseButton />
@@ -924,6 +926,7 @@ export const ProjectsPage: React.FC = () => {
         onSecondarySubmit={() => { if (!deletePending.current) setDeleteConfirm(null); }}
         size="xs"
       >
+        <BlockingProgress message={deleteConfirm && deleting ? 'Deleting workstream...' : null} />
         <p>This removes the workstream from Athena. GitLab and GitHub data is unaffected.</p>
         {deleteError && <DataNotice title="Workstream was not deleted. Please try again." error={deleteError} />}
       </Modal>

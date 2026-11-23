@@ -14,7 +14,7 @@ import {
   PODCAST_LIMITS, episodeLinksFromNote, parseEpisodeLinks, parsePodcastPlan, podcastPlanIssues, parsePodcastWindow,
   parsePodcastAssetSpec,
   requirePodcastCreationReview,
-  comparePodcastPosts,
+  comparePodcastPosts, podcastReviewFingerprint, podcastIdentity,
   type PodcastCampaign, type PodcastCampaignDetail, type PodcastPlan, type PodcastPost, type ScheduledPodcastPost,
 } from './podcastCampaign.js';
 import { materialisePodcastSelections, podcastSourceBlocks, podcastSelectionSchema, PODCAST_SELECTION_INSTRUCTIONS, validatePodcastArtworkSource, formatPodcastBlog } from './podcastCampaignSource.js';
@@ -120,6 +120,39 @@ async function assertCanPrepare(db: Db, campaign: PodcastCampaign): Promise<void
   if (campaign.state === 'approved') throw new ValidationError('Pause the campaign before changing its links or preparing another version.');
   const delivered = (await campaignDeliveries(db, campaign.noteId)).some(delivery => ['sent', 'sending', 'unconfirmed'].includes(delivery.status));
   if (delivered) throw new ValidationError('Publication has started. Its approved copy and links are locked to prevent duplicate or changed posts. You can pause or resume the remaining deliveries.');
+}
+export async function deletePodcastDraftPost(db: Pool, noteId: string, revision: unknown, postId: string, actor: string): Promise<PodcastCampaignDetail> {
+  await transaction(db, async c => {
+    const campaign = await lockedCampaign(c, noteId, revision);
+    if (campaign.state !== 'draft' || campaign.approvedAt || !campaign.plan) {
+      throw new ConflictError('Only posts in an unapproved campaign can be deleted.', 'PODCAST_CONFLICT');
+    }
+    const post = campaign.plan.posts.find(item => item.id === postId);
+    if (!post) throw new NotFoundError('Podcast draft post');
+    if ((await c.query('SELECT id FROM publishing_deliveries WHERE identity=$1', [podcastIdentity(noteId, postId)])).rowCount) {
+      throw new ConflictError('This post has a delivery attempt and cannot be deleted here.', 'PODCAST_CONFLICT');
+    }
+    const plan = structuredClone(campaign.plan);
+    const previousFingerprint = podcastReviewFingerprint(plan);
+    plan.posts = plan.posts.filter(item => item.id !== postId);
+    plan.deletedPosts = [...(plan.deletedPosts ?? []), { id: post.id, label: post.label, destination: post.destination,
+      stage: post.destination === 'blog' ? 'blog' : post.assetSpec?.kind === 'launch' ? 'launch' : 'other' }];
+    const keepReview = !!plan.review && plan.review.fingerprint === previousFingerprint;
+    if (plan.review && keepReview) {
+      if (plan.review.status === 'pending') plan.review.deletionBaseRevision ??= campaign.revision;
+      else plan.review.findings = plan.review.findings.filter(finding => finding.postId !== postId);
+    }
+    const saved = (await c.query<{ plan: PodcastPlan }>(
+      'UPDATE podcast_campaigns SET plan=$2,revision=revision+1,updated_at=NOW() WHERE note_id=$1 RETURNING plan',
+      [noteId, JSON.stringify(plan)])).rows[0]!.plan;
+    if (saved.review && keepReview) {
+      // The fingerprint must be taken from the stored form because JSONB reorders nested keys.
+      saved.review.fingerprint = podcastReviewFingerprint(saved);
+      await c.query('UPDATE podcast_campaigns SET plan=$2 WHERE note_id=$1', [noteId, JSON.stringify(saved)]);
+    }
+    await event(c, null, actor, 'podcast-draft-post-deleted', { noteId, postId, revision: campaign.revision });
+  });
+  return getPodcastCampaign(db, noteId);
 }
 export async function savePodcastLinks(db: Pool, noteId: string, revision: unknown, value: unknown, actor: string): Promise<PodcastCampaignDetail> {
   const links = parseEpisodeLinks(value);

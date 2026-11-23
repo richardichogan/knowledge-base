@@ -59,17 +59,20 @@ export interface PodcastPlan {
   assetsRequired?: boolean;
   reviewRequired?: boolean;
   sequenceRequired?: boolean;
+  deletedPosts?: Array<{ id: string; label: string; destination: Destination; stage: 'launch' | 'blog' | 'other' }>;
   review?: PodcastCreationReview;
 }
 export interface PodcastCreationReview {
   status: 'pending' | 'pass' | 'fail';
   fingerprint: string; reviewer: string | null; checkedAt: string | null;
   findings: Array<{ postId: string | null; message: string }>;
+  deletionBaseRevision?: number;
 }
 export function podcastReviewFingerprint(plan: PodcastPlan): string {
   return createHash('sha256').update(JSON.stringify({
     title: plan.title, recordingTease: !!plan.recordingTease, accounts: plan.accounts,
     ...(plan.sequenceRequired && { sequenceRequired: true }),
+    ...(plan.deletedPosts?.length && { deletedPosts: plan.deletedPosts }),
     posts: plan.posts.map(post => ({
       id: post.id, destination: post.destination, copy: post.copy, sourceCopy: post.sourceCopy, url: post.url, blog: post.blog,
       scheduledAt: plan.recordingTease && post.scheduledAt ? localClock(new Date(post.scheduledAt), 'Europe/London').day : post.scheduledAt,
@@ -260,8 +263,10 @@ export function podcastSequenceIssues(plan: PodcastPlan, recordingTeaser?: Podca
   if (!plan.sequenceRequired) return [];
   const issues: string[] = [];
   if (!plan.followUp && !plan.recordingTease) {
-    if (!plan.posts.some(post => podcastPostStage(post) === CAMPAIGN_STAGES.launch)) issues.push('Add the episode launch post before approving this campaign.');
-    if (!plan.posts.some(post => post.destination === 'blog')) issues.push('Add the blog post before approving this campaign.');
+    if (!plan.posts.some(post => podcastPostStage(post) === CAMPAIGN_STAGES.launch)
+      && !plan.deletedPosts?.some(post => post.stage === 'launch')) issues.push('Add the episode launch post before approving this campaign.');
+    if (!plan.posts.some(post => post.destination === 'blog')
+      && !plan.deletedPosts?.some(post => post.stage === 'blog')) issues.push('Add the blog post before approving this campaign.');
   }
   const posts = [...(recordingTeaser?.posts ?? []), ...plan.posts];
   for (const post of plan.posts) {
@@ -276,6 +281,7 @@ export function podcastSequenceIssues(plan: PodcastPlan, recordingTeaser?: Podca
 export function podcastPlanIssues(plan: PodcastPlan | null, _now = new Date(), includeReview = true, recordingTeaser?: PodcastPlan | null): string[] {
   if (!plan) return ['Prepare a campaign from the saved Show Notes first.'];
   const issues: string[] = podcastSequenceIssues(plan, recordingTeaser);
+  if (!plan.posts.length) issues.push('The campaign has no posts to schedule.');
   if (includeReview && plan.reviewRequired) {
     if (!plan.review || plan.review.status === 'pending') issues.push('Independent image and post review is pending. Scheduling is blocked until it passes.');
     else if (plan.review.status === 'fail') issues.push(...(plan.review.findings.length ? plan.review.findings.map(finding => {

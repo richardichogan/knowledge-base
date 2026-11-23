@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { KhModal as Modal } from './KhModal';
+import { BlockingProgress } from './BlockingProgress';
 import { useQuery } from '@tanstack/react-query';
 import { SettingsLink } from '../navigation/SettingsLink';
 import { isAxiosError } from 'axios';
@@ -76,6 +77,7 @@ export const ShareEmailModal: React.FC<{ content: ShareEmailContent; onClose: ()
     primaryButtonText={result ? 'Done' : busy ? 'Sharing...' : attempted ? 'Check / retry same request' : muralBoard && muralAccess !== 'none' ? 'Invite & send email' : 'Send email'}
     primaryButtonDisabled={busy || (!result && (!query.data?.configured || !subject.trim() || unresolvedContact || addresses.length === 0 || addresses.length > 20))}
     secondaryButtonText="Cancel" onRequestClose={close} onRequestSubmit={() => { if (result) close(); else void send(); }}>
+    <BlockingProgress message={busy ? 'Sending email...' : null} />
     <div className="share-email">
       {query.isPending && <p role="status">Checking email settings...</p>}
       {query.isError && <p role="alert">{describeApiError(query.error)} <button type="button" className="connection-tokens__button" onClick={() => { void query.refetch(); }}>Retry settings</button></p>}

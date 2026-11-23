@@ -248,27 +248,34 @@ export async function decideDraft(db: Pool, id: string, version: unknown, action
     await event(c, d.topicId, actor, `draft-${action}`, { id, version, reason });
   });
 }
+const DISCARDED_REASON = 'Discarded by the user; source article retained.';
+export function isDiscardedDraft(draft: Draft | undefined): boolean {
+  return draft?.approval === 'rejected' && draft.reason === DISCARDED_REASON;
+}
 export async function discardDraft(db: Pool, id: string, versions: Record<string, unknown>, actor: string): Promise<void> {
   await transaction(db, async c => {
     const target = (await c.query<{ topicId: string }>('SELECT topic_id AS "topicId" FROM publishing_drafts WHERE id=$1', [id])).rows[0];
     if (!target) throw new NotFoundError('Publishing draft');
+    await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`publishing-editors:${target.topicId}`]);
     await c.query('SELECT id FROM publishing_topics WHERE id=$1 FOR NO KEY UPDATE', [target.topicId]);
     const drafts = (await c.query<Draft>(`SELECT ${draftColumns} FROM publishing_drafts WHERE topic_id=$1 ORDER BY id FOR UPDATE`, [target.topicId])).rows;
     const selected = drafts.find(draft => draft.id === id);
     if (!selected) throw new NotFoundError('Publishing draft');
-    const protectedRows = await c.query(`SELECT id FROM publishing_deliveries WHERE topic_id=$1
-      OR draft_id=ANY($2::uuid[]) UNION ALL SELECT draft_id AS id FROM publishing_schedule WHERE draft_id=ANY($2::uuid[])`,
-    [target.topicId, drafts.map(draft => draft.id)]);
-    if (drafts.some(draft => draft.approval === 'approved') || protectedRows.rowCount) {
-      throw new ConflictError('This topic has approved, scheduled or attempted posts. Discard only applies to unpublished drafts; nothing was changed.', 'PUBLISHING_PROTECTED');
-    }
+    if (selected.approval !== 'pending') throw new ConflictError('Only an unapproved draft can be deleted.', 'PUBLISHING_PROTECTED');
     const discarded = selected.variant === 'blog' && selected.destination !== 'bluesky'
-      ? drafts.filter(draft => draft.variant === 'blog' && ['blog', 'linkedin'].includes(draft.destination)) : [selected];
+      ? drafts.filter(draft => draft.variant === 'blog' && ['blog', 'linkedin'].includes(draft.destination) && draft.approval === 'pending') : [selected];
     for (const draft of discarded) {
       if (draft.approval !== 'pending' || versions[draft.id] !== draft.version) throw new ConflictError('The draft changed. Reload before discarding.', 'PUBLISHING_CONFLICT');
     }
-    await c.query(`UPDATE publishing_drafts SET approval='rejected',held=TRUE,reason='Discarded by the user; source article retained.',updated_at=NOW()
-      WHERE id=ANY($1::uuid[])`, [discarded.map(draft => draft.id)]);
+    const ids = discarded.map(draft => draft.id);
+    const protectedRows = await c.query(`SELECT id FROM publishing_deliveries WHERE draft_id=ANY($1::uuid[])
+      UNION ALL SELECT draft_id AS id FROM publishing_schedule WHERE draft_id=ANY($1::uuid[]) AND scheduled_at IS NOT NULL
+      UNION ALL SELECT draft_id AS id FROM publishing_editor_presence WHERE draft_id=ANY($1::uuid[])`, [ids]);
+    if (protectedRows.rowCount) {
+      throw new ConflictError('A selected draft is scheduled, has a delivery attempt, or has an open editor. Nothing was deleted.', 'PUBLISHING_PROTECTED');
+    }
+    await c.query(`UPDATE publishing_drafts SET approval='rejected',held=TRUE,reason=$2,updated_at=NOW()
+      WHERE id=ANY($1::uuid[])`, [ids, DISCARDED_REASON]);
     await event(c, target.topicId, actor, 'drafts-discarded', { drafts: discarded.map(draft => ({ id: draft.id, version: draft.version })), sourceRetained: true });
   });
 }
@@ -350,7 +357,8 @@ export async function closeDeadPackages(db: Pool): Promise<number> {
   return transaction(db, async c => {
     const noDelivery = 'NOT EXISTS(SELECT 1 FROM publishing_deliveries WHERE topic_id=t.id)';
     const rejectedParts = (await c.query<{ id: string }>(`UPDATE publishing_topics t SET state='rejected' WHERE state='held'
-      AND EXISTS(SELECT 1 FROM publishing_drafts WHERE topic_id=t.id AND approval='rejected')
+      AND EXISTS(SELECT 1 FROM publishing_drafts WHERE topic_id=t.id AND approval='rejected'
+        AND reason<>'Discarded by the user; source article retained.')
       AND NOT EXISTS(SELECT 1 FROM publishing_drafts WHERE topic_id=t.id AND approval='approved')
       AND NOT EXISTS(SELECT 1 FROM publishing_schedule s JOIN publishing_drafts d ON d.id=s.draft_id WHERE d.topic_id=t.id)
       AND ${noDelivery} RETURNING t.id`)).rows;

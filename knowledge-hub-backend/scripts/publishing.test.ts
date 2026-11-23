@@ -22,6 +22,8 @@ const { setPublishingEditorPresence, publishingEditorSnapshot, releasePublishing
 const { refreshPublishingDrafts, publishingRefreshStatus } = await import('../src/publishing/refresh.js');
 const { jobPublishingPosts } = await import('../src/publishing/content.js');
 const { IntegrationError, AiOutputLimitError } = await import('../src/types/errors.js');
+const { getNoteBlogPublication, assertNoteBlogNotPublished } = await import('../src/services/noteBlogPackage.js');
+const { executeToolCall } = await import('../src/ai/chatTools.js');
 const prose = 'Administrators can now configure the documented capability through the existing management portal. Check the scope and permissions before enabling it. '.repeat(9);
 const member = async () => ({ id: 'member', name: 'Fixture' });
 const blog = { title: 'A practical administration change', summary: 'Check permissions before enabling the documented capability.', excerpt: 'A practical administration change.',
@@ -54,6 +56,34 @@ async function draft(db: Pool, id: string, destination: Draft['destination'] = '
 const context = (d: Draft) => ({ identity: `draft:${d.id}:v${d.version}`, topicId: d.topicId, draftId: d.id, version: d.version, feed: d.destination === 'bluesky' ? 'bluesky' as const : 'blog-linkedin' as const,
   now: new Date() });
 async function enable(db: Pool): Promise<void> { await db.query(`UPDATE publishing_feeds SET enabled=TRUE,policy=policy || '{"startHour":0,"endHour":24}'::jsonb`); }
+
+test('published weekly notes cannot be sent again, including legacy runs without an approval timestamp', async t => {
+  const f = await publishingFixture();
+  try {
+    const id = randomUUID();
+    const jobId = 'a7000000-0000-4000-8000-000000000002';
+    const url = 'https://blog.fixture.invalid/published';
+    await f.db.query(`INSERT INTO managed_job_runs(id,job_id,revision,definition,scheduled_at,deadline,occurrence_key,status,artifacts)
+      VALUES($1,$2,1,'{"kind":"weekly-microsoft"}',NOW(),NOW(),'weekly-test','succeeded',$3)`,
+    [id, jobId, JSON.stringify({ blogReceipt: { status: 'published', url } })]);
+    await f.db.query('CREATE TABLE notes (id uuid PRIMARY KEY, content text NOT NULL, status text NOT NULL)');
+    await f.db.query('INSERT INTO notes VALUES ($1,$2,$3)', [id, JSON.stringify({ title: 'Weekly', contentType: 'blog', contentJson: '[]' }), 'active']);
+    assert.deepEqual(await getNoteBlogPublication(f.db, id), { published: true, url, runId: id });
+    await assert.rejects(assertNoteBlogNotPublished(f.db, id), /already published/);
+    const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Must not contact the blog'); });
+    const result = await executeToolCall(f.db, 'publish_blog_note', JSON.stringify({ noteId: id, status: 'published' }), undefined, { noteId: id });
+    assert.match(String((result as { error: string }).error), /already published/);
+    assert.equal(fetch.mock.callCount(), 0);
+    await f.db.query("UPDATE managed_job_runs SET artifacts='{}', steps=$2 WHERE id=$1", [id, JSON.stringify([{ key: 'blog', status: 'succeeded', result: { status: 'published', url } }])]);
+    assert.equal((await getNoteBlogPublication(f.db, id)).published, true);
+    await f.db.query("UPDATE managed_job_runs SET preview=true WHERE id=$1", [id]);
+    assert.equal((await getNoteBlogPublication(f.db, id)).published, false);
+    await f.db.query("UPDATE managed_job_runs SET preview=false, definition='{\"kind\":\"prompt\"}' WHERE id=$1", [id]);
+    assert.equal((await getNoteBlogPublication(f.db, id)).published, false);
+    assert.equal((await getNoteBlogPublication(f.db, randomUUID())).published, false);
+    await assert.doesNotReject(assertNoteBlogNotPublished(f.db, randomUUID()));
+  } finally { await f.close(); }
+});
 
 test('combined publishing reads pending LinkedIn drafts and source evidence without assigning or approving slots', async () => {
   const f = await publishingFixture();
@@ -164,10 +194,66 @@ test('discard refuses approved, scheduled and attempted topics without changing 
       if (protection === 'attempted') await f.db.query(`INSERT INTO publishing_deliveries(identity,topic_id,draft_id,destination,account,status)
         VALUES($1,$2,$3,'bluesky','fixture','failed')`, [`draft:${d.id}`, t.id, d.id]);
       const before = (await f.db.query('SELECT * FROM publishing_drafts WHERE id=$1', [d.id])).rows;
-      await assert.rejects(store.discardDraft(f.db, d.id, { [d.id]: 1 }, 'human'), /approved, scheduled or attempted/);
+      await assert.rejects(store.discardDraft(f.db, d.id, { [d.id]: 1 }, 'human'), /unapproved|scheduled|delivery attempt/);
       assert.deepEqual((await f.db.query('SELECT * FROM publishing_drafts WHERE id=$1', [d.id])).rows, before);
     }
     assert.equal((await f.db.query("SELECT id FROM publishing_events WHERE event='drafts-discarded'")).rowCount, 0);
+  } finally { await f.close(); }
+});
+test('discard preserves unrelated approved or attempted posts and accepts null schedule rows', async () => {
+  const f = await publishingFixture();
+  try {
+    const t = await topic(f.db);
+    const b = await draft(f.db, t.id, 'blog', 'blog');
+    const l = await draft(f.db, t.id, 'linkedin', 'blog');
+    const blue = await draft(f.db, t.id);
+    await f.db.query('UPDATE publishing_schedule SET scheduled_at=NULL WHERE draft_id=ANY($1::uuid[])', [[b.id, l.id]]);
+    await f.db.query(`INSERT INTO publishing_deliveries(identity,topic_id,draft_id,destination,account,status)
+      VALUES($1,$2,$3,'bluesky','fixture','sent')`, [`draft:${blue.id}`, t.id, blue.id]);
+    await store.discardDraft(f.db, b.id, { [b.id]: b.version, [l.id]: l.version }, 'human');
+    const rows = (await f.db.query<Draft>(`SELECT ${store.draftColumns} FROM publishing_drafts WHERE topic_id=$1`, [t.id])).rows;
+    assert.equal(rows.find(row => row.id === blue.id)?.approval, 'approved');
+    assert.equal(rows.find(row => row.id === b.id)?.approval, 'rejected');
+    assert.equal(rows.find(row => row.id === l.id)?.approval, 'rejected');
+  } finally { await f.close(); }
+});
+test('discard refuses a selected draft with an open editor', async () => {
+  const f = await publishingFixture();
+  try {
+    const t = await topic(f.db);
+    const d = await draft(f.db, t.id);
+    await f.db.query('DELETE FROM publishing_schedule WHERE draft_id=$1', [d.id]);
+    await f.db.query("UPDATE publishing_drafts SET approval='pending' WHERE id=$1", [d.id]);
+    await setPublishingEditorPresence(f.db, d.id, d.version, randomUUID(), randomUUID(), 'human', true);
+    await assert.rejects(store.discardDraft(f.db, d.id, { [d.id]: d.version }, 'human'), /open editor/);
+  } finally { await f.close(); }
+});
+test('approved social posts use the original source when their unapproved blog is deleted', async () => {
+  const f = await publishingFixture();
+  try {
+    const t = await topic(f.db); const evidence = await source(f.db, t.id); await enable(f.db);
+    const b = await draft(f.db, t.id, 'blog', 'blog');
+    const l = await draft(f.db, t.id, 'linkedin', 'blog');
+    const blue = await draft(f.db, t.id, 'bluesky', 'blog');
+    await f.db.query('DELETE FROM publishing_schedule WHERE draft_id=$1', [b.id]);
+    await f.db.query("UPDATE publishing_drafts SET approval='approved' WHERE id=$1", [l.id]);
+    await store.discardDraft(f.db, b.id, { [b.id]: b.version }, 'human');
+    const rows = (await f.db.query<Draft>(`SELECT ${store.draftColumns} FROM publishing_drafts WHERE topic_id=$1`, [t.id])).rows;
+    const candidates = rows.map(row => ({ ...row, title: t.title, topicState: 'ready', scheduledAt: null, scheduleReason: null }));
+    const planned = planSchedule(candidates, await store.feeds(f.db), []);
+    assert.ok(planned.find(post => post.draftId === l.id)?.scheduledAt);
+    assert.ok(planned.find(post => post.draftId === blue.id)?.scheduledAt);
+    const urls: string[] = [];
+    const services = {
+      member: async () => ({ id: 'member', name: 'Fixture' }),
+      read: async () => ({ title: evidence.title, text: prose }),
+      blog: async () => { throw new Error('Deleted blog must not be sent'); },
+      linkedin: async (_copy: string, link: { url: string } | null) => { urls.push(link!.url); return { urn: 'urn', url: 'https://linkedin.example/post' }; },
+      bluesky: async (_copy: string, link: { url: string } | null) => { urls.push(link!.url); return { uri: 'uri', url: 'https://bsky.example/post' }; },
+    };
+    await publishDraft(f.db, rows.find(row => row.id === l.id)!, services);
+    await publishDraft(f.db, rows.find(row => row.id === blue.id)!, services);
+    assert.deepEqual(urls, [evidence.url, evidence.url]);
   } finally { await f.close(); }
 });
 test('rejecting an entire draft removes every destination while retaining the source', async () => {

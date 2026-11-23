@@ -28,6 +28,8 @@ export interface PodcastTurnState {
   readCampaignNoteId?: string;
   readCampaignRevision?: number;
   readCampaignPostIds?: Set<string>;
+  readPublishingTopicId?: string;
+  publishingChanged?: boolean;
 }
 
 export const PODCAST_CHAT_TOOLS: LlmToolDefinition[] = [

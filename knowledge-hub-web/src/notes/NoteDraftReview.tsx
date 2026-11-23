@@ -5,6 +5,7 @@ import { requireApiData } from '../services/apiError';
 import { confirmDialog } from '../services/appDialogs';
 import { DataNotice } from '../components/DataNotice';
 import { AppDialog } from '../components/AppDialog';
+import { BlockingProgress } from '../components/BlockingProgress';
 import { fromApiNote } from './noteStorage';
 import { listNoteDrafts, noteDraftKey, parseNoteDraft, removeNoteDraftIfUnchanged, type NoteDraft } from './noteDraftStorage';
 import { NoteRecoveryPreview } from './NoteRecoveryPreview';
@@ -21,6 +22,7 @@ export const NoteDraftReview: React.FC<{
   const [previewFailed, setPreviewFailed] = useState(false);
   const [previewGeneration, setPreviewGeneration] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const pending = useRef(false);
   const [notice, setNotice] = useState('');
   const [open, setOpen] = useState(false);
@@ -62,10 +64,11 @@ export const NoteDraftReview: React.FC<{
         `${conflict ? 'The saved note changed after this local copy began. ' : ''}Replace reviewed saved revision ${revision} with this local title, content type and body? Current saved writing will be preserved in History, and unsaved open writing as another local copy. Workstream, tags, links and GitHub settings stay unchanged.`,
         { title: conflict ? 'Resolve local writing conflict' : 'Restore local writing', confirmLabel: 'Restore reviewed writing', ...(conflict ? { tone: 'danger' as const } : {}) },
       )) return;
+      setRestoring(true);
       await onRestore(local.draft, local.raw, revision);
       setSelected(null); refresh(); setNotice('Local writing restored. Previous saved writing is in History.');
     } catch (failure) { setError(failure); }
-    finally { pending.current = false; setBusy(false); }
+    finally { pending.current = false; setBusy(false); setRestoring(false); }
   }
   if (identity === null || noteDraftIdentity.get() !== identity) return <p className="notes-save-status notes-save-status--error" role="alert">Local recovery is paused until the original account returns.</p>;
   return <section className="note-recovery" aria-label="Local writing recovery">
@@ -73,6 +76,7 @@ export const NoteDraftReview: React.FC<{
       onClick={() => setOpen(true)}>Review {drafts.length} local {drafts.length === 1 ? 'copy' : 'copies'}</button>}
     {open && <AppDialog title="Local writing recovery" wide onClose={() => { if (!pending.current) setOpen(false); }}
       actions={<button type="button" className="kh-dialog__button" disabled={busy} onClick={() => setOpen(false)}>Close local recovery</button>}>
+      <BlockingProgress message={restoring ? 'Restoring local writing...' : null} />
       <div className="note-recovery note-recovery--comparison">
       <p>These are device-local writing copies, not server saves or backups. Nothing is restored automatically.</p>
       <button type="button" disabled={busy} onClick={refresh}>Refresh local copies</button>

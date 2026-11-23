@@ -10,7 +10,7 @@ import { microsoftRelevanceSql } from '../utils/microsoftRelevance.js';
 import { assessTopic, editorialServices, readSources, reviewDraft, type EditorialServices } from './editorial.js';
 import { normalisePublishingBlogCategories } from './blogCategories.js';
 import { BlogVerificationPending, deliver, destinationAccount, PublicationDeferred, PublicationUnconfirmed, type DeliveryContext } from './delivery.js';
-import { deliveryColumns, draftColumns, event, feeds, closeDeadPackages, holdTopic, intake, regenerateStoppedPackages, releaseTopic, listTopics, sourceColumns, topicColumns, transaction, writtenPublishingSourcesSql } from './store.js';
+import { deliveryColumns, draftColumns, event, feeds, closeDeadPackages, holdTopic, intake, isDiscardedDraft, regenerateStoppedPackages, releaseTopic, listTopics, sourceColumns, topicColumns, transaction, writtenPublishingSourcesSql } from './store.js';
 import { PUBLISH_LIMITS, type Delivery, type Draft, type Source, type Topic } from './contracts.js';
 import { refreshSchedule } from './schedule.js';
 import { MS_PER_MINUTE } from '../config/constants.js';
@@ -133,8 +133,10 @@ export async function publishDraft(db: Pool, draft: Draft, services = publishing
   }
   let url: string;
   let title: string;
-  if (draft.variant === 'blog') {
-    const blog = (await db.query<Draft>(`SELECT ${draftColumns} FROM publishing_drafts WHERE topic_id=$1 AND destination='blog'`, [draft.topicId])).rows[0];
+  const blog = draft.variant === 'blog'
+    ? (await db.query<Draft>(`SELECT ${draftColumns} FROM publishing_drafts WHERE topic_id=$1 AND destination='blog'`, [draft.topicId])).rows[0]
+    : undefined;
+  if (draft.variant === 'blog' && !isDiscardedDraft(blog)) {
     if (!blog) throw new PublicationDeferred('The companion blog is missing.');
     const receipt = (await db.query<Delivery>(`SELECT ${deliveryColumns} FROM publishing_deliveries WHERE draft_id=$1 AND version=$2 AND destination='blog' AND status='sent'`, [blog.id, blog.version])).rows[0]?.receipt;
     if (!receipt?.verifiedAt || typeof receipt.url !== 'string') throw new PublicationDeferred('Waiting for the verified public blog URL.');

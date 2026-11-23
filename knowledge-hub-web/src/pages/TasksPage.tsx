@@ -12,6 +12,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { InlineLoading, InlineNotification, TextInput, TextArea, Select, SelectItem } from '@carbon/react';
 import { KhModal as Modal } from '../components/KhModal';
+import { BlockingProgress } from '../components/BlockingProgress';
 import { AthenaRibbon } from '../components/athena/AthenaRibbon';
 import { Add, ArrowRight, Calendar, ChatLaunch, Checkmark, ChevronDown, Close, Edit, Launch, OverflowMenuVertical, Repeat, Upload } from '@carbon/icons-react';
 import { api } from '../services/api';
@@ -1058,6 +1059,7 @@ export const TaskEditor: React.FC<TaskEditorProps & { inline?: boolean; actionsT
     </>;
     return <form id={formId} className="kh-task-detail__editor" aria-label="Edit task"
       onSubmit={event => { event.preventDefault(); submit(); }}>
+      <BlockingProgress message={saving ? 'Saving task...' : null} />
       {fields}
       {actionsTarget ? createPortal(actions, actionsTarget) : <div className="kh-task-detail__actions">{actions}</div>}
     </form>;
@@ -1074,6 +1076,7 @@ export const TaskEditor: React.FC<TaskEditorProps & { inline?: boolean; actionsT
       primaryButtonDisabled={!canSave}
       size="md"
     >
+      <BlockingProgress message={open && saving ? 'Saving task...' : null} />
       {fields}
     </Modal>
   );
@@ -1102,6 +1105,7 @@ const WaitingOnPrompt: React.FC<{ task: Task; onClose: () => void; onSaved: (tas
     <Modal open size="sm" modalHeading="Waiting on whom?" primaryButtonText={save.isPending ? 'Saving…' : 'Save'} secondaryButtonText={skip.isPending ? 'Skipping…' : 'Skip'}
       primaryButtonDisabled={busy || !who.trim()} onRequestSubmit={() => { save.mutate(); }}
       onSecondarySubmit={() => { if (!busy) skip.mutate(); }} onRequestClose={() => { if (!busy) skip.mutate(); }}>
+      <BlockingProgress message={busy ? 'Saving task...' : null} />
       <p className="kb-waiting-prompt__copy">"{task.title}" is now waiting. Name who you are waiting on so Athena can chase it at the right time.</p>
       <TextInput id={`waiting-on-${task.id}`} labelText="Waiting on" placeholder="Person, team or organisation" value={who} maxLength={200}
         helperText={suggestion.isPending ? 'Athena is suggesting someone from the task and its notes…' : suggestion.data ? 'Suggested by Athena. Change it if it is wrong.' : 'Athena found no name in the task.'}

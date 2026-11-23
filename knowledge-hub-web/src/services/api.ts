@@ -2329,6 +2329,10 @@ export class KnowledgeHubApi {
     return (await this.client.get<ApiResponse<NoteBlogPackage>>(`/api/notes/${noteId}/blog-package`, { timeout: CHAT_TIMEOUT_MS })).data;
   }
 
+  async getNoteBlogPublication(noteId: string): Promise<ApiResponse<{ published: boolean; url: string | null; runId: string | null }>> {
+    return (await this.client.get<ApiResponse<{ published: boolean; url: string | null; runId: string | null }>>(`/api/notes/${encodeURIComponent(noteId)}/blog-publication`)).data;
+  }
+
   async publishNoteBlogPost(noteId: string, post: Omit<BlogDraft, 'sourceUrl'> & { slug?: string; status: 'draft' | 'published' }): Promise<ApiResponse<{ editUrl: string | null; url: string | null; status: 'draft' | 'published' }>> {
     return (await this.client.post<ApiResponse<{ editUrl: string | null; url: string | null; status: 'draft' | 'published' }>>(`/api/notes/${noteId}/blog-publish`, post, { timeout: CHAT_TIMEOUT_MS })).data;
   }

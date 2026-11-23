@@ -467,7 +467,7 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
     .filter(t => !toolContext.podcastOwner || !['create_note_draft', 'update_note', 'save_output'].includes(t.function.name))
     .filter((t) => hooks.noOutputsPanel !== true || t.function.name !== 'save_output')
     .filter((t) => !['propose_note_edit', 'read_note_layout'].includes(t.function.name) || noteOpen)
-    .filter((t) => t.function.name !== 'publish_blog_note' || noteOpen && !design && !toolContext.podcastOwner)
+    .filter((t) => !['publish_blog_note', 'read_note_blog_publication'].includes(t.function.name) || noteOpen && !design && !toolContext.podcastOwner)
     .filter((t) => !discussionOnly || t.function.name !== 'propose_note_edit')
     .filter((t) => !['read_script_visuals', 'design_script_visuals', 'apply_script_visuals'].includes(t.function.name) || noteOpen && !design && !toolContext.podcastOwner)
     .filter((t) => t.function.name !== 'propose_map_changes' || mapOutlineResult !== null);
@@ -489,7 +489,7 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
   if (openDiagram && permittedTools.some(tool => tool.function.name === 'hand_off_to_specialist')) catalog.load(['hand_off_to_specialist']);
   const contextCapabilities = catalog.loadPermitted([
     ...(openDiagram ? ['update_diagram', 'set_diagram_projects', 'hand_off_to_specialist', 'check_specialist_jobs', 'apply_diagram_candidate'] : []),
-    ...(noteOpen ? ['propose_note_edit', 'read_note_layout', 'read_script_visuals', 'design_script_visuals', 'apply_script_visuals'] : []),
+    ...(noteOpen ? ['propose_note_edit', 'read_note_layout', 'read_note_blog_publication', 'read_script_visuals', 'design_script_visuals', 'apply_script_visuals'] : []),
     ...(mapOutlineResult ? ['propose_map_changes'] : []),
     ...(design ? ['save_design_documents'] : []),
     ...(toolContext.podcastOwner ? ['update_podcast_script'] : []),

@@ -442,6 +442,9 @@ note lists. Separate title, explanation and metadata without burying the title
 in tiny uppercase text. Reserve cards for independently meaningful units.
 Keep content-type badges visible in note lists.
 
+**Deal Desk tables.** Use the available editor width, with shaded Carbon headers
+and subtle grid lines. Keep the existing editable table controls and side panels.
+
 **Identity chips.** A project has a coloured icon and stronger tint. Topics and
 themes use a coloured dot with a lighter tint. Groups remain neutral.
 Chips truncate long labels without losing their remove or navigation controls.
@@ -472,6 +475,12 @@ Windows or browser accessibility settings to make a design animate.
 The supplied custom element is served locally from `/athena/athena-mark.js`;
 its four-quarter animation maths are retained unchanged. See
 `docs/athena-mark.md` for the integration and intentional streaming adaptations.
+
+**Blocking progress.** User-initiated operations that prevent continuation use the
+shared centred Athena thinking animation and an action-specific status message
+over a dimmed, preserved page. Allow required confirmations to appear above it;
+remove the overlay on success or failure. Ordinary page loading and background
+work remain non-blocking.
 
 Long-running chat work uses the existing Athena ribbon with inline progress
 and cancellation rather than a status card. The user-approved Iris pilot uses

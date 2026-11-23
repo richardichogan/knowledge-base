@@ -305,6 +305,15 @@ deleted or deferred. Due podcast posts deliver independently: a tease need not
 wait for the launch blog, and another post's failure does not stop the rest.
 One explicit campaign approval authorizes scheduling. Explicit pause/automation-off controls, account/revision checks,
 provider content limits and per-post duplicate/uncertain-send protection remain.
+In Publishing Drafts, deleting a podcast draft removes only the selected unapproved
+post, retaining its source and the other posts. A deliberately removed launch or
+blog is not required again, and a passed review remains valid for unchanged posts.
+An empty campaign has no posts to approve. Approved campaigns and attempted posts
+are protected. Discover draft deletion removes the selected unapproved Bluesky
+draft or the unapproved Blog/LinkedIn package, retaining approved and scheduled
+posts and sources. Destination tabs appear Blog, LinkedIn, Bluesky.
+If the removed blog was the link for an approved social post, that post uses the
+original source article instead and remains approved.
 Publication dates are read directly from saved campaign headings; the application
 adds the configured account time and resolves its timezone, retaining explicit
 source times. Date-only authored headings are valid input. Source selection does
@@ -778,8 +787,10 @@ weekly days), and one or more local times. Content sync starts with **06:00 and
 13:00 Europe/London**, seven days a week. The former startup/08:00/14:00/20:00
 triggers are removed. Weekly Microsoft updates retains Monday 08:00 and its
 previous-full-Monday-to-Sunday evidence window, Think note, pinned chat and Slack
-summary. Its new blog → Bluesky/LinkedIn delivery chain initially requires
-approval. Both social destinations use the confirmed public blog URL.
+summary. Its blog → Bluesky/LinkedIn delivery chain is automatically authorized
+by the saved schedule. Both social destinations use the confirmed public blog URL.
+A weekly Think Blog note with a saved published receipt hides manual publishing;
+both the editor and Athena reject another manual send for that occurrence.
 Weekly editorial repairs may restore a punctuation-damaged Markdown citation
 label only to the exact supplied title for that same source URL, when the
 title's words already match and the URL has one unambiguous supplied title.

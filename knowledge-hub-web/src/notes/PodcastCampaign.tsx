@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../services/api';
 import { describeApiError } from '../services/apiError';
 import { confirmDialog } from '../services/appDialogs';
+import { BlockingProgress } from '../components/BlockingProgress';
 import { sanitizeHtml } from '../utils/sanitizeHtml';
 import type { EpisodeLinks, EpisodePlatform, PodcastCampaignDetail } from '../types/podcastCampaign';
 import './podcastCampaign.scss';
@@ -158,6 +159,7 @@ export function PodcastCampaign({ noteId, noteRevision, beforePrepare, recording
     finally { setBusy(null); }
   }
   return <div className="notes-podcast" aria-busy={busy !== null}>
+    <BlockingProgress message={busy === 'approve' ? 'Sending campaign for scheduling...' : null} />
     <div className="notes-podcast__heading">
       <h3>{recordingTease ? 'Recording teaser' : 'Episode campaign'}</h3>
       <span className="notes-podcast__state">{completed ? 'Published' : data.plan?.resumeRequired || data.state === 'paused' ? 'Paused' : data.state === 'approved' ? 'Scheduled' : 'Draft'}</span>

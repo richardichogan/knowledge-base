@@ -19,7 +19,7 @@ export async function setPublishingEditorPresence(db: Pool, draftId: string, ver
     if (!topicId) throw new ValidationError('The publishing draft is unavailable.');
     await lockPublishingEditors(client, topicId);
     if (open) {
-      const current = await client.query(`SELECT id FROM publishing_drafts WHERE id=$1 AND version=$2 FOR UPDATE`, [draftId, version]);
+      const current = await client.query(`SELECT id FROM publishing_drafts WHERE id=$1 AND version=$2 AND approval<>'rejected' FOR UPDATE`, [draftId, version]);
       if (!current.rowCount) throw new ConflictError('The draft changed. Reload before editing.', 'PUBLISHING_CONFLICT');
       const delivery = await client.query(`SELECT id FROM publishing_deliveries WHERE draft_id=$1
         AND status IN ('sent','sending','unconfirmed')`, [draftId]);

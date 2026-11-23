@@ -39,7 +39,7 @@ import { getFoundryClient } from '../ai/foundryClient.js';
 import { prepareAutomaticTaskAssistance } from '../work/taskAssistanceQueue.js';
 import { queueScriptVisuals } from '../services/scriptVisualJobs.js';
 import { ensureNoteInsights, dismissNoteInsight } from '../ai/noteInsights.js';
-import { assertBlogNote, loadNoteBlogPackage } from '../services/noteBlogPackage.js';
+import { assertBlogNote, assertNoteBlogNotPublished, getNoteBlogPublication, loadNoteBlogPackage } from '../services/noteBlogPackage.js';
 import { parsePublishBody, sendToBlog } from '../services/blogPublisher.js';
 import { dealStages, setDealStage } from '../goals/dealDesk.js';
 import { setNoteEditorPresence } from '../services/noteEditorPresence.js';
@@ -78,6 +78,16 @@ function parseTagIds(value: unknown, name = 'tagIds'): string[] {
 }
 
 // Blog draft notes publish directly to The Microsoft Cloud Blog (no background job involved).
+router.get('/:id/blog-publication', (req, res, next) => {
+  void (async (): Promise<void> => {
+    try {
+      if (!req.params['id']) throw new ValidationError('Invalid note identifier');
+      const note = await getDb().query("SELECT id FROM notes WHERE id::text=$1 AND status='active'", [req.params['id']]);
+      if (!note.rows[0]) throw new NotFoundError('Note');
+      res.json({ success: true, data: await getNoteBlogPublication(getDb(), req.params['id']) });
+    } catch (error) { next(error); }
+  })();
+});
 router.get('/:id/blog-package', (req, res, next) => {
   void (async (): Promise<void> => {
     try {
@@ -93,6 +103,7 @@ router.post('/:id/blog-publish', (req, res, next) => {
     try {
       if (!req.params['id']) throw new ValidationError('Invalid note identifier');
       await assertBlogNote(getDb(), req.params['id']);
+      await assertNoteBlogNotPublished(getDb(), req.params['id']);
       const post = parsePublishBody(req.body);
       const sent = await sendToBlog(post);
       res.status(sent.httpStatus).json(sent.payload);

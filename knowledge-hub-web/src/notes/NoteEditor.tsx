@@ -1574,7 +1574,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
           </div>}
           {!showingHtml && bodyContent}
           {!showingHtml && contentType === 'email-draft' && <EmailDraftFields work={work} disabled={historyBusy || externalBusy || work.busy || work.recoveryConflict} />}
-          <div className={`notes-editor-inner${contentType === 'script' ? ' notes-editor-inner--script' : ''}`} hidden={showingHtml || bodyContent !== undefined}>
+          <div className={`notes-editor-inner${contentType === 'script' ? ' notes-editor-inner--script' : ''}${contentType === 'deal-desk' ? ' notes-editor-inner--deal-desk' : ''}`} hidden={showingHtml || bodyContent !== undefined}>
             {contentType === 'script' && <ScriptTools editor={editor} disabled={historyBusy || externalBusy} noteId={doc.id} save={doSave} onPresent={onPresent} onPlayback={onPlayback} onOpenDemo={onOpenDemo} onOpenVisuals={onOpenVisuals} onStopPresenting={onStopPresenting} />}
             {contentType === 'blog' && <BlogTools noteId={doc.id} title={doc.title} disabled={historyBusy || externalBusy} save={doSave} />}
             <BlockNoteViewWrapper

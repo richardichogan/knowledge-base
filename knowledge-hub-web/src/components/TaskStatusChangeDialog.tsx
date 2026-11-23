@@ -1,6 +1,7 @@
 import React, { useState, useSyncExternalStore } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { AppDialog } from './AppDialog';
+import { BlockingProgress } from './BlockingProgress';
 import { describeApiError } from '../services/apiError';
 import {
   currentTaskStatusRequest, finishTaskStatusRequest, subscribeTaskStatusRequests, type TaskStatusRequest,
@@ -33,6 +34,7 @@ function StatusDialog({ request }: { request: TaskStatusRequest }): React.ReactE
     <button type="button" className="kh-dialog__button kh-dialog__button--primary" disabled={busy || !note.trim()}
       onClick={() => { void submit(); }}>{busy ? 'Saving...' : 'Submit'}</button>
   </>}>
+    <BlockingProgress message={busy ? 'Saving task status...' : null} withinTaskStatus />
     <div className="kh-task-status-note">
       <ul className="kh-task-status-note__moves">{request.moves.map(move => <li key={move.taskId}>
         <strong>{move.title}</strong><span>{move.from} &rarr; {move.to}</span>

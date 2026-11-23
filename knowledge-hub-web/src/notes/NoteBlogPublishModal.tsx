@@ -6,6 +6,7 @@ import { alertDialog } from '../services/appDialogs';
 import { api, type BlogDraft, type NoteBlogPackage } from '../services/api';
 import { describeApiError } from '../services/apiError';
 import { AppDialog } from '../components/AppDialog';
+import { BlockingProgress } from '../components/BlockingProgress';
 import { BlogPostEditor } from '../components/discover/BlogPostEditor';
 
 /**
@@ -100,9 +101,9 @@ const NoteBlogDraftEditor: React.FC<{ noteId: string; title: string; initial: No
         <Launch size={16} /> Publish live
       </button>
     </>}>
+    <BlockingProgress message={publishing ? 'Sending to The Microsoft Cloud Blog...' : null} />
     <div className="dc-blog-review">
       <p className="dc-blog-review__source">Source: {title}</p>
-      {publishing && <div className="dc-loading" role="status"><InlineLoading description="Sending to The Microsoft Cloud Blog..." /></div>}
       {initial.missing.length > 0 && <div className="dc-blog-verification" role="status">
         <p>The note did not supply every CMS field. Fill in the gaps below, or in the note itself:</p>
         <ul>{initial.missing.map(field => <li key={field}>{field}</li>)}</ul>

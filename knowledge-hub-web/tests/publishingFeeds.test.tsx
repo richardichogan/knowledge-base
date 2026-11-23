@@ -63,6 +63,16 @@ test('podcast schedule entries show full copy and link to Campaign without offer
   assert.ok(!html.includes('Send for scheduling'));
   assert.match(renderToStaticMarkup(<PublishingSchedule posts={[{ ...post, deliveryStatus: 'unconfirmed' }]} selected={post.draftId} onSelect={() => {}} />), /Awaiting confirmation/);
 });
+test('podcast draft offers deletion of the selected post but an approved post does not', () => {
+  const post: ScheduledPodcastPost = {
+    draftId: 'podcast:note:post', noteId: 'note', title: 'Episode campaign', label: 'Follow-up',
+    copy: 'Saved copy', blog: null, destination: 'bluesky', version: 3, scheduledAt: null, timezone: 'Europe/London',
+    paused: false, campaignPaused: false, deliveryStatus: null, reason: 'Draft.', approved: false,
+  };
+  const preview = (approved: boolean) => renderToStaticMarkup(<MemoryRouter><ScheduledPodcastPreview post={{ ...post, approved }} onOpen={() => {}} act={async () => true} /></MemoryRouter>);
+  assert.match(preview(false), /Delete draft<\/button>/);
+  assert.doesNotMatch(preview(true), /Delete draft<\/button>/);
+});
 test('publishing presents exactly one accessible automation switch per coordinated feed, both off', () => {
   let writes = 0;
   const html = renderToStaticMarkup(<PublishingFeedControls feeds={feeds} busy={false} act={async () => { writes++; return true; }} />);
@@ -141,11 +151,23 @@ test('a completed reviewed post offers send for scheduling without asking the us
   query.setQueryData(['publishing', 'topic', 'topic'], { topic, drafts: [ready], sources: [], deliveries: [], events: [], versions: [] } satisfies PublishingDetail);
   const html = renderToStaticMarkup(<QueryClientProvider client={query}><TopicReview id="topic" feeds={feeds} busy={false} readyOnly act={async () => true} /></QueryClientProvider>);
   assert.match(html, /Send for scheduling<\/button>/);
-  assert.match(html, /Discard draft<\/button>/);
+  assert.match(html, /Delete draft<\/button>/);
   assert.match(html, /The complete saved copy/);
   assert.ok(!html.includes('Generate draft'));
   assert.ok(!html.includes('Resume and review'));
   assert.match(html, /automation is off; planned times are paused/);
+  query.clear();
+});
+test('destination tabs follow Blog, LinkedIn, Bluesky without changing the selected destination', () => {
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  const blog: PublishingDraft = { ...savedDraft, id: 'blog', destination: 'blog', content: { title: 'Article', summary: 'Summary', content: '<p>Blog body.</p>' } };
+  const blue: PublishingDraft = { ...savedDraft, id: 'blue', destination: 'bluesky', variant: 'source' };
+  const topic: PublishingTopic = { id: 'topic', title: 'Package', rationale: '', priority: 1, state: 'ready', error: null, drafts: [savedDraft, blue, blog], deliveries: [] };
+  query.setQueryData(['publishing', 'topic', 'topic'], { topic, drafts: topic.drafts, sources: [], deliveries: [], events: [], versions: [] } satisfies PublishingDetail);
+  const html = renderToStaticMarkup(<QueryClientProvider client={query}><TopicReview id="topic" initialDestination="linkedin" feeds={feeds} busy={false} act={async () => true} /></QueryClientProvider>);
+  assert.ok(html.indexOf('>Blog</button>') < html.indexOf('>LinkedIn</button>'));
+  assert.ok(html.indexOf('>LinkedIn</button>') < html.indexOf('>Bluesky</button>'));
+  assert.match(html, /aria-pressed="true"[^>]*>LinkedIn<\/button>/);
   query.clear();
 });
 test('blog and LinkedIn share one package approval even after a legacy partial approval', () => {

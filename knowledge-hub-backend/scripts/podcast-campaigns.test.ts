@@ -192,6 +192,54 @@ async function fixture() {
   })]);
   return { ...f, noteId };
 }
+test('deleting selected podcast posts preserves the other posts and a passed review without requiring deleted stages', async () => {
+  const f = await fixture();
+  try {
+    await f.pg.exec('CREATE TABLE podcast_episodes(note_id UUID, show_notes_note_id UUID)');
+    await store.savePodcastLinks(f.db, f.noteId, 0, links, 'human');
+    const prepared = plan();
+    prepared.sequenceRequired = true;
+    prepared.posts[1]!.assetSpec = { kind: 'launch', headline: 'Episode', quote: null, speaker: null, timestamp: null, episodeNumber: null };
+    contracts.requirePodcastCreationReview(prepared);
+    prepared.review = { ...prepared.review!, status: 'pass', reviewer: 'reviewer', checkedAt: '2026-01-01T00:00:00Z' };
+    await f.db.query('UPDATE podcast_campaigns SET plan=$2,source_revision=1 WHERE note_id=$1', [f.noteId, JSON.stringify(prepared)]);
+    // JSONB reorders nested keys, so the review fingerprint must come from the stored form, as production reviews do.
+    const stored = (await store.getPodcastCampaign(f.db, f.noteId)).plan!;
+    stored.review!.fingerprint = contracts.podcastReviewFingerprint(stored);
+    await f.db.query('UPDATE podcast_campaigns SET plan=$2 WHERE note_id=$1', [f.noteId, JSON.stringify(stored)]);
+    const blog = prepared.posts[0]!;
+    const launch = prepared.posts[1]!;
+    await assert.rejects(store.deletePodcastDraftPost(f.db, f.noteId, 0, blog.id, 'human'), /changed/);
+    let saved = await store.deletePodcastDraftPost(f.db, f.noteId, 1, blog.id, 'human');
+    assert.deepEqual(saved.plan?.posts, prepared.posts.slice(1));
+    assert.equal(saved.plan?.review?.status, 'pass');
+    assert.equal(saved.plan?.review?.fingerprint, contracts.podcastReviewFingerprint(saved.plan!));
+    assert.ok(!saved.issues.some(issue => issue.includes('Add the blog post')));
+    saved = await store.deletePodcastDraftPost(f.db, f.noteId, saved.revision, launch.id, 'human');
+    assert.deepEqual(saved.plan?.posts, prepared.posts.slice(2));
+    assert.equal(saved.plan?.review?.status, 'pass');
+    assert.ok(!saved.issues.some(issue => issue.includes('Add the episode launch')));
+    saved = await store.deletePodcastDraftPost(f.db, f.noteId, saved.revision, prepared.posts[2]!.id, 'human');
+    assert.deepEqual(saved.plan?.posts, []);
+    assert.ok(saved.issues.some(issue => issue.includes('no posts')));
+    assert.equal((await f.db.query('SELECT id FROM notes WHERE id=$1', [f.noteId])).rowCount, 1);
+  } finally { await f.close(); }
+});
+test('podcast draft deletion protects delivery attempts and approved campaigns', async () => {
+  const f = await fixture();
+  try {
+    await store.savePodcastLinks(f.db, f.noteId, 0, links, 'human');
+    const prepared = plan();
+    await f.db.query('UPDATE podcast_campaigns SET plan=$2,source_revision=1 WHERE note_id=$1', [f.noteId, JSON.stringify(prepared)]);
+    const post = prepared.posts[0]!;
+    await f.db.query(`INSERT INTO publishing_deliveries(identity,destination,account,status)
+      VALUES($1,'blog',$2,'failed')`, [contracts.podcastIdentity(f.noteId, post.id), accounts.blog]);
+    await assert.rejects(store.deletePodcastDraftPost(f.db, f.noteId, 1, post.id, 'human'), /delivery attempt/);
+    await f.db.query("UPDATE podcast_campaigns SET state='approved',approved_at=NOW() WHERE note_id=$1", [f.noteId]);
+    await assert.rejects(store.deletePodcastDraftPost(f.db, f.noteId, 1, prepared.posts[1]!.id, 'human'), /unapproved/);
+    assert.deepEqual((await store.getPodcastCampaign(f.db, f.noteId)).plan, prepared);
+  } finally { await f.close(); }
+});
 test('YouTube replacement refuses stale revisions, mismatched URLs and delivered campaigns without changing approved content', async () => {
   const f = await fixture();
   try {
