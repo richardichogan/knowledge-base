@@ -57,7 +57,7 @@ export const STRUCTURED_TOOL_DEFINITIONS: LlmToolDefinition[] = [
     type: 'function',
     function: {
       name: 'knowledge_list_tasks',
-      description: `Lists tasks matching a filter, with the exact total. Pass back nextCursor to read the next page; the answer is complete only when hasMore is false.${READ_ONLY_NOTE}`,
+      description: `Lists tasks matching a filter, with the exact total. Chat reads every matching page automatically; large results are condensed without dropping pages.${READ_ONLY_NOTE}`,
       parameters: {
         type: 'object',
         properties: {
@@ -72,7 +72,7 @@ export const STRUCTURED_TOOL_DEFINITIONS: LlmToolDefinition[] = [
     type: 'function',
     function: {
       name: 'knowledge_list_changes',
-      description: `Lists saved records (content items) whose source activity falls in a window, newest first, with the exact total. Pass back nextCursor for the next page.${READ_ONLY_NOTE}`,
+      description: `Surveys saved records (content items) whose source activity falls in a window with the exact total. Chat reads every matching page automatically, condensing oversized results. These are activity metadata, NOT article bodies. For lessons or synthesis, use mode synthesis and read relevant originals across the period before concluding; do not infer article contents from titles or build notifications.${READ_ONLY_NOTE}`,
       parameters: {
         type: 'object',
         properties: {
@@ -81,6 +81,7 @@ export const STRUCTURED_TOOL_DEFINITIONS: LlmToolDefinition[] = [
           sources: { type: 'array', items: { type: 'string' }, description: 'Only these source types.' },
           limit: { type: 'integer' },
           cursor: { type: 'string' },
+          mode: { type: 'string', enum: ['list', 'synthesis'], description: 'list for an activity listing; synthesis (default) for lessons, insights or conclusions, which also require original-source reads.' },
         },
         required: ['within'],
       },

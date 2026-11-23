@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { assembleMessages, assembleSmallTalkMessages } from '../src/ai/contextBuilder.js';
-import { startRoutingShadow, topicShiftInstruction } from '../src/ai/routingShadow.js';
+import { activeTopicHistory, startRoutingShadow, topicShiftInstruction } from '../src/ai/routingShadow.js';
 import { env } from '../src/config/env.js';
 import { DIALOGUE_POLICY_PROMPT, buildDialogueTurnPrompt, dialogueRepairInstruction, dialogueTurnMode, executionFollowThroughRepair, inViewReviewScope, isDialogueOnlyTurn, requestsOpenNoteEdit, unconfirmedNoteEditClaim } from '../src/ai/dialoguePolicy.js';
 import { DIALOGUE_SCENARIOS, SYNTHETIC_DIALOGUE_CONTEXT, dialogueFindings } from './athena-dialogue-fixtures.js';
@@ -12,20 +12,24 @@ const personas: AthenaPersona[] = [
   'web_designer', 'podcast_prep', 'podcast_show_notes',
 ];
 
-test('a topic-change prediction is advisory and preserves the conversation', async () => {
-  for (const score of [undefined, null, NaN, -1, 0.79, 1.1, '0.9']) {
+test('Decision-1 removes the old topic and summary from active context without changing saved history', async () => {
+  for (const score of [undefined, null, NaN, -1, 0.49, 1.1, '0.9']) {
     assert.equal(topicShiftInstruction(score), '');
   }
-  const guidance = topicShiftInstruction(0.9);
-  assert.match(guidance, /advisory prediction, not proof/);
+  const guidance = topicShiftInstruction(0.7549166986653255);
   const history: ConversationMessage[] = [
-    { role: 'user', content: 'Let us work on a design.' },
-    { role: 'assistant', content: 'What should it do?' },
+    { role: 'system', content: 'Earlier newsletter summary' },
+    { role: 'user', content: 'Let us work on the newsletter.' },
+    { role: 'assistant', content: 'What should the newsletter cover?' },
   ];
-  const messages = await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, history, 'Now research a public outage.', 'general', undefined, guidance);
+  const active = activeTopicHistory(history, guidance);
+  const messages = await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, active, 'What have we learned over the last few days/week?', 'general', undefined, guidance);
   assert.ok(messages[0]?.content.includes(guidance));
-  assert.deepEqual(messages.slice(1, -2), history);
-  assert.equal(messages.at(-1)?.content, 'Now research a public outage.');
+  assert.deepEqual(messages.slice(1, -2), []);
+  assert.equal(messages.at(-1)?.content, 'What have we learned over the last few days/week?');
+  assert.equal(history.length, 3);
+  assert.equal(activeTopicHistory(history, topicShiftInstruction(0.0019)), history);
+  assert.equal(activeTopicHistory(history, topicShiftInstruction(undefined)), history);
 });
 
 test('Decision-1 topic prediction uses the latest turn and preserves long-task promotion', async () => {
@@ -46,7 +50,7 @@ test('Decision-1 topic prediction uses the latest turn and preserves long-task p
       history: [{ role: 'user', content: 'Earlier design work' }],
       onLongTask: () => { promoted = true; },
     });
-    assert.match(result, /topic change may have occurred/i);
+    assert.match(result, /Decision-1 identified a new topic/);
     assert.equal(promoted, true);
   } finally {
     fetch.mock.restore();

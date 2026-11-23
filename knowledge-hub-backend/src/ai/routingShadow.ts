@@ -4,14 +4,14 @@ import { deferredTurnTraceRecorder } from './turnTrace.js';
 
 /**
  * Microsoft Decision-1 predicts capability families, long work and possible topic changes.
- * Capability and edit predictions remain observational; topic changes are advisory to the main model.
+ * Capability and edit predictions remain observational; topic changes control active history.
  */
-const SHADOW_VERSION = 'decision-1-shadow-v4';
+const SHADOW_VERSION = 'decision-1-shadow-v5';
 const TIMEOUT_MS = 8_000;
 const PREDICT_THRESHOLD = 0.5;
 /** Confidence above which a turn is moved to the background straight away. */
 const LONG_TASK_THRESHOLD = 0.7;
-const TOPIC_SHIFT_THRESHOLD = 0.8;
+const TOPIC_SHIFT_THRESHOLD = 0.5;
 const MESSAGE_CHARS = 1_500;
 const HISTORY_CHARS = 500;
 
@@ -128,13 +128,17 @@ interface DecisionAnswer { noul?: number; choice?: string; confidence?: number }
 
 export function topicShiftInstruction(score: unknown): string {
   return typeof score === 'number' && Number.isFinite(score) && score >= TOPIC_SHIFT_THRESHOLD && score <= 1
-    ? 'A topic change may have occurred. Follow the latest request and its relevant context; do not carry over an older task, deliverable, or assumptions merely because they share a chat. Keep the conversation available for explicit references and follow-ups. This is an advisory prediction, not proof; interpret the request yourself.'
+    ? 'Decision-1 identified a new topic. Earlier conversation is outside the active context for this turn. Answer the latest request on its own terms; do not inherit an earlier task, deliverable, source selection or framing. Retrieve earlier exchanges with the past-chat tools only when the user explicitly refers back to them. The saved conversation has not been deleted.'
     : '';
+}
+
+export function activeTopicHistory(history: ConversationMessage[], topicShift: string): ConversationMessage[] {
+  return topicShift ? [] : history;
 }
 
 /**
  * Starts the prediction alongside context preparation. The result is recorded in the turn trace;
- * a high-confidence topic-change signal can be used as advisory context for the current turn.
+ * a topic-change decision starts a fresh active context without deleting saved messages.
  */
 export async function startRoutingShadow(input: ShadowInput): Promise<string> {
   const endpoint = env.DECISION1_ENDPOINT;
@@ -164,6 +168,7 @@ export async function startRoutingShadow(input: ShadowInput): Promise<string> {
     const topicShift = body.answers['topic_shift']?.noul;
     await record?.('routing.shadow', {
       version: SHADOW_VERSION, status: 'ok', latencyMs: Date.now() - startedAt, threshold: PREDICT_THRESHOLD,
+      topicShiftThreshold: TOPIC_SHIFT_THRESHOLD,
       families, authorisesEdit: Number(body.answers['authorises_edit']?.noul ?? 0), topicShift,
       longTask, turnMode: mode?.choice ?? null, turnModeConfidence: mode?.confidence ?? null, usage: body.usage ?? null,
     });

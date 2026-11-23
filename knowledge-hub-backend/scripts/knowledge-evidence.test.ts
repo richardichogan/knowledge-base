@@ -8,6 +8,22 @@ import { emptyContextUsed, attachEvidence, recordToolEvidence } from '../src/ai/
 
 const ref = (id: string, kind = 'note') => ({ kind, id });
 
+test('completed structured queries do not acquire a false incomplete-count disclaimer', () => {
+  const budget = new TurnBudget();
+  budget.exhausted.add('source_chars');
+  const answer = finalizeEvidenceAnswer('The exact count is 1,205.', {
+    budget, counts: { found: 0, read: 1 }, retrievalUsed: true,
+    deterministicPath: true, deterministicComplete: true,
+  });
+  assert.match(answer, /The exact count is 1,205/);
+  assert.doesNotMatch(answer, /query did not run to completion|count.*incomplete/);
+  const failed = finalizeEvidenceAnswer('An unsupported conclusion.', {
+    budget: new TurnBudget(), counts: { found: 0, read: 0 }, retrievalUsed: true,
+    deterministicPath: true, deterministicComplete: false,
+  });
+  assert.doesNotMatch(failed, /An unsupported conclusion/);
+});
+
 test('chat search results are found evidence, while opened chats and fetched web pages are read evidence', () => {
   const ledger = createLedger();
   recordToolEvidence(ledger, 'search_past_chats', { chats: [
@@ -260,7 +276,7 @@ test('PERF-07: flag off by default and exhaustive queries need a deterministic p
   assert.equal(exhaustiveQualification('summarise this note', { deterministicPath: false, complete: false }), null);
   assert.match(exhaustiveQualification('how many tasks are overdue', { deterministicPath: false, complete: false }) ?? '', /can't give an exact count/);
   assert.equal(exhaustiveQualification('count all overdue tasks', { deterministicPath: true, complete: true }), null);
-  assert.match(exhaustiveQualification('list every task', { deterministicPath: true, complete: false }) ?? '', /partial/);
+  assert.match(exhaustiveQualification('list every task', { deterministicPath: true, complete: false }) ?? '', /not.*complete list/);
 });
 
 test('SAFE-08/SAFE-10: evidence handling is read-only and ledger holds no publish state', () => {

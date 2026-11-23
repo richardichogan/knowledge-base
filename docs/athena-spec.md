@@ -77,10 +77,24 @@ Indexed searches apply source, Discover workflow state and time constraints befo
 Short retries and date refinements retain the latest relevant user request's collection, not an assistant's mistaken search topic or the title of an open note. Explicit subject changes replace it. This is a bounded vocabulary resolver, not a claim of arbitrary natural-language understanding: the runtime exposes applied filters, unavailable coverage and collection definitions rather than silently guessing complete coverage.
 
 Across chat personas, the current request takes precedence over an earlier task or
-chat title when the subject changes. The existing Decision-1 call can supply a
-high-confidence topic-change hint to Athena; it is advisory, never deletes or
-truncates history, and does not change permissions. If Decision-1 is unavailable
-or uncertain, ordinary conversation guidance still applies.
+chat title when the subject changes. Decision-1 decides whether a turn starts a
+new topic using its 0.5 topic-change threshold. A new topic excludes earlier
+messages, their rolling summary and historical reference expansion from active
+context before retrieval and prompt assembly. The boundary persists for follow-ups;
+saved history remains visible and available through explicit past-chat retrieval.
+It does not change permissions. Failed predictions are logged and traced; without
+a valid topic-change decision the current active history is retained.
+
+Structured task and activity queries consume their actual cursor chain before
+chat can accept an answer. Exact database totals remain distinct from record
+coverage. Oversized results use the existing bounded reading/synthesis models
+across every page rather than dropping older records or requiring one chat round
+per page. Query failures, changing totals and non-advancing cursors block a
+success-shaped answer. Activity titles and timestamps are discovery metadata,
+not evidence that original bodies were read: lessons/insight requests also
+require original-source reads before Athena can reply. Plain activity listings
+can explicitly request list mode. The misleading automatic "query did not run
+to completion" prefix is removed.
 
 Full document, specification and newsletter reviews use a read-checkpoint-continue pipeline rather than a whole-document character or page cap. Each bounded page is processed into private task-scoped working memory; its summary, verified excerpts, version and continuation are committed atomically before advancing. All checkpoint summaries are subsequently combined hierarchically, with bounded inputs at each level. This is derived memory, not a claim that the final chat context contains every original character or that summarisation is lossless. Exact source passages remain rereadable by offset, and checkpoint summaries can be recalled through the same source reader using the review ID and memory offset.
 

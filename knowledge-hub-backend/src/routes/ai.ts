@@ -6,6 +6,7 @@ import { Router } from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { getDb } from '../db/db.js';
 import { handleConversationTurn, type TurnHooks, summariseSession, rollUpConversationSummary, formatSessionForThink, summarizeNoteContent, generateSessionTitle } from '../ai/conversationService.js';
+import { activeTopicHistory, startRoutingShadow } from '../ai/routingShadow.js';
 import { getOrCreateSessionHistory, getModelHistory, appendTurn, toConversationMessages, setSessionTitleIfMissing, listSessions, deleteSession, rollUpSummaryIfNeeded, getSessionPersona, setSessionPersona, getSessionProjectId, setSessionProjectId, getSessionIdForNote, linkSessionToNote, getSessionIdForItem, linkSessionToItem, ITEM_KEY_PATTERN, setGeneratedSessionTitle, renameSession, setSessionPinned, countUserTurns, searchSessions, setPendingTurn, getPendingTurn, setNextSteps, setNoteEditReceipt, parseNoteEditReceipt } from '../ai/chatSessionStore.js';
 import { proposeWriteAction, confirmWriteAction, cancelWriteAction, getPendingProposals } from '../ai/writeActionService.js';
 import { textToBlocks } from '../ai/chatTools.js';
@@ -156,7 +157,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     }
   }
   const isFirstMessage = fullHistory.length === 0;
-  const modelHistory = await getModelHistory(db, effectiveSessionId);
+  let modelHistory = await getModelHistory(db, effectiveSessionId);
 
   // Remembers which Think note (if any) this chat belongs to, so the
   // embedded Athena panel can restore it when the user switches back to
@@ -182,6 +183,9 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     await setSessionPersona(db, effectiveSessionId, requestedPersona);
   }
   const persona = requestedPersona ?? (await getSessionPersona(db, effectiveSessionId));
+  const routingPrediction = startRoutingShadow({
+    userMessage: message, history: modelHistory, pageContext, persona, onLongTask: hooks.promoteToBackground,
+  });
 
   // Brainstorm, Blog Post and Demo Designer use the reasoning slot (its deployment
   // is configured); personas listed in PERSONA_MODELS use a specific model;
@@ -261,8 +265,12 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   }
   const contextUsed = emptyContextUsed();
   const audit: { row?: TurnAuditRow } = {};
+  const topicShift = await routingPrediction;
+  hooks.signal?.throwIfAborted();
+  modelHistory = activeTopicHistory(modelHistory, topicShift);
+  hooks = { ...hooks, topicShift };
   const referenced = await resolveChatReferences(db, [
-    ...fullHistory.filter(item => item.role === 'user').map(item => item.content),
+    ...modelHistory.filter(item => item.role === 'user').map(item => item.content),
     message,
   ], new Set((await getExcludedSources(db, effectiveSessionId)).map(source => source.id)));
   hooks = { ...hooks, referenceBlock: [hooks.referenceBlock, referenced.block, backgroundWorkContextBlock(reqBody['backgroundWork']),
@@ -332,7 +340,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
       : message;
   hooks.signal?.throwIfAborted();
   const { assistantMessageId } = await withTurnSpan('chat.persist', 'persistence', () =>
-    appendTurn(db, effectiveSessionId, historyMessage, reply, { persona, sources, contextUsed }));
+    appendTurn(db, effectiveSessionId, historyMessage, reply, { persona, sources, contextUsed, topicChanged: topicShift !== '' }));
   await linkTraceMessage(assistantMessageId);
   await linkChatHandoffs(db, effectiveSessionId, assistantMessageId)
     .catch((error: unknown) => { console.error('[agents] Could not link chat handoffs to their commissioning message:', error); });

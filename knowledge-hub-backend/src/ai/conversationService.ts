@@ -57,7 +57,8 @@ import type { DemoBookends } from '../utils/demoBookends.js';
 import { ukClock } from '../sync/ukClock.js';
 import { deferredTurnTraceRecorder, recordTurnTrace, setTraceProject, withTurnTrace, withTurnSpan } from './turnTrace.js';
 import { guardArgumentLinks, guardLinks, linkBlockedMessage, linkFixNote, linkRepairInstruction, toolEvidence, type LinkFix } from './linkFinder.js';
-import { startRoutingShadow } from './routingShadow.js';
+import { activeTopicHistory, startRoutingShadow } from './routingShadow.js';
+import { readStructuredResult } from './knowledge/structuredReading.js';
 import { chatDraftNoteAction, executionFollowThroughRepair, isConversationalTurn, isDiscussionOnlyTurn, requestsOpenNoteEdit, requestsWholePieceRewrite, requestsWrittenContent, unconfirmedNoteEditClaim, workingDraftNoteId } from './dialoguePolicy.js';
 
 const RAG_USED_LIMIT = 10;
@@ -98,6 +99,8 @@ function parseToolArgs(argsJson: string): Record<string, unknown> {
 export const NOTE_EDITS_ON_THEIR_WAY = 'Changes are on their way into the note. The card below will show what landed.';
 
 export interface TurnHooks {
+  /** Already resolved by the chat route before historical references are loaded. */
+  topicShift?: string;
   onDelta?: (text: string) => void;
   /** The text streamed so far was a preamble to tool calls — clear it. */
   onReset?: () => void;
@@ -283,7 +286,8 @@ async function conversationTurn(
   if (recordDeferred) hooks.traceBackground?.(event => { void recordDeferred('turn.background', event); });
   hooks.signal?.throwIfAborted();
   if (isLightSmallTalk(userMessage, hooks)) return smallTalkTurn(db, history, userMessage, model, persona, sessionId, hooks);
-  const routingPrediction = startRoutingShadow({ userMessage, history, pageContext, persona, onLongTask: hooks.promoteToBackground });
+  const topicShift = hooks.topicShift ?? await startRoutingShadow({ userMessage, history, pageContext, persona, onLongTask: hooks.promoteToBackground });
+  history = activeTopicHistory(history, topicShift);
   const workforceRequestId = randomUUID();
   hooks.signal?.throwIfAborted();
   hooks.onActivity?.('Loading context');
@@ -428,7 +432,6 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
   const insightsBlock = toolContext.noteId !== undefined && (pageContext?.type === 'note' || pageContext?.type === 'document')
     ? await noteInsightsContextBlock(db, toolContext.noteId).catch((err: unknown) => { console.error('[note-insights] context failed:', err); return ''; })
     : '';
-  const topicShift = history.length ? await routingPrediction : '';
   hooks.signal?.throwIfAborted();
   const systemExtras = [RETRIEVAL_DICTIONARY, topicShift, reviewBlock, designBlock, podcastBlock, actionBlock, hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? NO_OUTPUTS_PANEL_NOTE : '', hooks.referenceBlock ?? '', standingBlock, peopleBlock, dateBlock, mapBlock, insightsBlock, decisionsBlock, outputsBlock, screensBlock, sheetsBlock, localFilesPrompt(localFolders)].filter((b) => b !== '').join('\n\n---\n\n');
   const safeHistory = await scrubExcludedHistory(db, history, excluded).catch(() => history.filter((m) => m.role !== 'assistant'));
@@ -579,6 +582,10 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
   let retrievalRan = false;
   let deterministicRan = false;
   let deterministicComplete = true;
+  const incompleteQueries = new Set<string>();
+  let activitySurveyNeedsSources = false;
+  let activitySourceRepair = false;
+  let originalSourceRead = false;
   let toolErrorCount = 0;
   const diagramEvidence: DiagramActionEvidence = { saved: false, queued: false };
   let diagramClaimRepaired = false;
@@ -680,6 +687,16 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
     }
     if (response.toolCalls.length === 0) {
       const reply = response.content ?? '';
+      if (activitySurveyNeedsSources && !originalSourceRead) {
+        if (activitySourceRepair || wrapUp) throw new Error('The activity survey finished, but original-source evidence was not retrieved. No unsupported synthesis was accepted.');
+        activitySourceRepair = true;
+        hooks.onReset?.();
+        messages.push({ role: 'user', content: '[Runtime evidence requirement: the activity query supplied only titles, source types and timestamps, not the contents of those records. Read relevant original records with read_knowledge_record and relevant earlier exchanges with read_past_chat before explaining what was learned. Select evidence across the requested period, not only the newest records. Give concrete findings supported by those originals; do not manufacture a general narrative from article titles or CI notifications. Load the read tools if necessary.]' });
+        continue;
+      }
+      if (incompleteQueries.size > 0) {
+        throw new Error('The requested structured query failed. No incomplete list or unsupported answer was accepted.');
+      }
       const constraint = hooks.beforeReply?.();
       if (constraint) {
         if (replyConstraintRepaired || wrapUp || i >= maxRounds - 1) throw new Error(`The required evidence could not be established: ${constraint}`);
@@ -834,7 +851,7 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
           const unreadNote = documentReview && pendingReads.size > 0
             ? `Document review incomplete: ${[...pendingReads.values()].map(page => `${page.title}: read through character ${page.endOffset} of ${page.totalChars}; continuation remains unread`).join('; ')}.`
             : '';
-          return finalizeEvidenceAnswer([answerText, unreadNote].filter(Boolean).join('\n\n'), { budget, counts, retrievalUsed: retrievalRan, deterministicPath: deterministicRan, deterministicComplete: deterministicComplete && !budget.partial });
+          return finalizeEvidenceAnswer([answerText, unreadNote].filter(Boolean).join('\n\n'), { budget, counts, retrievalUsed: retrievalRan, deterministicPath: deterministicRan, deterministicComplete });
         }
         const linked = await checkReplyLinks(response.content, !wrapUp && i < maxRounds - 1);
         if ('repair' in linked) {
@@ -986,6 +1003,27 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
           const args = parseToolArgs(toolArguments);
           const wholeRead = wholeReadRequested && sessionId !== undefined;
           const run = async (): Promise<unknown> => {
+            if (call.function.name === 'knowledge_list_tasks' || call.function.name === 'knowledge_list_changes') {
+              const started = Date.now();
+              const readingClient = getFoundryClient('document-reading').scoped({ sessionId, persona });
+              try {
+                const maxChars = Math.max(0, Math.min(budget?.remainingSourceChars() ?? 48_000,
+                  Math.max(0, remainingReviewTokens(client.reviewContextTokens(model, hooks.modelRoute), messages, tools, maxTokens)) * 2) - REVIEW_SUPPORTING_CHARS);
+                const complete = await readStructuredResult({
+                  purpose: userMessage, maxChars, metadataOnly: call.function.name === 'knowledge_list_changes',
+                  signal: hooks.signal,
+                  read: cursor => execute(JSON.stringify({ ...args, limit: 100, cursor })),
+                  onProgress: text => { hooks.onActivity?.(text); hooks.onReadingProgress?.(); },
+                  ...modelReadingSteps(readingClient, hooks.signal, false),
+                });
+                if (call.function.name === 'knowledge_list_changes' && args['mode'] !== 'list'
+                  && typeof complete.total === 'number' && complete.total > 0) activitySurveyNeedsSources = true;
+                return complete;
+              } finally {
+                readingMs += Date.now() - started;
+                hooks.onReadingProgress?.();
+              }
+            }
             if (!wholeRead) return execute(toolArguments);
             const started = Date.now();
             const readingClient = getFoundryClient('document-reading').scoped({ sessionId, persona });
@@ -1048,17 +1086,13 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
           };
           if (budget !== undefined && RETRIEVAL_TOOLS.has(call.function.name)) {
             retrievalRan = true;
-            if (wholeRead) result = await run();
+            if (wholeRead || call.function.name === 'knowledge_list_tasks' || call.function.name === 'knowledge_list_changes') result = await run();
             else {
               const timed = await budget.runRetrieval(run);
               result = timed.ok ? timed.value : { partial: true, note: budgetLimitation(budget) };
             }
           } else {
             result = await run();
-          }
-          if (DETERMINISTIC_TOOLS.has(call.function.name)) {
-            deterministicRan = true;
-            deterministicComplete &&= isDeterministicResultComplete(result);
           }
           if (RECORD_TOOLS.has(call.function.name)) retrievalRan = true;
         }
@@ -1108,6 +1142,23 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
           note: 'The combined evidence exceeds the remaining model context. This result was not supplied; do not claim a complete review.' };
         toolContent = JSON.stringify(result);
         budget?.exhausted.add('source_chars');
+      }
+      if (DETERMINISTIC_TOOLS.has(call.function.name)) {
+        deterministicRan = true;
+        const { limit: _limit, cursor: _cursor, ...filter } = requestedArgs;
+        const key = JSON.stringify([call.function.name, filter]);
+        if (isDeterministicResultComplete(result)) incompleteQueries.delete(key);
+        else incompleteQueries.add(key);
+        deterministicComplete = incompleteQueries.size === 0;
+      }
+      if (!failedRead && typeof result === 'object' && result !== null && !('partial' in result && result.partial === true)) {
+        if (call.function.name === 'read_knowledge_record' && 'status' in result && result.status === 'ok'
+          && ('record' in result && typeof result.record === 'object' && result.record !== null
+            && 'content' in result.record && typeof result.record.content === 'string' && result.record.content.length > 0
+            || 'review' in result && typeof result.review === 'object' && result.review !== null
+            && 'complete' in result.review && result.review.complete === true)) originalSourceRead = true;
+        if (call.function.name === 'read_past_chat' && 'messages' in result
+          && Array.isArray(result.messages) && result.messages.length > 0) originalSourceRead = true;
       }
       if (call.function.name === 'read_knowledge_record') updatePendingRead(pendingReads, parseToolArgs(call.function.arguments), result);
       if (call.function.name === 'create_note_draft' && !discussionOnly && requestsWrittenContent(userMessage)

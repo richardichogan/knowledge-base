@@ -134,16 +134,25 @@ export async function appendTurn(
   sessionId: string,
   userMessage: string,
   assistantReply: string,
-  replyMeta: { persona?: string; sources?: string[]; contextUsed?: unknown } = {},
+  replyMeta: { persona?: string; sources?: string[]; contextUsed?: unknown; topicChanged?: boolean } = {},
 ): Promise<{ assistantMessageId: string }> {
   const { rows } = await db.query<{ id: string; role: string }>(
-    `INSERT INTO ai_chat_messages (session_id, role, content, persona, sources, context_used)
+    `WITH inserted AS (
+       INSERT INTO ai_chat_messages (session_id, role, content, persona, sources, context_used)
        VALUES ($1, 'user', $2, NULL, NULL, NULL), ($1, 'assistant', $3, $4, $5, $6)
-     RETURNING id::text, role`,
+       RETURNING id, role
+     ), updated AS (
+       UPDATE ai_chat_sessions SET updated_at = NOW(),
+         summary = CASE WHEN $7 THEN NULL ELSE summary END,
+         summarized_through_id = CASE WHEN $7
+           THEN (SELECT id - 1 FROM inserted WHERE role = 'user')
+           ELSE summarized_through_id END
+       WHERE id = $1
+     )
+     SELECT id::text, role FROM inserted`,
     [sessionId, userMessage, assistantReply, replyMeta.persona ?? null, replyMeta.sources ?? null,
-      replyMeta.contextUsed !== undefined ? JSON.stringify(replyMeta.contextUsed) : null],
+      replyMeta.contextUsed !== undefined ? JSON.stringify(replyMeta.contextUsed) : null, replyMeta.topicChanged === true],
   );
-  await db.query(`UPDATE ai_chat_sessions SET updated_at = NOW() WHERE id = $1`, [sessionId]);
   return { assistantMessageId: rows.find((r) => r.role === 'assistant')?.id ?? '' };
 }
 
@@ -641,8 +650,9 @@ export async function rollUpSummaryIfNeeded(
   const newSummarizedThroughId = overflow[overflow.length - 1]?.id ?? session.summarized_through_id;
 
   await db.query(
-    `UPDATE ai_chat_sessions SET summary = $2, summarized_through_id = $3 WHERE id = $1`,
-    [sessionId, updatedSummary, newSummarizedThroughId],
+    `UPDATE ai_chat_sessions SET summary = $2, summarized_through_id = $3
+      WHERE id = $1 AND summarized_through_id = $4`,
+    [sessionId, updatedSummary, newSummarizedThroughId, session.summarized_through_id],
   );
 }
 

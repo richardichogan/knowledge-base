@@ -2,6 +2,46 @@
 
 **Status:** Validated
 
+**Current release — Athena topic boundaries and complete structured queries**
+
+- Reuse the existing production subscription, registry, Container App and Static
+  Web App. No infrastructure, dependency, identity, permission or migration changes.
+- Decision-1 controls active topic history and historical reference expansion.
+  Boundaries survive follow-ups without deleting the original conversation.
+- Structured chat lists consume every cursor, condense oversized results across
+  all pages and require original-source evidence for insights. Failed queries
+  cannot produce a success-shaped answer or the misleading partial-count prefix.
+
+**All validation checks pass — current release:**
+- [x] Fetch/merge origin/main; both TypeScript checks and production builds.
+- [x] Full isolated backend and frontend release runs; affected checks resolved.
+- [x] Complete affected-file run without force-exit truncation.
+- [x] Existing Azure targets, unused v364 tag and unchanged infrastructure checked.
+- [x] Bicep compilation and resource-group policy check.
+- Existing Dockerfile and locks are unchanged. The production ACR build from
+  the synchronized main commit must succeed before updating the Container App;
+  no provisioning, template deployment or role changes are required.
+
+**Section 7: Validation Proof — topic/query release (2026-11-23T14:37Z):**
+- `git fetch origin && git merge --no-edit origin/main` is current.
+  Both `npx tsc --noEmit`, both `npm run build` and `git diff --check` pass.
+- The full backend isolated runner reported 1,102 passes and one assertion still
+  expecting the removed partial-result wording. After updating that assertion,
+  all four affected files ran directly with isolated credentials and without
+  `--test-force-exit`: 83/83 pass. This includes the 1,205-record cursor regression,
+  all-page synthesis, query failures, original-source evidence distinctions,
+  persisted topic boundaries and concurrent summary protection.
+- The frontend isolated release runner passed every reported case with zero
+  failures. Full suites were not repeated after the assertion-only correction.
+- Azure confirms Alliance Tenant Reporting, backend v363, port 3000 and the
+  existing production Static Web App. Image v364 is unused. Registry pulls use
+  existing credentials; no managed-identity/RBAC changes are needed.
+  `az bicep build --file infra/main.bicep --stdout` passed, and the resource group
+  has zero policy assignments. Infrastructure and dependency manifests are unchanged.
+- No browser was opened and no authenticated live Athena conversation was run;
+  live model behaviour remains unverified. Deployment verification will check
+  the image, active revision, startup/migration logs and served frontend.
+
 **Current release — publishing approval and scheduling**
 
 - Reuse the existing production subscription, container app, registry and

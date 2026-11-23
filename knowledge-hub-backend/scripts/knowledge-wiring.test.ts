@@ -12,6 +12,7 @@ import { REVIEW_DECISIONS_DEFINITION } from '../src/ai/semanticDecisionReview.js
 import { TurnBudget, DETERMINISTIC_TOOLS, finalizeKnowledgeAnswer, isDeterministicResultComplete, searchContentPreview } from '../src/ai/knowledge/budgets.js';
 import { recordTurnAudit, type TurnAuditRow } from '../src/ai/knowledge/turnAudit.js';
 import { STRUCTURED_TOOL_DEFINITIONS, executeStructuredTool } from '../src/ai/knowledge/structuredTools.js';
+import { readStructuredResult } from '../src/ai/knowledge/structuredReading.js';
 import { createLedger, noteFound, noteRead, markUnavailable, ledgerCounts } from '../src/ai/knowledge/evidence.js';
 import { attachEvidence, emptyContextUsed, recordToolSources, recordToolEvidence } from '../src/ai/contextUsage.js';
 import type { LlmToolDefinition } from '../src/ai/foundryClient.js';
@@ -267,6 +268,85 @@ test('wiring: deterministic tools count as a path only when the result is comple
 const structuredDb = (handler: (sql: string, values: unknown[]) => unknown): Pool =>
   ({ query: (sql: string, values: unknown[] = []) => Promise.resolve(handler(sql, values)) }) as unknown as Pool;
 const NOW = new Date('2026-10-22T12:00:00Z');
+
+test('structured reading follows every cursor across 1205 records instead of answering from the first page', async () => {
+  const cursors: Array<string | undefined> = [];
+  const result = await readStructuredResult({
+    purpose: 'Review the week', maxChars: 200_000, metadataOnly: true,
+    read: async cursor => {
+      cursors.push(cursor);
+      const start = cursor === undefined ? 0 : Number(cursor);
+      const end = Math.min(start + 100, 1205);
+      return { status: 'ok', total: 1205, totalExact: true,
+        items: Array.from({ length: end - start }, (_, offset) => ({ id: `record-${start + offset}`, title: `Title ${start + offset}` })),
+        hasMore: end < 1205, nextCursor: end < 1205 ? String(end) : null };
+    },
+    summarise: async () => { throw new Error('This complete result should fit directly.'); },
+    reduce: async () => { throw new Error('This complete result should not require reduction.'); },
+  });
+  assert.equal(cursors.length, 13);
+  assert.equal(result.total, 1205);
+  assert.equal(result.hasMore, false);
+  assert.equal(isDeterministicResultComplete(result), true);
+  const items = result.items as Array<{ id: string }>;
+  assert.equal(items.length, 1205);
+  assert.equal(items.at(-1)?.id, 'record-1204');
+});
+
+test('oversized structured reading incorporates early and late pages into derived evidence', async () => {
+  const processed: string[] = [];
+  const result = await readStructuredResult({
+    purpose: 'Review the week', maxChars: 1000, metadataOnly: true,
+    read: async cursor => {
+      const index = cursor === undefined ? 0 : Number(cursor);
+      return { status: 'ok', total: 3, totalExact: true,
+        items: [{ id: `record-${index}`, title: `Page ${index}: ${'detail '.repeat(200)}` }],
+        hasMore: index < 2, nextCursor: index < 2 ? String(index + 1) : null };
+    },
+    summarise: async text => {
+      const id = (JSON.parse(text) as Array<{ id: string }>)[0]!.id;
+      processed.push(id);
+      return { summary: id, memory: id, excerpts: [] };
+    },
+    reduce: async summaries => summaries.join('; '),
+  });
+  assert.deepEqual(processed, ['record-0', 'record-1', 'record-2']);
+  assert.equal(result.derived, true);
+  assert.equal(result.summary, 'record-0; record-1; record-2');
+  assert.match(JSON.stringify(result.coverage), /original record bodies have not been read/i);
+  const ledger = createLedger();
+  recordToolEvidence(ledger, 'knowledge_list_changes', result);
+  assert.equal(ledgerCounts(ledger).read, 1);
+  assert.equal([...ledger.entries.values()][0]?.ref.kind, 'query');
+});
+
+test('failed or non-advancing structured queries cannot produce a successful incomplete answer', async () => {
+  for (const failure of [
+    { status: 'unavailable', error: 'Database unavailable' },
+    { status: 'ok', total: 3, totalExact: true, items: [{ id: 'later' }], hasMore: true, nextCursor: 'next' },
+    { status: 'ok', total: 4, totalExact: true, items: [{ id: 'later' }], hasMore: false, nextCursor: null },
+  ]) {
+    let calls = 0;
+    await assert.rejects(readStructuredResult({
+      purpose: 'Review all records', maxChars: 10_000, metadataOnly: true,
+      read: async () => ++calls === 1
+        ? { status: 'ok', total: 3, totalExact: true, items: [{ id: 'first' }], hasMore: true, nextCursor: 'next' }
+        : failure,
+      summarise: async () => { throw new Error('A failed query must not be summarised.'); },
+      reduce: async () => { throw new Error('A failed query must not be reduced.'); },
+    }));
+    assert.equal(calls, 2);
+  }
+});
+
+test('activity titles are found references, not claims that article content was read', () => {
+  const ledger = createLedger();
+  recordToolEvidence(ledger, 'knowledge_list_changes', {
+    status: 'ok', items: [{ id: 'article', title: 'An article headline' }], hasMore: false, total: 1, totalExact: true,
+  });
+  assert.equal(ledgerCounts(ledger).found, 1);
+  assert.equal(ledgerCounts(ledger).read, 0);
+});
 
 test('wiring: structured tools are routed only for count/list questions with the flag on', () => {
   const tools = STRUCTURED_TOOL_DEFINITIONS;

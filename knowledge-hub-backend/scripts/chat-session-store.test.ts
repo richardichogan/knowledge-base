@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import type { Pool } from 'pg';
-import { readPastChat, searchPastChats, searchReferencedPastChats } from '../src/ai/chatSessionStore.js';
+import { appendTurn, getModelHistory, getSessionHistory, readPastChat, rollUpSummaryIfNeeded, searchPastChats, searchReferencedPastChats } from '../src/ai/chatSessionStore.js';
+import { AI_ROLLING_SUMMARY_TRIGGER_MESSAGES } from '../src/config/constants.js';
 
 async function fixture(): Promise<PGlite> {
   const db = new PGlite();
@@ -11,6 +12,8 @@ async function fixture(): Promise<PGlite> {
       id uuid PRIMARY KEY,
       title text,
       updated_at timestamptz NOT NULL,
+      summary text,
+      summarized_through_id bigint NOT NULL DEFAULT 0,
       from_think boolean NOT NULL DEFAULT false
     );
     CREATE TABLE ai_chat_messages (
@@ -18,7 +21,12 @@ async function fixture(): Promise<PGlite> {
       session_id uuid NOT NULL REFERENCES ai_chat_sessions(id),
       role text NOT NULL,
       content text NOT NULL,
-      created_at timestamptz NOT NULL
+      created_at timestamptz NOT NULL DEFAULT NOW(),
+      persona text,
+      sources jsonb,
+      context_used jsonb,
+      next_steps jsonb,
+      note_edit_receipt jsonb
     );
     INSERT INTO ai_chat_sessions (id, title, updated_at, from_think) VALUES
       ('00000000-0000-0000-0000-000000000001', 'Topical but wrong chat', '2026-10-19T10:00:00Z', false),
@@ -33,6 +41,48 @@ async function fixture(): Promise<PGlite> {
   `);
   return db;
 }
+
+test('a saved topic boundary excludes old messages and summary from follow-ups but preserves the transcript', async () => {
+  const db = await fixture();
+  const sessionId = '00000000-0000-0000-0000-000000000003';
+  const pool = db as unknown as Pool;
+  try {
+    await db.query('UPDATE ai_chat_sessions SET summary=$2 WHERE id=$1', [sessionId, 'Earlier newsletter work']);
+    await appendTurn(pool, sessionId, 'What have we learned this week?', 'The findings from this week.', { topicChanged: true });
+    await appendTurn(pool, sessionId, 'Try again', 'The revised findings.');
+    assert.deepEqual((await getModelHistory(pool, sessionId)).map(message => message.content), [
+      'What have we learned this week?', 'The findings from this week.', 'Try again', 'The revised findings.',
+    ]);
+    const saved = await getSessionHistory(pool, sessionId);
+    assert.equal(saved.length, 5);
+    assert.match(saved[0]!.content, /decision gates/);
+  } finally {
+    await db.close();
+  }
+});
+
+test('an in-flight summary cannot restore the old topic after a new-topic turn is saved', async () => {
+  const db = await fixture();
+  const sessionId = '00000000-0000-0000-0000-000000000003';
+  const pool = db as unknown as Pool;
+  try {
+    await db.query(`INSERT INTO ai_chat_messages (session_id,role,content)
+      SELECT $1,'user','Old newsletter discussion' FROM generate_series(1,$2::integer)`,
+    [sessionId, AI_ROLLING_SUMMARY_TRIGGER_MESSAGES + 1]);
+    let summarised = false;
+    await rollUpSummaryIfNeeded(pool, sessionId, async () => {
+      summarised = true;
+      await appendTurn(pool, sessionId, 'A different topic', 'A fresh answer', { topicChanged: true });
+      return 'An obsolete newsletter summary';
+    });
+    assert.equal(summarised, true);
+    assert.deepEqual((await getModelHistory(pool, sessionId)).map(message => message.content), [
+      'A different topic', 'A fresh answer',
+    ]);
+  } finally {
+    await db.close();
+  }
+});
 
 test('past-chat search ranks the user-authored source above topical assistant repetition', async () => {
   const db = await fixture();

@@ -185,7 +185,7 @@ export function exhaustiveQualification(query: string, opts: { deterministicPath
   if (!isExhaustiveQuery(query)) return null;
   if (opts.deterministicPath && opts.complete) return null;
   return opts.deterministicPath
-    ? 'This is a partial result: the query did not run to completion, so the list and any count are incomplete.'
+    ? 'The requested records could not all be retrieved. Do not treat this as a complete list.'
     : "I can't give an exact count or say none exist from search alone; this reflects the records I found and read, not everything stored.";
 }
 
@@ -241,9 +241,10 @@ export function finalizeEvidenceAnswer(
   answer: string,
   turn: { budget: TurnBudget; counts: { found: number; read: number }; retrievalUsed: boolean; deterministicPath: boolean; deterministicComplete: boolean },
 ): string {
-  const partial = turn.deterministicPath && !turn.deterministicComplete
-    ? 'This is a partial result: the query did not run to completion, so the list and any count are incomplete.' : null;
+  if (turn.deterministicPath && !turn.deterministicComplete) {
+    return 'The requested records could not be retrieved completely, so I cannot give a supported answer.';
+  }
   const missing = turn.retrievalUsed && !turn.deterministicPath && turn.counts.found === 0 && turn.counts.read === 0 ? NOTHING_FOUND_NOTE : null;
   const limit = budgetLimitation(turn.budget);
-  return [partial, missing, limit || null, answer].filter((part): part is string => part !== null).join('\n\n');
+  return [missing, limit || null, answer].filter((part): part is string => part !== null).join('\n\n');
 }

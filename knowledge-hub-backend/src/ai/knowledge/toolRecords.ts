@@ -102,10 +102,20 @@ export function recordStructuredTool(ledger: EvidenceLedger, toolName: string, r
     noteRead(ledger, { kind: COUNT_QUERY_KIND, id: `tasks-count:${key}` }, { title: 'Task count', text: JSON.stringify(result), fields: ['total'] });
     return;
   }
+  if (result['derived'] === true && typeof result['summary'] === 'string') {
+    const key = createHash('sha256').update(JSON.stringify(args)).digest('hex').slice(0, COUNT_KEY_LENGTH);
+    noteRead(ledger, { kind: COUNT_QUERY_KIND, id: `${toolName}:${key}` }, {
+      title: 'Complete structured query survey', text: JSON.stringify(result), fields: ['total', 'coverage', 'summary'],
+    });
+    return;
+  }
   const kind = toolName === 'knowledge_list_tasks' ? 'task' : toolName === 'knowledge_list_changes' ? 'item' : null;
   if (kind === null) return;
   for (const row of objects(result['items'])) {
     const id = str(row['id']);
-    if (id !== null) readJson(ledger, kind, row, str(row['title']), str(row['projectId']));
+    if (id !== null) {
+      if (toolName === 'knowledge_list_changes') noteFound(ledger, { kind, id }, { title: str(row['title']), projectId: str(row['projectId']) });
+      else readJson(ledger, kind, row, str(row['title']), str(row['projectId']));
+    }
   }
 }
