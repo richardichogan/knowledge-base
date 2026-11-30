@@ -5,15 +5,15 @@ import { createLearningSession } from './store.js';
 
 const PREPARATION_HOUR = 22;
 const ISO_DATE_LENGTH = 10;
-export function learningDailyDate(now = new Date()): string | null {
+export function learningDailyDate(now = new Date(), schedule = { days: [0, 1, 2, 3, 4], hour: PREPARATION_HOUR }): string | null {
   const clock = ukClock(now);
-  if (clock.hour < PREPARATION_HOUR || !['Sun', 'Mon', 'Tue', 'Wed', 'Thu'].includes(clock.weekday)) return null;
+  if (clock.hour < schedule.hour || !schedule.days.includes(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(clock.weekday))) return null;
   const next = new Date(`${clock.day}T12:00:00Z`);
   next.setUTCDate(next.getUTCDate() + 1);
   return next.toISOString().slice(0, ISO_DATE_LENGTH);
 }
-export async function prepareDueLearning(db: Pool, now = new Date()): Promise<void> {
-  const dailyFor = learningDailyDate(now);
+export async function prepareDueLearning(db: Pool, now = new Date(), schedule?: { days: number[]; hour: number }): Promise<void> {
+  const dailyFor = learningDailyDate(now, schedule);
   if (!dailyFor) return;
   const owners = await db.query<{ owner_id: string }>("SELECT DISTINCT owner_id FROM learning_sessions WHERE owner_id<>'dev-user'");
   for (const { owner_id: owner } of owners.rows) {

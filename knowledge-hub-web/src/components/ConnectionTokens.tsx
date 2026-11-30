@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type ConnectionCredential } from '../services/api';
 import { describeApiError } from '../services/apiError';
 import './connectionTokens.scss';
@@ -74,7 +74,8 @@ const TokenConnection: React.FC<{ connection: ConnectionCredential; onSaved: () 
   );
 };
 
-export const ConnectionTokens: React.FC = () => {
+export const ConnectionTokens: React.FC<{ connectionId?: string }> = ({ connectionId }) => {
+  const qc = useQueryClient();
   const query = useQuery({
     queryKey: ['connection-credentials'],
     queryFn: async () => {
@@ -86,7 +87,7 @@ export const ConnectionTokens: React.FC = () => {
   });
   return (
     <section className="connection-tokens" aria-labelledby="connection-tokens-title">
-      <h3 id="connection-tokens-title">Connection tokens and API keys</h3>
+      <h3 id="connection-tokens-title">{connectionId ? 'Credential' : 'Connection tokens and API keys'}</h3>
       <p className="connection-tokens__intro">Replace credentials here without editing server settings. Saved values are encrypted and never shown again.
         Microsoft connections use their existing sign-in / reconnect flow, not pasted access tokens.</p>
       {query.isPending && <p className="connection-tokens__intro" role="status">Loading token connections...</p>}
@@ -95,8 +96,10 @@ export const ConnectionTokens: React.FC = () => {
         <button type="button" className="connection-tokens__button" onClick={() => { void query.refetch(); }}>Retry</button>
       </div>}
       <div className="connection-tokens__list">
-        {query.data?.map((connection) => (
-          <TokenConnection key={connection.id} connection={connection} onSaved={() => { void query.refetch(); }} />
+        {query.data?.filter(connection => !connectionId || connection.id === connectionId).map((connection) => (
+          <TokenConnection key={connection.id} connection={connection} onSaved={() => {
+            void query.refetch(); void qc.invalidateQueries({ queryKey: ['integration-status'] });
+          }} />
         ))}
       </div>
     </section>

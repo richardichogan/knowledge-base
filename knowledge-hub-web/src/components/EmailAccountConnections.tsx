@@ -2,7 +2,7 @@ import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../services/api';
 
-export const EmailAccountConnections: React.FC = () => {
+export const EmailAccountConnections: React.FC<{ accountId?: string }> = ({ accountId }) => {
   const query = useQuery({
     queryKey: ['email-account-connections'],
     queryFn: async () => {
@@ -20,7 +20,7 @@ export const EmailAccountConnections: React.FC = () => {
       {query.isError && <p className="email-connections__error" role="alert">Email accounts could not be loaded.
         <button type="button" onClick={() => { void query.refetch(); }}>Retry</button></p>}
       <div className="email-connections__list">
-        {query.data?.map((account) => (
+        {query.data?.filter(account => !accountId || account.id === accountId).map((account) => (
           <article key={account.id} className="email-connections__account">
             <div className="email-connections__heading">
               <span className="email-connections__address">{account.email}</span>

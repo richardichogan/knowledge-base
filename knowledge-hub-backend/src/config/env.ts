@@ -181,6 +181,7 @@ export const env = {
   /** Bluesky account used by Discovery "Post to Bluesky"; posting is disabled when the app password is unset. */
   BLUESKY_IDENTIFIER: optionalWithDefault('BLUESKY_IDENTIFIER', 'richardihogan.bsky.social'),
   get BLUESKY_APP_PASSWORD() { return credentialValue('BLUESKY_APP_PASSWORD', optional('BLUESKY_APP_PASSWORD')); },
+  get CLARITY_DATA_EXPORT_TOKEN() { return credentialValue('CLARITY_DATA_EXPORT_TOKEN', optional('CLARITY_DATA_EXPORT_TOKEN')); },
   BLUESKY_SERVICE: optionalWithDefault('BLUESKY_SERVICE', 'https://bsky.social'),
   get LINKEDIN_ACCESS_TOKEN() { return credentialValue('LINKEDIN_ACCESS_TOKEN', optional('LINKEDIN_ACCESS_TOKEN')); },
 

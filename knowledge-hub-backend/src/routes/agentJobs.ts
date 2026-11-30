@@ -17,6 +17,7 @@ import { commissionManualBlogRecheck, commissionPreparedManualBlog, prepareManua
 import { workerPool } from '../agents/engine.js';
 import { beginManualBlogEdit } from '../agents/workforce/blogDomain.js';
 import { record } from '../agents/workforce/contracts.js';
+import { readSkills } from '../agents/skills.js';
 
 export const agentJobsRouter = Router();
 const HEARTBEAT_MS = 15_000;
@@ -61,6 +62,7 @@ function appCommissionContext(req: Request, scopeValue: unknown, requestId: unkn
 }
 
 agentJobsRouter.get('/specialists', wrap(() => Promise.resolve(listSpecialists().map(({ id, name, description, subjectType }) => ({ id, name, description, subjectType })))));
+agentJobsRouter.get('/skills', wrap(req => readSkills(getDb(), optionalText(req.query['agent'], 'Agent'))));
 
 agentJobsRouter.get('/assignments', wrap(req => listAssignmentSummaries(getDb(), ownerId(req))));
 agentJobsRouter.get('/workforce-capabilities', wrap(req => {

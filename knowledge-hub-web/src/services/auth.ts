@@ -8,6 +8,8 @@
 import {
   PublicClientApplication,
   InteractionRequiredAuthError,
+  BrowserAuthError,
+  BrowserAuthErrorCodes,
   BrowserCacheLocation,
   CacheLookupPolicy,
   type AccountInfo,
@@ -29,24 +31,6 @@ function readHint(): string | undefined {
 
 function saveHint(username: string): void {
   try { window.localStorage.setItem(HINT_KEY, username); } catch { /* storage unavailable */ }
-}
-
-// Entra ends a single-page app's refresh tokens 24 hours after the last
-// interactive sign-in, however often they are used. Renewing a little earlier
-// than that, from a user gesture so the browser allows the popup, keeps the
-// session from ever reaching the expired state.
-const LAST_SIGNIN_KEY = 'kh_last_interactive_signin';
-const RENEW_AFTER_MS = 20 * 3_600_000;
-
-function readSignInAge(): number | null {
-  try {
-    const stamp = Number(window.localStorage.getItem(LAST_SIGNIN_KEY));
-    return Number.isFinite(stamp) && stamp > 0 ? Date.now() - stamp : null;
-  } catch { return null; }
-}
-
-function stampSignIn(): void {
-  try { window.localStorage.setItem(LAST_SIGNIN_KEY, String(Date.now())); } catch { /* storage unavailable */ }
 }
 
 const API_SCOPES = [`api://${CLIENT_ID}/access_as_user`];
@@ -77,40 +61,26 @@ export async function initAuth(): Promise<AccountInfo | null> {
   if (account !== null) {
     msal.setActiveAccount(account);
     saveHint(account.username);
-    if (result !== null) stampSignIn();
   }
-  armGestureRenewal();
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') armGestureRenewal();
-  });
-  authSession.subscribe(armGestureRenewal);
   return account;
 }
 
-let gestureArmed = false;
-
-/**
- * When the session has lapsed or is about to, renews it on the user's next
- * click or keypress (the only moment a browser lets a popup open). With a live
- * Microsoft session the popup closes itself; a failure leaves the dialog.
- */
-function armGestureRenewal(): void {
-  if (msal === null || gestureArmed || signingOut) return;
-  const age = readSignInAge();
-  if (!authSession.isExpired() && (age === null || age < RENEW_AFTER_MS)) return;
-  gestureArmed = true;
-  const run = (): void => {
-    window.removeEventListener('pointerdown', run, true);
-    window.removeEventListener('keydown', run, true);
-    gestureArmed = false;
-    reauthenticate().catch((err: unknown) => { console.warn('[auth] Automatic renewal failed.', err); });
-  };
-  window.addEventListener('pointerdown', run, true);
-  window.addEventListener('keydown', run, true);
-}
-
-export function signIn(): Promise<void> {
-  return reauthenticate();
+export async function signIn(): Promise<'signed-in' | 'redirecting'> {
+  try {
+    await reauthenticate();
+    return 'signed-in';
+  } catch (error) {
+    if (msal === null || !(error instanceof BrowserAuthError) ||
+        (error.errorCode !== BrowserAuthErrorCodes.popupWindowError &&
+         error.errorCode !== BrowserAuthErrorCodes.emptyWindowError)) throw error;
+    console.warn('[auth] Sign-in popup could not open; using redirect.', error);
+    const account = msal.getActiveAccount();
+    const loginHint = readHint();
+    const request = { scopes: API_SCOPES, ...(loginHint !== undefined && { loginHint }) };
+    if (account === null) await msal.loginRedirect(request);
+    else await msal.acquireTokenRedirect({ ...request, account });
+    return 'redirecting';
+  }
 }
 
 let signingOut = false;
@@ -172,7 +142,6 @@ async function authenticateInPopup(): Promise<void> {
   signingOut = false;
   window.dispatchEvent(new Event(DRAFT_IDENTITY_EVENT));
   saveHint(result.account.username);
-  stampSignIn();
   authSession.setExpired(false);
 }
 
@@ -225,12 +194,11 @@ async function renewToken(): Promise<string> {
     throw new SessionExpiredError();
   }
   try {
-    // Saved token, else the saved refresh token. No hidden-iframe fallback: a
-    // managed work PC blocks it. Interactive renewal waits for user consent.
+    // Let MSAL try the cached token, refresh token and, where supported, the
+    // existing Microsoft session in a hidden iframe before prompting.
     const result = await msal.acquireTokenSilent({
       scopes: API_SCOPES,
       account,
-      cacheLookupPolicy: CacheLookupPolicy.AccessTokenAndRefreshToken,
     });
     return result.accessToken;
   } catch (err) {
@@ -238,6 +206,24 @@ async function renewToken(): Promise<string> {
     if (err instanceof InteractionRequiredAuthError) {
       authSession.setExpired(true);
       throw new SessionExpiredError();
+    }
+    if (err instanceof BrowserAuthError &&
+        (err.errorCode === BrowserAuthErrorCodes.timedOut || err.errorCode === BrowserAuthErrorCodes.iframeClosedPrematurely)) {
+      try {
+        const result = await msal.acquireTokenSilent({
+          scopes: API_SCOPES,
+          account,
+          cacheLookupPolicy: CacheLookupPolicy.AccessTokenAndRefreshToken,
+        });
+        return result.accessToken;
+      } catch (retryError) {
+        console.warn('[auth] Renewal without an iframe failed.', retryError);
+        if (retryError instanceof InteractionRequiredAuthError) {
+          authSession.setExpired(true);
+          throw new SessionExpiredError();
+        }
+        throw retryError;
+      }
     }
     throw err;
   }

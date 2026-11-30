@@ -168,10 +168,12 @@ const NO_OUTPUTS_PANEL_NOTE = [
 const NOTE_EDIT_MAX_TOKENS = 14_000;
 
 /** Tools that change something; left out when a turn must only read. */
-const WRITE_TOOLS = new Set([...WORK_WRITE_TOOLS, ...BUILD_WRITE_TOOLS, ...USE_CASE_WRITE_TOOLS, ...DESIGN_READINESS_WRITE_TOOLS, 'apply_diagram_candidate', 'generate_project_progress_review', 'update_podcast_script', 'replace_podcast_youtube_link', 'save_design_documents', 'set_content_plan', 'create_task', 'update_task', 'create_note_draft', 'create_spark', 'propose_note_edit', 'propose_map_changes', 'propose_local_file_write', 'remember', 'forget_memory', 'save_output', 'manage_scheduled_jobs', 'manage_publishing_feeds', 'manage_goals', 'manage_proactive', 'manage_decide_queue', 'refresh_discover_picks', 'hand_off_to_specialist', 'import_meeting_list', 'create_design', ...ASSET_WRITE_TOOLS]);
+const WRITE_TOOLS = new Set([...WORK_WRITE_TOOLS, ...BUILD_WRITE_TOOLS, ...USE_CASE_WRITE_TOOLS, ...DESIGN_READINESS_WRITE_TOOLS, 'apply_diagram_candidate', 'generate_project_progress_review', 'update_podcast_script', 'replace_podcast_youtube_link', 'save_design_documents', 'set_content_plan', 'create_task', 'update_task', 'create_note_draft', 'create_spark', 'propose_note_edit', 'propose_map_changes', 'propose_local_file_write', 'remember', 'update_memory', 'create_feature_guidance', 'forget_memory', 'save_output', 'manage_scheduled_jobs', 'manage_publishing_feeds', 'manage_goals', 'manage_proactive', 'manage_decide_queue', 'refresh_discover_picks', 'hand_off_to_specialist', 'import_meeting_list', 'create_design', ...ASSET_WRITE_TOOLS]);
 WRITE_TOOLS.add('design_script_visuals');
 WRITE_TOOLS.add('apply_script_visuals');
 WRITE_TOOLS.add('publish_blog_note');
+WRITE_TOOLS.add('propose_watchlist_update');
+WRITE_TOOLS.add('propose_shared_watchlist_draft_update');
 
 /** Writes whose saved text can carry web links to people: every link in them is opened before saving. */
 const LINK_UNCHECKED_WRITES = new Set(['propose_local_file_write', 'forget_memory', 'apply_diagram_candidate', 'manage_scheduled_jobs', 'manage_publishing_feeds', 'manage_goals', 'manage_proactive', 'manage_decide_queue', 'refresh_discover_picks', 'import_meeting_list', 'hand_off_to_specialist']);
@@ -234,8 +236,7 @@ async function smallTalkTurn(
     ? (await getExcludedSources(db, sessionId).catch(() => [])).map((s) => s.id)
     : []);
   const [standingBlock, safeHistory] = await Promise.all([
-    buildStandingInstructionsBlock(db, { persona, projectId: activeProjectId, includeExamples: false })
-      .catch((err: unknown) => { console.error('[memory] could not load standing instructions:', err); return ''; }),
+    buildStandingInstructionsBlock(db, { persona, projectId: activeProjectId, includeExamples: false }),
     scrubExcludedHistory(db, history, excluded).catch(() => history.filter((m) => m.role !== 'assistant')),
   ]);
   hooks.signal?.throwIfAborted();
@@ -273,6 +274,7 @@ async function conversationTurn(
     taskStatusChanges?: TaskStatusProposal[];
     localFolders?: LocalFolder[]; localFileWrites?: LocalFileWriteProposal[];
     demoBookends?: DemoBookends[];
+    memoryTurn?: string;
     /** Waits for background tasks still changing the open note before new edits are proposed. */
     beforeNoteEdit?: () => Promise<boolean>;
   } = {},
@@ -337,8 +339,7 @@ async function conversationTurn(
     }
   }
   // Learned standing instructions + liked examples for this persona/project.
-  const standingBlock = await buildStandingInstructionsBlock(db, { persona, projectId: activeProjectId, includeExamples: true })
-    .catch((err: unknown) => { console.error('[memory] could not load standing instructions:', err); return ''; });
+  const standingBlock = await buildStandingInstructionsBlock(db, { persona, projectId: activeProjectId, includeExamples: true });
   hooks.signal?.throwIfAborted();
   const clock = ukClock();
   const dateBlock = `Current UK date: ${clock.day}. Use get_today_schedule to read today's meetings when needed.`;
@@ -470,6 +471,7 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
     .filter(t => !toolContext.podcastOwner || !['create_note_draft', 'update_note', 'save_output'].includes(t.function.name))
     .filter((t) => hooks.noOutputsPanel !== true || t.function.name !== 'save_output')
     .filter((t) => !['propose_note_edit', 'read_note_layout'].includes(t.function.name) || noteOpen)
+    .filter((t) => t.function.name !== 'read_open_watchlist_draft' || pageContext?.type === 'watchlist' && !!pageContext.watchlistDraft)
     .filter((t) => !['publish_blog_note', 'read_note_blog_publication'].includes(t.function.name) || noteOpen && !design && !toolContext.podcastOwner)
     .filter((t) => !discussionOnly || t.function.name !== 'propose_note_edit')
     .filter((t) => !['read_script_visuals', 'design_script_visuals', 'apply_script_visuals'].includes(t.function.name) || noteOpen && !design && !toolContext.podcastOwner)
@@ -491,6 +493,8 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
   if (toolContext.podcastOwner) catalog.load(['read_podcast_script', 'read_podcast_campaign']);
   if (openDiagram && permittedTools.some(tool => tool.function.name === 'hand_off_to_specialist')) catalog.load(['hand_off_to_specialist']);
   const contextCapabilities = catalog.loadPermitted([
+    ...(pageContext?.type === 'watchlist' && pageContext.watchlistDraft ? ['read_open_watchlist_draft'] : []),
+    ...(pageContext?.type === 'watchlist' ? ['read_shared_watchlist_draft', 'propose_shared_watchlist_draft_update', 'propose_watchlist_update'] : []),
     ...(openDiagram ? ['update_diagram', 'set_diagram_projects', 'hand_off_to_specialist', 'check_specialist_jobs', 'apply_diagram_candidate'] : []),
     ...(noteOpen ? ['propose_note_edit', 'read_note_layout', 'read_note_blog_publication', 'read_script_visuals', 'design_script_visuals', 'apply_script_visuals'] : []),
     ...(mapOutlineResult ? ['propose_map_changes'] : []),
@@ -996,6 +1000,7 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
             hooks.validateToolCall?.(call.function.name, parseToolArgs(argumentsJson));
             return filterExcluded(
               await executeToolCall(db, call.function.name, argumentsJson, activeProjectId ?? undefined, { sessionId, userMessage, ...toolContext, workforceRequestId, retrievalScope, retrievalAudit, excludedIds: excluded, exclusionsFailed, strictProjectId, signal: hooks.signal, mapAliases: mapOutlineResult?.aliases, mapCanvas: openMap ?? undefined, readOnly: hooks.readOnlyTools === true,
+                ...(pageContext?.type === 'watchlist' ? { watchlistDraft: pageContext.watchlistDraft, openWatchlistId: pageContext.id } : {}),
                 ...(researchDraftId ? { researchDraft: { noteId: researchDraftId, instructions: researchDraftInstructions } } : {}) }),
               excluded);
             }, { callId: call.id });

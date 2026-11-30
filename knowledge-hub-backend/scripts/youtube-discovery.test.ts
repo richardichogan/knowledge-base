@@ -108,12 +108,16 @@ test('Existing videos are enriched sequentially without changing workflow or rep
 
 test('Video deep dives use stored evidence, not watch-page navigation mistaken for full content', async () => {
   const db = new Pool();
-  const writes = mock.method(db, 'query', async () => ({ rows: [] }));
+  const writes = mock.method(db, 'query', async (sql: unknown) => ({
+    rows: typeof sql === 'string' && sql.includes("scope_type='feature'") ? [{ content: 'Prefer a distinctive angle.' }] : [],
+  }));
   const chat = mock.method(FoundryClient.prototype, 'chatBulk', async (messages) => {
     const prompt = JSON.stringify(messages);
     assert.match(prompt, /no video transcript was retrieved/);
     assert.match(prompt, /Separate background evidence/);
     assert.match(prompt, /not proof of what was said/);
+    assert.match(prompt, /Prefer a distinctive angle/);
+    assert.match(prompt, /do not invent a Microsoft connection/);
     return JSON.stringify({ news: 'A demo exists.', angle: 'Review risk controls.', format: 'blog', worth: 90 });
   });
   try {

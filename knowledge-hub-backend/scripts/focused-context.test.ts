@@ -21,6 +21,21 @@ const sessionId = '11111111-1111-4111-8111-111111111111';
 const otherSession = '22222222-2222-4222-8222-222222222222';
 const outputId = '33333333-3333-4333-8333-333333333333';
 
+test('external integrations respect mixed collection and strict project scopes', async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  const retrievalScope = { families: ['note', 'task'] as const, tool: '', inherited: false,
+    filter: { sources: ['note'] as const }, timeDefaulted: false };
+  for (const name of ['search_bluesky_posts', 'read_clarity_analytics', 'github_mcp_list_issues']) {
+    const mixed = await executeToolCall(db, name, '{}', undefined, {
+      retrievalScope: { ...retrievalScope, families: [...retrievalScope.families], filter: { sources: [...retrievalScope.filter.sources] } },
+    });
+    assert.equal((mixed as { code?: string }).code, 'scope_mismatch');
+    const project = await executeToolCall(db, name, '{}', undefined, { strictProjectId: 'imagine' });
+    assert.equal((project as { code?: string }).code, 'scope_mismatch');
+  }
+});
+
 test('saved Script reads expose actual heading levels alongside spoken text', () => {
   const blocks = [
     { type: 'heading', props: { level: 1 }, content: [{ text: 'Script title' }] },

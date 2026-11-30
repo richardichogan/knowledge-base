@@ -17,6 +17,7 @@ import { getDb } from '../db/db.js';
 import { HTTP_STATUS } from '../config/constants.js';
 import { ValidationError, NotFoundError } from '../types/errors.js';
 import type { ApiSuccess } from '../types/apiResponse.js';
+import type { Pool } from 'pg';
 
 const router = Router();
 
@@ -46,20 +47,25 @@ function rowToMapping(row: Record<string, unknown>): RepoTagMapping {
 
 // ── GET /api/repo-mappings ────────────────────────────────────────────────────
 
+export async function readRepoTagMappings(db: Pick<Pool, 'query'>): Promise<RepoTagMapping[]> {
+  const result = await db.query<Record<string, unknown>>(
+    `SELECT m.id, m.tag_id, t.name AS tag_name, t.colour AS tag_colour,
+            m.github_repos, m.gitlab_paths, m.created_at, m.updated_at
+     FROM repo_tag_mappings m
+     JOIN tags t ON t.id = m.tag_id
+     ORDER BY t.name ASC, m.created_at ASC`,
+  );
+  return result.rows.map(rowToMapping);
+}
+
 router.get('/', (_req: Request, res: Response, next: NextFunction): void => {
   void (async (): Promise<void> => {
     try {
       const db = getDb();
-      const result = await db.query<Record<string, unknown>>(
-        `SELECT m.id, m.tag_id, t.name AS tag_name, t.colour AS tag_colour,
-                m.github_repos, m.gitlab_paths, m.created_at, m.updated_at
-         FROM repo_tag_mappings m
-         JOIN tags t ON t.id = m.tag_id
-         ORDER BY t.name ASC, m.created_at ASC`,
-      );
+      const mappings = await readRepoTagMappings(db);
       const body: ApiSuccess<RepoTagMapping[]> = {
         success: true,
-        data: result.rows.map(rowToMapping),
+        data: mappings,
       };
       res.status(HTTP_STATUS.OK).json(body);
     } catch (err) { next(err); }

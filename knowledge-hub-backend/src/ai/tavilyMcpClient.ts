@@ -20,7 +20,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { LlmToolDefinition } from './foundryClient.js';
-import { TAVILY_MCP_URL, TAVILY_MCP_TOOL_CACHE_MS, TAVILY_MCP_TIMEOUT_MS } from '../config/constants.js';
+import { TAVILY_MCP_TOOL_CACHE_MS, TAVILY_MCP_TIMEOUT_MS } from '../config/constants.js';
+import { getDb } from '../db/db.js';
+import { readMcpEndpoint } from '../services/mcpEndpoints.js';
 import { env } from '../config/env.js';
 import { rethrowAssignmentControl, withAssignmentResearch } from '../agents/workforce/modelBudget.js';
 import { searchBrave } from './braveSearch.js';
@@ -29,14 +31,16 @@ interface AccountConnection {
   key: string | undefined;
   client: Client | null;
   connecting: Promise<Client> | null;
+  generation: number;
 }
 
-const primary: AccountConnection = { key: undefined, client: null, connecting: null };
-const secondary: AccountConnection = { key: undefined, client: null, connecting: null };
+const primary: AccountConnection = { key: undefined, client: null, connecting: null, generation: 0 };
+const secondary: AccountConnection = { key: undefined, client: null, connecting: null, generation: 0 };
 
 let cachedTools: LlmToolDefinition[] = [];
 let cachedToolNames: Set<string> = new Set();
 let cacheExpiresAt = 0;
+let currentEndpoint: string | null = null;
 const SEARCH_NAME = /^tavily[-_]search$/;
 const BACKUP_TOOL: LlmToolDefinition = {
   type: 'function',
@@ -62,6 +66,7 @@ export function isPublicWebSearchEnabled(): boolean {
 }
 
 function resetConnection(account: AccountConnection): void {
+  account.generation++;
   const previous = account.client;
   account.client = null;
   account.connecting = null;
@@ -69,6 +74,15 @@ function resetConnection(account: AccountConnection): void {
   if (previous !== null) {
     void previous.close().catch(() => { console.warn('[Tavily] Could not close a previous connection.'); });
   }
+}
+
+function useEndpoint(endpoint: string): void {
+  if (currentEndpoint === endpoint) return;
+  currentEndpoint = endpoint;
+  resetConnection(primary);
+  resetConnection(secondary);
+  cachedTools = [];
+  cachedToolNames = new Set();
 }
 
 function configuredAccounts(): AccountConnection[] {
@@ -88,22 +102,24 @@ export function isTavilyEnabled(): boolean {
   return configuredAccounts().length > 0;
 }
 
-async function getClient(account: AccountConnection): Promise<Client> {
+async function getClient(account: AccountConnection, endpoint: string): Promise<Client> {
+  if (currentEndpoint !== endpoint) throw new Error('Tavily endpoint changed. Retry the request.');
   if (account.client !== null) return account.client;
   if (account.connecting !== null) return account.connecting;
   const key = account.key;
   if (!key) throw new Error('Tavily account is not configured');
+  const started = account.generation;
 
   const pending = (async (): Promise<Client> => {
     const c = new Client({ name: 'knowledge-hub-athena', version: '1.0.0' });
-    const url = new URL(TAVILY_MCP_URL);
+    const url = new URL(endpoint);
     url.searchParams.set('tavilyApiKey', key);
-    const transport = new StreamableHTTPClientTransport(url);
+    const transport = new StreamableHTTPClientTransport(url, { requestInit: { redirect: 'error' } });
     // Same SDK typing gap as learnMcpClient.ts — cast at this single call site.
     await withAssignmentResearch(signal => c.connect(transport as unknown as Transport, {
       timeout: TAVILY_MCP_TIMEOUT_MS, ...(signal ? { signal } : {}),
     }));
-    if (account.key !== key) {
+    if (account.key !== key || currentEndpoint !== endpoint || account.generation !== started) {
       await c.close();
       throw new Error('Tavily credential changed while connecting');
     }
@@ -127,14 +143,27 @@ async function getClient(account: AccountConnection): Promise<Client> {
  */
 export async function getTavilyMcpTools(): Promise<LlmToolDefinition[]> {
   if (!isTavilyEnabled()) return withBackupTool([]);
+  let endpoint: string;
+  try {
+    endpoint = await readMcpEndpoint(getDb(), 'tavily', useEndpoint);
+  } catch (error) {
+    rethrowAssignmentControl(error);
+    console.error('[Tavily] Could not read endpoint configuration; Tavily tools are unavailable.');
+    return withBackupTool([]);
+  }
+  if (currentEndpoint !== endpoint) return withBackupTool([]);
   if (Date.now() < cacheExpiresAt) return withBackupTool(cachedTools);
 
   for (const account of configuredAccounts()) {
+    let observed = account.generation;
     try {
-      const c = await getClient(account);
+      const c = await getClient(account, endpoint);
+      if (account.client !== c || currentEndpoint !== endpoint) return withBackupTool([]);
+      observed = account.generation;
       const { tools } = await withAssignmentResearch(signal => c.listTools(undefined, {
         timeout: TAVILY_MCP_TIMEOUT_MS, ...(signal ? { signal } : {}),
       }));
+      if (account.generation !== observed || account.client !== c || currentEndpoint !== endpoint) return withBackupTool([]);
       cachedTools = tools.map((tool) => ({
         type: 'function' as const,
         function: {
@@ -149,7 +178,7 @@ export async function getTavilyMcpTools(): Promise<LlmToolDefinition[]> {
     } catch (err) {
       rethrowAssignmentControl(err);
       console.warn('[Tavily] Could not list tools for an account; trying the next configured account.');
-      resetConnection(account);
+      if (account.generation === observed) resetConnection(account);
     }
   }
   return withBackupTool([]);
@@ -180,9 +209,26 @@ export function tavilySearchFailure(text: string): { failed: boolean; canFallBac
 export async function callTavilyMcpTool(name: string, args: Record<string, unknown>): Promise<unknown> {
   const search = SEARCH_NAME.test(name);
   const backup = search && Boolean(env.BRAVE_SEARCH_API_KEY);
-  for (const account of configuredAccounts()) {
+  let endpoint: string | null = null;
+  if (isTavilyEnabled()) {
     try {
-      const c = await getClient(account);
+      endpoint = await readMcpEndpoint(getDb(), 'tavily', useEndpoint);
+    } catch (error) {
+      rethrowAssignmentControl(error);
+      console.error('[Tavily] Could not read endpoint configuration.');
+      return backup ? searchBrave(args) : { error: 'Tavily endpoint configuration is unavailable.' };
+    }
+  }
+  if (endpoint !== null && currentEndpoint !== endpoint) {
+    return { error: 'Tavily configuration changed. Retry the request.' };
+  }
+  for (const account of configuredAccounts()) {
+    let observed = account.generation;
+    try {
+      if (endpoint === null) throw new Error('Tavily endpoint is unavailable.');
+      const c = await getClient(account, endpoint);
+      if (account.client !== c) return { error: 'Tavily configuration changed. Retry the request.' };
+      observed = account.generation;
       const result = await withAssignmentResearch(signal => c.callTool({ name, arguments: args }, undefined, {
         timeout: TAVILY_MCP_TIMEOUT_MS, ...(signal ? { signal } : {}),
       }));
@@ -200,7 +246,7 @@ export async function callTavilyMcpTool(name: string, args: Record<string, unkno
       return { result: text !== '' ? text : result.content };
     } catch (err) {
       rethrowAssignmentControl(err);
-      resetConnection(account);
+      if (account.generation === observed) resetConnection(account);
       console.warn('[Tavily] Account connection failed; trying the next configured backup.');
     }
   }

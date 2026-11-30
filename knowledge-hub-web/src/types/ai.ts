@@ -51,6 +51,7 @@ export interface ChatPageContext {
   podcastTab?: string;
   buildSpecId?: string;
   useCaseId?: string;
+  watchlistDraft?: { content: string; baseRevision: number; savedRevision: number };
   /** e.g. "content-item", "task", "note", "spark", "document" */
   type: string;
   title: string;
@@ -290,15 +291,17 @@ export interface SavedMemory {
   content: string;
   scopeType: MemoryScopeType;
   scopeValue: string | null;
+  /** Older saved conversations may predate revision-aware notices. */
+  revision?: number;
 }
 
-export type MemoryScopeType = 'global' | 'persona' | 'project' | 'output' | 'agent';
+export type MemoryScopeType = 'global' | 'persona' | 'project' | 'output' | 'agent' | 'feature';
 export type MemoryStatus = 'active' | 'paused' | 'suggested' | 'dismissed';
 
 /** Athena's learned memory (Memory page). */
 export interface AthenaMemory {
   id: string;
-  kind: 'instruction' | 'example' | 'profile';
+  kind: 'instruction' | 'example' | 'profile' | 'memory' | 'rule';
   content: string;
   scopeType: MemoryScopeType;
   scopeValue: string | null;
@@ -308,6 +311,7 @@ export interface AthenaMemory {
   lastAppliedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  revision: number;
 }
 
 export type WriteActionType =

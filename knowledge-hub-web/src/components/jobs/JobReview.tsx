@@ -1,8 +1,21 @@
 import React, { useEffect, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../services/api';
 import { describeApiError } from '../../services/apiError';
-import type { JobDefinition, JobProposal } from '../../types/jobs';
+import type { BuiltinRoutineSchedule, JobDefinition, JobProposal } from '../../types/jobs';
 import { jobKinds, outputNames, scheduleLabel } from './jobPresentation';
+import { confirmInWatchlistEditor } from '../discover/watchlistDraftEditor';
+
+export function builtinScheduleLabel(schedule: BuiltinRoutineSchedule): string {
+  if (schedule.kind === 'startup') return 'At production server startup';
+  if (schedule.kind === 'interval') return `Every ${schedule.minutes} minutes`;
+  if (schedule.kind === 'window') return `${schedule.day === null ? 'Daily' : ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][schedule.day]} ${String(schedule.startHour).padStart(2, '0')}:00–${String(schedule.endHour).padStart(2, '0')}:00 · ${schedule.timezone}`;
+  const time = `${String(schedule.hour).padStart(2, '0')}:00`;
+  if (schedule.kind === 'weekdays') return `${schedule.days.map(day => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][day]).join(', ')} from ${time} · ${schedule.timezone}`;
+  return schedule.kind === 'weekly'
+    ? `${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][schedule.day]} at ${time} · ${schedule.timezone}`
+    : `Daily from ${time} · ${schedule.timezone}`;
+}
 
 export function JobSummary({ definition: d }: { definition: JobDefinition }): React.ReactElement {
   const publishes = d.outputs.some(output => ['slack', 'blog', 'bluesky', 'linkedin'].includes(output));
@@ -38,6 +51,7 @@ export function JobArtifacts({ value }: { value: unknown }): React.ReactElement 
       : <pre className="kh-jobs__content">{JSON.stringify(value, null, 2)}</pre>}</>;
 }
 export function JobChatConfirmations({ sessionId }: { sessionId: string | null }): React.ReactElement | null {
+  const queryClient = useQueryClient();
   const [items, setItems] = useState<JobProposal[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -57,8 +71,20 @@ export function JobChatConfirmations({ sessionId }: { sessionId: string | null }
   async function decide(id: string, confirm: boolean): Promise<void> {
     setBusy(true); setError('');
     try {
-      await api.jobs(`/proposals/${id}/${confirm ? 'confirm' : 'reject'}`, 'POST', {});
+      const proposal = items.find(item => item.id === id)?.payload;
+      const handled = confirm && proposal
+        && (proposal.operation === 'watchlist-draft-update' || proposal.operation === 'new-watchlist-draft-update')
+        && await confirmInWatchlistEditor(id, proposal);
+      if (!handled) await api.jobs(`/proposals/${id}/${confirm ? 'confirm' : 'reject'}`, 'POST', {});
       setItems(current => current.filter(p => p.id !== id));
+      if (confirm && items.some(item => item.id === id
+        && (item.payload.operation === 'feature-guidance' || item.payload.operation === 'feature-guidance-create'))) {
+        void queryClient.invalidateQueries({ queryKey: ['memories'] });
+        void queryClient.invalidateQueries({ queryKey: ['skills'] });
+      }
+      if (confirm && items.some(item => item.id === id && (item.payload.operation === 'watchlist-update' || item.payload.operation === 'watchlist-draft-update'))) {
+        void queryClient.invalidateQueries({ queryKey: ['watchlists'] });
+      }
     } catch (err) { setError(describeApiError(err)); }
     finally { setBusy(false); }
   }
@@ -66,7 +92,31 @@ export function JobChatConfirmations({ sessionId }: { sessionId: string | null }
   return <section className="kh-jobs kh-jobs--chat" aria-label="Job confirmations">
     {error && <p role="alert" className="kh-jobs__error">{error}</p>}
     {items.map(item => <article className="kh-jobs__card" key={item.id}>
-      {item.payload.operation === 'feed-settings' ? <>
+      {item.payload.operation === 'watchlist-draft-update' || item.payload.operation === 'new-watchlist-draft-update' ? <>
+        <h3>Review shared draft: {item.payload.name}</h3>
+        <p>Current shared draft</p><pre className="kh-jobs__content">{JSON.stringify(item.payload.current, null, 2)}</pre>
+        <p>Proposed shared draft</p><pre className="kh-jobs__content">{JSON.stringify(item.payload.draft, null, 2)}</pre>
+        <p>Confirmation changes the shared draft only; it does not {item.payload.operation === 'new-watchlist-draft-update' ? 'create a watchlist' : 'change the saved watchlist'}. A different editor or newer draft blocks the change. The open editor must be synchronised first.</p>
+      </> : item.payload.operation === 'watchlist-update' ? <>
+        <h3>Review watchlist: {item.payload.name}</h3>
+        <p>Current configuration</p><pre className="kh-jobs__content">{JSON.stringify(item.payload.current, null, 2)}</pre>
+        <p>Proposed configuration</p><pre className="kh-jobs__content">{JSON.stringify(item.payload.config, null, 2)}</pre>
+        <p>Confirmation checks the saved revision and blocks changes while an edit or shared draft is protected.</p>
+      </> : item.payload.operation === 'feature-guidance' ? <>
+        <h3>Review guidance for {item.payload.name}</h3>
+        <p>Current guidance</p><pre className="kh-jobs__content">{item.payload.current}</pre>
+        <p>Proposed changes</p><pre className="kh-jobs__content">{JSON.stringify(item.payload.patch, null, 2)}</pre>
+        <p>Confirmation checks the saved revision and blocks changes while an unsaved edit is protected.</p>
+      </> : item.payload.operation === 'feature-guidance-create' ? <>
+        <h3>Add guidance for {item.payload.name}</h3>
+        <p>Built-in guidance</p><pre className="kh-jobs__content">{item.payload.current}</pre>
+        <p>Proposed saved guidance</p><pre className="kh-jobs__content">{item.payload.content}</pre>
+        <p>Confirmation adds an instruction to this feature. It does not replace any existing unsaved edit or saved instruction.</p>
+      </> : item.payload.operation === 'builtin-settings' ? <>
+        <h3>Review {item.payload.name}</h3>
+        <p>{item.payload.enabled ? 'Enabled' : 'Paused'} · {builtinScheduleLabel(item.payload.schedule)}</p>
+        <p>Confirming changes the production routine settings; existing running work is not cancelled.</p>
+      </> : item.payload.operation === 'feed-settings' ? <>
         <h3>Review {item.payload.id === 'bluesky' ? 'Bluesky' : 'Blog / LinkedIn'} automation</h3>
         <p>Posting automation: <strong>{item.payload.enabled ? 'On' : 'Off'}</strong></p>
         <p>{item.payload.policy.startHour}:00–{item.payload.policy.endHour}:00 · {item.payload.policy.timezone} · {item.payload.policy.days.map(d => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d]).join(', ')}</p>

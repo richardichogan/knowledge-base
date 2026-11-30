@@ -42,6 +42,7 @@ const TimelinePage = deferredView('Activity', async () => ({ default: (await imp
 const NotesPage = deferredView('Think', async () => ({ default: (await import('./notes/NotesPage')).NotesPage }));
 const NotePopout = deferredView('Note', async () => ({ default: (await import('./notes/NotePopout')).NotePopout }));
 const DocumentsPage = deferredView('Library', async () => ({ default: (await import('./pages/DocumentsPage')).DocumentsPage }));
+const IntegrationsPage = deferredView('Integrations', async () => ({ default: (await import('./pages/IntegrationsPage')).IntegrationsPage }));
 const Presenter = deferredView('Presentation', async () => ({ default: (await import('./features/autocue/Presenter')).Presenter }));
 const GraphPage = deferredView('Graph', async () => ({ default: (await import('./pages/GraphPage')).GraphPage }));
 const AIChatPage = deferredView('Athena', async () => ({ default: (await import('./pages/AIChatPage')).AIChatPage }));
@@ -75,6 +76,7 @@ const WorkspaceRoutes: React.FC = () => {
                 <Route path="my-work" element={<MyWorkPage />} />
                 <Route path="think" element={<ThinkPage />} />
                 <Route path="library" element={<DocumentsPage />} />
+                <Route path="integrations" element={<IntegrationsPage />} />
                 <Route path="build" element={<BuildPage />} />
                 <Route path="blog-post" element={<Navigate to="/chat" replace />} />
                 <Route path="graph" element={<GraphPage />} />

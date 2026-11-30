@@ -61,6 +61,10 @@ export function agentFor(id: string | undefined | null): AgentId | undefined {
   return OWNER.get(id);
 }
 
+export function capabilitiesFor(agent: RoleId): readonly string[] {
+  return OWNERS[agent];
+}
+
 /** The first candidate that names an agent; Athena owns anything unmapped. */
 export function resolveAgent(...candidates: Array<string | undefined | null>): AgentId {
   for (const candidate of candidates) {

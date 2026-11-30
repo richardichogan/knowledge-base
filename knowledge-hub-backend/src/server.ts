@@ -41,7 +41,7 @@ const runtime = createRuntime({
     await getDb().query('SELECT 1');
     if (!sharedProductionDatabase) await recoverInterruptedWork(getDb());
     await warmUpDb();
-    stopTraceRetention = startTraceRetention(getDb());
+    if (env.NODE_ENV === 'production') stopTraceRetention = startTraceRetention(getDb());
   },
   startJobs: () => {
     if (env.ATHENA_WORKFORCE_MANUAL_BLOG) registerManualBlogExecutor(createManualBlogExecutor(getDb(), manualBlogSourceCapabilities()));

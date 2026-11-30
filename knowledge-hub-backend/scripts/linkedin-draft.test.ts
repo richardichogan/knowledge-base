@@ -85,9 +85,14 @@ test('draft endpoint handles article/email, missing content, invalid IDs and AI 
   let source = { title: 'Source', body: 'A public product announcement.', source: 'email', url: 'https://outlook.office.com/mail/id/example' };
   let found = true;
   let invalidReply = false;
+  let sawCustomGuidance = false;
   const queries: string[] = [];
   const query = mock.method(getDb(), 'query', async (sql: string, values: unknown[]) => {
     queries.push(sql);
+    if (sql.includes("scope_type='feature'")) {
+      assert.deepEqual(values, ['short-social-drafting']);
+      return { rows: [{ content: 'Use a measured, practical voice.' }] };
+    }
     assert.match(sql, /^SELECT title, body, source, url/);
     assert.match(sql, /source IN \('email', 'discovered-article'\)/);
     assert.deepEqual(values, [id]);
@@ -98,6 +103,10 @@ test('draft endpoint handles article/email, missing content, invalid IDs and AI 
     assert.equal(tokens, 700);
     assert.match(messages[0].content, /untrusted data/);
     assert.match(messages[0].content, /private email/);
+    if (messages[0].content.includes('Editorial guidance:')) {
+      assert.match(messages[0].content, /Use a measured, practical voice/);
+      sawCustomGuidance = true;
+    }
     assert.equal(JSON.parse(messages[1].content).content, source.body.slice(0, 16000));
     return invalidReply ? 'not JSON' : raw;
   });
@@ -139,6 +148,7 @@ test('draft endpoint handles article/email, missing content, invalid IDs and AI 
     assert.equal(short.status, 200);
     const shortResult = await short.json() as { data: { post: string; sourceUrl: string | null } };
     assert.ok(socialLength(shortResult.data.post, shortResult.data.sourceUrl) <= 280);
+    assert.equal(sawCustomGuidance, true);
     const afterShort = queries.length;
     assert.equal((await fetch(`${url}/invalid/linkedin-draft`, { method: 'POST' })).status, 400);
     assert.equal(queries.length, afterShort);

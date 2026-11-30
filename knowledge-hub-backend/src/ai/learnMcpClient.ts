@@ -21,47 +21,69 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { LlmToolDefinition } from './foundryClient.js';
-import { MS_LEARN_MCP_URL, MS_LEARN_MCP_TOOL_CACHE_MS, MS_LEARN_MCP_TIMEOUT_MS } from '../config/constants.js';
+import { MS_LEARN_MCP_TOOL_CACHE_MS, MS_LEARN_MCP_TIMEOUT_MS } from '../config/constants.js';
+import { getDb } from '../db/db.js';
+import { readMcpEndpoint } from '../services/mcpEndpoints.js';
 
 let client: Client | null = null;
 let connecting: Promise<Client> | null = null;
+let currentEndpoint: string | null = null;
+let generation = 0;
 
 let cachedTools: LlmToolDefinition[] = [];
 let cachedToolNames: Set<string> = new Set();
 let cacheExpiresAt = 0;
 
-async function getClient(): Promise<Client> {
+function useEndpoint(endpoint: string): void {
+  if (currentEndpoint === endpoint) return;
+  resetConnection();
+  currentEndpoint = endpoint;
+}
+
+async function getClient(endpoint: string): Promise<Client> {
+  if (currentEndpoint !== endpoint) throw new Error('Microsoft Learn endpoint changed. Retry the request.');
   if (client !== null) return client;
   if (connecting !== null) return connecting;
 
-  connecting = (async (): Promise<Client> => {
+  const started = generation;
+  const pending = (async (): Promise<Client> => {
     const c = new Client({ name: 'knowledge-hub-athena', version: '1.0.0' });
-    const transport = new StreamableHTTPClientTransport(new URL(MS_LEARN_MCP_URL));
+    const transport = new StreamableHTTPClientTransport(new URL(endpoint), { requestInit: { redirect: 'error' } });
     // The SDK's own StreamableHTTPClientTransport class doesn't quite satisfy its
     // Transport interface under `exactOptionalPropertyTypes` (a gap in the SDK's
     // published types, not a real runtime issue) — cast at this single call site.
     await c.connect(transport as unknown as Transport, { timeout: MS_LEARN_MCP_TIMEOUT_MS });
+    if (currentEndpoint !== endpoint || generation !== started) {
+      await c.close();
+      throw new Error('Microsoft Learn endpoint changed while connecting.');
+    }
     client = c;
     return c;
   })();
+  connecting = pending;
 
   try {
-    return await connecting;
+    return await pending;
   } catch (err) {
     // Connection failed — clear state so the next call retries from scratch
     // rather than being stuck reusing a dead in-flight promise.
-    client = null;
+    if (generation === started && currentEndpoint === endpoint) client = null;
     throw err;
   } finally {
-    connecting = null;
+    if (connecting === pending) connecting = null;
   }
 }
 
 /** Drops the cached connection/tool list so the next call reconnects from scratch. */
 function resetConnection(): void {
+  generation++;
+  const previous = client;
   client = null;
   connecting = null;
   cacheExpiresAt = 0;
+  cachedTools = [];
+  cachedToolNames = new Set();
+  if (previous !== null) void previous.close().catch(() => { console.warn('[Learn] Could not close a previous connection.'); });
 }
 
 /**
@@ -71,11 +93,16 @@ function resetConnection(): void {
  * server is unreachable so a Learn MCP outage never breaks chat.
  */
 export async function getLearnMcpTools(): Promise<LlmToolDefinition[]> {
-  if (Date.now() < cacheExpiresAt) return cachedTools;
-
+  let observed = generation;
   try {
-    const c = await getClient();
+    const endpoint = await readMcpEndpoint(getDb(), 'learn-mcp', useEndpoint);
+    if (currentEndpoint !== endpoint) return [];
+    if (Date.now() < cacheExpiresAt) return cachedTools;
+    const c = await getClient(endpoint);
+    if (client !== c) return [];
+    observed = generation;
     const { tools } = await c.listTools(undefined, { timeout: MS_LEARN_MCP_TIMEOUT_MS });
+    if (generation !== observed || client !== c) return [];
     cachedTools = tools.map((tool) => ({
       type: 'function' as const,
       function: {
@@ -89,7 +116,7 @@ export async function getLearnMcpTools(): Promise<LlmToolDefinition[]> {
     return cachedTools;
   } catch (err) {
     console.error('[learnMcpClient] Failed to list tools — Learn MCP tools unavailable this turn:', err);
-    resetConnection();
+    if (generation === observed) resetConnection();
     return [];
   }
 }
@@ -105,8 +132,11 @@ export function isLearnMcpTool(name: string): boolean {
  * back into the chat completion as a tool message.
  */
 export async function callLearnMcpTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+  let observed = generation;
   try {
-    const c = await getClient();
+    const c = await getClient(await readMcpEndpoint(getDb(), 'learn-mcp', useEndpoint));
+    if (client !== c) return { error: 'Microsoft Learn configuration changed. Retry the request.' };
+    observed = generation;
     const result = await c.callTool({ name, arguments: args }, undefined, { timeout: MS_LEARN_MCP_TIMEOUT_MS });
     const content = Array.isArray(result.content) ? result.content : [];
     const text = content
@@ -115,7 +145,7 @@ export async function callLearnMcpTool(name: string, args: Record<string, unknow
       .join('\n\n');
     return { result: text !== '' ? text : result.content };
   } catch (err) {
-    resetConnection();
+    if (generation === observed) resetConnection();
     return { error: err instanceof Error ? err.message : 'Microsoft Learn MCP request failed' };
   }
 }

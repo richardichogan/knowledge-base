@@ -4,6 +4,7 @@ import { env } from '../config/env.js';
 import { getDb } from '../db/db.js';
 import type { ApiSuccess } from '../types/apiResponse.js';
 import { ValidationError } from '../types/errors.js';
+import type { Pool } from 'pg';
 
 interface ConnectedRepoRow {
   repo_full_name: string;
@@ -36,10 +37,7 @@ export const repoProjectMappingsRouter = Router();
  * GET /api/repo-project-mappings/config
  * Returns connected repos, filing-role tags, and existing repo→project mappings.
  */
-repoProjectMappingsRouter.get('/config', (_req: Request, res: Response, next: NextFunction): void => {
-  void (async (): Promise<void> => {
-    try {
-      const db = getDb();
+export async function readRepoProjectMappingConfig(db: Pick<Pool, 'query'>): Promise<ApiSuccess<RepoProjectMappingConfig>> {
       const [repoResult, tagResult, mappingResult] = await Promise.all([
         db.query<ConnectedRepoRow>(
           `SELECT DISTINCT repo_full_name, provider
@@ -107,11 +105,11 @@ repoProjectMappingsRouter.get('/config', (_req: Request, res: Response, next: Ne
           })),
         },
       };
-      res.json(out);
-    } catch (err) {
-      next(err);
-    }
-  })();
+      return out;
+}
+
+repoProjectMappingsRouter.get('/config', (_req: Request, res: Response, next: NextFunction): void => {
+  void readRepoProjectMappingConfig(getDb()).then(out => res.json(out)).catch(next);
 });
 
 /**

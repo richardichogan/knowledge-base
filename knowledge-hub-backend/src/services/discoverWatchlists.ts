@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { getFoundryClient } from '../ai/foundryClient.js';
 import type { ConversationMessage } from '../types/aiContext.js';
 import { searchWatchEntities } from './watchlistSearch.js';
@@ -98,7 +98,7 @@ function toWatchlist(row: ListRow): Watchlist {
 export async function listWatchlists(db: Pool): Promise<Watchlist[]> {
   return (await db.query<ListRow>(`${LIST_SELECT} ORDER BY w.created_at DESC`)).rows.map(toWatchlist);
 }
-export async function getWatchlist(db: Pool, id: string): Promise<Watchlist> {
+export async function getWatchlist(db: Pool | PoolClient, id: string): Promise<Watchlist> {
   const row = (await db.query<ListRow>(`${LIST_SELECT} WHERE w.id=$1`, [watchlistId(id)])).rows[0];
   if (!row) throw new NotFoundError('Watchlist');
   return toWatchlist(row);
@@ -109,7 +109,7 @@ export async function watchlistBaselines(db: Pool, id: string): Promise<WatchBas
     'SELECT version,baseline,created_at FROM discover_watchlist_baselines WHERE watchlist_id=$1 ORDER BY version DESC', [id]);
   return rows.map(r => ({ version: r.version, baseline: r.baseline, createdAt: r.created_at.toISOString() }));
 }
-export async function saveWatchlist(db: Pool, input: unknown, id?: string, revision?: unknown): Promise<Watchlist> {
+export async function saveWatchlist(db: Pool | PoolClient, input: unknown, id?: string, revision?: unknown): Promise<Watchlist> {
   const config = parseWatchlist(input);
   const [sources, projects] = await Promise.all([
     db.query<{ id: string }>('SELECT id FROM discovery_sources WHERE id=ANY($1::uuid[])', [config.sourceIds]),

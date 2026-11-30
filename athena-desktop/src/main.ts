@@ -9,6 +9,7 @@ import { readFileBytes, readText, writeText } from './fileAccess';
 import { chatLinkPath, classifyUrl, isAthenaFrame, launchMode, type LaunchMode } from './navigation';
 import { isIndexable, Scanner } from './scanner';
 import { installElgato } from './elgato';
+import { createClipboardSourceReader } from './clipboardSource';
 
 const ATHENA_URL = process.env.ATHENA_URL ?? 'https://athena.themicrosoftcloudblog.com';
 const ATHENA_ORIGIN = new URL(ATHENA_URL).origin;
@@ -152,6 +153,11 @@ function handle<A extends unknown[], R>(channel: string, fn: (...args: A) => Pro
 }
 
 function registerIpc(): void {
+  const readClipboardSource = createClipboardSourceReader();
+  handle('athena:clipboard-source', async (text: string) => {
+    if (typeof text !== 'string') throw new Error('Clipboard text must be a string.');
+    return readClipboardSource(text);
+  });
   handle('athena:device', async () => ({ deviceId: (await registry.load()).deviceId, deviceName: hostname() }));
   handle('athena:list-folders', () => registry.folders());
   handle('athena:add-daily-insights', async () => {

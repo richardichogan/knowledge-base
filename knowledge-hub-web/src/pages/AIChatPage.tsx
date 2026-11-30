@@ -1904,7 +1904,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     const activeImageContext = activeImage !== null && activeImage.chatId === (sessionId ?? pendingSessionIdRef.current) ? activeImage.context : null;
     if (activeImageContext !== null) {
       chatMutation.mutate({ text: outgoing, composerDraft, pageContext: activeImageContext });
-    } else if ((isFirstMessage || contextChanged || isNoteLinkedPanel) && pageContext && !isContextDismissed) {
+    } else if ((isFirstMessage || contextChanged || isNoteLinkedPanel || pageContext?.watchlistDraft !== undefined) && pageContext && !isContextDismissed) {
       lastInjectedContextKeyRef.current = contextKey;
       chatMutation.mutate({ text: outgoing, composerDraft, pageContext });
     } else {

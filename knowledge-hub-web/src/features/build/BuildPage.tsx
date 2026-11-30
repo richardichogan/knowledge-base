@@ -557,7 +557,7 @@ export const BuildPage: React.FC = () => {
           {specsQuery.isPending && <InlineLoading description="Loading…" />}
           {specsQuery.isError && <DataNotice title="Build specs could not be loaded" error={specsQuery.error} onRetry={() => { void specsQuery.refetch(); }} />}
           {!specsQuery.isPending && !specsQuery.isError && specs.length === 0 && (
-            <p className="build-empty">No specs yet. Create a spec in Think using “New spec”, then “Send to Build”; or send an Athena output.</p>
+            <p className="build-empty">No specs yet. Write your spec as a note in Think, then choose “Send to Build”; or send an Athena output.</p>
           )}
           <ul className="build-list__items">
             {specs.map((s) => <SpecListItem key={s.id} spec={s} active={s.id === selectedId} onSelect={() => { select(s.id); }} />)}
@@ -570,11 +570,16 @@ export const BuildPage: React.FC = () => {
               onProtectionChange={setProtectedDraft}
               onDeleted={() => { void qc.invalidateQueries({ queryKey: ['build-specs'] }); select(null); }} />
           )}
-          {selectedId === null && (
+          {selectedId === null && specsQuery.isPending && (
+            <InlineLoading description="Loading specs…" />
+          )}
+          {selectedId === null && !specsQuery.isPending && (
             <p className="build-empty build-empty--main">
-              {specs.length === 0
-                ? 'Your spec and build progress will appear here.'
-                : 'Pick a spec on the left, or start a new one.'}
+              {specsQuery.isError && specsQuery.data === undefined
+                ? 'The spec list is unavailable.'
+                : specs.length === 0
+                  ? 'Your spec and build progress will appear here.'
+                  : 'Pick a spec on the left, or write a new one in Think.'}
             </p>
           )}
         </div>

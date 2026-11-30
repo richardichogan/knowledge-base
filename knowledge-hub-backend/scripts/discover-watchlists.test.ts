@@ -16,6 +16,8 @@ import { loadWatchlistProfiles, refreshWatchlistProfiles } from '../src/services
 import { profileSources } from '../src/services/watchlistSearch.js';
 import { FoundryClient } from '../src/ai/foundryClient.js';
 import { saveInterestWeight, parseInterestWeight } from '../src/services/discoverInterests.js';
+import { acquireNewWatchlistEdit, acquireWatchlistEdit, applyNewWatchlistDraftProposal, applySharedWatchlistDraftProposal, createWatchlistOnce, createWatchlistWithoutDraft, discardNewWatchlistDraft,
+  discardWatchlistDraft, releaseNewWatchlistEdit, releaseWatchlistEdit, saveNewWatchlistDraft, saveWatchlistDraft, withWatchlistMutation } from '../src/services/watchlistDrafts.js';
 import type { WatchlistInput, WatchFinding, WatchRun, Watchlist } from '../src/types/watchlists.js';
 
 const sourceId = '11111111-1111-4111-8111-111111111111';
@@ -28,6 +30,32 @@ const config = (): WatchlistInput => ({
   entities: [{ name: 'Example Product', relationship: 'competitor' }],
   criteria: ['Availability', 'Target buyer'], baseline: { text: 'CONFIDENTIAL baseline proposition', links: ['https://app.example/think?noteId=mine'] },
   sourceIds: [sourceId], projectIds: ['project-a'], cadence: 'weekly', paused: false,
+});
+
+test('Athena reads only the current browser watchlist draft in bounded pages', async () => {
+  const db = {} as Pool;
+  const content = 'x'.repeat(8_001);
+  const turn = { watchlistDraft: { content, baseRevision: 3, savedRevision: 4 } };
+  const first = await executeToolCall(db, 'read_open_watchlist_draft', '{}', undefined, turn) as {
+    content: string; nextOffset: number | null; totalChars: number; source: string;
+  };
+  assert.equal(first.content.length, 8_000);
+  assert.equal(first.totalChars, 8_001);
+  assert.equal(first.nextOffset, 8_000);
+  assert.match(first.source, /unsaved browser snapshot/);
+  const second = await executeToolCall(db, 'read_open_watchlist_draft', '{"offset":8000}', undefined, turn) as typeof first;
+  assert.equal(second.content, 'x');
+  assert.equal(second.nextOffset, null);
+  assert.deepEqual(await executeToolCall(db, 'read_open_watchlist_draft', '{}'), {
+    error: 'No readable watchlist draft was supplied by the current browser tab.',
+  });
+  assert.deepEqual(await executeToolCall(db, 'read_open_watchlist_draft', '{}', undefined, {
+    ...turn, strictProjectId: 'project-a',
+  }), { error: 'The open watchlist draft is outside the enforced retrieval scope.', code: 'scope_mismatch' });
+  assert.deepEqual(await executeToolCall(db, 'read_open_watchlist_draft', '{}', undefined, {
+    ...turn, openWatchlistId: sourceId, excludedIds: new Set([sourceId]),
+  }), { error: 'The open watchlist draft is unavailable under the current exclusion settings.' });
+  await assert.rejects(executeToolCall(db, 'read_open_watchlist_draft', '{"offset":8002}', undefined, turn), /Invalid draft offset/);
 });
 
 test('scheduled Watchlists search only gaps in fresh selected-feed evidence; Run now still searches all entities', () => {
@@ -84,6 +112,292 @@ async function fixture(): Promise<{ pg: PGlite; db: Pool }> {
   await pg.exec(profiles);
   return { pg, db: pg as unknown as Pool };
 }
+
+test('shared watchlist drafts require takeover and protect revision-checked saves', async () => {
+  const { pg, db: fixtureDb } = await fixture();
+  try {
+    await pg.exec(await readFile(new URL('../src/db/migrations/177_watchlist_drafts.sql', import.meta.url), 'utf8'));
+    const query = async (sql: string, values?: unknown[]) => {
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [], rowCount: 0 };
+      const result = await pg.query(sql, values);
+      return { rows: result.rows, rowCount: result.rows.length || result.affectedRows || 0 };
+    };
+    const db = { query, connect: async () => ({ query, release() {} }) } as unknown as Pool;
+    const initial = await saveWatchlist(fixtureDb, config());
+    const edit = await acquireWatchlistEdit(db, initial.id, false);
+    const draft = { config: { ...initial.config, question: 'A new monitoring question' },
+      criteria: initial.config.criteria.join('\n'), links: initial.config.baseline.links.join('\n') };
+    await assert.rejects(saveWatchlistDraft(db, initial.id, edit.token, { config: {}, criteria: '', links: '' }, initial.revision, 1), /invalid watchlist draft/i);
+    await saveWatchlistDraft(db, initial.id, edit.token, draft, initial.revision, 1);
+    await assert.rejects(withWatchlistMutation(db, initial.id, {}, async () => true), /protected edit or shared draft/i);
+    await releaseWatchlistEdit(db, initial.id, edit.token);
+    await assert.rejects(acquireWatchlistEdit(db, initial.id, false), /confirm takeover/i);
+    const taken = await acquireWatchlistEdit(db, initial.id, true);
+    assert.deepEqual(taken.draft, draft);
+    await assert.rejects(saveWatchlistDraft(db, initial.id, edit.token, draft, initial.revision, 2), /protection was lost/i);
+    const input = { ...draft.config, criteria: draft.criteria.split('\n'), baseline: { ...draft.config.baseline, links: draft.links.split('\n') } };
+    await assert.rejects(withWatchlistMutation(db, initial.id, { token: taken.token, sequence: 1, revision: initial.revision,
+      input: { ...input, question: 'Not the shared draft' } }, async () => true), /shared draft differs/i);
+    await assert.rejects(withWatchlistMutation(db, initial.id, { token: taken.token, sequence: 1, revision: initial.revision,
+      input }, async client => saveWatchlist(client, input, initial.id, initial.revision + 1)), /changed elsewhere/i);
+    const saved = await withWatchlistMutation(db, initial.id, { token: taken.token, sequence: 1, revision: initial.revision,
+      input }, client => saveWatchlist(client, input, initial.id, initial.revision));
+    assert.equal(saved.config.question, draft.config.question);
+    assert.equal(saved.revision, initial.revision + 1);
+    const fresh = await acquireWatchlistEdit(db, initial.id, false);
+    assert.equal(fresh.draft, null);
+    await saveWatchlistDraft(db, initial.id, fresh.token, draft, saved.revision, 1);
+    await assert.rejects(discardWatchlistDraft(db, initial.id, fresh.token, 2), /shared draft changed/i);
+    await discardWatchlistDraft(db, initial.id, fresh.token, 1);
+    await assert.rejects(saveWatchlistDraft(db, initial.id, fresh.token, draft, saved.revision, 2), /protection was lost/i);
+    assert.equal((await acquireWatchlistEdit(db, initial.id, false)).draft, null);
+  } finally { await pg.close(); }
+});
+
+test('Athena proposes a revision-checked watchlist change without saving it', async () => {
+  const { pg, db } = await fixture();
+  try {
+    await pg.exec(`CREATE TABLE managed_job_proposals(id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      session_id UUID NOT NULL,payload JSONB NOT NULL,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
+    const watchlist = await saveWatchlist(db, config());
+    const args = JSON.stringify({ watchlistId: watchlist.id, revision: watchlist.revision,
+      patch: { question: 'A new monitoring question', baseline: { text: 'Updated position' } } });
+    const sessionId = '55555555-5555-4555-8555-555555555555';
+    const proposal = await executeToolCall(db, 'propose_watchlist_update', args, undefined, { sessionId }) as {
+      confirmationRequired: boolean; proposal: { payload: { config: WatchlistInput } };
+    };
+    assert.equal(proposal.confirmationRequired, true);
+    assert.equal(proposal.proposal.payload.config.question, 'A new monitoring question');
+    assert.deepEqual(proposal.proposal.payload.config.baseline.links, watchlist.config.baseline.links);
+    assert.equal((await listWatchlists(db))[0]?.config.question, watchlist.config.question);
+    const excluded = await executeToolCall(db, 'propose_watchlist_update', args, undefined, {
+      sessionId, excludedIds: new Set([watchlist.id]),
+    }) as { code: string };
+    assert.equal(excluded.code, 'excluded');
+    const stale = await executeToolCall(db, 'propose_watchlist_update',
+      JSON.stringify({ watchlistId: watchlist.id, revision: 99, patch: { name: 'Stale' } }), undefined, { sessionId }) as { code: string };
+    assert.equal(stale.code, 'WATCHLIST_REVISION_CONFLICT');
+  } finally { await pg.close(); }
+});
+
+test('Athena reads and proposes shared draft changes without overwriting active or changed edits', async () => {
+  const { pg, db: fixtureDb } = await fixture();
+  try {
+    await pg.exec(await readFile(new URL('../src/db/migrations/177_watchlist_drafts.sql', import.meta.url), 'utf8'));
+    await pg.exec(`CREATE TABLE managed_job_proposals(id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      session_id UUID NOT NULL,payload JSONB NOT NULL,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
+    const query = async (sql: string, values?: unknown[]) => {
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [], rowCount: 0 };
+      const result = await pg.query(sql, values);
+      return { rows: result.rows, rowCount: result.rows.length || result.affectedRows || 0 };
+    };
+    const db = { query, connect: async () => ({ query, release() {} }) } as unknown as Pool;
+    const watchlist = await saveWatchlist(fixtureDb, config());
+    const edit = await acquireWatchlistEdit(db, watchlist.id, false);
+    const draft = { config: watchlist.config, criteria: `${'a'.repeat(8_100)}\nTarget buyer`, links: watchlist.config.baseline.links.join('\n') };
+    await saveWatchlistDraft(db, watchlist.id, edit.token, draft, watchlist.revision, 1);
+    const args = { watchlistId: watchlist.id };
+    const first = await executeToolCall(db, 'read_shared_watchlist_draft', JSON.stringify(args)) as {
+      content: string; nextOffset: number; version: string; sequence: number; revision: number;
+    };
+    assert.equal(first.content.length, 8_000);
+    const second = await executeToolCall(db, 'read_shared_watchlist_draft',
+      JSON.stringify({ ...args, offset: first.nextOffset, version: first.version })) as { content: string; nextOffset: null };
+    assert.deepEqual(JSON.parse(first.content + second.content), draft);
+    assert.equal(second.nextOffset, null);
+    const proposalArgs = { ...args, revision: first.revision, sequence: first.sequence, version: first.version, patch: { question: 'Revised question' } };
+    const turn = { sessionId: '55555555-5555-4555-8555-555555555555' };
+    assert.equal((await executeToolCall(db, 'propose_shared_watchlist_draft_update', JSON.stringify(proposalArgs), undefined, turn) as { code: string }).code, 'WATCHLIST_EDIT_ACTIVE');
+    assert.equal((await executeToolCall(db, 'read_shared_watchlist_draft', JSON.stringify(args), undefined, { excludedIds: new Set([watchlist.id]) }) as { code: string }).code, 'excluded');
+    assert.equal((await executeToolCall(db, 'read_shared_watchlist_draft', JSON.stringify(args), undefined, { strictProjectId: 'project-a' }) as { code: string }).code, 'scope_mismatch');
+    assert.match((await executeToolCall(db, 'propose_shared_watchlist_draft_update', JSON.stringify(proposalArgs), undefined, { ...turn, readOnly: true }) as { error: string }).error, /read-only/);
+    await releaseWatchlistEdit(db, watchlist.id, edit.token);
+    const proposal = await executeToolCall(db, 'propose_shared_watchlist_draft_update', JSON.stringify(proposalArgs), undefined, turn) as {
+      confirmationRequired: boolean; proposal: { payload: { current: unknown; draft: unknown } };
+    };
+    assert.equal(proposal.confirmationRequired, true);
+    const payload = proposal.proposal.payload;
+    const updated = await applySharedWatchlistDraftProposal(db, watchlist.id, first.revision, first.sequence, first.version, payload.current, payload.draft);
+    assert.equal((updated.draft as typeof draft).config.question, 'Revised question');
+    assert.equal((updated.draft as typeof draft).criteria, draft.criteria);
+    assert.equal((await listWatchlists(fixtureDb))[0]?.config.question, watchlist.config.question);
+    await assert.rejects(applySharedWatchlistDraftProposal(db, watchlist.id, first.revision, first.sequence, first.version, payload.current, payload.draft), /changed/i);
+    assert.equal((await executeToolCall(db, 'read_shared_watchlist_draft',
+      JSON.stringify({ ...args, offset: first.nextOffset, version: first.version })) as { code: string }).code, 'WATCHLIST_DRAFT_CONFLICT');
+    await assert.rejects(executeToolCall(db, 'propose_shared_watchlist_draft_update',
+      JSON.stringify({ ...proposalArgs, sequence: updated.sequence, version: updated.version, patch: { paused: 'yes' } }), undefined, turn), /invalid watchlist draft/i);
+    const taken = await acquireWatchlistEdit(db, watchlist.id, true);
+    await releaseWatchlistEdit(db, watchlist.id, taken.token);
+    await assert.rejects(applySharedWatchlistDraftProposal(db, watchlist.id, updated.revision, updated.sequence, updated.version, updated.draft, updated.draft), /taken over/i);
+    const afterTakeover = await executeToolCall(db, 'read_shared_watchlist_draft', JSON.stringify(args)) as typeof first;
+    await saveWatchlist(fixtureDb, { ...config(), question: 'Saved elsewhere' }, watchlist.id, watchlist.revision);
+    assert.equal((await executeToolCall(db, 'propose_shared_watchlist_draft_update',
+      JSON.stringify({ ...proposalArgs, sequence: afterTakeover.sequence, version: afterTakeover.version }), undefined, turn) as { code: string }).code, 'WATCHLIST_DRAFT_CONFLICT');
+    await assert.rejects(applySharedWatchlistDraftProposal(db, watchlist.id, afterTakeover.revision, afterTakeover.sequence, afterTakeover.version, updated.draft, updated.draft), /changed/i);
+  } finally { await pg.close(); }
+});
+
+test('active watchlist draft proposals require the matching editor and reject stale snapshots', async () => {
+  const { pg, db: fixtureDb } = await fixture();
+  try {
+    await pg.exec(await readFile(new URL('../src/db/migrations/177_watchlist_drafts.sql', import.meta.url), 'utf8'));
+    await pg.exec(await readFile(new URL('../src/db/migrations/178_new_watchlist_drafts.sql', import.meta.url), 'utf8'));
+    await pg.exec(`CREATE TABLE managed_job_proposals(id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      session_id UUID NOT NULL,payload JSONB NOT NULL,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
+    const query = async (sql: string, values?: unknown[]) => {
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [], rowCount: 0 };
+      const result = await pg.query(sql, values);
+      return { rows: result.rows, rowCount: result.rows.length || result.affectedRows || 0 };
+    };
+    const db = { query, connect: async () => ({ query, release() {} }) } as unknown as Pool;
+    const watchlist = await saveWatchlist(fixtureDb, config());
+    const draft = { config: watchlist.config, criteria: 'Availability', links: '' };
+    const edit = await acquireWatchlistEdit(db, watchlist.id, false);
+    await saveWatchlistDraft(db, watchlist.id, edit.token, draft, watchlist.revision, 1);
+    const turn = { sessionId: '55555555-5555-4555-8555-555555555555', openWatchlistId: watchlist.id,
+      watchlistDraft: { content: JSON.stringify(draft), baseRevision: watchlist.revision, savedRevision: watchlist.revision } };
+    const read = await executeToolCall(db, 'read_shared_watchlist_draft', JSON.stringify({ watchlistId: watchlist.id })) as {
+      version: string; sequence: number;
+    };
+    const args = { watchlistId: watchlist.id, revision: watchlist.revision, ...read, patch: { question: 'Updated question' } };
+    assert.equal((await executeToolCall(db, 'propose_shared_watchlist_draft_update', JSON.stringify(args), undefined, {
+      ...turn, watchlistDraft: { ...turn.watchlistDraft, content: JSON.stringify({ ...draft, criteria: 'Unsynchronised' }) },
+    }) as { code: string }).code, 'WATCHLIST_DRAFT_CONFLICT');
+    const proposal = await executeToolCall(db, 'propose_shared_watchlist_draft_update', JSON.stringify(args), undefined, turn) as {
+      proposal: { payload: { current: unknown; draft: unknown } };
+    };
+    const payload = proposal.proposal.payload;
+    await assert.rejects(applySharedWatchlistDraftProposal(db, watchlist.id, watchlist.revision, read.sequence, read.version, payload.current, payload.draft), /active/i);
+    await assert.rejects(applySharedWatchlistDraftProposal(db, watchlist.id, watchlist.revision, read.sequence, read.version, payload.current, payload.draft, secondId), /active/i);
+    const changed = await applySharedWatchlistDraftProposal(db, watchlist.id, watchlist.revision, read.sequence, read.version, payload.current, payload.draft, edit.token);
+    assert.equal((changed.draft as typeof draft).config.question, 'Updated question');
+    assert.equal((changed.draft as typeof draft).criteria, draft.criteria);
+    await assert.rejects(applySharedWatchlistDraftProposal(db, watchlist.id, watchlist.revision, read.sequence, read.version, payload.current, payload.draft, edit.token), /changed/i);
+
+    const newEdit = await acquireNewWatchlistEdit(db, 'owner', thirdId, false);
+    await saveNewWatchlistDraft(db, 'owner', newEdit.token, thirdId, draft, 1);
+    const newTurn = { userId: 'owner', sessionId: turn.sessionId,
+      watchlistDraft: { content: JSON.stringify(draft), baseRevision: 0, savedRevision: 0 } };
+    const newRead = await executeToolCall(db, 'read_shared_watchlist_draft', '{}', undefined, newTurn) as { sequence: number; version: string };
+    const newProposal = await executeToolCall(db, 'propose_shared_watchlist_draft_update',
+      JSON.stringify({ sequence: newRead.sequence, version: newRead.version, patch: { description: 'Updated description' } }), undefined, newTurn) as {
+        proposal: { payload: { current: unknown; draft: unknown } };
+      };
+    const newPayload = newProposal.proposal.payload;
+    await assert.rejects(applyNewWatchlistDraftProposal(db, 'owner', newRead.sequence, newRead.version, newPayload.current, newPayload.draft, secondId), /active/i);
+    const newChanged = await applyNewWatchlistDraftProposal(db, 'owner', newRead.sequence, newRead.version, newPayload.current, newPayload.draft, newEdit.token);
+    assert.equal((newChanged.draft as typeof draft).config.description, 'Updated description');
+    assert.equal((await listWatchlists(fixtureDb)).length, 1);
+  } finally { await pg.close(); }
+});
+
+test('retrying a new watchlist save cannot create a duplicate or replace a different draft', async () => {
+  const { pg } = await fixture();
+  try {
+    await pg.exec(await readFile(new URL('../src/db/migrations/177_watchlist_drafts.sql', import.meta.url), 'utf8'));
+    const query = async (sql: string, values?: unknown[]) => {
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [], rowCount: 0 };
+      const result = await pg.query(sql, values);
+      return { rows: result.rows, rowCount: result.rows.length || result.affectedRows || 0 };
+    };
+    const db = { query, connect: async () => ({ query, release() {} }) } as unknown as Pool;
+    const first = await createWatchlistOnce(db, secondId, config());
+    const retry = await createWatchlistOnce(db, secondId, config());
+    assert.equal(first.id, retry.id);
+    await assert.rejects(createWatchlistOnce(db, secondId, { ...config(), name: 'Different draft' }), /earlier request created watchlist/i);
+    assert.equal((await listWatchlists(db)).length, 1);
+    await saveWatchlist(db, { ...config(), question: 'Changed after creation' }, first.id, first.revision);
+    await assert.rejects(createWatchlistOnce(db, secondId, config()), /has since changed/i);
+  } finally { await pg.close(); }
+});
+
+test('new watchlist shared drafts survive takeover and guard idempotent creation', async () => {
+  const { pg } = await fixture();
+  try {
+    await pg.exec(await readFile(new URL('../src/db/migrations/177_watchlist_drafts.sql', import.meta.url), 'utf8'));
+    await pg.exec(await readFile(new URL('../src/db/migrations/178_new_watchlist_drafts.sql', import.meta.url), 'utf8'));
+    const query = async (sql: string, values?: unknown[]) => {
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [], rowCount: 0 };
+      const result = await pg.query(sql, values);
+      return { rows: result.rows, rowCount: result.rows.length || result.affectedRows || 0 };
+    };
+    const db = { query, connect: async () => ({ query, release() {} }) } as unknown as Pool;
+    const draft = { config: config(), criteria: config().criteria.join('\n'), links: config().baseline.links.join('\n') };
+    const first = await acquireNewWatchlistEdit(db, 'owner', secondId, false);
+    await saveNewWatchlistDraft(db, 'owner', first.token, secondId, draft, 1);
+    await assert.rejects(createWatchlistWithoutDraft(db, 'owner', config()), /protected new watchlist draft/i);
+    await assert.rejects(createWatchlistOnce(db, thirdId, config(), undefined, 'owner'), /protected new watchlist draft/i);
+    await assert.rejects(acquireNewWatchlistEdit(db, 'owner', thirdId, false), /takeover/i);
+    const next = await acquireNewWatchlistEdit(db, 'owner', thirdId, true);
+    assert.deepEqual(next.draft, draft);
+    assert.equal(next.creationToken, secondId);
+    await assert.rejects(saveNewWatchlistDraft(db, 'owner', first.token, secondId, draft, 2), /protection was lost/i);
+    await assert.rejects(createWatchlistOnce(db, secondId, config(),
+      { owner: 'owner', token: next.token, sequence: 2 }), /draft changed/i);
+    await assert.rejects(createWatchlistOnce(db, secondId, { ...config(), question: 'Different' },
+      { owner: 'owner', token: next.token, sequence: 1 }), /draft changed/i);
+    await saveNewWatchlistDraft(db, 'owner', next.token, thirdId, draft, 2);
+    await assert.rejects(discardNewWatchlistDraft(db, 'owner', next.token, 1), /draft changed/i);
+    const created = await createWatchlistOnce(db, thirdId, config(), { owner: 'owner', token: next.token, sequence: 2 });
+    const retry = await createWatchlistOnce(db, thirdId, config(), { owner: 'owner', token: next.token, sequence: 2 });
+    assert.equal(created.id, retry.id);
+    assert.equal((await listWatchlists(db)).length, 1);
+    const retriedEdit = await acquireNewWatchlistEdit(db, 'owner', thirdId, false);
+    await saveNewWatchlistDraft(db, 'owner', retriedEdit.token, thirdId, draft, 1);
+    const takenOver = await acquireNewWatchlistEdit(db, 'owner', thirdId, true);
+    await createWatchlistOnce(db, thirdId, config(), { owner: 'owner', token: retriedEdit.token, sequence: 1 });
+    await assert.rejects(acquireNewWatchlistEdit(db, 'owner', secondId, false), /takeover/i);
+    await saveNewWatchlistDraft(db, 'owner', takenOver.token, thirdId, { ...draft, criteria: 'Different criterion' }, 2);
+    await createWatchlistOnce(db, thirdId, config(), { owner: 'owner', token: takenOver.token, sequence: 2 });
+    await assert.rejects(acquireNewWatchlistEdit(db, 'owner', secondId, false), /takeover/i);
+    await saveNewWatchlistDraft(db, 'owner', takenOver.token, thirdId, draft, 3);
+    await createWatchlistOnce(db, thirdId, config(), { owner: 'owner', token: takenOver.token, sequence: 3 });
+    const newEdit = await acquireNewWatchlistEdit(db, 'owner', secondId, false);
+    assert.equal(newEdit.draft, null);
+    await saveNewWatchlistDraft(db, 'owner', newEdit.token, secondId, draft, 1);
+    await releaseNewWatchlistEdit(db, 'owner', newEdit.token);
+    await assert.rejects(discardNewWatchlistDraft(db, 'owner', newEdit.token, 1), /draft changed/i);
+    const restored = await acquireNewWatchlistEdit(db, 'owner', secondId, true);
+    await discardNewWatchlistDraft(db, 'owner', restored.token, 1);
+  } finally { await pg.close(); }
+});
+
+test('Athena can propose changes to an inactive new watchlist draft without creating it', async () => {
+  const { pg } = await fixture();
+  try {
+    await pg.exec(await readFile(new URL('../src/db/migrations/178_new_watchlist_drafts.sql', import.meta.url), 'utf8'));
+    await pg.exec(`CREATE TABLE managed_job_proposals(id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      session_id UUID NOT NULL,payload JSONB NOT NULL,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
+    const query = async (sql: string, values?: unknown[]) => {
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [], rowCount: 0 };
+      const result = await pg.query(sql, values);
+      return { rows: result.rows, rowCount: result.rows.length || result.affectedRows || 0 };
+    };
+    const db = { query, connect: async () => ({ query, release() {} }) } as unknown as Pool;
+    const edit = await acquireNewWatchlistEdit(db, 'owner', secondId, false);
+    const draft = { config: config(), criteria: config().criteria.join('\n'), links: config().baseline.links.join('\n') };
+    await saveNewWatchlistDraft(db, 'owner', edit.token, secondId, draft, 1);
+    const turn = { userId: 'owner', sessionId: '55555555-5555-4555-8555-555555555555' };
+    const read = await executeToolCall(db, 'read_shared_watchlist_draft', '{}', undefined, turn) as {
+      newWatchlist: boolean; sequence: number; version: string;
+    };
+    assert.equal(read.newWatchlist, true);
+    const args = { sequence: read.sequence, version: read.version, patch: { question: 'A new question' } };
+    assert.equal((await executeToolCall(db, 'propose_shared_watchlist_draft_update', JSON.stringify(args), undefined, turn) as { code: string }).code, 'WATCHLIST_EDIT_ACTIVE');
+    await releaseNewWatchlistEdit(db, 'owner', edit.token);
+    const proposed = await executeToolCall(db, 'propose_shared_watchlist_draft_update', JSON.stringify(args), undefined, turn) as {
+      proposal: { payload: { operation: string; current: unknown; draft: unknown } };
+    };
+    assert.equal(proposed.proposal.payload.operation, 'new-watchlist-draft-update');
+    const changed = await applyNewWatchlistDraftProposal(db, 'owner', read.sequence, read.version, proposed.proposal.payload.current, proposed.proposal.payload.draft);
+    assert.equal((changed.draft as typeof draft).config.question, 'A new question');
+    assert.equal((changed.draft as typeof draft).criteria, draft.criteria);
+    assert.equal((await listWatchlists(db)).length, 0);
+    await assert.rejects(applyNewWatchlistDraftProposal(db, 'owner', read.sequence, read.version, proposed.proposal.payload.current, proposed.proposal.payload.draft), /changed/i);
+    assert.deepEqual(await executeToolCall(db, 'read_shared_watchlist_draft', '{}', undefined, { userId: 'another-owner' }),
+      { found: false, message: 'No shared draft is available. Another browser may have unsynchronised local edits.' });
+  } finally { await pg.close(); }
+});
 async function article(pg: PGlite, id = articleId, title = 'Example Product announces managed agents', body = 'Example Product announced a capability. Availability is not documented.'): Promise<void> {
   await pg.query(`INSERT INTO content_items(id,source,source_id,title,body,url,published_at,relevance_score,relevance_explanation,metadata)
     VALUES($1::uuid,'discovered-article',$1::text,$2,$3,$4,date_trunc('hour',NOW())-INTERVAL '1 hour',0.8,'Useful evidence',$5)`, [
@@ -457,9 +771,20 @@ test('claim recovery prevents stale workers saving findings and scheduled runs r
 
 test('authenticated API surface validates revisions and retrieves durable data, weights rerank server-side and explain filtered articles', async () => {
   const { pg, db } = await fixture();
+  await pg.exec(await readFile(new URL('../src/db/migrations/177_watchlist_drafts.sql', import.meta.url), 'utf8'));
+  await pg.exec(await readFile(new URL('../src/db/migrations/178_new_watchlist_drafts.sql', import.meta.url), 'utf8'));
   const query = mock.method(getDb(), 'query', (sql: string, values?: unknown[]) => pg.query(sql, values));
+  const connect = mock.method(getDb(), 'connect', async () => ({
+    query: async (sql: string, values?: unknown[]) => {
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [], rowCount: 0 };
+      const result = await pg.query(sql, values);
+      return { rows: result.rows, rowCount: result.rows.length || result.affectedRows || 0 };
+    },
+    release() {},
+  }));
   const app = express();
   app.use(express.json());
+  app.use((req, _res, next) => { (req as typeof req & { userId: string }).userId = 'owner'; next(); });
   app.use('/api/discover', discoverMonitoringRouter, discoverRouter);
   app.use(errorHandler);
   const server = app.listen(0, '127.0.0.1');
@@ -510,6 +835,7 @@ test('authenticated API surface validates revisions and retrieves durable data, 
   } finally {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     query.mock.restore();
+    connect.mock.restore();
     await pg.close();
   }
 });

@@ -42,6 +42,7 @@ export interface ChatPageContext {
   podcastTab?: string;
   buildSpecId?: string;
   useCaseId?: string;
+  watchlistDraft?: { content: string; baseRevision: number; savedRevision: number };
   /** Original document/canvas currently active inside a Design conversation. */
   id?: string;
   /** e.g. "note", "canvas", "document", "content-item" */

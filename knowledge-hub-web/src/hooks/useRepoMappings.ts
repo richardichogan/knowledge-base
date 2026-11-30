@@ -6,6 +6,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../services/api';
 import type { RepoTagMapping } from '../services/api';
+import { requireApiData, requireApiSuccess } from '../services/apiError';
 
 export const REPO_MAPPINGS_KEY = ['repo-mappings'] as const;
 
@@ -14,7 +15,7 @@ export function useRepoMappings() {
     queryKey: REPO_MAPPINGS_KEY,
     queryFn: async () => {
       const res = await api.getRepoMappings();
-      return res.success ? res.data : [];
+      return requireApiData(res);
     },
     staleTime: 30_000,
   });
@@ -23,8 +24,8 @@ export function useRepoMappings() {
 export function useCreateRepoMapping() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: { tagId: string; githubRepos: string[]; gitlabPaths: string[] }) =>
-      api.createRepoMapping(input),
+    mutationFn: async (input: { tagId: string; githubRepos: string[]; gitlabPaths: string[] }) =>
+      requireApiSuccess(await api.createRepoMapping(input)),
     onSuccess: () => void qc.invalidateQueries({ queryKey: REPO_MAPPINGS_KEY }),
   });
 }
@@ -32,8 +33,8 @@ export function useCreateRepoMapping() {
 export function useUpdateRepoMapping() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, ...input }: { id: string } & Partial<Omit<RepoTagMapping, 'id' | 'tagName' | 'tagColour' | 'createdAt' | 'updatedAt'>>) =>
-      api.updateRepoMapping(id, input),
+    mutationFn: async ({ id, ...input }: { id: string } & Partial<Omit<RepoTagMapping, 'id' | 'tagName' | 'tagColour' | 'createdAt' | 'updatedAt'>>) =>
+      requireApiSuccess(await api.updateRepoMapping(id, input)),
     onSuccess: () => void qc.invalidateQueries({ queryKey: REPO_MAPPINGS_KEY }),
   });
 }
@@ -41,7 +42,7 @@ export function useUpdateRepoMapping() {
 export function useDeleteRepoMapping() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => api.deleteRepoMapping(id),
+    mutationFn: async (id: string) => requireApiSuccess(await api.deleteRepoMapping(id)),
     onSuccess: () => void qc.invalidateQueries({ queryKey: REPO_MAPPINGS_KEY }),
   });
 }

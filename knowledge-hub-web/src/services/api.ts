@@ -64,6 +64,14 @@ import type { Company, CompanyInput, CompanyPerson, PersonRelationships } from '
 
 export { DISCOVER_FORMATS, type DiscoverFormat } from '../types/discover';
 
+export interface SharedMemoryDraft {
+  content: string;
+  scopeType: MemoryScopeType;
+  scopeValue: string;
+  revision: number;
+  sequence: number;
+}
+
 export interface MuralStatus {
   clientId: string; configured: boolean; connected: boolean; boardUrl: string; redirectUrl: string;
 }
@@ -380,6 +388,9 @@ export interface ConnectionCredential {
   usingFallback: string | null;
   updatedAt: string | null;
 }
+
+export type { IntegrationStatus } from '../../../knowledge-hub-backend/src/types/integrations';
+export type { ActivityEntry, ApplicationActivity } from '../../../knowledge-hub-backend/src/types/activity';
 
 export interface EmailAccountConnection {
   id: string;
@@ -1022,6 +1033,18 @@ export class KnowledgeHubApi {
     return (await this.client.get<ApiResponse<ConnectionCredential[]>>('/api/sources/credentials')).data;
   }
 
+  async getIntegrations(): Promise<ApiResponse<import('../../../knowledge-hub-backend/src/types/integrations').IntegrationStatus[]>> {
+    return (await this.client.get<ApiResponse<import('../../../knowledge-hub-backend/src/types/integrations').IntegrationStatus[]>>('/api/sources/integrations')).data;
+  }
+
+  async updateMcpEndpoint(id: string, endpoint: string, expectedEndpoint: string): Promise<ApiResponse<{ endpoint: string }>> {
+    return (await this.client.put<ApiResponse<{ endpoint: string }>>(`/api/sources/integrations/${encodeURIComponent(id)}/mcp-endpoint`, { endpoint, expectedEndpoint })).data;
+  }
+
+  async getActivity(params: { page: number; pageSize: number; groups: string; excludeSources?: string }): Promise<ApiResponse<PaginatedList<import('../../../knowledge-hub-backend/src/types/activity').ActivityEntry>>> {
+    return (await this.client.get<ApiResponse<PaginatedList<import('../../../knowledge-hub-backend/src/types/activity').ActivityEntry>>>('/api/timeline/activity', { params })).data;
+  }
+
   async updateConnectionCredential(id: string, token: string): Promise<ApiResponse<{ verified: boolean }>> {
     return (await this.client.put<ApiResponse<{ verified: boolean }>>(`/api/sources/credentials/${encodeURIComponent(id)}`, { token })).data;
   }
@@ -1523,23 +1546,68 @@ export class KnowledgeHubApi {
   }
 
   /** All of Athena's memories (instructions, examples, profile, suggestions). */
-  async listMemories(): Promise<ApiResponse<{ memories: AthenaMemory[] }>> {
-    const r = await this.client.get<ApiResponse<{ memories: AthenaMemory[] }>>('/api/memories');
+  async listMemories(): Promise<ApiResponse<{ memories: AthenaMemory[]; categorySchemaVersion?: number }>> {
+    const r = await this.client.get<ApiResponse<{ memories: AthenaMemory[]; categorySchemaVersion?: number }>>('/api/memories');
     return r.data;
   }
 
-  async createMemory(input: { content: string; scopeType: MemoryScopeType; scopeValue?: string | null }): Promise<ApiResponse<AthenaMemory>> {
+  async memorySafeguards(): Promise<ApiResponse<{ safeguards: Array<{ id: string; name: string; description: string }> }>> {
+    const r = await this.client.get<ApiResponse<{ safeguards: Array<{ id: string; name: string; description: string }> }>>('/api/memories/safeguards');
+    return r.data;
+  }
+
+  async listSkills(): Promise<ApiResponse<import('../types/skills').AgentSkillsResponse>> {
+    const r = await this.client.get<ApiResponse<import('../types/skills').AgentSkillsResponse>>('/api/agent-jobs/skills');
+    return r.data;
+  }
+
+  async createMemory(input: { content: string; kind?: 'memory' | 'instruction' | 'rule'; scopeType: MemoryScopeType; scopeValue?: string | null }): Promise<ApiResponse<AthenaMemory>> {
     const r = await this.client.post<ApiResponse<AthenaMemory>>('/api/memories', input);
     return r.data;
   }
 
-  async updateMemory(id: string, patch: Partial<Pick<AthenaMemory, 'content' | 'scopeType' | 'scopeValue' | 'status'>>): Promise<ApiResponse<AthenaMemory>> {
+  async memoryEditingStatus(): Promise<ApiResponse<{ active: boolean }>> {
+    const r = await this.client.get<ApiResponse<{ active: boolean }>>('/api/memories/editing-status');
+    return r.data;
+  }
+
+  async sharedMemoryDrafts(): Promise<ApiResponse<{ drafts: Array<{ memoryId: string; draft: SharedMemoryDraft }> }>> {
+    const r = await this.client.get<ApiResponse<{ drafts: Array<{ memoryId: string; draft: SharedMemoryDraft }> }>>('/api/memories/drafts');
+    return r.data;
+  }
+
+  async acquireMemoryEdit(id: string, takeover = false): Promise<ApiResponse<{ token: string; draft: SharedMemoryDraft | null }>> {
+    const r = await this.client.post<ApiResponse<{ token: string; draft: SharedMemoryDraft | null }>>(`/api/memories/${id}/edit-lease`, { takeover });
+    return r.data;
+  }
+
+  async saveMemoryDraft(id: string, token: string, draft: SharedMemoryDraft): Promise<ApiResponse<{ saved: true }>> {
+    const r = await this.client.put<ApiResponse<{ saved: true }>>(`/api/memories/${id}/draft`, { token, draft });
+    return r.data;
+  }
+
+  async discardMemoryDraft(id: string, token: string, sequence: number): Promise<ApiResponse<{ discarded: true }>> {
+    const r = await this.client.delete<ApiResponse<{ discarded: true }>>(`/api/memories/${id}/draft`, { data: { token, sequence } });
+    return r.data;
+  }
+
+  async renewMemoryEdit(token: string): Promise<ApiResponse<{ renewed: true }>> {
+    const r = await this.client.put<ApiResponse<{ renewed: true }>>(`/api/memories/edit-lease/${token}`);
+    return r.data;
+  }
+
+  async releaseMemoryEdit(token: string): Promise<ApiResponse<{ released: true }>> {
+    const r = await this.client.delete<ApiResponse<{ released: true }>>(`/api/memories/edit-lease/${token}`);
+    return r.data;
+  }
+
+  async updateMemory(id: string, patch: Partial<Pick<AthenaMemory, 'content' | 'scopeType' | 'scopeValue' | 'status' | 'kind'>> & { revision: number; editLease?: string; draftSequence?: number }): Promise<ApiResponse<AthenaMemory>> {
     const r = await this.client.patch<ApiResponse<AthenaMemory>>(`/api/memories/${id}`, patch);
     return r.data;
   }
 
-  async deleteMemory(id: string): Promise<ApiResponse<{ deleted: true }>> {
-    const r = await this.client.delete<ApiResponse<{ deleted: true }>>(`/api/memories/${id}`);
+  async deleteMemory(id: string, revision: number): Promise<ApiResponse<{ deleted: true }>> {
+    const r = await this.client.delete<ApiResponse<{ deleted: true }>>(`/api/memories/${id}`, { params: { revision } });
     return r.data;
   }
 
@@ -2251,10 +2319,30 @@ export class KnowledgeHubApi {
   async getWatchlists(): Promise<ApiResponse<Watchlist[]>> {
     return (await this.client.get<ApiResponse<Watchlist[]>>('/api/discover/watchlists')).data;
   }
-  async saveWatchlist(config: WatchlistInput, existing?: { id: string; revision: number }): Promise<ApiResponse<Watchlist>> {
+  async saveWatchlist(config: WatchlistInput, existing?: { id: string; revision: number; editToken?: string; draftSequence?: number },
+    creationToken?: string, newEdit?: { editToken: string; draftSequence: number }): Promise<ApiResponse<Watchlist>> {
     return existing
-      ? (await this.client.put<ApiResponse<Watchlist>>(`/api/discover/watchlists/${existing.id}`, { ...config, revision: existing.revision })).data
-      : (await this.client.post<ApiResponse<Watchlist>>('/api/discover/watchlists', config)).data;
+      ? (await this.client.put<ApiResponse<Watchlist>>(`/api/discover/watchlists/${existing.id}`, { ...config, revision: existing.revision,
+        editToken: existing.editToken, draftSequence: existing.draftSequence })).data
+      : (await this.client.post<ApiResponse<Watchlist>>('/api/discover/watchlists', { ...config, creationToken, ...newEdit })).data;
+  }
+  async acquireNewWatchlistEdit(creationToken: string, takeover = false): Promise<ApiResponse<{ token: string; creationToken: string; draft: unknown; sequence: number }>> {
+    return (await this.client.post<ApiResponse<{ token: string; creationToken: string; draft: unknown; sequence: number }>>('/api/discover/watchlist-new/edit', { creationToken, takeover })).data;
+  }
+  async acquireWatchlistEdit(id: string, takeover = false): Promise<ApiResponse<{ token: string; draft: unknown; revision: number; sequence: number }>> {
+    return (await this.client.post<ApiResponse<{ token: string; draft: unknown; revision: number; sequence: number }>>(`/api/discover/watchlists/${id}/edit`, { takeover })).data;
+  }
+  async renewWatchlistEdit(id: string, token: string): Promise<ApiResponse<{ renewed: boolean }>> {
+    return (await this.client.put<ApiResponse<{ renewed: boolean }>>(id === 'new' ? '/api/discover/watchlist-new/edit' : `/api/discover/watchlists/${id}/edit`, { token })).data;
+  }
+  async saveWatchlistDraft(id: string, token: string, draft: unknown, revision: number, sequence: number, creationToken?: string): Promise<ApiResponse<{ saved: boolean }>> {
+    return (await this.client.put<ApiResponse<{ saved: boolean }>>(id === 'new' ? '/api/discover/watchlist-new/draft' : `/api/discover/watchlists/${id}/draft`, { token, draft, revision, sequence, creationToken })).data;
+  }
+  async discardWatchlistDraft(id: string, token: string, sequence: number): Promise<ApiResponse<{ discarded: boolean }>> {
+    return (await this.client.post<ApiResponse<{ discarded: boolean }>>(id === 'new' ? '/api/discover/watchlist-new/draft/discard' : `/api/discover/watchlists/${id}/draft/discard`, { token, sequence })).data;
+  }
+  async releaseWatchlistEdit(id: string, token: string): Promise<ApiResponse<{ released: boolean }>> {
+    return (await this.client.post<ApiResponse<{ released: boolean }>>(id === 'new' ? '/api/discover/watchlist-new/edit/release' : `/api/discover/watchlists/${id}/edit/release`, { token })).data;
   }
   async getWatchlistRuns(id: string, page = 1): Promise<ApiResponse<WatchRun[]>> {
     return (await this.client.get<ApiResponse<WatchRun[]>>(`/api/discover/watchlists/${id}/runs`, { params: { page } })).data;

@@ -54,6 +54,11 @@ test('Thursday preparation is recording-aware and DST-safe, with bounded daytime
   assert.equal(podcastPrepDue('2026-10-30', new Date('2026-10-29T07:00:00Z')), true);
   assert.equal(podcastPrepDue('2026-10-30', new Date('2026-10-29T06:59:00Z')), false);
   assert.equal(podcastPrepDue(recording, new Date('2026-10-16T06:00:00Z')), false);
+  const window = { startHour: 10, endHour: 12 };
+  assert.equal(podcastPrepDue(recording, new Date('2026-10-15T08:59:00Z'), window), false);
+  assert.equal(podcastPrepDue(recording, new Date('2026-10-15T09:00:00Z'), window), true);
+  assert.equal(podcastPrepDue(recording, new Date('2026-10-15T11:00:00Z'), window), false);
+  assert.equal(podcastPrepDue('2026-10-23', new Date('2026-10-15T09:00:00Z'), window), false);
 });
 
 test('an explicitly documented Monday release resolves to Friday without rewriting the schedule; calendar recording dates take precedence', () => {

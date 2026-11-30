@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Link } from 'react-router-dom';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchNote, fetchNotesPage } from '../../notes/noteStorage';
 import { nextNotesPage } from '../../notes/noteListState';
@@ -29,7 +30,6 @@ export function Presenter(): React.JSX.Element {
   const [demoOpening, setDemoOpening] = useState(false);
   const [opacity, setOpacity] = useState(100);
   const busyRef = useRef(false);
-  const [pairing, setPairing] = useState<{ enabled: boolean; error: string | null } | null>(null);
   const notes = useInfiniteQuery({
     queryKey: ['presentation-notes', search], queryFn: ({ pageParam }) => fetchNotesPage(pageParam, { q: search }),
     initialPageParam: 1, getNextPageParam: nextNotesPage, enabled: desktop !== undefined,
@@ -89,9 +89,9 @@ export function Presenter(): React.JSX.Element {
     let active = true;
     const off = desktop.onState(value => { if (active) setState(value); });
     const offNote = desktop.onNote(value => { if (active) setNoteId(value); });
-    void Promise.all([desktop.state(), desktop.displays(), desktop.pairingStatus()]).then(([value, available, paired]) => {
+    void Promise.all([desktop.state(), desktop.displays()]).then(([value, available]) => {
       if (!active) return;
-      setState(value); setDisplays(available); setPairing(paired);
+      setState(value); setDisplays(available);
       const preferred = available.find(display => display.preferred && !display.primary);
       if (preferred) setDisplayId(String(preferred.id));
       const preferredDemo = available.find(display => display.preferredDemo && !display.primary);
@@ -292,15 +292,8 @@ export function Presenter(): React.JSX.Element {
         </section>
         <section>
           <h2>Stream Deck</h2>
-          <p>{pairing?.enabled ? 'Local connection enabled. Pair the Athena plugin using your key.' : 'Enable the local connection, then paste the copied key into the Athena plugin in Stream Deck.'}</p>
-          {pairing?.error && <p className="kh-presenter__error" role="alert">{pairing.error}</p>}
-          <div className="kh-presenter__row">
-            <button disabled={busy} onClick={() => { void action(async () => setPairing(await desktop.pair()), 'New pairing key copied. Paste it into the Athena plugin; previous keys are revoked.'); }}>{pairing?.enabled ? 'Replace pairing key' : 'Enable & copy pairing key'}</button>
-            {pairing?.enabled && <>
-              <button disabled={busy} onClick={() => { void action(() => desktop.copyKey(), 'Pairing key copied.'); }}>Copy key</button>
-              <button disabled={busy} onClick={() => { void action(async () => setPairing(await desktop.revoke()), 'Stream Deck connection disabled.'); }}>Disable</button>
-            </>}
-          </div>
+          <p>Stream Deck connection and pairing settings are managed in Integrations.</p>
+          <Link className="kh-presenter__integration-link" to="/integrations?integration=stream-deck">Stream Deck settings</Link>
           <p>Athena Desktop must be running. Press Speak to Athena once to record; press it again to transcribe and send your message, including any existing draft.</p>
         </section>
       </aside>

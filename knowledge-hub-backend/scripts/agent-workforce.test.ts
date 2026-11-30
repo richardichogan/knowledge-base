@@ -34,6 +34,8 @@ import { agentToolDefinitions, executeAgentTool } from '../src/ai/agentTools.js'
 import { ToolCatalog } from '../src/ai/toolCatalog.js';
 import { researchManualBlog } from '../src/agents/workforce/blogTeam.js';
 import { assertWorkforceSchemaReady, WORKFORCE_MIGRATIONS } from '../src/agents/workforce/readiness.js';
+import { agentLessonsBlock } from '../src/ai/agentLessons.js';
+import { executeToolCall } from '../src/ai/chatTools.js';
 
 const brief = (): AssignmentBrief => ({
   ownerId: 'fixture-owner', workflow: 'manual-blog', workflowVersion: 1, policyProfile: 'manual-blog',
@@ -51,6 +53,59 @@ test('workforce roles are display identities, with no executable learning stewar
   assert.equal(MANUAL_BLOG_STEPS.revision.role, 'calliope');
   assert.equal(MANUAL_BLOG_STEPS.critique.role, 'momus');
   assert.equal(MANUAL_BLOG_STEPS.recheck.role, 'momus');
+});
+
+test('agent context uses current scoped facts, rules and guidance', async t => {
+  const pg = new PGlite();
+  const db = new Pool({ connectionString: 'postgresql://isolated.invalid/agent-memory' });
+  t.after(async () => { await pg.close(); await db.end(); });
+  await pg.exec(`CREATE TABLE athena_memories (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(), kind text NOT NULL, content text NOT NULL, scope_type text NOT NULL,
+    scope_value text, status text NOT NULL, created_at timestamptz NOT NULL DEFAULT NOW(),
+    last_applied_at timestamptz, origin text, source_session_id uuid, source_excerpt text,
+    updated_at timestamptz NOT NULL DEFAULT NOW(), revision integer NOT NULL DEFAULT 1
+  )`);
+  t.mock.method(db, 'query', async (sql: string, values?: unknown[]) => {
+    const result = await pg.query(sql, values);
+    return { rows: result.rows, rowCount: result.rows.length || result.affectedRows || 0 };
+  });
+  const instructionId = randomUUID();
+  await pg.query(`INSERT INTO athena_memories(id,kind,content,scope_type,scope_value,status) VALUES
+    ($1,'instruction','First guidance','agent','iris','active'),
+    ($2,'memory','Iris fact','agent','iris','active'),
+    ($3,'memory','Other agent fact','agent','echo','active'),
+    ($4,'rule','Global rule','global',NULL,'active'),
+    ($5,'rule','Paused rule','agent','iris','paused')`,
+  [instructionId, randomUUID(), randomUUID(), randomUUID(), randomUUID()]);
+  const first = await agentLessonsBlock('iris', db);
+  assert.match(first, /First guidance/);
+  assert.match(first, /Iris fact/);
+  assert.match(first, /Global rule/);
+  assert.doesNotMatch(first, /Other agent fact|Paused rule/);
+  await pg.query("UPDATE athena_memories SET content='Revised guidance' WHERE id=$1", [instructionId]);
+  const second = await agentLessonsBlock('iris', db);
+  assert.match(second, /Revised guidance/);
+  assert.doesNotMatch(second, /First guidance/);
+});
+
+test('agent memory resolves specialist aliases to their named owner', async t => {
+  const db = new Pool({ connectionString: 'postgresql://isolated.invalid/agent-memory' });
+  t.after(() => db.end());
+  const query = t.mock.method(db, 'query', async (_sql: string, values?: unknown[]) => {
+    assert.equal(values?.[3], 'iris');
+    return { rows: [{ id: randomUUID(), kind: 'memory', content: 'A fact', scope_type: 'agent', scope_value: 'iris',
+      status: 'active', origin: 'chat', source_session_id: null, source_excerpt: null,
+      last_applied_at: null, created_at: new Date(), updated_at: new Date(), revision: 1 }] };
+  });
+  const saved = await executeToolCall(db, 'remember', JSON.stringify({
+    instruction: 'A fact', kind: 'memory', scope: 'agent', scopeValue: 'task-researcher',
+  }));
+  assert.match(JSON.stringify(saved), /"scopeValue":"iris"/);
+  const invalid = await executeToolCall(db, 'remember', JSON.stringify({
+    instruction: 'A fact', kind: 'memory', scope: 'agent', scopeValue: 'not-an-agent',
+  }));
+  assert.match(JSON.stringify(invalid), /Choose a named Athena agent/);
+  assert.equal(query.mock.callCount(), 1);
 });
 
 test('empty author grounding is rejected before the team spends on research or model calls', async () => {

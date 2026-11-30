@@ -14,22 +14,19 @@ import {
 } from '@carbon/react';
 import { Launch, Renew, ChevronDown, ChevronUp } from '@carbon/icons-react';
 import { api } from '../services/api';
-import type { Project, SourceStatus } from '../services/api';
-import type { ContentItemSummary } from '../types';
+import type { Project, SourceStatus, ActivityEntry, ApplicationActivity } from '../services/api';
+import type { ContentItemSummary } from '../../../knowledge-hub-backend/src/types/contentItem';
 import { inferProjectId } from '../utils/projectMatching';
 import { contentTypeIcon, EntityChip, IdentityChip, identitiesFor, useIdentity } from '../identity';
 import { useProjects } from '../hooks/useProjects';
 import { ConnectionsPanel } from '../components/connections/ConnectionsPanel';
-import { EmailAccountConnections } from '../components/EmailAccountConnections';
-import { ConnectionTokens } from '../components/ConnectionTokens';
-import { MuralIntegration } from '../components/MuralIntegration';
-import { ShareEmailSettings } from '../components/ShareEmailSettings';
 import { requireApiData, requireApiSuccess, describeApiError } from '../services/apiError';
 import { pollSyncRun } from '../services/syncPolling';
 import { DataNotice } from '../components/DataNotice';
 import { PageHeader } from '../components/PageHeader';
 import { AppDialog } from '../components/AppDialog';
 import { MeetingPreparation } from '../components/MeetingPreparation';
+import { useAthenaContext } from '../context/AthenaContext';
 
 // ── Source metadata ───────────────────────────────────────────────────────────
 
@@ -65,7 +62,7 @@ const SOURCE_META: Record<string, SourceMeta> = {
   'discovered-article':     { label: 'Discovered', contentType: 'research',   group: 'Content' },
 };
 
-const ALL_GROUPS = ['Content', 'GitHub', 'GitLab', 'Microsoft 365', 'Notes'];
+const ALL_GROUPS = ['Content', 'GitHub', 'GitLab', 'Microsoft 365', 'Notes', 'Athena'];
 
 function getMeta(source: string): SourceMeta {
   return SOURCE_META[source] ?? { label: source, contentType: 'note', group: 'Other' };
@@ -241,7 +238,49 @@ const TimelineCard: React.FC<{ item: ContentItemSummary; projects: readonly Proj
 
 // ── Page ──────────────────────────────────────────────────────────────────────
 
+function activityTime(entry: ActivityEntry): string {
+  return entry.kind === 'content' ? entry.item.publishedAt : entry.event.occurredAt;
+}
+
+function activityLink(event: ApplicationActivity): string | null {
+  if (event.targetType === 'note') return `/think?noteId=${encodeURIComponent(event.targetId)}`;
+  if (event.targetType === 'task') return `/plan?taskId=${encodeURIComponent(event.targetId)}`;
+  if (event.targetType === 'publishing') return '/publishing';
+  if (event.targetType === 'job') return `/jobs?jobId=${encodeURIComponent(event.targetId)}${typeof event.details.runId === 'string' ? `&runId=${encodeURIComponent(event.details.runId)}` : ''}`;
+  return null;
+}
+
+function ApplicationActivityCard({ event, onSelect }: { event: ApplicationActivity; onSelect: (event: ApplicationActivity) => void }): React.JSX.Element {
+  const [expanded, setExpanded] = useState(false);
+  const label = event.source === 'note-created' ? 'Note created' : event.source === 'note-edited' ? 'Note edited'
+    : event.source === 'task-change' ? 'Task' : event.source.startsWith('publishing') ? 'Publishing' : 'Job';
+  const Icon = contentTypeIcon(event.targetType === 'task' ? 'task' : 'note');
+  const url = activityLink(event);
+  return <div className={`tl-card tl-card--application${expanded ? ' tl-card--expanded' : ''}`}>
+    <div className="tl-card-main">
+      <div className="tl-card-left">
+        <span className="tl-card-time">{formatTime(event.occurredAt)}</span>
+        <span className="kh-type-mark"><Icon size={14} aria-hidden="true" />{label}</span>
+      </div>
+      <div className="tl-card-body">
+        <span className="tl-card-title">{event.title}</span>
+        <span className="tl-card-subtitle">{event.status}{event.details.preview === true ? ' · Preview' : ''}</span>
+        {expanded && <p className="tl-card-summary">{event.summary}</p>}
+      </div>
+      <div className="tl-card-actions">
+        <button type="button" className="tl-card-expand" aria-expanded={expanded}
+          title={expanded ? 'Collapse activity' : 'Expand activity'} onClick={() => { setExpanded(!expanded); onSelect(event); }}>
+          {expanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+        </button>
+        {url && <Link className="tl-card-link" to={url} title={`Open ${event.targetType}`}><Launch size={16} /></Link>}
+      </div>
+    </div>
+  </div>;
+}
+
 export const TimelinePage: React.FC<{ excludeSources?: string[]; settingsOnly?: boolean }> = ({ excludeSources, settingsOnly = false }) => {
+  const { setAthenaContext } = useAthenaContext();
+  const [selectedActivity, setSelectedActivity] = useState<ApplicationActivity | null>(null);
   const { data: projects = [] } = useProjects();
   const [enabledGroups, setEnabledGroups] = useState<Set<string>>(new Set(ALL_GROUPS));
   const [notification, setNotification] = useState<{ kind: 'success' | 'error'; msg: string } | null>(null);
@@ -324,23 +363,29 @@ export const TimelinePage: React.FC<{ excludeSources?: string[]; settingsOnly?: 
 
   const PAGE_SIZE = 100;
   const [page, setPage] = useState(1);
-  const [pageData, setPageData] = useState<{ items: ContentItemSummary[]; total: number } | null>(null);
+  const [pageData, setPageData] = useState<{ items: ActivityEntry[]; total: number } | null>(null);
   const [loading, setLoading] = useState(false);
+  const requestRef = useRef(0);
+  const groupsKey = ALL_GROUPS.filter(group => enabledGroups.has(group)).join(',');
+  const excludedKey = excludeSources?.join(',') ?? '';
 
   const loadPage = useCallback(async (p: number) => {
     if (settingsOnly) return;
+    const request = ++requestRef.current;
     setLoading(true);
     try {
-      const data = requireApiData(await api.getTimeline({ page: p, pageSize: PAGE_SIZE }));
+      const data = requireApiData(await api.getActivity({ page: p, pageSize: PAGE_SIZE, groups: groupsKey, excludeSources: excludedKey }));
+      if (request !== requestRef.current) return;
       setPageData({ items: data.items, total: data.total });
       setPage(p);
+      setSelectedActivity(null);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (error) {
-      setNotification({ kind: 'error', msg: `Timeline could not be refreshed: ${describeApiError(error)}` });
+      if (request === requestRef.current) setNotification({ kind: 'error', msg: `Activity could not be refreshed: ${describeApiError(error)}` });
     } finally {
-      setLoading(false);
+      if (request === requestRef.current) setLoading(false);
     }
-  }, [settingsOnly]);
+  }, [settingsOnly, groupsKey, excludedKey]);
 
   // Keep refs in sync so the background-sync effect can call loadPage
   loadPageRef.current = loadPage;
@@ -348,19 +393,31 @@ export const TimelinePage: React.FC<{ excludeSources?: string[]; settingsOnly?: 
 
   React.useEffect(() => { void loadPage(1); }, [loadPage]);
 
-  const filtered = (pageData?.items ?? [])
-    .filter((item) => enabledGroups.has(getMeta(item.source).group))
-    .filter((item) => !excludeSources?.includes(item.source));
+  const filtered = pageData?.items ?? [];
   const total = pageData?.total ?? 0;
   const totalPages = Math.ceil(total / PAGE_SIZE);
 
   // Group by day
-  const byDay = new Map<string, ContentItemSummary[]>();
+  const byDay = new Map<string, ActivityEntry[]>();
   for (const item of filtered) {
-    const key = dayKey(item.publishedAt);
+    const key = dayKey(activityTime(item));
     byDay.set(key, [...(byDay.get(key) ?? []), item]);
   }
   const days = [...byDay.entries()].sort((a, b) => b[0].localeCompare(a[0]));
+  React.useEffect(() => {
+    if (settingsOnly) return;
+    setAthenaContext({ type: 'activity', title: selectedActivity?.title ?? 'Activity',
+      ...(selectedActivity ? { id: selectedActivity.id } : {}),
+      detail: JSON.stringify({ loading, page, pageSize: PAGE_SIZE, total, enabledGroups: groupsKey, excludedSources: excludedKey,
+        error: notification?.kind === 'error' ? notification.msg : null, selected: selectedActivity,
+        visible: (pageData?.items ?? []).map(entry => entry.kind === 'content'
+          ? { id: entry.item.id, kind: 'content', title: entry.item.title, source: entry.item.source, at: entry.item.publishedAt }
+          : { id: entry.event.id, kind: 'application', title: entry.event.title, source: entry.event.source,
+            at: entry.event.occurredAt, status: entry.event.status, targetType: entry.event.targetType, targetId: entry.event.targetId }),
+        retrieval: 'Use read_activity for bounded saved history; use record tools for full content. Note edits are grouped per UTC day, creation is separate. A job completion is not proof of publishing. Failed and unconfirmed deliveries must not be described as published.' }),
+    });
+    return () => setAthenaContext(null);
+  }, [setAthenaContext, settingsOnly, selectedActivity, pageData, loading, page, total, groupsKey, excludedKey, notification]);
 
   function toggleGroup(group: string): void {
     setEnabledGroups((prev) => {
@@ -386,10 +443,7 @@ export const TimelinePage: React.FC<{ excludeSources?: string[]; settingsOnly?: 
           </Button>;
   const syncContent = <div className="tl-sync-panel">
             <Link className="tl-sync-jobs-link" to="/jobs?jobId=a7000000-0000-4000-8000-000000000001">Manage sync schedule and audit history in Jobs</Link>
-            <MuralIntegration />
-            <ShareEmailSettings />
-            <ConnectionTokens />
-            <EmailAccountConnections />
+            <Link className="tl-sync-jobs-link" to="/integrations">Manage connections in Integrations</Link>
             {sourcesError !== null && <DataNotice title="Source status is unavailable" error={sourcesError} onRetry={() => { void retrySources(); }} />}
             {runError !== null && <DataNotice title="Sync run status is unavailable" error={runError} onRetry={() => { void retryRun(); }} />}
             {latestRun !== null && latestRun !== undefined && <section className="tl-sync-run" aria-label="Latest sync run">
@@ -445,10 +499,10 @@ export const TimelinePage: React.FC<{ excludeSources?: string[]; settingsOnly?: 
       <PageHeader title="Activity" actions={<>
         {syncButton}
         <Button kind="ghost" size="sm" onClick={() => { setSyncPanelOpen(true); }}>
-          Connections and sync
+          Sync history
         </Button>
       </>} />
-      {syncPanelOpen && <AppDialog title="Connections and sync" settings
+      {syncPanelOpen && <AppDialog title="Sync history" settings
         onClose={() => { setSyncPanelOpen(false); }} actions={
           <button type="button" className="kh-dialog__button" onClick={() => { setSyncPanelOpen(false); }}>Done</button>
         }>
@@ -476,10 +530,9 @@ export const TimelinePage: React.FC<{ excludeSources?: string[]; settingsOnly?: 
 
         {loading ? (
           <InlineLoading description="Loading timeline…" />
-        ) : days.length === 0 ? (
+        ) : pageData === null ? null : days.length === 0 ? (
           <InlineNotification kind="info" title="No activity" subtitle="No items match the selected filters." lowContrast />
         ) : (
-          <>
             <div className="cal-day-list">
               {days.map(([day, items]) => (
                 <div key={day} className="cal-day-group">
@@ -488,13 +541,16 @@ export const TimelinePage: React.FC<{ excludeSources?: string[]; settingsOnly?: 
                     <span className="cal-day-count">{items.length} item{items.length !== 1 ? 's' : ''}</span>
                   </div>
                   <div className="tl-card-list">
-                    {items.map((item) => <TimelineCard key={item.id} item={item} projects={projects} />)}
+                    {items.map(entry => entry.kind === 'content'
+                      ? <TimelineCard key={entry.item.id} item={entry.item} projects={projects} />
+                      : <ApplicationActivityCard key={entry.event.id} event={entry.event} onSelect={setSelectedActivity} />)}
                   </div>
                 </div>
               ))}
             </div>
+        )}
 
-            {totalPages > 1 && (
+            {!loading && pageData !== null && totalPages > 1 && (
               <div className="tl-pagination">
                 <Button
                   kind="ghost"
@@ -517,8 +573,6 @@ export const TimelinePage: React.FC<{ excludeSources?: string[]; settingsOnly?: 
                 </Button>
               </div>
             )}
-          </>
-        )}
     </div>
   );
 };

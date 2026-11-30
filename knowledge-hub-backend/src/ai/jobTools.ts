@@ -4,18 +4,20 @@ import { parseJob, text, withRunDiagnostics, type JobRun } from '../jobs/contrac
 import { getJob, getRun, listJobs, pauseJob, proposeJob, runColumns } from '../jobs/store.js';
 import { ValidationError } from '../types/errors.js';
 import { env } from '../config/env.js';
+import { listBuiltinRoutines, listInternalRoutines, prepareBuiltinRoutineChange } from '../jobs/builtinRoutines.js';
 
 export const JOB_TOOL: LlmToolDefinition = {
   type: 'function',
   function: {
     name: 'manage_scheduled_jobs',
-    description: 'Design and manage persistent Athena jobs from ANY chat: scheduled prompts, content sync, M365 Daily Insights ingestion and weekly Microsoft workflows. First inspect existing jobs/devices. Discuss purpose and refine prompts collaboratively; ask only for missing consequential choices. Save proposes an exact configuration confirmation card, never enables it silently. Read returns run artifacts/audit. Inputs/outputs are explicit typed steps, not shell commands. Local files require a registered authorised desktop folder; ingestion does NOT make M365 generate a report. Approval/automatic is per job. Publishing uses blog then its public link for Bluesky/LinkedIn. Preview never publishes. Do not invent job IDs or devices.',
+    description: 'Design and manage persistent Athena jobs and listed built-in maintenance routines from ANY chat. List returns their configurations and revisions and describes internal event-driven routines; their live execution status is not reported. Save and save_builtin propose exact configuration confirmation cards, never enable schedules silently. For a built-in routine retain its schedule kind and timezone; submit the complete schedule. Do not change a routine while the user has unsaved edits. Read returns managed-job artifacts/audit. Local files require a registered authorised desktop folder. Publishing uses blog then its public link for Bluesky/LinkedIn. Preview never publishes. Do not invent IDs or devices.',
     parameters: { type: 'object', properties: {
-      action: { type: 'string', enum: ['list', 'read', 'devices', 'save', 'pause', 'run', 'preview', 'approve', 'audit'] },
-      id: { type: 'string', description: 'Job UUID from list.' },
+      action: { type: 'string', enum: ['list', 'read', 'devices', 'save', 'save_builtin', 'pause', 'run', 'preview', 'approve', 'audit'] },
+      id: { type: 'string', description: 'Job UUID or built-in routine ID from list.' },
       runId: { type: 'string' },
       revision: { type: 'integer', description: 'Current revision from read/list; required for updates.' },
       enabled: { type: 'boolean', description: 'Propose enabling only after discussing the complete schedule and permissions.' },
+      schedule: { type: 'object', description: 'Complete built-in routine schedule exactly as returned by list, with changed hour, weekday or interval.', additionalProperties: true },
       definition: { type: 'object', description: 'Complete job: name,kind (content-sync,m365-import,weekly-microsoft,prompt,discover-picks,task-review,publishing-picks,goals-brief,goals-scorecard,deal-desk,meeting-prep,cfp-shortlist,goal-review — goal-review proposes monthly goal target/deadline/link adjustments for approval; deal-desk updates the Imagine deal-desk notes; meeting-prep builds meeting cards, promises, chases and cadence nudges from the Daily Briefing; cfp-shortlist refreshes the CFP shortlist and drafts confirmed abstracts; goals-brief proposes the Monday move per goal; goals-scorecard writes the Friday scorecard and tidy-up batch for approval; discover-picks chooses the three Discover articles worth posting; task-review has Athena review new or changed open tasks, propose help and start proposed research; both require empty outputs),prompt,schedule:{timezone:IANA,days:[0 Sunday..6 Saturday],times:[HH:mm]},approval:required|automatic,deviceId,inputFolder,outputFolder,outputs:[think,slack,blog,bluesky,linkedin,file]. Empty local fields are valid for cloud jobs. Retain existing settings when editing.', additionalProperties: true },
     }, required: ['action'] },
   },
@@ -27,11 +29,11 @@ function id(value: unknown): string {
   return s;
 }
 export async function executeJobTool(db: Pool, args: Record<string, unknown>, sessionId?: string): Promise<unknown> {
-  if (!['list', 'read', 'devices', 'audit'].includes(String(args.action)) && env.NODE_ENV !== 'production') {
-    throw new ValidationError('Manage live schedules through the production Athena backend. Development servers cannot change or run production jobs.');
+  if (!['list', 'read', 'devices', 'audit', 'save', 'save_builtin', 'pause'].includes(String(args.action)) && env.NODE_ENV !== 'production') {
+    throw new ValidationError('Development servers cannot execute or approve production jobs.');
   }
   switch (args.action) {
-    case 'list': return { jobs: await listJobs(db) };
+    case 'list': return { jobs: await listJobs(db), builtInRoutines: await listBuiltinRoutines(db), internalRoutines: await listInternalRoutines(db) };
     case 'devices': return (await db.query<Record<string, unknown>>('SELECT id,name,folders,seen_at AS "seenAt" FROM managed_job_devices ORDER BY name')).rows;
     case 'read': return args.runId ? getRun(db, id(args.runId)) : {
       job: await getJob(db, id(args.id)),
@@ -48,6 +50,13 @@ export async function executeJobTool(db: Pool, args: Record<string, unknown>, se
         if (args.revision !== job.revision) throw new ValidationError('Read the current revision before changing the job.');
       }
       return proposeJob(db, sessionId, { operation: 'save', ...(args.id ? { id: id(args.id), revision: args.revision } : {}), definition, enabled: args.enabled === true });
+    }
+    case 'save_builtin': {
+      if (!sessionId) throw new ValidationError('Save the chat before proposing a routine change.');
+      const routineId = text(args.id, 'routine ID');
+      const proposed = await prepareBuiltinRoutineChange(db, routineId, args);
+      return proposeJob(db, sessionId, { operation: 'builtin-settings', id: routineId, name: proposed.name,
+        revision: proposed.revision, enabled: proposed.enabled, schedule: proposed.schedule });
     }
     case 'run':
     case 'preview': {

@@ -13,7 +13,7 @@
  */
 
 import React, { useState, useMemo, useCallback, useRef, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { InlineLoading, Tag } from '@carbon/react';
 import { Document, Launch, DocumentAdd, ArrowLeft } from '@carbon/icons-react';
@@ -25,8 +25,6 @@ import { useProjects } from '../hooks/useProjects';
 import { ConnectionsPanel } from '../components/connections/ConnectionsPanel';
 import { useAthenaContext } from '../context/AthenaContext';
 import { SideTabsPanel } from '../components/SideTabsPanel';
-import { OneDriveStatus } from '../components/library/OneDriveStatus';
-import { LocalFoldersPanel } from '../components/library/LocalFoldersPanel';
 import { DocumentList } from '../components/library/DocumentList';
 import { findDocument, searchDocuments } from '../components/library/documentListModel';
 import { desktopErrorMessage, getDesktop } from '../types/desktop';
@@ -78,6 +76,13 @@ function formatBytes(bytes: number): string {
 
 export const DocumentsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (!searchParams.has('onedrive')) return;
+    const next = new URLSearchParams(searchParams);
+    next.set('integration', 'onedrive');
+    navigate(`/integrations?${next.toString()}`, { replace: true });
+  }, [navigate, searchParams]);
   const selectedId = searchParams.get('docId');
   const selectDocument = useCallback((id: string | null) => {
     setSearchParams((current) => {
@@ -275,7 +280,7 @@ export const DocumentsPage: React.FC = () => {
 
   return (
     <div className="docs-page" role="main" data-active-pane={selectedDoc === null ? 'list' : 'editor'}>
-      <PageHeader title="Sources" subtitle={allDocs.length > 0 ? <>
+      <PageHeader title="Documents" subtitle={allDocs.length > 0 ? <>
         {allDocs.length.toLocaleString()} document{allDocs.length !== 1 ? 's' : ''}
         {(activeProjectId !== '' || activeTagIds.size > 0 || searchQuery.trim() !== '') && ` · ${visibleDocs.length.toLocaleString()} matching`}
       </> : undefined} actions={<>
@@ -291,8 +296,6 @@ export const DocumentsPage: React.FC = () => {
         </button>
       </>} />
 
-      <OneDriveStatus />
-      <LocalFoldersPanel />
 
       {/* ── Three-panel body ── */}
       <div className="docs-body">
@@ -352,7 +355,7 @@ export const DocumentsPage: React.FC = () => {
           )}
 
           {libraryPending && <InlineLoading description="Loading documents…" className="docs-loading" />}
-          {libraryError !== null && <DataNotice title="Sources are unavailable" error={libraryError} onRetry={() => { void reloadLibrary(); }} />}
+          {libraryError !== null && <DataNotice title="Documents are unavailable" error={libraryError} onRetry={() => { void reloadLibrary(); }} />}
           {tagError !== null && <DataNotice title="Source tags were not saved" error={tagError} />}
 
           <DocumentList
@@ -554,7 +557,7 @@ export const DocumentsPage: React.FC = () => {
             </button>
           </>}>
           <BlockingProgress message={uploadLoading ? 'Uploading document...' : null} />
-          <p className="kh-dialog__intro">PDF, DOCX, XLSX, or PPTX files will be stored in Sources under the selected workstream and indexed automatically.</p>
+          <p className="kh-dialog__intro">PDF, DOCX, XLSX, or PPTX files will be stored in Documents under the selected workstream and indexed automatically.</p>
           <div className="kh-dialog__field">
             <span className="kh-dialog__field-label">File</span>
             <input ref={fileInputRef} type="file" accept=".pdf,.docx,.xlsx,.pptx" onChange={handleFileSelect} disabled={uploadLoading} hidden />

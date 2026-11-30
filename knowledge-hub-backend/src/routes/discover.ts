@@ -12,6 +12,7 @@ import { discoverRankSql, discoverDiversitySql } from '../integrations/cms/disco
 import { interestSql } from '../services/discoverInterests.js';
 import { workflowStateSql } from '../services/discoverWorkflow.js';
 import { generateLinkedInDraft, generateShortSocialDraft, sourceUrl, type LinkedInSource } from '../ai/linkedInDraft.js';
+import { effectiveOperationalGuidance } from '../ai/operationalGuidance.js';
 import { handOff } from '../agents/index.js';
 import { BLOG_CATEGORIES } from '../ai/blogHouseStyle.js';
 import { parsePublishBody, sendToBlog } from '../services/blogPublisher.js';
@@ -154,7 +155,9 @@ discoverRouter.post('/:id/linkedin-draft', (req: Request, res: Response, next: N
         res.status(HTTP_STATUS.BAD_REQUEST).json({ success: false, error: { code: 'BAD_REQUEST', message: 'This source has no content to draft from.' } });
         return;
       }
-      const draft = await (format === 'short' ? generateShortSocialDraft(source) : generateLinkedInDraft(source));
+      const draft = await (format === 'short'
+        ? generateShortSocialDraft(source, undefined, await effectiveOperationalGuidance(getDb(), 'short-social-drafting'))
+        : generateLinkedInDraft(source));
       res.json({ success: true, data: { ...draft, blueskyConfigured: blueskyConfigured(), blueskyPostUrl: source.bluesky_post_url,
         linkedinConfigured: linkedinConfigured(), linkedinPostUrl: source.linkedin_post_url ?? null, linkedinPostStatus: source.linkedin_post_status ?? null } });
     } catch (err) { next(err); }

@@ -80,6 +80,7 @@ if (process.isMainFrame && athenaOrigin !== '' && window.location.origin === ath
       };
     },
     device: () => ipcRenderer.invoke('athena:device'),
+    clipboardSource: (text: string) => ipcRenderer.invoke('athena:clipboard-source', text),
     listFolders: () => ipcRenderer.invoke('athena:list-folders'),
     addFolder: () => ipcRenderer.invoke('athena:add-folder'),
     addDailyInsights: () => ipcRenderer.invoke('athena:add-daily-insights'),

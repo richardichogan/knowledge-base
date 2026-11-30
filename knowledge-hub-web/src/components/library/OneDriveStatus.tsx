@@ -8,6 +8,8 @@ import React, { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { api, API_BASE_URL } from '../../services/api';
+import { requireApiData, describeApiError } from '../../services/apiError';
+import { DataNotice } from '../DataNotice';
 
 function ago(iso: string | null): string {
   if (iso === null) return 'never';
@@ -22,6 +24,7 @@ export const OneDriveStatus: React.FC = () => {
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [startingSync, setStartingSync] = useState(false);
 
   // Result of the sign-in redirect (?onedrive=connected|error).
   useEffect(() => {
@@ -34,13 +37,15 @@ export const OneDriveStatus: React.FC = () => {
     setParams(params, { replace: true });
   }, [params, setParams]);
 
-  const { data } = useQuery({
+  const { data, isPending, error } = useQuery({
     queryKey: ['alliance-status'],
-    queryFn: async () => { const r = await api.getAllianceStatus(); return r.success ? r.data : null; },
+    queryFn: async () => requireApiData(await api.getAllianceStatus()),
     refetchInterval: (q) => (q.state.data?.syncRunning === true ? 5_000 : 60_000),
   });
 
-  if (data == null || !data.configured) return null;
+  if (error) return <DataNotice title="OneDrive status is unavailable" error={error} />;
+  if (isPending) return <p className="kh-integrations__description" role="status">Loading OneDrive connection...</p>;
+  if (!data?.configured) return <p className="kh-integrations__description">OneDrive is not configured on the server. Microsoft sign-in is unavailable until the existing Alliance integration is configured.</p>;
   const connectHref = `${API_BASE_URL}/auth/alliance`;
 
   return (
@@ -69,10 +74,16 @@ export const OneDriveStatus: React.FC = () => {
         <button
           type="button"
           className="kb-import-btn"
-          disabled={data.syncRunning}
-          onClick={() => { void api.syncOneDrive().then(() => qc.invalidateQueries({ queryKey: ['alliance-status'] })); }}
+          disabled={data.syncRunning || startingSync}
+          onClick={() => {
+            setStartingSync(true); setNotice(null);
+            void api.syncOneDrive().then(requireApiData)
+              .then(() => { void qc.invalidateQueries({ queryKey: ['alliance-status'] }); void qc.invalidateQueries({ queryKey: ['integration-status'] }); })
+              .catch((err: unknown) => setNotice({ kind: 'error', text: describeApiError(err) }))
+              .finally(() => setStartingSync(false));
+          }}
         >
-          {data.syncRunning ? 'Syncing…' : 'Sync now'}
+          {data.syncRunning || startingSync ? 'Syncing…' : 'Sync now'}
         </button>
       ) : null}
       {/* Only needed when the sign-in has actually lapsed or was never made. */}

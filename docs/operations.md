@@ -51,10 +51,10 @@ Offline rehearsal (code): run `node scripts\run-isolated-tests.mjs` from the rep
 
 ## 6. Environment isolation
 
-- Local development must use a local or disposable database and never the production connection string. Check `DATABASE_URL` before starting the backend.
+- Local development uses the shared production database with the real signed-in owner. Automatic local scheduling, delivery and trace-retention cleanup are disabled; changes made locally affect shared data.
 - Tests use in-memory PGlite, and the packet evaluation cases assert no non-loopback network calls (code).
 - Secrets live in Container App secrets and are referenced with `secretref:`; never put them in source or committed `.env` files.
-- Production OpenAI, SMTP and source-sync credentials must not be copied into local environments. Use separate test resources.
+- Keep credentials in the approved local environment or secret store, never in source control. Isolated tests must not use production credentials.
 - **(cloud, not verified here)** Confirm that the production database firewall/VNet rules reject non-production clients, and record the result.
 
 ## 7. Cloud verification still to do
@@ -98,11 +98,21 @@ Trial of the Build feature against a scratch repository. Recorded in full, inclu
 
 ### Updating connection tokens
 
-Open **Menu → Connections and sync → Connection tokens and API keys**. Each token-based connection has an **Add token / key** or **Update token / key** action. Enter the replacement and save. GitLab and GitHub tokens are checked with the provider before replacing the previous credential; other keys are saved without claiming that access has been verified. Provider account verification is not a guarantee of access to every repository.
+Open **Integrations** and select the connection. Each token-based connection has an **Add token / key** or **Update token / key** action. Enter the replacement and save. GitLab and GitHub tokens are checked with the provider before replacing the previous credential; other keys are saved without claiming that access has been verified. Provider account verification is not a guarantee of access to every repository.
 
 Saved values are write-only through the API. They are encrypted with AES-256-GCM in the existing `sync_state` credential storage (separate `connection-credential:*` records, excluded from source sync status). Set `CREDENTIAL_ENCRYPTION_KEY` to a stable random secret of at least 32 characters, stored as an Azure Container Apps secret reference. When unset, the existing Graph client secret is used, matching the Graph token-storage approach. Keep the same encryption key on every backend sharing the database; changing it without re-encrypting the stored credentials makes them unreadable. Do not change it during a normal token rotation.
 
-Saved credentials override environment values, survive restarts and are picked up by other running backends within 15 seconds. Existing in-flight requests may still finish using the previous credential. No restart is required for normal token updates. Existing source errors clear after a successful sync; saving a token does not run a full sync. Microsoft connections continue to use their sign-in/reconnect flow rather than manually pasted short-lived access tokens. Provider endpoints, account identifiers, OAuth app secrets and storage-account settings remain server configuration, not token fields.
+Saved credentials override environment values, survive restarts and are picked up by other running backends within 15 seconds. Existing in-flight requests may still finish using the previous credential. No restart is required for normal token updates. Existing source errors clear after a successful sync; saving a token does not run a full sync. Microsoft connections continue to use their sign-in/reconnect flow rather than manually pasted short-lived access tokens. Account identifiers, OAuth app secrets and storage-account settings remain server configuration, not token fields.
+
+The Microsoft Learn, Tavily and GitHub MCP popups show editable endpoints restricted to their official HTTPS hosts; the two Tavily accounts share one endpoint. Endpoint saves check the previously loaded value, so a concurrent change must be reviewed before an edit can replace it. GitHub MCP uses the existing GitHub token and exposes only selected read-only tools. Bluesky public-post search uses the configured account and app password. Microsoft Clarity uses a project Data Export token from **Clarity → Settings → Data Export**; its API returns only the previous 1–3 days, permits 10 requests per project per day and limits responses to 1,000 rows without provider pagination. Configuration does not establish that a site is tagged or that a connection works.
+
+Jobs lists configured schedules alongside selected event-driven and internal routines, including managed-job, watchlist, publishing and podcast-campaign dispatch. Internal execution status is not reported there; the bulk indexing switch is shown separately because it also gates scheduled search backfill and remains protected by the existing admin secret. Written rules are not independently code-enforced; Rules separately lists selected application safeguards.
+
+Skills links saved scheduled prompts to Jobs and agent instructions to Instructions. Discover posting-pick, morning-briefing, podcast-preparation, short-social-drafting, publishing approval-pick, weekly goal-move, weekly goal-scorecard, meeting-preparation, content opportunity assessment and Plan review guidance can also be edited in Instructions; other code-defined operational prompts are not yet managed. If no guidance for a task is active, its built-in default applies; output contracts and safeguards remain in code.
+
+New and existing watchlists use an edit lease and shared draft. Each signed-in user has one shared new-watchlist draft; taking over requires confirmation. Unsynchronised browser drafts remain in their originating tab, and different local and shared drafts are retained separately. New-watchlist creation uses an idempotency token and checks the protected shared draft before creating the watchlist. Athena can propose changes to a saved watchlist for confirmation; a protected edit, shared draft or stale revision blocks the save. Athena can also read and propose changes to the synchronised shared draft. Confirmation updates the open editor when it holds the matching lease, or an inactive shared draft; it does not save or create a watchlist. A different editor, takeover, changed draft or stale saved revision blocks the change. The browser snapshot is read separately, and must match the shared draft before Athena can propose an edit to an active editor.
+
+All backend instances must run the shared-draft-aware version for cross-instance edit protection. An older backend does not check the lease; saved revision conflicts still retain the newer draft for review.
 
 ### Release state
 

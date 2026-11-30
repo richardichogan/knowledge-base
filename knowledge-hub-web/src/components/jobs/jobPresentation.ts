@@ -8,6 +8,7 @@ export const jobKinds: Record<JobDefinition['kind'], string> = {
   'publishing-picks': 'Today\'s publishing picks',
   'goals-brief': 'Weekly goal moves', 'goals-scorecard': 'Friday scorecard',
   'deal-desk': 'Imagine deal desk', 'meeting-prep': 'Meeting prep', 'cfp-shortlist': 'CFP shortlist',
+  'goal-review': 'Monthly goal review',
 };
 
 export const outputNames: Record<JobDefinition['outputs'][number], string> = {

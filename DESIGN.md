@@ -181,6 +181,30 @@ Plan task detail) use 32px, increasing to 40px in detail panes at least 700px
 wide, with semibold weight and 1.25/1.2 line height. This shared reading-title
 treatment is user-approved; it does not change the 24px workspace page header.
 
+Today list summaries remain untruncated. Its detail types share the reading-title
+scale, 14px body, 12px metadata and 15px section headings on flat panels, while
+retaining their existing content and action locations.
+
+Integrations is a full Tools and settings page, with API, MCP and Other tabs
+(API opens by default). Its flat rows show system,
+connection, truthful status and recorded last sync/use; unknown times say
+"Not recorded", never a credential-update time. Each connection opens the
+existing setup controls in a shared dialog. Include Stream Deck and local
+folders under Other without claiming that a browser can inspect the desktop
+bridge. MCP contains Microsoft Learn and Tavily; API contains API credentials,
+OneDrive and Mural. Email connections and SMTP2GO also belong under Other.
+Repository tag mappings and workstream filing share one dialog but remain
+separate sections and data models. Documents retains GitHub, OneDrive, uploads
+and local content; integration setup belongs in Integrations, not the document
+properties or relationship Connections panel.
+
+Activity combines imported records with actual saved application events.
+Note creation is separate from one editing summary per note per UTC day.
+Filters apply before pagination. Publishing outcomes come from delivery
+evidence; failed or unconfirmed sends and completed jobs are not publication
+success. Athena can retrieve bounded saved Activity and non-secret integration
+state; integration setup remains user-operated, as explicitly approved.
+
 Keep headings, descriptions and prose flush-left on one shared text edge.
 Do not justify prose or add a first-line indent. Preserve actual bullet markers,
 hanging alignment and nested indentation; prose lists use `--kh-list-indent:
@@ -213,7 +237,8 @@ high, or **32px** in compact contexts. Header navigation has at least **44px**
 targets; tool-menu rows have at least **48px** height.
 
 Main workspace page headers use **24px titles**, **24px top and side gutters**,
-a **64px header height**, 8px bottom padding and the same Carbon bottom divider. Subtitles sit
+a **64px minimum header height**, growing when content wraps, 8px bottom padding
+and the same Carbon bottom divider. Subtitles sit
 beneath the title; existing actions remain at the right. The shared PageHeader
 owns this geometry, rather than individual destinations.
 
@@ -481,6 +506,9 @@ shared centred Athena thinking animation and an action-specific status message
 over a dimmed, preserved page. Allow required confirmations to appear above it;
 remove the overlay on success or failure. Ordinary page loading and background
 work remain non-blocking.
+
+Loading and failed retrieval are not empty collections. Show counts only when
+the underlying data is known; preserve existing error notices and retry actions.
 
 Long-running chat work uses the existing Athena ribbon with inline progress
 and cancellation rather than a status card. The user-approved Iris pilot uses

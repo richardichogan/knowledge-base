@@ -93,6 +93,10 @@ test('nightly learning uses 22:00 UK time Sunday–Thursday with correct DST bou
     ['2026-07-18T21:00:00Z', null], ['2026-07-19T22:45:00Z', '2026-07-20'],
     ['2026-03-29T21:00:00Z', '2026-03-30'],
   ] as const) assert.equal(learningDailyDate(new Date(at)), expected, at);
+  const custom = { days: [5], hour: 20 };
+  assert.equal(learningDailyDate(new Date('2026-07-17T18:59:00Z'), custom), null);
+  assert.equal(learningDailyDate(new Date('2026-07-17T19:00:00Z'), custom), '2026-07-18');
+  assert.equal(learningDailyDate(new Date('2026-07-16T21:00:00Z'), custom), null);
 });
 test('topic identities come from the catalog, including existing questions without model-provided IDs', () => {
   const topic = LEARNING_TOPICS[2]!;

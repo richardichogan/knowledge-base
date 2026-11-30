@@ -276,7 +276,7 @@ export const HomePage: React.FC = () => {
           <SectionState queries={sectionQueries.exploration} hasItems={model.exploration.length > 0} empty="No strong suggestions yet. Review Discover or ask Athena to save an idea as a Spark." />
           {model.exploration.map(renderItem)}
         </section>
-        <h2>Preparation</h2>
+        <div className="today-brief__section-heading"><h2>Preparation</h2></div>
         <ReviewItem title="Meeting preparation" meta="Indexed calendar · next seven days" description="Choose a meeting and its workstream context."
           selected={selection === 'today-meetings'} onSelect={() => { setSelectedId('today-meetings'); }} />
         <ReviewItem title="Podcast preparation" meta={podcast.data?.nextRecording ? `Next recording · ${podcast.data.nextRecording}` : 'Recording schedule'}

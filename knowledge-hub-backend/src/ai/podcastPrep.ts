@@ -55,13 +55,14 @@ export function podcastRecordingDate(entry: ScheduleEntry | undefined, now = new
   return date.toISOString().slice(0, ISO_DATE_CHARS);
 }
 
-export function podcastPrepDue(recording: string | null, now = new Date()): boolean {
+export function podcastPrepDue(recording: string | null, now = new Date(),
+  window = { startHour: PODCAST_PREP_START_UTC_HOUR, endHour: PODCAST_PREP_END_UTC_HOUR }): boolean {
   if (!recording || new Date(`${recording}T12:00:00Z`).getUTCDay() !== FRIDAY_UTC_DAY) return false;
   const clock = ukClock(now);
   const tomorrow = new Date(`${workToday(now)}T12:00:00Z`);
   tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
-  return clock.weekday === 'Thu' && clock.hour >= PODCAST_PREP_START_UTC_HOUR
-    && clock.hour < PODCAST_PREP_END_UTC_HOUR && tomorrow.toISOString().slice(0, ISO_DATE_CHARS) === recording;
+  return clock.weekday === 'Thu' && clock.hour >= window.startHour
+    && clock.hour < window.endHour && tomorrow.toISOString().slice(0, ISO_DATE_CHARS) === recording;
 }
 
 export async function getPodcastPrepStatus(db: Pool, now = new Date()): Promise<PodcastPrepStatus> {
@@ -96,14 +97,15 @@ export async function claimPodcastPrep(db: Pool, recording: string, manual: bool
 }
 
 export async function generatePodcastPrep(db: Pool, manual = false, now = new Date(), background = false,
-  prepare = researchPodcast, prepareTimeoutMs = PREP_TIMEOUT_MS): Promise<PodcastPrepStatus> {
+  prepare = researchPodcast, prepareTimeoutMs = PREP_TIMEOUT_MS,
+  window?: { startHour: number; endHour: number }): Promise<PodcastPrepStatus> {
   const status = await getPodcastPrepStatus(db, now);
   const recording = status.nextRecording;
   if (!recording || status.scheduleWarning) {
     if (manual) throw new ValidationError(status.scheduleWarning ?? 'No recording date set');
     return status;
   }
-  if (!manual && !podcastPrepDue(recording, now)) return status;
+  if (!manual && !podcastPrepDue(recording, now, window)) return status;
   const claim = await claimPodcastPrep(db, recording, manual);
   if (!claim) {
     if (manual) throw new ConflictError('Podcast preparation is already running. The saved status will update when it finishes.', 'PODCAST_PREP_BUSY');

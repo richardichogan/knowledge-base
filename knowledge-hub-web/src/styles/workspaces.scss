@@ -17,7 +17,7 @@
 
   > .page-header.kh-page-header {
     box-sizing: border-box;
-    height: 64px;
+    height: auto;
     min-height: 64px;
     flex-shrink: 0;
     flex-wrap: nowrap;
@@ -62,7 +62,7 @@
 }
 
 // Plan: title on the first row, controls below at narrow widths. Must match the
-// shell header chain above (0,5,0) to override its fixed height and nowrap.
+// shell header chain above (0,5,0) to override its nowrap.
 @media (max-width: 1100px) {
   .kh-shell__page > :has(> .page-header.kh-page-header) > .page-header.kh-page-header.plan-page-header {
     height: auto;
@@ -483,14 +483,14 @@ dialog.kh-workspace-panel--overlay {
     border: 0;
     margin: 0;
   }
-  &__detail :is(.dc-card-title, .today-brief__item h3) {
+  &__detail :is(.dc-card-title, .today-brief__item > h3) {
     font-size: var(--kh-panel-title);
     white-space: normal;
     line-height: 1.4;
   }
   &__detail .today-brief__reason { font-size: var(--kh-text-body); line-height: 1.6; margin: 16px 0; }
   &__detail .today-brief__actions { padding-top: 16px; border-top: 1px solid var(--cds-border-subtle-01); }
-  &__detail .today-brief__item h3 { font-size: 2rem; font-weight: 600; line-height: 1.25; margin: 12px 0 16px; }
+  &__detail .today-brief__item > h3 { font-size: 2rem; font-weight: 600; line-height: 1.25; margin: 12px 0 16px; }
   &__detail .dc-explore__section { border: 0; padding-top: 24px; }
   &__detail .dc-explore__panel { gap: 16px; }
   &__list .today-brief__section-heading { margin-top: 24px; }
@@ -806,7 +806,7 @@ dialog.kh-workspace-panel--overlay {
 @container (min-width: 700px) {
   .dc-explore-inline .dc-explore__panel .dc-explore__title,
   .proj-detail .proj-card-name,
-  .kh-review-workspace__detail .today-brief__item h3 { font-size: 2.5rem; line-height: 1.2; }
+  .kh-review-workspace__detail .today-brief__item > h3 { font-size: 2.5rem; line-height: 1.2; }
 }
 
 @media (max-width: 1100px) {

@@ -1,5 +1,6 @@
 import { getFoundryClient } from './foundryClient.js';
 import { AiError, ValidationError } from '../types/errors.js';
+import { DEFAULT_SHORT_SOCIAL_GUIDANCE } from './operationalGuidance.js';
 
 const MAX_POST_WORDS = 90;
 const MAX_POST_CHARS = 1200;
@@ -36,6 +37,7 @@ export function socialLength(post: string, url: string | null): number {
 export async function generateShortSocialDraft(
   source: LinkedInSource,
   client = getFoundryClient('discover-linkedin'),
+  guidance = DEFAULT_SHORT_SOCIAL_GUIDANCE,
 ): Promise<LinkedInDraft> {
   const url = sourceUrl(source.url);
   const budget = SHORT_POST_LIMIT - socialLength('', url);
@@ -48,7 +50,8 @@ export async function generateShortSocialDraft(
         'Return ONLY JSON: {"summary":"...","observation":""}.',
         `The summary must fit within ${budget} weighted characters. Aim for at most ${Math.floor(budget * (attempt === 0 ? 0.7 : 0.5))} characters, roughly ${Math.max(5, Math.floor(budget / (attempt === 0 ? 9 : 13)))} words. Non-Latin characters and emoji count as two.`,
         'Use one compact paragraph of one or two complete, natural sentences. Describe the news first. Observation MUST be empty: put any useful perspective naturally into the summary, never a separate paragraph.',
-        'Give it a light Richard Hogan twist: plain-speaking, pragmatic enterprise-IT judgement, mildly sceptical of hype, with occasional understated wit. The facts remain the main point; add only one brief, source-supported angle if the budget permits.',
+        `Editorial guidance: ${guidance}`,
+        'The facts remain the main point; add only one brief, source-supported angle if the budget permits.',
         'Do not invent his personal experience, opinions, endorsement or knowledge of the people involved. No forced jokes, snark, grand conclusions or generic governance sermon.',
         'The twist must be a restrained interpretation of the reported facts, not a new factual claim. Never invent trends, frequency, comparisons or effectiveness (for example that branding beats fact-checking). Avoid stock "A reminder that..." endings.',
         'Write like a person sharing an interesting story, not a compressed news abstract. Use familiar words and active verbs. Explain unfamiliar jargon plainly instead of copying phrases such as "false-front journalists" or "geopolitical messaging".',

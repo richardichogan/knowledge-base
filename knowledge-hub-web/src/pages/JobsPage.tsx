@@ -1,18 +1,21 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { Add, CalendarTools, ChevronRight, OverflowMenuVertical } from '@carbon/icons-react';
+import { useQuery } from '@tanstack/react-query';
 import { AppDialog } from '../components/AppDialog';
-import { JobArtifacts, JobSummary } from '../components/jobs/JobReview';
+import { builtinScheduleLabel, JobArtifacts, JobSummary } from '../components/jobs/JobReview';
 import { jobKinds, outputNames, scheduleLabel, statusLabel, runStatusLabel } from '../components/jobs/jobPresentation';
 import { api } from '../services/api';
-import { describeApiError } from '../services/apiError';
+import { describeApiError, requireApiData } from '../services/apiError';
 import { confirmDialog } from '../services/appDialogs';
 import { useAthenaContext } from '../context/AthenaContext';
-import type { JobDefinition, JobDevice, JobEvent, JobRun, ManagedJob } from '../types/jobs';
+import type { BuiltinRoutine, InternalRoutine, JobDefinition, JobDevice, JobEvent, JobRun, ManagedJob } from '../types/jobs';
+import type { PublishingFeed, PublishingScheduleEntry, ScheduledPodcastPost } from '../types/publishing';
 
 const initial: JobDefinition = { name: '', kind: 'prompt', prompt: '', schedule: { timezone: 'Europe/London', days: [1, 2, 3, 4, 5], times: ['09:00'] },
   approval: 'required', deviceId: '', inputFolder: '', outputFolder: '', outputs: ['think'] };
 const outputChoices: JobDefinition['outputs'] = ['think', 'slack', 'blog', 'bluesky', 'linkedin', 'file'];
+const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const date = (v: string | null, timezone?: string): string => v ? new Date(v).toLocaleString('en-GB', {
   day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', ...(timezone ? { timeZone: timezone } : {}),
 }) : 'Not scheduled';
@@ -30,6 +33,7 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<ManagedJob | 'new' | null>(null);
+  const [editingRoutine, setEditingRoutine] = useState<BuiltinRoutine | null>(null);
   const [definition, setDefinition] = useState<JobDefinition>(initial);
   const [enabled, setEnabled] = useState(false);
   const [times, setTimes] = useState('09:00');
@@ -42,10 +46,28 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
   const [status, setStatus] = useState('');
   const [from, setFrom] = useState('');
   useEffect(() => { setNext([]); }, [definition, times]);
-  const [tab, setTab] = useState<'schedules' | 'runs' | 'audit'>(selected ? 'runs' : 'schedules');
+  const [tab, setTab] = useState<'schedules' | 'runs' | 'audit'>(params.get('tab') === 'schedules' ? 'schedules' : selected ? 'runs' : 'schedules');
   const [menu, setMenu] = useState<string | null>(null);
   const menuTrigger = useRef<HTMLButtonElement | null>(null);
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const routines = useQuery({ queryKey: ['builtin-routines'], queryFn: () => api.jobs<BuiltinRoutine[]>('/builtin'),
+    refetchInterval: 15_000 });
+  const internalRoutines = useQuery({ queryKey: ['internal-routines'], queryFn: () => api.jobs<InternalRoutine[]>('/internal') });
+  const watchlists = useQuery({ queryKey: ['watchlists'], queryFn: async () => requireApiData(await api.getWatchlists()),
+    refetchInterval: 15_000 });
+  const feeds = useQuery({ queryKey: ['publishing', 'feeds'], queryFn: () => api.publishing<PublishingFeed[]>('/feeds'),
+    refetchInterval: 15_000 });
+  const publishingContent = useQuery({ queryKey: ['publishing', 'content'],
+    queryFn: () => api.publishing<PublishingScheduleEntry[]>('/content'), refetchInterval: 30_000 });
+  const campaigns = useMemo(() => {
+    const groups = new Map<string, ScheduledPodcastPost[]>();
+    for (const post of publishingContent.data ?? []) {
+      if (!('noteId' in post)) continue;
+      groups.set(post.noteId, [...(groups.get(post.noteId) ?? []), post]);
+    }
+    return [...groups.entries()].map(([noteId, posts]) => ({ noteId, title: posts[0]!.title, posts }));
+  }, [publishingContent.data]);
   const load = useCallback(async (): Promise<void> => {
     const query = new URLSearchParams({ offset: String(offset), ...(selected ? { jobId: selected } : {}), ...(status ? { status } : {}), ...(from ? { from } : {}) });
     const [j, r, e, d] = await Promise.all([
@@ -53,6 +75,7 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
       api.jobs<JobEvent[]>(`/audit?${new URLSearchParams({ offset: String(auditOffset), ...(selected ? { jobId: selected } : {}), ...(status ? { status } : {}), ...(from ? { from } : {}) })}`), api.jobs<JobDevice[]>('/devices'),
     ]);
     setJobs(j); setRuns(r); setEvents(e); setDevices(d);
+    setHasLoaded(true);
   }, [selected, offset, auditOffset, status, from]);
   useEffect(() => {
     let active = true;
@@ -79,14 +102,29 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
     setAthenaContext({
       type: 'job', ...(selected ? { id: selected } : {}), ...(runId ? { selectedId: runId } : {}), title: view?.definition.name ?? 'Jobs',
       detail: JSON.stringify({ activeTab: tab, selectedJobId: selected || null, selectedRunId: runId ?? null,
-        loading, error: error || null,
+        loading, hasLoaded, error: error || null,
         run: view ? { id: view.id, jobId: view.jobId, status: view.status, scheduledAt: view.scheduledAt,
           deadline: view.deadline, diagnostics: view.diagnostics, steps: view.steps.map(({ result: _result, ...step }) => step) } : null,
         visibleRuns: runs.map(run => ({ id: run.id, jobId: run.jobId, name: run.definition.name, status: runStatusLabel(run), diagnostics: run.diagnostics })),
-        fullContent: 'Use manage_scheduled_jobs read with the selected runId for saved content, source evidence and delivery receipts; use audit for its recorded history. Do not infer publication or full coverage from execution success.' }),
+        watchlists: watchlists.data?.map(item => ({ id: item.id, name: item.config.name, paused: item.config.paused,
+          nextRunAt: item.nextRunAt, lastRun: item.lastRun })) ?? null,
+        watchlistsError: watchlists.error ? describeApiError(watchlists.error) : null,
+        publishingFeeds: feeds.data ?? null,
+        publishingFeedsError: feeds.error ? describeApiError(feeds.error) : null,
+        builtInRoutines: routines.data ?? null,
+        builtInRoutinesError: routines.error ? describeApiError(routines.error) : null,
+        internalRoutines: internalRoutines.data ?? null,
+        internalRoutinesError: internalRoutines.error ? describeApiError(internalRoutines.error) : null,
+        unsavedRoutineEdit: editingRoutine ? { id: editingRoutine.id, settings: editingRoutine } : null,
+        podcastCampaigns: publishingContent.isError ? null : campaigns.map(campaign => ({ noteId: campaign.noteId, title: campaign.title,
+          posts: campaign.posts.map(post => ({ draftId: post.draftId, destination: post.destination, scheduledAt: post.scheduledAt,
+            paused: post.paused, approved: post.approved, status: post.status, reason: post.reason })) })),
+        podcastCampaignsError: publishingContent.error ? describeApiError(publishingContent.error) : null,
+        builtInCoverage: 'The listed maintenance and internal routines, watchlists, publishing feeds and pending podcast campaign posts do not yet cover every system routine. Internal routine execution status is not available here. Settings are saved in the shared database; production applies them only when a compatible backend is deployed.',
+        fullContent: 'Use manage_scheduled_jobs read with the selected runId for saved content, source evidence and delivery receipts; use audit for its recorded history. Use get_discover_watchlist_records for saved watchlist configuration and findings, and manage_publishing_feeds to read or propose changes to feed settings, or read_podcast for campaign content. Do not infer publication or full coverage from execution success.' }),
     });
     return () => setAthenaContext(null);
-  }, [setAthenaContext, selected, runId, tab, view, runs, loading, error]);
+  }, [setAthenaContext, selected, runId, tab, view, runs, loading, hasLoaded, error, watchlists.data, watchlists.error, feeds.data, feeds.error, routines.data, routines.error, internalRoutines.data, internalRoutines.error, editingRoutine, campaigns, publishingContent.error, publishingContent.isError]);
   useEffect(() => {
     if (!linkedRun) return;
     let active = true;
@@ -196,7 +234,99 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
               </div>}
         </article>;
       })}
-      {!jobs.length && <div className="kh-jobs__empty"><h3>No scheduled jobs yet</h3><p>Create a job or ask Athena to help you design one.</p></div>}
+      {hasLoaded && !jobs.length && <div className="kh-jobs__empty"><h3>No scheduled jobs yet</h3><p>Create a job or ask Athena to help you design one.</p></div>}
+    </section>}
+    {!loading && tab === 'schedules' && <section className="kh-jobs__built-in" aria-label="Built-in routines">
+      <h2>Built-in routines</h2>
+      <p className="kh-jobs__muted">Some system routines are not yet listed here.</p>
+      <section className="kh-jobs__routine-group" aria-label="Maintenance routines">
+      <h3>Maintenance routines</h3>
+      <p className="kh-jobs__muted">Settings are saved in the shared database. Production applies them only when a compatible backend is deployed. Pausing does not cancel running work.</p>
+      {routines.isLoading && <p role="status">Loading maintenance routines…</p>}
+      {routines.isError && <p className="kh-jobs__error" role="alert">Maintenance routines unavailable: {describeApiError(routines.error)} <button type="button" onClick={() => { void routines.refetch(); }}>Retry</button></p>}
+      {routines.data && <div className="kh-jobs__list kh-jobs__list--built-in">
+        {routines.data.map(routine => <article className="kh-jobs__row" key={routine.id}>
+          <CalendarTools size={20} className="kh-jobs__row-icon" />
+          <div className="kh-jobs__identity"><strong>{routine.name}</strong><p>{routine.description}</p></div>
+          <div className="kh-jobs__schedule"><span>{builtinScheduleLabel(routine.schedule)}</span>
+            <span className="kh-jobs__meta">{routine.lastRun ? `Last attempt ${date(routine.lastRun.startedAt)} · ${routine.lastRun.status}` : 'No scheduler claim recorded'}</span></div>
+          <span className={`kh-jobs__status${routine.enabled ? ' kh-jobs__status--enabled' : ''}`}>{routine.enabled ? 'Enabled' : 'Paused'}</span>
+          <button className="kh-jobs__configure" type="button" onClick={() => setEditingRoutine(structuredClone(routine))}>Edit<ChevronRight size={16} /></button>
+        </article>)}
+      </div>}
+      </section>
+      <section className="kh-jobs__routine-group" aria-label="Event-driven and internal routines">
+      <h3>Event-driven and internal routines</h3>
+      <p className="kh-jobs__muted">These routines support normal application operations. Their execution status is not available here; existing configuration remains in its usual location.</p>
+      {internalRoutines.isLoading && <p role="status">Loading internal routines…</p>}
+      {internalRoutines.isError && <p className="kh-jobs__error" role="alert">Internal routines unavailable: {describeApiError(internalRoutines.error)} <button type="button" onClick={() => { void internalRoutines.refetch(); }}>Retry</button></p>}
+      {internalRoutines.data && <div className="kh-jobs__list kh-jobs__list--built-in">
+        {internalRoutines.data.map(routine => <article className="kh-jobs__row" key={routine.id}>
+          <CalendarTools size={20} className="kh-jobs__row-icon" />
+          <div className="kh-jobs__identity"><strong>{routine.name}</strong><p>{routine.description}</p></div>
+          <div className="kh-jobs__schedule"><span>{routine.trigger}</span><span className="kh-jobs__meta">{routine.availability}</span></div>
+          {routine.configurationPath && <Link to={routine.configurationPath} state={location.state}>Open settings</Link>}
+        </article>)}
+      </div>}
+      </section>
+      <section className="kh-jobs__routine-group" aria-label="Watchlist routines">
+      <h3>Watchlist routines</h3>
+      <p className="kh-jobs__muted">Monitoring is configured in each watchlist.</p>
+      {watchlists.isLoading && <p role="status">Loading watchlists…</p>}
+      {watchlists.isError && <p className="kh-jobs__error" role="alert">Watchlists unavailable: {describeApiError(watchlists.error)} <button type="button" onClick={() => { void watchlists.refetch(); }}>Retry</button></p>}
+      {watchlists.data?.length === 0 && <p className="kh-jobs__muted">No watchlists configured.</p>}
+      {watchlists.data && watchlists.data.length > 0 && <div className="kh-jobs__list kh-jobs__list--built-in">
+        {watchlists.data.map(item => <article className="kh-jobs__row" key={item.id}>
+          <CalendarTools size={20} className="kh-jobs__row-icon" />
+          <div className="kh-jobs__identity"><strong>{item.config.name}</strong><p>{item.config.question}</p></div>
+          <div className="kh-jobs__schedule"><span>{item.config.paused ? 'Monitoring paused' : `Next due ${date(item.nextRunAt)}`}</span>
+            <span className="kh-jobs__meta">{item.lastRun ? `Last check ${date(item.lastRun.startedAt)} · ${item.lastRun.status.replace(/_/g, ' ')}` : 'No recorded check'}</span>
+          </div>
+          <span className={`kh-jobs__status${item.config.paused ? '' : ' kh-jobs__status--enabled'}`}>{item.config.paused ? 'Paused' : 'Enabled'}</span>
+          <Link to={`/discover?watchlistId=${encodeURIComponent(item.id)}`} aria-label={`Open ${item.config.name} watchlist`}>Open watchlist</Link>
+        </article>)}
+      </div>}
+      </section>
+      <section className="kh-jobs__routine-group" aria-label="Publishing routines">
+      <h3>Publishing routines</h3>
+      <p className="kh-jobs__muted">Posting settings and approvals remain in Publishing.</p>
+      {feeds.isLoading && <p role="status">Loading publishing settings…</p>}
+      {feeds.isError && <p className="kh-jobs__error" role="alert">Publishing settings unavailable: {describeApiError(feeds.error)} <button type="button" onClick={() => { void feeds.refetch(); }}>Retry</button></p>}
+      {feeds.data?.length === 0 && <p className="kh-jobs__muted">No publishing feeds configured.</p>}
+      {feeds.data && feeds.data.length > 0 && <div className="kh-jobs__list kh-jobs__list--built-in">
+        {feeds.data.map(feed => <article className="kh-jobs__row" key={feed.id}>
+          <CalendarTools size={20} className="kh-jobs__row-icon" />
+          <div className="kh-jobs__identity"><strong>{feed.id === 'bluesky' ? 'Bluesky' : 'Blog / LinkedIn'}</strong>
+            <p>Discover publishing</p></div>
+          <div className="kh-jobs__schedule"><span>{feed.policy.days.map(day => weekdays[day]).join(', ')} · {String(feed.policy.startHour).padStart(2, '0')}:00–{String(feed.policy.endHour).padStart(2, '0')}:00</span>
+            <span className="kh-jobs__meta">{feed.policy.timezone}</span></div>
+          <span className={`kh-jobs__status${feed.enabled ? ' kh-jobs__status--enabled' : ''}`}>{feed.enabled ? 'Enabled' : 'Paused'}</span>
+          <Link to="/publishing?settings=1" state={location.state} aria-label={`Open ${feed.id === 'bluesky' ? 'Bluesky' : 'Blog / LinkedIn'} publishing settings`}>Open publishing</Link>
+        </article>)}
+      </div>}
+      </section>
+      <section className="kh-jobs__routine-group" aria-label="Podcast campaign routines">
+        <h3>Podcast campaigns</h3>
+        <p className="kh-jobs__muted">Pending campaign posts and their settings remain in their episode or show notes.</p>
+        {publishingContent.isLoading && <p role="status">Loading campaigns…</p>}
+        {publishingContent.isError && <p className="kh-jobs__error" role="alert">Campaigns unavailable: {describeApiError(publishingContent.error)} <button type="button" onClick={() => { void publishingContent.refetch(); }}>Retry</button></p>}
+        {!publishingContent.isLoading && !publishingContent.isError && campaigns.length === 0 && <p className="kh-jobs__muted">No pending campaign posts.</p>}
+        {campaigns.length > 0 && <div className="kh-jobs__list kh-jobs__list--built-in">
+          {campaigns.map(campaign => {
+            const first = campaign.posts[0]!;
+            const next = campaign.posts.find(post => post.scheduledAt)?.scheduledAt ?? null;
+            const state = !first.approved ? 'Draft' : campaign.posts.every(post => post.paused) ? 'Paused' : 'Scheduled';
+            return <article className="kh-jobs__row" key={campaign.noteId}>
+              <CalendarTools size={20} className="kh-jobs__row-icon" />
+              <div className="kh-jobs__identity"><strong>{campaign.title}</strong><p>{campaign.posts.length} pending {campaign.posts.length === 1 ? 'post' : 'posts'}</p></div>
+              <div className="kh-jobs__schedule"><span>{next ? `${first.approved ? 'Next' : 'Proposed'} ${date(next)}` : 'No scheduled time'}</span>
+                <span className="kh-jobs__meta">Individual post state is available in the campaign.</span></div>
+              <span className="kh-jobs__status">{state}</span>
+              <Link to={`/think?noteId=${encodeURIComponent(campaign.noteId)}&panel=campaign`} aria-label={`Open ${campaign.title} campaign`}>Open campaign</Link>
+            </article>;
+          })}
+        </div>}
+      </section>
     </section>}
     {!loading && tab !== 'schedules' && <section className="kh-jobs__section" aria-label={tab === 'runs' ? 'Run history and approvals' : 'Audit log'}>
       <div className="kh-jobs__filters">
@@ -210,17 +340,67 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
       <div className="kh-jobs__runs">{runs.map(run => <button className="kh-jobs__run" type="button" key={run.id} onClick={() => { setReconcile(''); setView(run); }}>
         <strong>{run.definition.name}{run.preview ? ' (preview)' : ''}</strong><span className="kh-jobs__status">{runStatusLabel(run)}{run.diagnostics?.deadlineExceeded ? ' · Deadline exceeded' : ''}</span><span>{date(run.scheduledAt)} · v{run.revision}{run.diagnostics?.elapsedFromScheduleMs != null ? ` · ${Math.round(run.diagnostics.elapsedFromScheduleMs / 60000)} min from schedule to recorded finish` : ''}</span>
       </button>)}</div>
-      {!runs.length && <div className="kh-jobs__empty"><h3>No runs to show</h3><p>{selected || status || from ? 'Try a different job, status or date.' : 'Scheduled runs and previews will appear here, along with anything needing approval.'}</p></div>}
+      {hasLoaded && !runs.length && <div className="kh-jobs__empty"><h3>No runs to show</h3><p>{selected || status || from ? 'Try a different job, status or date.' : 'Scheduled runs and previews will appear here, along with anything needing approval.'}</p></div>}
       {(offset > 0 || runs.length >= 25) && <div className="kh-jobs__actions"><button type="button" disabled={!offset} onClick={() => setOffset(Math.max(0, offset - 25))}>Newer</button>
         <button type="button" disabled={runs.length < 25} onClick={() => setOffset(offset + 25)}>Older</button></div>
       }</> : <>
       {events.map(event => <details className="kh-jobs__event" key={event.id}><summary>{date(event.createdAt)} · {event.event} · {event.actor}</summary><JobArtifacts value={event.detail} />
         {event.runId && <button type="button" onClick={() => { void act(async () => setView(await api.jobs<JobRun>(`/runs/${event.runId}`))); }}>Open run</button>}</details>)}
-      {!events.length && <div className="kh-jobs__empty"><h3>No audit events to show</h3><p>Configuration changes, approvals and delivery outcomes are recorded here.</p></div>}
+      {hasLoaded && !events.length && <div className="kh-jobs__empty"><h3>No audit events to show</h3><p>Configuration changes, approvals and delivery outcomes are recorded here.</p></div>}
       {(auditOffset > 0 || events.length >= 50) && <div className="kh-jobs__actions"><button type="button" disabled={!auditOffset} onClick={() => setAuditOffset(Math.max(0, auditOffset - 50))}>Newer events</button>
         <button type="button" disabled={events.length < 50} onClick={() => setAuditOffset(auditOffset + 50)}>Older events</button></div>
       }</>}
     </section>}
+    {editingRoutine && <AppDialog title={`Configure ${editingRoutine.name}`} settings onClose={() => setEditingRoutine(null)} actions={<>
+      <button className="kh-dialog__button" type="button" onClick={() => setEditingRoutine(null)}>Cancel</button>
+      <button className="kh-dialog__button kh-dialog__button--primary" type="button" disabled={busy} onClick={() => { void act(async () => {
+        await api.jobs(`/builtin/${encodeURIComponent(editingRoutine.id)}`, 'PUT', editingRoutine);
+        await routines.refetch(); setEditingRoutine(null);
+      }); }}>{busy ? 'Saving…' : 'Save routine'}</button></>}>
+      <div className="kh-jobs kh-jobs__editor">
+        <p>{editingRoutine.description}</p>
+        <section className="kh-jobs__form-section"><h3>Schedule</h3>
+          {editingRoutine.schedule.kind === 'startup' ? <p className="kh-jobs__muted">Runs when a production server starts.</p>
+            : editingRoutine.schedule.kind === 'interval' ? <label>Interval in minutes
+            <input type="number" min={editingRoutine.id === 'build-poll' ? 1 : 5} max={10080} step={editingRoutine.id === 'build-poll' ? 1 : 5} value={editingRoutine.schedule.minutes}
+              onChange={event => setEditingRoutine({ ...editingRoutine, schedule: { kind: 'interval', minutes: Number(event.target.value) } })} />
+            {editingRoutine.id !== 'build-poll' && <span className="kh-jobs__muted">Choose a multiple of five minutes; scheduling is checked every five minutes.</span>}
+          </label> : editingRoutine.schedule.kind === 'window' ? <div className="kh-jobs__field-grid">
+            <label>Start hour (24-hour, {editingRoutine.schedule.timezone})
+              <input type="number" min={0} max={23} step={1} value={editingRoutine.schedule.startHour} onChange={event => {
+                if (editingRoutine.schedule.kind === 'window') setEditingRoutine({ ...editingRoutine, schedule: { ...editingRoutine.schedule, startHour: Number(event.target.value) } });
+              }} />
+            </label>
+            <label>End hour (exclusive)
+              <input type="number" min={1} max={24} step={1} value={editingRoutine.schedule.endHour} onChange={event => {
+                if (editingRoutine.schedule.kind === 'window') setEditingRoutine({ ...editingRoutine, schedule: { ...editingRoutine.schedule, endHour: Number(event.target.value) } });
+              }} />
+            </label>
+          </div> : <>
+            {editingRoutine.schedule.kind === 'weekly' && <label>Day
+              <select value={editingRoutine.schedule.day} onChange={event => {
+                if (editingRoutine.schedule.kind === 'weekly') setEditingRoutine({ ...editingRoutine, schedule: { ...editingRoutine.schedule, day: Number(event.target.value) } });
+              }}>{weekdays.map((day, index) => <option value={index} key={day}>{day}</option>)}</select>
+            </label>}
+            {editingRoutine.schedule.kind === 'weekdays' && <fieldset><legend>Run on</legend>
+              <div className="kh-jobs__choices">{weekdays.map((day, index) => <label key={day}>
+                <input type="checkbox" checked={editingRoutine.schedule.kind === 'weekdays' && editingRoutine.schedule.days.includes(index)} onChange={event => {
+                  if (editingRoutine.schedule.kind === 'weekdays') setEditingRoutine({ ...editingRoutine, schedule: { ...editingRoutine.schedule,
+                    days: event.target.checked ? [...editingRoutine.schedule.days, index].sort() : editingRoutine.schedule.days.filter(value => value !== index) } });
+                }} />{day}</label>)}</div>
+            </fieldset>}
+            <label>Hour (24-hour, {editingRoutine.schedule.timezone})
+              <input type="number" min={0} max={23} step={1} value={editingRoutine.schedule.hour} onChange={event => {
+                if (editingRoutine.schedule.kind !== 'interval' && editingRoutine.schedule.kind !== 'window' && editingRoutine.schedule.kind !== 'startup') setEditingRoutine({ ...editingRoutine, schedule: { ...editingRoutine.schedule, hour: Number(event.target.value) } });
+              }} />
+            </label>
+          </>}
+        </section>
+        <label className="kh-jobs__check"><input type="checkbox" checked={editingRoutine.enabled}
+          onChange={event => setEditingRoutine({ ...editingRoutine, enabled: event.target.checked })} />Enable this production routine</label>
+        {error && <p role="alert" className="kh-jobs__error">{error}</p>}
+      </div>
+    </AppDialog>}
     {editing && <AppDialog title={editing === 'new' ? 'Create job' : 'Configure job'} settings onClose={() => setEditing(null)} actions={<>
       <button className="kh-dialog__button" type="button" onClick={() => setEditing(null)}>Cancel</button>
       <button className="kh-dialog__button kh-dialog__button--primary" type="button" disabled={busy} onClick={() => { void act(async () => {
@@ -234,10 +414,12 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
         }}>Discuss with Athena</button></div>
         <section className="kh-jobs__form-section"><h3>Job details</h3><div className="kh-jobs__field-grid">
         <label>Name<input data-dialog-autofocus value={definition.name} onChange={e => setDefinition({ ...definition, name: e.target.value })} /></label>
-        <label>Action<select value={definition.kind} onChange={e => setDefinition({ ...definition, kind: e.target.value as JobDefinition['kind'], outputs: e.target.value === 'content-sync' || e.target.value === 'm365-import' || e.target.value === 'discover-picks' || e.target.value === 'task-review' || e.target.value === 'publishing-picks' ? [] : ['think'] })}>
-          <option value="prompt">Scheduled Athena prompt</option><option value="content-sync">Content sync</option><option value="m365-import">Ingest M365 Markdown report</option><option value="weekly-microsoft">Weekly Microsoft updates</option><option value="discover-picks">Choose Discover articles worth posting today</option><option value="task-review">Review open tasks for Athena help</option><option value="publishing-picks">Choose publishing drafts worth approving today</option></select></label>
+        <label>Action<select value={definition.kind} onChange={e => setDefinition({ ...definition, kind: e.target.value as JobDefinition['kind'], outputs: e.target.value === 'prompt' || e.target.value === 'weekly-microsoft' ? ['think'] : [] })}>
+          <option value="prompt">Scheduled Athena prompt</option><option value="content-sync">Content sync</option><option value="m365-import">Ingest M365 Markdown report</option><option value="weekly-microsoft">Weekly Microsoft updates</option><option value="discover-picks">Choose Discover articles worth posting today</option><option value="task-review">Review open tasks for Athena help</option><option value="publishing-picks">Choose publishing drafts worth approving today</option>
+          <option value="goals-brief">Weekly goal moves</option><option value="goals-scorecard">Friday scorecard</option><option value="deal-desk">Imagine deal desk</option><option value="meeting-prep">Meeting prep</option><option value="cfp-shortlist">CFP shortlist</option><option value="goal-review">Monthly goal review</option></select></label>
         </div>
         {generates && <label>Prompt and editorial instructions<textarea rows={5} value={definition.prompt} onChange={e => setDefinition({ ...definition, prompt: e.target.value })} /></label>}
+        {definition.kind === 'goal-review' && <p className="kh-jobs__muted">Each scheduled check reviews goals at most once per month. Proposed changes require your approval.</p>}
         </section>
         <section className="kh-jobs__form-section"><h3>Schedule</h3>
         <div className="kh-jobs__field-grid">

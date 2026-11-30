@@ -8,8 +8,30 @@ import type { ContentItemSummary } from '../types/contentItem.js';
 import { ValidationError } from '../types/errors.js';
 import { positiveInteger, queryDate } from '../utils/queryValidation.js';
 import { prepareMeeting } from '../projects/workContext.js';
+import { ACTIVITY_GROUPS, queryApplicationActivity } from '../services/applicationActivity.js';
 
 const router = Router();
+router.get('/activity', (req, res, next) => {
+  void (async () => {
+    try {
+      const page = positiveInteger(req.query['page'], 'page', 1);
+      const pageSize = positiveInteger(req.query['pageSize'], 'pageSize', DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE);
+      const groups = req.query['groups'];
+      const excluded = req.query['excludeSources'];
+      if (groups !== undefined && (typeof groups !== 'string' || groups.split(',').some(group => group !== '' && !ACTIVITY_GROUPS.some(valid => valid === group)))) {
+        throw new ValidationError('Choose valid activity source groups.');
+      }
+      if (excluded !== undefined && (typeof excluded !== 'string' || excluded.length > 500 || !/^[a-z,-]*$/.test(excluded))) {
+        throw new ValidationError('Invalid activity source exclusions.');
+      }
+      const selected = typeof groups === 'string' ? ACTIVITY_GROUPS.filter(group => groups.split(',').includes(group)) : undefined;
+      const data = await queryApplicationActivity(getDb(), { page, pageSize,
+        ...(selected ? { groups: [...selected] } : {}),
+        ...(typeof excluded === 'string' ? { excludeSources: excluded.split(',').filter(Boolean) } : {}) });
+      res.json({ success: true, data: { ...data, page, pageSize, hasMore: page * pageSize < data.total } });
+    } catch (error) { next(error); }
+  })();
+});
 router.get('/:id/preparation', (req, res, next) => {
   const maxProjectChars = 200;
   const projectId = req.query['projectId'];

@@ -29,6 +29,7 @@ import { applyBackgroundNoteEdits } from '../services/backgroundNoteEdits.js';
 import { scheduleNoteIndexing } from './notes.js';
 import type { NoteEditReceipt } from '../ai/chatSessionStore.js';
 import { memoriesCreatedSince } from '../ai/athenaMemory.js';
+import { beginMemoryTurn, releaseMemoryLease, renewMemoryLease } from '../ai/memoryLeases.js';
 import type { NoteEditProposal } from '../ai/noteEdits.js';
 import type { WorkTurnState } from '../ai/workContentTools.js';
 import type { TaskStatusProposal } from '../work/taskStatusChange.js';
@@ -92,7 +93,7 @@ export interface ChatTurnResult {
   persona: string;
   sources: string[];
   pendingActions: ReturnType<typeof getPendingProposals>;
-  memoriesCreated: Array<{ id: string; content: string; scopeType: string; scopeValue: string | null }>;
+  memoriesCreated: Array<{ id: string; content: string; scopeType: string; scopeValue: string | null; revision: number }>;
   noteEdits: NoteEditProposal[];
   noteEditsFor: string | null;
   mapChanges: MapChangeProposal[];
@@ -139,7 +140,15 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   const effectiveSessionId = providedSessionId ?? randomUUID();
   let pageContext = requestedPageContext;
   const db = getDb();
-  return withTurnTrace(db, effectiveSessionId, { message, uiContext: reqBody['uiContext'], requestedPageContext, noteId, projectId, model,
+  const memoryTurn = await beginMemoryTurn(db);
+  const memoryHeartbeat = setInterval(() => {
+    void renewMemoryLease(db, memoryTurn, 'turn').then(renewed => {
+      if (!renewed) console.error('[memory] Conversation edit protection expired; memory changes will be blocked.');
+    }).catch((error: unknown) => { console.error('[memory] Could not renew conversation edit protection:', error); });
+  }, 25_000);
+  memoryHeartbeat.unref();
+  try {
+  return await withTurnTrace(db, effectiveSessionId, { message, uiContext: reqBody['uiContext'], requestedPageContext, noteId, projectId, model,
     persona: requestedPersona, outputsPanel, screenReview }, hooks.signal, async () => {
   const fullHistory = await withTurnSpan('chat.load_session', 'context', () => getOrCreateSessionHistory(db, effectiveSessionId));
   await linkTraceSession(effectiveSessionId);
@@ -296,7 +305,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     db, modelHistory, message, effectiveModel, persona, effectiveSessionId, alreadyHeld ? undefined : pageContext,
     (toolName) => { toolsUsed.add(toolName); },
     { userId, browserOrigin, noteId: openNoteId, designOwner, designState, podcastOwner, podcastState, workState,
-      buildSpecId, buildState, useCaseId, useCaseState, taskStatusChanges, noteEdits, mapChanges, localFolders, localFileWrites, demoBookends, beforeNoteEdit },
+      buildSpecId, buildState, useCaseId, useCaseState, taskStatusChanges, noteEdits, mapChanges, localFolders, localFileWrites, demoBookends, beforeNoteEdit, memoryTurn },
     { ...hooks, contextUsed, onAudit: (row) => { audit.row = row; } },
   );
   hooks.signal?.throwIfAborted();
@@ -385,7 +394,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   const pending = getPendingProposals(effectiveSessionId);
   // Instructions saved via the remember tool this turn — the UI confirms them with Undo.
   const memoriesCreated = toolsUsed.has('remember')
-    ? (await memoriesCreatedSince(db, effectiveSessionId, turnStartedAt)).map((m) => ({ id: m.id, content: m.content, scopeType: m.scopeType, scopeValue: m.scopeValue }))
+    ? (await memoriesCreatedSince(db, effectiveSessionId, turnStartedAt)).map((m) => ({ id: m.id, content: m.content, scopeType: m.scopeType, scopeValue: m.scopeValue, revision: m.revision }))
     : [];
 
   return {
@@ -405,6 +414,12 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
       ...(useCaseState.changed && useCaseId ? { useCaseChanged: { useCaseId } } : {}),
   };
   });
+  } finally {
+    clearInterval(memoryHeartbeat);
+    await releaseMemoryLease(db, memoryTurn, 'turn').catch((error: unknown) => {
+      console.error('[memory] Could not release conversation edit protection:', error);
+    });
+  }
 }
 
 router.get('/sessions/:sessionId/traces', (req, res, next): void => {

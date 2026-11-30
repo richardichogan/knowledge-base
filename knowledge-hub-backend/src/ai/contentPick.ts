@@ -21,6 +21,7 @@ import { microsoftRelevanceSql, isMicrosoftRelevant } from '../utils/microsoftRe
 import { PODCAST_SCOPE_RULE } from './podcastEditorial.js';
 import { readYouTubeVideo, youtubeVideoId } from '../integrations/discovery/youtube.js';
 import { collectYouTubeEvidence, saveYouTubeEvidence } from '../integrations/discovery/youtubeEvidence.js';
+import { effectiveOperationalGuidance } from './operationalGuidance.js';
 
 export type ContentFormat = 'blog' | 'linkedin' | 'newsletter' | 'podcast';
 const FORMATS: readonly ContentFormat[] = ['blog', 'linkedin', 'newsletter', 'podcast'];
@@ -90,7 +91,7 @@ async function ownContext(db: Pool): Promise<{ own: string; episodes: string }> 
 
 // ── Deep dive ────────────────────────────────────────────────────────────────
 
-function divePrompt(schedule: string, own: string, episodes: string): string {
+function divePrompt(schedule: string, own: string, episodes: string, guidance: string): string {
   return `You are the editorial strategist for Richard Hogan, Global Chief Architect in IBM's Microsoft Practice. He writes sceptical, strategic analysis for enterprise IT leaders and architects. He publishes ONE blog post roughly weekly, a fortnightly newsletter (Reaching for the Cloud: a considered issue on a broad, cross-cutting theme), a fortnightly podcast (Cloudy with a Chance of Insights: three hosts, a 10-15 minute topic needs a genuine tension or debate), and LinkedIn posts (a quick, sharp take).
 
 Today's publishing rhythm:
@@ -119,7 +120,10 @@ ${episodes || '(none)'}
 - keyPoints: three short bullets he would make.
 - covered: own = titles of his pieces that overlap SPECIFICALLY (same story or the same argument, not just the same broad theme); coHosts = topics his co-hosts covered recently that overlap specifically; verdict = "fresh" (nothing specific overlaps), "related" (same story from a different angle), or "rehash" (he or a co-host has already made this argument).
 - risks: what could make this piece weak (thin angle, already everywhere, needs sources he lacks).
-- worth: 0-100, how strongly you would recommend he writes/records it THIS week. Be sceptical: 85+ only for a clear, fresh angle on genuinely significant news.
+- worth: 0-100, how strongly you would recommend he writes/records it THIS week.
+
+## Editorial guidance
+${guidance}
 
 Return ONLY JSON:
 {"news":"","angle":"","format":"blog|linkedin|newsletter|podcast","formatReason":"","whyNow":"","headline":"","keyPoints":["","",""],"covered":{"own":[],"coHosts":[],"verdict":"fresh|related|rehash"},"risks":"","worth":0}`;
@@ -212,7 +216,8 @@ export async function runDeepDive(db: Pool, article: ArticleRow, ctx?: { schedul
   const reading = readingExcerpt(text);
   const user = `Article: ${article.title}\nSource: ${String(article.metadata['sourceTitle'] ?? '')}\nPublished: ${published}\nURL: ${article.url ?? ''}\nTriage verdict: ${String(article.metadata['relevanceExplanation'] ?? '')}\n\nText${reading.truncated ? ' (opening, middle and conclusion excerpts)' : ''}:\n${reading.text}${limited}`;
   const raw = await getFoundryClient('deep-dive').chatBulk(
-    [{ role: 'system', content: divePrompt(context.schedule, context.own, context.episodes) }, { role: 'user', content: user }],
+    [{ role: 'system', content: divePrompt(context.schedule, context.own, context.episodes,
+      await effectiveOperationalGuidance(db, 'content-assessment')) }, { role: 'user', content: user }],
     3_000,
     150_000,
   );

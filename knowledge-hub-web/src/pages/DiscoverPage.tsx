@@ -10,6 +10,7 @@
  */
 
 import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
+import { useLocation } from 'react-router-dom';
 import { usePageTitle } from '../navigation/PageTitle';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { InlineLoading } from '@carbon/react';
@@ -364,6 +365,8 @@ const DiscoverCard: React.FC<CardProps> = ({ item, onStateChange, isUpdating, on
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 export const DiscoverPage: React.FC = () => {
+  const location = useLocation();
+  const linkedWatchlist = useMemo(() => new URLSearchParams(location.search).get('watchlistId'), [location.search]);
   const [restored] = useState(() => {
     try {
       const raw = localStorage.getItem(DISCOVER_PREFERENCES_KEY);
@@ -376,7 +379,8 @@ export const DiscoverPage: React.FC = () => {
     }
   });
   const [preferenceError, setPreferenceError] = useState<unknown>(restored.error);
-  const [activeTab, setActiveTab] = useState<ActiveTab>(restored.view.tab);
+  const [activeTab, setActiveTab] = useState<ActiveTab>(linkedWatchlist ? 'watchlists' : restored.view.tab);
+  useEffect(() => { if (linkedWatchlist) setActiveTab('watchlists'); }, [linkedWatchlist]);
   usePageTitle({ view: STATE_TABS.find((tab) => tab.key === activeTab)?.label });
   const [updatingIds, setUpdatingIds] = useState<Set<string>>(new Set());
   const updatingIdsRef = useRef(new Set<string>());
@@ -634,7 +638,7 @@ export const DiscoverPage: React.FC = () => {
       </div>
 
       {/* CFPs feed */}
-      {isWatchlists && <DiscoverWatchlists athenaEnabled={!publishingOpen} />}
+      {isWatchlists && <DiscoverWatchlists athenaEnabled={!publishingOpen} initialSelectedId={linkedWatchlist} />}
       {isCfps && (
         <ReviewWorkspace storageKey="discover" label="Speaking opportunities" athenaEnabled={!publishingOpen}
           context={activeCfp ? { type: 'cfp', title: activeCfp.conferenceName, id: activeCfp.id,

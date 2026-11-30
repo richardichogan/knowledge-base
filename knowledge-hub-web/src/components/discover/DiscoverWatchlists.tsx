@@ -1,16 +1,19 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { isAxiosError } from 'axios';
 import { api } from '../../services/api';
-import { requireApiData } from '../../services/apiError';
+import { describeApiError, requireApiData } from '../../services/apiError';
 import { AppDialog } from '../AppDialog';
 import { BlockingProgress } from '../BlockingProgress';
 import { DataNotice } from '../DataNotice';
 import { ReviewWorkspace, ReviewItem } from '../ReviewWorkspace';
-import { useAthenaContext } from '../../context/AthenaContext';
+import { useAthenaContext, type AthenaPageContext } from '../../context/AthenaContext';
 import { groupProjectsByParent } from '../ProjectOptions';
 import type { Watchlist, WatchlistInput, WatchRelationship, WatchRun, WatchRunStatus, WatchCompanyKnowledge, WatchProfileSource } from '../../types/watchlists';
 import '../../styles/discoverWatchlists.scss';
 import { noteDraftIdentity } from '../../services/auth';
+import { confirmDialog } from '../../services/appDialogs';
+import { registerWatchlistDraftEditor, sameDraft } from './watchlistDraftEditor';
 
 const RELATIONSHIPS: WatchRelationship[] = ['competitor', 'partner', 'platform-provider', 'market-reference'];
 const STATUS: Record<WatchRunStatus, string> = {
@@ -29,11 +32,32 @@ const lines = (value: string): string[] => value.split('\n').map(v => v.trim()).
 const date = (value: string): string => new Date(value).toLocaleString('en-GB');
 
 interface WatchlistDraft { config: WatchlistInput; criteria: string; links: string }
-function watchlistDraftKey(existing: Watchlist | null): string {
+function watchlistDraftKey(existing: Pick<Watchlist, 'id' | 'revision'> | null): string {
   const identity = noteDraftIdentity.get();
   if (!identity) throw new Error('Sign in to retain a watchlist draft.');
   return `kh-watchlist-draft:${identity}:${noteDraftIdentity.epoch()}:${existing?.id ?? 'new'}:${existing?.revision ?? 0}`;
 }
+function watchlistCreationToken(draftKey = watchlistDraftKey(null)): string {
+  const key = `${draftKey}:creation-token`;
+  const current = sessionStorage.getItem(key);
+  if (current) return current;
+  const token = crypto.randomUUID();
+  sessionStorage.setItem(key, token);
+  return token;
+}
+function clearWatchlistCreationToken(draftKey = watchlistDraftKey(null)): void {
+  sessionStorage.removeItem(`${draftKey}:creation-token`);
+}
+
+function olderWatchlistDraftKeys(existing: Watchlist | null): string[] {
+  const current = watchlistDraftKey(existing);
+  const prefix = current.slice(0, current.lastIndexOf(':') + 1);
+  return Array.from({ length: sessionStorage.length }, (_, index) => sessionStorage.key(index))
+    .filter((key): key is string => key !== null && key.startsWith(prefix) && key !== current
+      && /^(?:0|[1-9]\d*)(?:-conflict-[a-f0-9-]+)?$/i.test(key.slice(prefix.length)))
+    .sort((a, b) => draftRevision(b) - draftRevision(a));
+}
+function draftRevision(key: string): number { return Number(key.slice(key.lastIndexOf(':') + 1).split('-')[0]); }
 
 function isWatchlistDraft(value: unknown): value is WatchlistDraft {
   if (!value || typeof value !== 'object') return false;
@@ -65,41 +89,202 @@ function watchlistValidation(config: WatchlistInput): string | null {
     ? 'Each name in the competitor list must be unique.' : null;
 }
 
-const WatchlistForm: React.FC<{ existing: Watchlist | null; onClose: () => void; onSaved: (watchlist: Watchlist) => void }> = ({ existing, onClose, onSaved }) => {
+const WatchlistForm: React.FC<{ existing: Watchlist | null; latestRevision: number | undefined; onClose: () => void; onSaved: (watchlist: Watchlist) => void; onContextChange: (context: AthenaPageContext) => void }> = ({ existing, latestRevision, onClose, onSaved, onContextChange }) => {
   const [initial] = useState(() => {
     const config = existing?.config ?? emptyConfig();
     const fallback = { config, criteria: config.criteria.join('\n'), links: config.baseline.links.join('\n') };
     try {
       const key = watchlistDraftKey(existing);
-      const raw = sessionStorage.getItem(key);
-      if (!raw) return { draft: fallback, key, restored: false, error: null };
+      const olderKeys = olderWatchlistDraftKeys(existing);
+      const restoreKey = sessionStorage.getItem(key) !== null ? key : olderKeys.length === 1 ? olderKeys[0]! : key;
+      const raw = sessionStorage.getItem(restoreKey);
+      if (raw === null) return { draft: fallback, key, restored: false, olderKeys, revision: existing?.revision ?? 0, error: null };
       const parsed: unknown = JSON.parse(raw);
       if (!isWatchlistDraft(parsed)) throw new Error('The retained watchlist draft could not be read.');
-      return { draft: parsed, key, restored: true, error: null };
+      return { draft: parsed, key: restoreKey, restored: true, olderKeys,
+        revision: existing ? draftRevision(restoreKey) : 0, error: null };
     } catch (error) {
       console.error('[watchlists] Draft could not be loaded:', error);
-      return { draft: fallback, key: null, restored: false, error: 'Draft recovery is unavailable. Keep this form open until it is saved.' };
+      return { draft: fallback, key: null, restored: false, olderKeys: [] as string[],
+        revision: existing?.revision ?? 0, error: 'Draft recovery is unavailable. Keep this form open until it is saved.' };
     }
   });
   const [config, setConfig] = useState<WatchlistInput>(initial.draft.config);
   const [criteria, setCriteria] = useState(initial.draft.criteria);
   const [links, setLinks] = useState(initial.draft.links);
   const [draftError, setDraftError] = useState<string | null>(initial.error);
+  const [draftKey, setDraftKey] = useState(initial.key);
+  const [baseRevision, setBaseRevision] = useState(initial.revision);
+  const [savedRevision, setSavedRevision] = useState(existing?.revision ?? 0);
+  const [savedId, setSavedId] = useState(existing?.id ?? null);
+  const [draftKeys, setDraftKeys] = useState(() => initial.key
+    ? [...new Set([initial.key, ...initial.olderKeys])]
+    : initial.olderKeys);
   const [submitted, setSubmitted] = useState(initial.restored);
+  const [sharedReady, setSharedReady] = useState(false);
+  const [sharedError, setSharedError] = useState<string | null>(null);
+  const [editGeneration, setEditGeneration] = useState(0);
+  const [sharedHasDraft, setSharedHasDraft] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
+  const [confirmingDraft, setConfirmingDraft] = useState(false);
+  const { floatOpen } = useAthenaContext();
   const client = useQueryClient();
   const formRef = useRef<HTMLFormElement>(null);
   const savePending = useRef(false);
   const saved = useRef(false);
+  const submittedDraft = useRef<WatchlistDraft | null>(null);
+  const currentDraft = useRef<WatchlistDraft>({ config, criteria, links });
+  const identity = useRef(noteDraftIdentity.snapshot());
+  const shared = useRef<{ id: string; token: string; creationToken?: string; sequence: number; chain: Promise<void>; error: unknown;
+    draining: boolean; pending: { draft: WatchlistDraft; revision: number; sequence: number; creationToken?: string } | null } | null>(null);
+  const opening = useRef<{ id: string; promise: Promise<{ token: string; creationToken?: string; draft: unknown; revision: number; sequence: number }> } | null>(null);
+  const mounted = useRef(false);
+  currentDraft.current = { config, criteria, links };
+  const persistShared = useCallback((draft: WatchlistDraft, revision: number): void => {
+    const edit = shared.current;
+    if (!edit) return;
+    edit.pending = { draft, revision, sequence: ++edit.sequence, ...(edit.creationToken && { creationToken: edit.creationToken }) };
+    if (edit.draining) return;
+    edit.draining = true;
+    edit.chain = (async () => {
+      try {
+        while (edit.pending) {
+          const next = edit.pending;
+          edit.pending = null;
+          if (identity.current !== noteDraftIdentity.snapshot()) throw new Error('The signed-in session changed; this draft remains in the browser.');
+          requireApiData(await api.saveWatchlistDraft(edit.id, edit.token, next.draft, next.revision, next.sequence, next.creationToken));
+        }
+        edit.error = null;
+        if (mounted.current) setSharedError(null);
+      } catch (error) {
+        edit.error = error;
+        if (mounted.current) setSharedError(`The draft is only retained in this browser; shared protection could not be updated. ${describeApiError(error)}`);
+      } finally {
+        edit.draining = false;
+      }
+    })();
+  }, []);
   useEffect(() => {
-    if (!initial.key || saved.current) return;
+    mounted.current = true;
+    const editId = savedId ?? 'new';
+    const acquire = (takeover = false): Promise<{ token: string; creationToken?: string; draft: unknown; revision: number; sequence: number }> =>
+      editId === 'new'
+        ? api.acquireNewWatchlistEdit(watchlistCreationToken(initial.key ?? undefined), takeover).then(requireApiData)
+          .then(edit => ({ ...edit, revision: 0 }))
+        : api.acquireWatchlistEdit(editId, takeover).then(requireApiData);
+    if (!opening.current || opening.current.id !== editId) {
+      const promise = Promise.resolve().then(() => acquire()).catch(async (error: unknown) => {
+        const code = isAxiosError<{ error?: { code?: string } }>(error) ? error.response?.data?.error?.code : undefined;
+        if (code !== 'WATCHLIST_EDIT_ACTIVE') throw error;
+        if (!await confirmDialog('Take over this edit and restore its shared draft? The other editor loses protection; changes it has not yet synced remain only there.',
+          { title: 'Restore watchlist draft', confirmLabel: 'Take over' })) throw new Error('The existing edit was not taken over.');
+        return acquire(true);
+      });
+      opening.current = { id: editId, promise };
+    }
+    const promise = opening.current.promise;
+    let active = true;
+    void promise.then(async edit => {
+      if (!active) return;
+      try {
+      if (identity.current !== noteDraftIdentity.snapshot()) {
+        throw new Error('The signed-in session changed. Reopen this watchlist.');
+      }
+      if (edit.draft !== null) {
+        if (!isWatchlistDraft(edit.draft)) {
+          throw new Error('The shared draft could not be read. It has not been changed.');
+        }
+        const localToken = editId === 'new' && initial.restored && initial.key ? watchlistCreationToken(initial.key) : undefined;
+        if (initial.restored && (JSON.stringify(currentDraft.current) !== JSON.stringify(edit.draft)
+          || initial.revision !== edit.revision || (localToken !== undefined && localToken !== edit.creationToken))) {
+          if (!await confirmDialog('The browser and shared drafts differ. Preserve the browser draft separately and restore the shared draft? You can select the retained browser draft in this editor.',
+            { title: 'Different watchlist drafts', confirmLabel: 'Restore shared draft' })) {
+            throw new Error('The browser and shared drafts differ. Both have been retained.');
+          }
+          if (!active) return;
+          try {
+            const key = `${watchlistDraftKey(savedId ? { id: savedId, revision: initial.revision } : null)}-conflict-${crypto.randomUUID()}`;
+            sessionStorage.setItem(key, JSON.stringify(currentDraft.current));
+            if (localToken) sessionStorage.setItem(`${key}:creation-token`, localToken);
+            setDraftKeys(keys => [...new Set([...keys, key])]);
+          } catch (error) {
+            throw new Error(`The browser draft could not be preserved. Neither draft was replaced. ${describeApiError(error)}`);
+          }
+        }
+        if (editId === 'new' && edit.creationToken) {
+          const key = watchlistDraftKey(null);
+          sessionStorage.setItem(key, JSON.stringify(edit.draft));
+          sessionStorage.setItem(`${key}:creation-token`, edit.creationToken);
+          setDraftKey(key);
+          setDraftKeys(keys => [...new Set([...keys, key])]);
+        }
+        setConfig(edit.draft.config); setCriteria(edit.draft.criteria); setLinks(edit.draft.links);
+        setBaseRevision(edit.revision); setSubmitted(true);
+        setSharedHasDraft(true);
+      }
+      shared.current = { id: editId, token: edit.token, ...(edit.creationToken && { creationToken: edit.creationToken }),
+        sequence: edit.sequence, chain: Promise.resolve(), error: null, draining: false, pending: null };
+      setSharedReady(true);
+      } catch (error) {
+        await api.releaseWatchlistEdit(editId, edit.token).then(requireApiData);
+        throw error;
+      }
+    }).catch((error: unknown) => { if (active) setSharedError(describeApiError(error)); });
+    const timer = window.setInterval(() => {
+      const edit = shared.current;
+      if (!edit || edit.id !== editId) return;
+      void api.renewWatchlistEdit(edit.id, edit.token).then(requireApiData).catch((error: unknown) => {
+        if (active) { setSharedReady(false); setSharedError(`Edit protection was lost. The browser draft is retained. ${describeApiError(error)}`); }
+      });
+    }, 20_000);
+    return () => {
+      active = false;
+      mounted.current = false;
+      window.clearInterval(timer);
+      void promise.then(async edit => {
+        if (mounted.current && opening.current?.id === editId && opening.current.promise === promise) return;
+        const held = shared.current;
+        if (held?.token === edit.token) await held.chain;
+        await api.releaseWatchlistEdit(editId, edit.token).then(requireApiData);
+      }).catch((error: unknown) => console.error('[watchlists] Could not release edit protection:', error));
+    };
+  }, [savedId, editGeneration, initial.restored, initial.revision]);
+  useEffect(() => {
+    if (latestRevision !== undefined) setSavedRevision(previous => Math.max(previous, latestRevision));
+  }, [latestRevision]);
+  useEffect(() => {
+    if (!draftKey || saved.current) return;
     try {
-      sessionStorage.setItem(initial.key, JSON.stringify({ config, criteria, links }));
+      sessionStorage.setItem(draftKey, JSON.stringify({ config, criteria, links }));
       setDraftError(null);
     } catch (error) {
       console.error('[watchlists] Draft could not be retained:', error);
       setDraftError('This browser could not retain your draft. Keep this form open until it is saved.');
     }
-  }, [config, criteria, links, initial.key]);
+  }, [config, criteria, links, draftKey]);
+  useEffect(() => {
+    const original = existing?.config ?? emptyConfig();
+    const savedDraft = { config: original, criteria: original.criteria.join('\n'), links: original.baseline.links.join('\n') };
+    if (sharedReady && !saved.current && !savePending.current
+      && (floatOpen || sharedHasDraft || JSON.stringify({ config, criteria, links }) !== JSON.stringify(savedDraft))) {
+      persistShared({ config, criteria, links }, baseRevision);
+      setSharedHasDraft(true);
+    }
+  }, [baseRevision, config, criteria, draftKey, existing, floatOpen, links, persistShared, savedId, sharedHasDraft, sharedReady]);
+  useEffect(() => {
+    const content = JSON.stringify({ config, criteria, links });
+    onContextChange({
+      type: 'watchlist',
+      title: existing ? 'Watchlist draft' : 'New watchlist draft',
+      ...(savedId ? { id: savedId } : {}),
+      watchlistDraft: { content, baseRevision, savedRevision },
+      detail: `This is the unsaved watchlist editor content in the current browser tab, not a saved watchlist. `
+        + `Use read_open_watchlist_draft to read the full snapshot from the start of this turn in bounded pages. `
+        + `To propose a change, read the synchronised shared draft and use propose_shared_watchlist_draft_update; confirmation updates the open editor and shared draft, not the saved watchlist. `
+        + `Use get_discover_watchlist_records only for the separately saved watchlist and its findings.\n`
+        + JSON.stringify({ baseRevision, savedRevision, draftError }),
+    });
+  }, [baseRevision, config, criteria, draftError, existing, links, onContextChange, savedId, savedRevision]);
   const input = watchlistInput({ config, criteria, links });
   const entities = input.entities;
   const duplicate = new Set(entities.map(e => e.name.toLocaleLowerCase())).size !== entities.length;
@@ -107,24 +292,84 @@ const WatchlistForm: React.FC<{ existing: Watchlist | null; onClose: () => void;
   const sources = useQuery({ queryKey: ['discovery-feeds'], queryFn: async () => requireApiData(await api.listDiscoveryFeeds()) });
   const projects = useQuery({ queryKey: ['projects'], queryFn: async () => requireApiData(await api.getProjects()) });
   const save = useMutation({
-    mutationFn: async () => requireApiData(await api.saveWatchlist(input, existing ?? undefined)),
-    onSuccess: watchlist => {
-      saved.current = true;
-      if (initial.key) {
-        try { sessionStorage.removeItem(initial.key); }
-        catch (error) { console.error('[watchlists] Saved draft could not be cleared:', error); }
+    mutationFn: async () => {
+      const edit = shared.current;
+      if (!edit || !sharedReady || edit.id !== (savedId ?? 'new')) throw new Error('Edit protection is not available. Your draft is retained.');
+      persistShared({ config, criteria, links }, baseRevision);
+      await edit.chain;
+      if (edit.error && savedId) throw edit.error;
+      if (identity.current !== noteDraftIdentity.snapshot()) throw new Error('The signed-in session changed; this draft remains in the browser.');
+      if (!savedId) {
+        if (!edit.creationToken) throw new Error('The new watchlist creation token is unavailable. Your draft is retained.');
+        return requireApiData(await api.saveWatchlist(input, undefined, edit.creationToken,
+          { editToken: edit.token, draftSequence: edit.sequence }));
       }
+      return requireApiData(await api.saveWatchlist(input, { id: savedId, revision: baseRevision, editToken: edit.token, draftSequence: edit.sequence }));
+    },
+    onSuccess: watchlist => {
       client.setQueryData<Watchlist[]>(['watchlists'], previous => [watchlist, ...(previous ?? []).filter(w => w.id !== watchlist.id)]);
       void client.invalidateQueries({ queryKey: ['watchlists'] });
       onSaved(watchlist);
+      if (JSON.stringify(currentDraft.current) !== JSON.stringify(submittedDraft.current)) {
+        setSavedId(watchlist.id);
+        setBaseRevision(watchlist.revision);
+        setSavedRevision(watchlist.revision);
+        shared.current = null;
+        opening.current = null;
+        setSharedReady(false);
+        setEditGeneration(value => value + 1);
+        if (!savedId) {
+          try {
+            const nextKey = watchlistDraftKey(watchlist);
+            sessionStorage.setItem(nextKey, JSON.stringify(currentDraft.current));
+            if (draftKey) sessionStorage.removeItem(draftKey);
+            if (draftKey) clearWatchlistCreationToken(draftKey);
+            setDraftKey(nextKey);
+          } catch (error) {
+            console.error('[watchlists] Could not move the retained draft:', error);
+            setDraftError('The watchlist was created, but the newer draft could not be moved. Keep this form open and save it again.');
+            return;
+          }
+        }
+        setDraftError('The earlier version was saved. Your newer edits are still in this form and have not been saved.');
+        return;
+      }
+      saved.current = true;
+      if (draftKey) {
+        try {
+          sessionStorage.removeItem(draftKey);
+          if (!savedId) clearWatchlistCreationToken(draftKey);
+        }
+        catch (error) {
+          console.error('[watchlists] Saved draft could not be cleared:', error);
+          saved.current = false;
+          setSavedId(watchlist.id);
+          setBaseRevision(watchlist.revision);
+          setSavedRevision(watchlist.revision);
+          setDraftError('The watchlist was saved, but its retained draft could not be cleared.');
+          return;
+        }
+      }
       onClose();
+    },
+    onError: async () => {
+      if (!savedId) return;
+      try {
+        const watchlists = requireApiData(await api.getWatchlists());
+        client.setQueryData(['watchlists'], watchlists);
+        const current = watchlists.find(watchlist => watchlist.id === savedId);
+        if (current) setSavedRevision(previous => Math.max(previous, current.revision));
+      } catch (error) {
+        console.error('[watchlists] Could not refresh the saved version:', error);
+        setDraftError('The current saved version could not be refreshed. Your draft is retained.');
+      }
     },
     onSettled: () => { savePending.current = false; },
   });
   const patch = (part: Partial<WatchlistInput>): void => { setConfig(c => ({ ...c, ...part })); };
   const submit = (): void => {
     setSubmitted(true);
-    if (savePending.current) return;
+    if (savePending.current || baseRevision !== savedRevision) return;
     if (validation) {
       const field = !config.name.trim() ? 'name' : !config.question.trim() ? 'question'
         : !entities.length || duplicate ? 'competitor' : 'criteria';
@@ -134,22 +379,144 @@ const WatchlistForm: React.FC<{ existing: Watchlist | null; onClose: () => void;
       return;
     }
     savePending.current = true;
+    submittedDraft.current = { config, criteria, links };
     save.mutate();
   };
-  const close = (): void => { if (!savePending.current) onClose(); };
-  return <AppDialog wide title={existing ? 'Edit watchlist' : 'New watchlist'} onClose={close} actions={<>
+  const close = (): void => {
+    if (savePending.current) return;
+    void (async () => {
+      const edit = shared.current;
+      if (edit) await edit.chain;
+      if (draftError && (!edit || edit.error || !sharedReady)) {
+        if (!await confirmDialog('The draft may not be retained in this browser or in shared storage. Closing may lose your changes.',
+          { title: 'Draft not protected', confirmLabel: 'Close anyway', tone: 'danger' })) return;
+      } else if (edit?.error) {
+        if (!await confirmDialog('The shared draft could not be updated. Close and keep the draft only in this browser?',
+          { title: 'Draft not synchronised', confirmLabel: 'Close' })) return;
+      }
+      onClose();
+    })();
+  };
+  useEffect(() => registerWatchlistDraftEditor(savedId ?? 'new', async (proposalId, proposal) => {
+    const edit = shared.current;
+    if (savePending.current || !edit || !sharedReady || edit.id !== (savedId ?? 'new')) {
+      throw new Error('The watchlist editor is busy or its protection is unavailable.');
+    }
+    savePending.current = true;
+    setConfirmingDraft(true);
+    try {
+      await edit.chain;
+      if (edit.error) throw edit.error;
+      if (identity.current !== noteDraftIdentity.snapshot() || shared.current !== edit
+        || edit.sequence !== proposal.sequence || !sameDraft(currentDraft.current, proposal.current)) {
+        throw new Error('The open draft changed. Ask Athena to read it again before confirming.');
+      }
+      try {
+        await api.jobs(`/proposals/${proposalId}/confirm`, 'POST', { editToken: edit.token });
+      } catch (error) {
+        if (mounted.current) {
+          setSharedReady(false);
+          setSharedError('The draft change could not be confirmed. It may have reached shared storage; close and reopen the editor to reconcile both drafts.');
+        }
+        throw error;
+      }
+      edit.sequence = proposal.sequence + 1;
+      if (!mounted.current) throw new Error('The shared draft was updated, but the editor closed. Reopen it to review the change.');
+      if (!sameDraft(currentDraft.current, proposal.current)) {
+        setSharedReady(false);
+        setSharedError('The shared draft was updated while this editor changed. Close and reopen it to reconcile both drafts.');
+        throw new Error('The shared draft was updated; the newer browser draft has been retained.');
+      }
+      currentDraft.current = proposal.draft;
+      setConfig(proposal.draft.config);
+      setCriteria(proposal.draft.criteria);
+      setLinks(proposal.draft.links);
+      setSubmitted(true);
+      setSharedHasDraft(true);
+    } finally {
+      savePending.current = false;
+      if (mounted.current) setConfirmingDraft(false);
+    }
+  }), [savedId, sharedReady]);
+  const discard = (): void => {
+    if (savePending.current || !shared.current || !sharedReady || !sharedHasDraft) return;
+    void (async () => {
+      if (!await confirmDialog('Discard this shared draft and its current browser copy? The saved watchlist and other retained browser drafts will not change.',
+        { title: 'Discard watchlist draft', confirmLabel: 'Discard', tone: 'danger' })) return;
+      const edit = shared.current;
+      if (!edit || savePending.current) return;
+      savePending.current = true;
+      setDiscarding(true);
+      try {
+        await edit.chain;
+        if (edit.error) throw edit.error;
+        requireApiData(await api.discardWatchlistDraft(edit.id, edit.token, edit.sequence));
+        saved.current = true;
+        if (draftKey) {
+          sessionStorage.removeItem(draftKey);
+          if (edit.id === 'new') clearWatchlistCreationToken(draftKey);
+        }
+        onClose();
+      } catch (error) {
+        setSharedReady(false);
+        setSharedError(`The draft could not be fully discarded. The browser copy is retained if it could not be cleared. ${describeApiError(error)}`);
+      } finally {
+        savePending.current = false;
+        setDiscarding(false);
+      }
+    })();
+  };
+  return <AppDialog wide modal={false} className={`dw-editor${floatOpen ? ' dw-editor--chat-open' : ''}`} title={existing ? 'Edit watchlist' : 'New watchlist'} onClose={close} actions={<>
     <div className="dw-save-status">
       {submitted && validation && <p role="alert" className="dw-hint">{validation} Your entries are retained.</p>}
       {save.isError && <DataNotice title="Watchlist was not saved — your entries are retained" error={save.error} />}
     </div>
-    <button type="button" className="dw-button" disabled={save.isPending} onClick={close}>Close</button>
-    <button type="button" className="dw-button dw-button--primary" disabled={save.isPending} onClick={submit}>{save.isPending ? 'Saving…' : 'Save watchlist'}</button>
+    {sharedHasDraft && <button type="button" className="dw-button" disabled={save.isPending || discarding || confirmingDraft || !sharedReady} onClick={discard}>Discard draft</button>}
+    <button type="button" className="dw-button" disabled={save.isPending || discarding || confirmingDraft} onClick={close}>Close</button>
+    <button type="button" className="dw-button dw-button--primary" disabled={save.isPending || discarding || confirmingDraft || baseRevision !== savedRevision || !sharedReady} onClick={submit}>{save.isPending ? 'Saving…' : 'Save watchlist'}</button>
   </>}>
-    <BlockingProgress message={save.isPending ? 'Saving watchlist...' : null} />
+    <BlockingProgress message={save.isPending ? 'Saving watchlist...' : discarding ? 'Discarding draft...' : confirmingDraft ? 'Applying draft change...' : null} />
+    {sharedError && <p className="dw-hint" role="alert">{sharedError}</p>}
+    {sharedError?.includes('browser and shared drafts differ') && <pre className="dw-summary">{JSON.stringify(currentDraft.current, null, 2)}</pre>}
     <form ref={formRef} id="watchlist-form" className="dw-form" noValidate onSubmit={e => { e.preventDefault(); submit(); }}>
+      <fieldset className="dw-edit-fields" disabled={!sharedReady || confirmingDraft}>
       <p className="dw-hint">Enter the competitors you want to follow and your monitoring question. Every run searches the web for those names. Empty extra rows are ignored.</p>
-      {!draftError && <p className="dw-hint" role="status">{initial.restored ? 'Your previous draft has been restored. ' : ''}Entries are retained in this browser tab until saved, including if you close this form or reload.</p>}
+      {!draftError && <p className="dw-hint" role="status">{initial.restored ? 'Your previous draft has been restored. ' : ''}Entries are retained in this browser tab until saved, including if you close this form or reload. Protected edits are also retained as a shared draft.</p>}
       {draftError && <p className="dw-hint" role="alert">{draftError}</p>}
+      {draftKeys.some(key => key !== draftKey) && <div className="dw-field">
+        <p>Other drafts are retained in this browser:</p>
+        <div className="dw-actions">{draftKeys.map(key => <button key={key} type="button" className="dw-button" disabled={save.isPending || key === draftKey}
+          onClick={() => {
+            try {
+              const raw = sessionStorage.getItem(key);
+              const draft: unknown = raw ? JSON.parse(raw) : null;
+              if (!isWatchlistDraft(draft)) throw new Error('The retained watchlist draft could not be read.');
+              if (draftKey) {
+                sessionStorage.setItem(draftKey, JSON.stringify({ config, criteria, links }));
+                setDraftKeys(keys => [...new Set([...keys, draftKey])]);
+              }
+              if (!savedId) {
+                const edit = shared.current;
+                if (!edit || edit.id !== 'new') throw new Error('Edit protection is not available.');
+                edit.creationToken = watchlistCreationToken(key);
+              }
+              setConfig(draft.config); setCriteria(draft.criteria); setLinks(draft.links);
+              setDraftKey(key); setBaseRevision(draftRevision(key));
+              setDraftError(null);
+            } catch (error) {
+              setDraftError(error instanceof Error ? error.message : 'The retained draft could not be read.');
+            }
+          }}>{savedId ? `Revision ${draftRevision(key)}` : 'New watchlist draft'}{key.includes('-conflict-') ? ' (preserved browser draft)' : ''}</button>)}</div>
+      </div>}
+      {savedId && baseRevision !== savedRevision && <div className="dw-field" role="alert">
+        <p>This draft began at revision {baseRevision}; the saved watchlist is revision {savedRevision}. Your draft has been retained.</p>
+        <button type="button" className="dw-button" disabled={save.isPending} onClick={() => {
+          void confirmDialog('Use this older draft as the basis for an edit of the current watchlist? Saving it may replace changes made since the draft began. You can close this form to review the saved watchlist first.',
+            { title: 'Review older draft', confirmLabel: 'Use older draft' }).then(confirmed => {
+            if (confirmed) setBaseRevision(savedRevision);
+          });
+        }}>Use older draft against current version</button>
+      </div>}
       <label className="dw-field">Name<input required maxLength={160} data-dialog-autofocus data-watchlist-field="name" aria-invalid={submitted && !config.name.trim()} value={config.name} onChange={e => patch({ name: e.target.value })} />
         {submitted && !config.name.trim() && <span className="dw-field-error">Enter a watchlist name.</span>}</label>
       <label className="dw-field">Description<textarea maxLength={2000} value={config.description} onChange={e => patch({ description: e.target.value })} /></label>
@@ -197,6 +564,7 @@ const WatchlistForm: React.FC<{ existing: Watchlist | null; onClose: () => void;
       </fieldset>
       <label className="dw-check"><input type="checkbox" checked={config.paused} onChange={e => patch({ paused: e.target.checked })} />Paused</label>
       {validation && <p className="dw-hint" role="status">{validation}</p>}
+      </fieldset>
     </form>
   </AppDialog>;
 };
@@ -748,10 +1116,12 @@ const WatchlistDetail: React.FC<{ watchlist: Watchlist; onEdit: () => void; broa
   </section>;
 };
 
-export const DiscoverWatchlists: React.FC<{ athenaEnabled?: boolean }> = ({ athenaEnabled = true }) => {
+export const DiscoverWatchlists: React.FC<{ athenaEnabled?: boolean; initialSelectedId?: string | null }> = ({ athenaEnabled = true, initialSelectedId = null }) => {
   const client = useQueryClient();
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(initialSelectedId);
+  useEffect(() => { if (initialSelectedId) setSelected(initialSelectedId); }, [initialSelectedId]);
   const [editing, setEditing] = useState<Watchlist | null | undefined>(undefined);
+  const [editorContext, setEditorContext] = useState<AthenaPageContext | null>(null);
   const [draft, setDraft] = useState<WatchlistDraft | null>(null);
   const [draftReadError, setDraftReadError] = useState<Error | null>(null);
   const [savedName, setSavedName] = useState<string | null>(null);
@@ -763,11 +1133,36 @@ export const DiscoverWatchlists: React.FC<{ athenaEnabled?: boolean }> = ({ athe
       const input = watchlistInput(draft);
       const validation = watchlistValidation(input);
       if (validation) throw new Error(validation);
-      return requireApiData(await api.saveWatchlist(input));
+      const creationToken = watchlistCreationToken();
+      let edit;
+      try {
+        edit = requireApiData(await api.acquireNewWatchlistEdit(creationToken));
+      } catch (error) {
+        const code = isAxiosError<{ error?: { code?: string } }>(error) ? error.response?.data?.error?.code : undefined;
+        if (code !== 'WATCHLIST_EDIT_ACTIVE') throw error;
+        if (!await confirmDialog('Take over this edit? Unsynchronised changes remain only in the other browser.',
+          { title: 'Restore watchlist draft', confirmLabel: 'Take over' })) throw new Error('The existing edit was not taken over.');
+        edit = requireApiData(await api.acquireNewWatchlistEdit(creationToken, true));
+      }
+      let created = false;
+      try {
+        if (edit.draft !== null && (JSON.stringify(edit.draft) !== JSON.stringify(draft) || edit.creationToken !== creationToken)) {
+          throw new Error('The shared and browser drafts differ. Continue editing to review and preserve both before saving.');
+        }
+        const sequence = edit.sequence + 1;
+        requireApiData(await api.saveWatchlistDraft('new', edit.token, draft, 0, sequence, creationToken));
+        const result = requireApiData(await api.saveWatchlist(input, undefined, creationToken,
+          { editToken: edit.token, draftSequence: sequence }));
+        created = true;
+        return result;
+      } finally {
+        if (!created) await api.releaseWatchlistEdit('new', edit.token).then(requireApiData);
+      }
     },
     onSuccess: watchlist => {
       try {
         sessionStorage.removeItem(watchlistDraftKey(null));
+        clearWatchlistCreationToken();
         setDraftClearError(null);
       } catch (error) {
         console.error('[watchlists] Saved draft could not be cleared:', error);
@@ -800,10 +1195,10 @@ export const DiscoverWatchlists: React.FC<{ athenaEnabled?: boolean }> = ({ athe
   }, [editing]);
   const lists = useQuery({ queryKey: ['watchlists'], queryFn: async () => requireApiData(await api.getWatchlists()) });
   const draftValidation = draft ? watchlistValidation(watchlistInput(draft)) : null;
-  const active = lists.data?.find(w => w.id === selected) ?? lists.data?.[0];
+  const active = selected ? lists.data?.find(w => w.id === selected) : lists.data?.[0];
   return <ReviewWorkspace storageKey="discover" label="Watchlists" athenaEnabled={athenaEnabled}
-    context={active ? { type: 'watchlist', title: active.config.name, id: active.id,
-      detail: `Selected watchlist configuration and latest run state:\n${JSON.stringify(active)}\nUse get_discover_watchlist_records with watchlistId=${active.id} for dated findings, baseline versions and evidence. Configuration is not a complete reading of the saved findings.` }
+    context={editing !== undefined && editorContext ? editorContext : active ? { type: 'watchlist', title: active.config.name, id: active.id,
+      detail: `Selected watchlist configuration and latest run state:\n${JSON.stringify(active)}\nUse get_discover_watchlist_records with watchlistId=${active.id} for dated findings, baseline versions and evidence. Configuration is not a complete reading of the saved findings. Use read_shared_watchlist_draft to check for a separately synchronised draft; browser-only edits may be newer.` }
       : { type: 'discover', title: 'Watchlists', detail: 'No saved watchlist selected.' }}
     list={<section className="dw" aria-label="Discover Watchlists">
     <header className="dw-row"><div><h2>Watchlists</h2><p className="dw-hint">Follow your competitors and see what has changed.</p></div>
@@ -830,12 +1225,17 @@ export const DiscoverWatchlists: React.FC<{ athenaEnabled?: boolean }> = ({ athe
     </section>}
     {lists.isError && <DataNotice title="Watchlists unavailable" error={lists.error} onRetry={() => { void lists.refetch(); }} />}
     {lists.isLoading && <p className="dw-hint" role="status">Loading watchlists…</p>}
+    {lists.data && selected && !active && <p className="dw-hint" role="status">That watchlist is no longer available. Select another watchlist.</p>}
     {lists.data?.length === 0 && <p className="dw-empty">{draft ? 'No saved watchlists yet. Continue the draft above to finish saving it.' : 'No saved watchlists yet. Add competitors, a monitoring question and comparison criteria to create one.'}</p>}
     {lists.data?.map(watchlist => <ReviewItem key={watchlist.id} title={watchlist.config.name} selected={active?.id === watchlist.id}
       meta={`${watchlist.config.paused ? 'Paused' : watchlist.config.cadence === 'daily' ? 'Daily' : 'Weekly'}${watchlist.lastRun ? ` · ${STATUS[watchlist.lastRun.status]}` : ''}`}
       description={watchlist.config.question} onSelect={() => { setSelected(watchlist.id); }} />)}
-    {editing !== undefined && <WatchlistForm existing={editing} onSaved={watchlist => { setSelected(watchlist.id); setSavedName(watchlist.config.name); }} onClose={() => setEditing(undefined)} />}
+    {editing !== undefined && <WatchlistForm existing={editing}
+      latestRevision={editing ? lists.data?.find(watchlist => watchlist.id === editing.id)?.revision : undefined}
+      onContextChange={setEditorContext}
+      onSaved={watchlist => { setSelected(watchlist.id); setSavedName(watchlist.config.name); }}
+      onClose={() => { setEditing(undefined); setEditorContext(null); }} />}
   </section>}
-    detail={active ? <section className="dw"><WatchlistDetail key={active.id} watchlist={active} broadcastContext={athenaEnabled} onEdit={() => setEditing(active)} /></section>
+    detail={active ? <section className="dw"><WatchlistDetail key={active.id} watchlist={active} broadcastContext={athenaEnabled && editing === undefined} onEdit={() => setEditing(active)} /></section>
       : <p className="dw-empty">Select a saved watchlist to review its findings, evidence and history.</p>} />;
 };

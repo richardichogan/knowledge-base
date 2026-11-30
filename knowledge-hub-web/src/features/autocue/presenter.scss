@@ -71,3 +71,8 @@
   &__notice { color: var(--kh-accent, #3ddbd9); }
   @media (max-width: 900px) { padding: 24px; &__layout { grid-template-columns: 1fr; } }
 }
+.kh-presenter__integration-link {
+  display: inline-flex; align-items: center; min-height: 36px; color: var(--cds-link-primary); font-size: var(--kh-text-body);
+  &:hover { color: var(--cds-link-primary-hover); text-decoration: underline; }
+  &:focus-visible { outline: 2px solid var(--cds-focus); outline-offset: 2px; }
+}

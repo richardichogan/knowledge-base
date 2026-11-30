@@ -14,23 +14,33 @@ export const AppDialog: React.FC<{
   wide?: boolean;
   alert?: boolean;
   settings?: boolean;
-}> = ({ title, onClose, children, actions, tone = 'info', wide = false, alert = false, settings = false, label, className }) => {
+  modal?: boolean;
+}> = ({ title, onClose, children, actions, tone = 'info', wide = false, alert = false, settings = false, modal = true, label, className }) => {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const bodyId = useId();
   useEffect(() => {
     const dialog = ref.current;
     const previousFocus = document.activeElement;
-    dialog?.showModal();
+    if (modal) dialog?.showModal();
+    else dialog?.show();
     (dialog?.querySelector<HTMLElement>('[data-dialog-autofocus]')
       ?? dialog?.querySelector<HTMLElement>('.kh-dialog__body input:not(:disabled):not([type="hidden"]), .kh-dialog__body textarea:not(:disabled)'))?.focus();
     return () => {
+      const restoreFocus = modal || dialog?.contains(document.activeElement);
       dialog?.close();
-      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
+      if (restoreFocus && previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
     };
-  }, []);
+  }, [modal]);
   const Icon = tone === 'danger' ? WarningAlt : tone === 'success' ? CheckmarkFilled : Information;
   function handleKeyDown(e: React.KeyboardEvent<HTMLDialogElement>): void {
+    if (!modal && e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+      return;
+    }
+    if (!modal) return;
     e.stopPropagation();
     if (e.key !== 'Tab') return;
     const controls = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(
@@ -48,7 +58,7 @@ export const AppDialog: React.FC<{
   }
   return createPortal(
     <dialog ref={ref} className={`kh-dialog kh-dialog--${tone}${wide ? ' kh-dialog--wide' : ''}${settings ? ' kh-dialog--settings' : ''}${className ? ` ${className}` : ''}`}
-      role={alert ? 'alertdialog' : 'dialog'} aria-labelledby={titleId} aria-describedby={alert ? bodyId : undefined} aria-modal="true"
+      role={alert ? 'alertdialog' : 'dialog'} aria-labelledby={titleId} aria-describedby={alert ? bodyId : undefined} aria-modal={modal}
       onCancel={(e) => { e.preventDefault(); onClose(); }}
       onKeyDown={handleKeyDown}
       onClick={(e) => { e.stopPropagation(); }}>

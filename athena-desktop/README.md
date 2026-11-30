@@ -28,6 +28,16 @@ chat window is open, one opens on that chat.
 
 Only the folders you add are reachable. Paths are checked after resolving symlinks and junctions, so a link can't reach outside a folder.
 
+## Paste sources
+
+When a paste creates a source caption in a note, Athena records the paste time.
+While Desktop is open, it checks the Windows clipboard owner to identify supported
+apps and, when provided, a Word document name or HTML source URL. Clipboard-owner
+details are held in memory; the editable caption is saved with the note. Some apps
+do not provide source details, and browser/PWA pastes cannot use the Desktop
+clipboard owner. In those cases the caption says it was pasted from an external
+source. This requires an updated Desktop app as well as the updated web app.
+
 ## M365 Daily Insights
 
 In Library → **Folders on this PC**, choose **Add Daily Insights** and select the

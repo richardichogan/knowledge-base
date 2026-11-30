@@ -134,7 +134,7 @@ export const KnowledgeHealthPage: React.FC = () => {
   );
   return (
     <main className="page-root kh-health">
-      <PageHeader className="kh-health__page-heading" title="Instrumentation overview"
+      <PageHeader className="kh-health__page-heading" title="Knowledge health"
         subtitle="Environment identifies the executing backend, not the database. No data, missing attribution and unreviewed answers are not healthy results."
         actions={query.data ? <>
           <span className="kh-health__runtime-badge">{query.data.filters.environment === 'prod' ? 'Production runtime' : 'Development runtime'}</span>

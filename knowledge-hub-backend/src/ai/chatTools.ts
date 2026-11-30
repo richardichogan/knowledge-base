@@ -18,9 +18,15 @@
 import { validateNoteEdits, checkEditsAgainstNote, noteHeadings, noteEditRepairContext, noteLayoutPage, resolveFormatEdits, resolveMoveEdits, countReplaceEvery } from './noteEdits.js';
 import { JOB_TOOL, executeJobTool } from './jobTools.js';
 import { scriptVisualNarration } from '../services/scriptVisualDesigner.js';
+import { listIntegrationStatus } from '../services/integrationStatus.js';
+import { ACTIVITY_GROUPS, queryApplicationActivity } from '../services/applicationActivity.js';
+import { readRepoTagMappings } from '../routes/repoMappings.js';
+import { readRepoProjectMappingConfig } from '../routes/repoProjectMappings.js';
 import { queueScriptVisuals, readScriptVisualJob } from '../services/scriptVisualJobs.js';
 import { scriptVisualJobEdits, SCRIPT_VISUAL_SPECIALIST } from '../utils/scriptVisualJobs.js';
 import { listAgentJobs } from '../agents/engine.js';
+import { readSkills } from '../agents/skills.js';
+import { agentFor } from '../agents/agentIdentity.js';
 import { readSectionVisuals, scriptVisualSource, visualSourceBlocks, visualSourceCurrent, visualSpokenText, SCRIPT_VISUAL_SOURCE_BUDGET, SCRIPT_VISUAL_INSTRUCTION_LIMIT, VISUAL_GRAMMAR, type VisualScriptBlock } from '../utils/scriptVisuals.js';
 import { readScriptDemo, scriptDemoFromPhrases, scriptNavigationFromPhrase, scriptWalkthroughFromPhrases, SCRIPT_DEMO_STEPS, TURNAROUND_ROUTES, type ScriptDemo } from '../utils/scriptDemo.js';
 import { parseScriptDirection } from '../utils/scriptDirections.js';
@@ -32,7 +38,11 @@ import { executePodcastTool, type PodcastTurnState } from './podcastTools.js';
 import { WORK_CONTENT_TOOLS, WORK_TOOL_NAMES, executeWorkTool, type WorkTurnState } from './workContentTools.js';
 import { STATUS_NOTE_LIMIT, type TaskStatusProposal } from '../work/taskStatusChange.js';
 import type { NoteEditProposal } from './noteEdits.js';
-import { createMemory, listMemories, deleteMemory } from './athenaMemory.js';
+import { createMemory, listMemories, deleteMemory, parseMemoryPatch, updateMemory } from './athenaMemory.js';
+import { listSharedMemoryDrafts, withMemoryMutation } from './memoryLeases.js';
+import { listApplicationSafeguards } from './safeguards.js';
+import { operationalGuidance } from './operationalGuidance.js';
+import { proposeJob } from '../jobs/store.js';
 import type { Pool } from 'pg';
 import { saveOutputVersion, getOutput, readOutputForChat } from './chatOutputs.js';
 import { buildTodayScheduleBlock, looksLikeMeetingList, importMeetingList } from '../integrations/ibm/ibmMeetings.js';
@@ -63,6 +73,8 @@ import { isIcaEnabled, icaChat } from './icaClient.js';
 import { renderNoteAsText } from '../services/noteTextService.js';
 import { getLearnMcpTools, isLearnMcpTool, callLearnMcpTool } from './learnMcpClient.js';
 import { getTavilyMcpTools, isTavilyMcpTool, callTavilyMcpTool } from './tavilyMcpClient.js';
+import { getGitHubMcpTools, isGitHubMcpTool, callGitHubMcpTool } from './githubMcpClient.js';
+import { EXTERNAL_ANALYTICS_TOOLS, readClarityAnalytics, searchBlueskyPosts } from './externalAnalyticsTools.js';
 import { resolveMapChanges, type MapChangeProposal } from './mapEdits.js';
 import type { CanvasFull } from '../services/canvasService.js';
 import { findDiagramContext, readDiagramPage } from '../services/diagramContext.js';
@@ -80,7 +92,9 @@ import { executeReadRecordRelationships, READ_RECORD_RELATIONSHIPS_DEFINITION, R
 import { isKnowledgeOrchestrationEnabled, searchContentPreview } from './knowledge/budgets.js';
 import { STRUCTURED_TOOL_DEFINITIONS, STRUCTURED_TOOL_NAMES, executeStructuredTool } from './knowledge/structuredTools.js';
 import { getDiscoverSources, inspectDiscoverFeed } from './discoveryContext.js';
-import { retrieveWatchlistRecords } from '../services/discoverWatchlists.js';
+import { getWatchlist, parseWatchlist, retrieveWatchlistRecords, watchlistId } from '../services/discoverWatchlists.js';
+import { isDeepStrictEqual } from 'node:util';
+import { patchSharedWatchlistDraft, readNewWatchlistDraft, readSharedWatchlistDraft } from '../services/watchlistDrafts.js';
 import { getAssetToolDefinitions, isAssetTool, executeAssetTool } from './assetTools.js';
 import { searchKnowledgeGraph as searchGraph } from './graphInference.js';
 import { readPublicPage, readingExcerpt } from '../utils/articleReading.js';
@@ -114,7 +128,10 @@ const DEFAULT_ATHENA_NOTE_PROJECT_ID = 'ibm-thought-leadership';
 export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
   const learnTools = await getLearnMcpTools();
   const tavilyTools = await getTavilyMcpTools();
+  const githubTools = await getGitHubMcpTools();
   return [
+    ...githubTools,
+    ...EXTERNAL_ANALYTICS_TOOLS,
     ...TRACE_TOOLS,
     ...LEDGER_TOOLS,
     HEALTH_TOOL,
@@ -124,6 +141,24 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
     GOALS_TOOL,
     PROACTIVE_TOOL,
     DECIDE_TOOL,
+    { type: 'function', function: {
+      name: 'read_skills',
+      description: 'Read Athena’s named agents and registered capabilities. Specify an agent to page previews of saved instructions and scheduled prompts, and to read available operational guidance. Use list_memories for full instruction content and update_memory to propose operational guidance changes. If no saved instruction exists for a feature, use create_feature_guidance to propose one; use manage_scheduled_jobs read for a full scheduled prompt. Developer Copilot skills are separate; other code-defined operational prompts are not yet managed here.',
+      parameters: { type: 'object', properties: { agent: { type: 'string', description: 'Named agent id; omit to list agents without instruction or prompt content.' }, offset: { type: 'integer', minimum: 0, description: 'Page offset for the selected agent’s instructions and scheduled prompts.' } }, additionalProperties: false },
+    } },
+    { type: 'function', function: {
+      name: 'read_integrations',
+      description: 'Read actual server integration status and non-secret configuration, grouped into API, MCP and Other. Configured is not verified connectivity; unknown usage is not recorded. Credentials, sign-in and pairing changes must be made by the user in Integrations. Local folders and Stream Deck can only be inspected through the active desktop page context, never from this server.',
+      parameters: { type: 'object', properties: { id: { type: 'string', description: 'Optional stable integration id from the active page.' }, category: { type: 'string', enum: ['api', 'mcp', 'other'], description: 'Optional Integrations tab.' } }, additionalProperties: false },
+    } },
+    { type: 'function', function: {
+      name: 'read_activity',
+      description: 'Read recorded Activity: imported content, distinct note creation, one note editing summary per UTC day, task changes, actual publishing deliveries/approvals and recorded job outcomes. A draft, schedule, or successful job is not proof of publication. Paginated, current saved records only. Use existing record tools for full note/task/job content.',
+      parameters: { type: 'object', properties: {
+        page: { type: 'integer', minimum: 1 }, pageSize: { type: 'integer', minimum: 1, maximum: 100 },
+        groups: { type: 'array', items: { type: 'string', enum: [...ACTIVITY_GROUPS] }, maxItems: ACTIVITY_GROUPS.length },
+      }, additionalProperties: false },
+    } },
     { type: 'function', function: {
       name: 'read_discover_picks',
       description: 'Read the "Worth posting today" list on Today: the three unposted to-review or saved Discover articles Athena chose for a LinkedIn or Bluesky post, each with id, title, source, URL, state and suggested angle, plus when they were chosen. Articles posted or moved since are already removed. Use search tools with the article id or title for full article text.',
@@ -184,6 +219,74 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
           },
           required: ['noteId', 'status'],
         },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'read_open_watchlist_draft',
+        description: 'Read the unsaved watchlist editor snapshot supplied by the browser at the start of this turn. Follow nextOffset to read all content. It is not the saved watchlist, may have changed since the turn began, and cannot be edited or saved with this tool.',
+        parameters: { type: 'object', additionalProperties: false, properties: {
+          offset: { type: 'integer', minimum: 0, description: 'Character offset; start at zero and follow nextOffset.' },
+        } },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'read_shared_watchlist_draft',
+        description: 'Read the most recently synchronised shared watchlist draft in bounded pages. Supply watchlistId for a saved watchlist, or omit it for the current user’s new watchlist draft. It may not include unsynchronised browser edits. Follow nextOffset using the same version.',
+        parameters: { type: 'object', additionalProperties: false, properties: {
+          watchlistId: { type: 'string' },
+          offset: { type: 'integer', minimum: 0 },
+          version: { type: 'string', description: 'Required after the first page; restart if the draft changed.' },
+        } },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'propose_shared_watchlist_draft_update',
+        description: 'Propose a targeted edit to a previously read shared watchlist draft. Omit watchlistId and revision for a new watchlist. Confirmation changes the shared draft only; a different editor or changed draft blocks it. When the current editor is open its browser snapshot must match the shared draft.',
+        parameters: { type: 'object', additionalProperties: false, properties: {
+          watchlistId: { type: 'string' }, revision: { type: 'integer', minimum: 1 }, sequence: { type: 'integer', minimum: 1 }, version: { type: 'string' },
+          patch: { type: 'object', additionalProperties: false, properties: {
+            name: { type: 'string' }, description: { type: 'string' }, question: { type: 'string' }, searchContext: { type: 'string' },
+            entities: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+              name: { type: 'string' }, relationship: { type: 'string', enum: ['competitor', 'partner', 'platform-provider', 'market-reference'] },
+            }, required: ['name', 'relationship'] } },
+            criteria: { type: 'string', description: 'Complete criteria text, one item per line; preserve all other criteria.' },
+            baselineText: { type: 'string' },
+            baselineLinks: { type: 'string', description: 'Complete baseline links text, one URL per line.' },
+            sourceIds: { type: 'array', items: { type: 'string' } },
+            projectIds: { type: 'array', items: { type: 'string' } },
+            cadence: { type: 'string', enum: ['daily', 'weekly'] }, paused: { type: 'boolean' },
+          } },
+        }, required: ['sequence', 'version', 'patch'] },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'propose_watchlist_update',
+        description: 'Propose changes to a saved Discover watchlist after reading its current configuration and revision. Confirmation is required and protected drafts block the update. This does not edit an open browser draft.',
+        parameters: { type: 'object', additionalProperties: false, properties: {
+          watchlistId: { type: 'string' },
+          revision: { type: 'integer', minimum: 1 },
+          patch: { type: 'object', additionalProperties: false, properties: {
+            name: { type: 'string' }, description: { type: 'string' }, question: { type: 'string' }, searchContext: { type: 'string' },
+            entities: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+              name: { type: 'string' }, relationship: { type: 'string', enum: ['competitor', 'partner', 'platform-provider', 'market-reference'] },
+            }, required: ['name', 'relationship'] } },
+            criteria: { type: 'array', items: { type: 'string' } },
+            sourceIds: { type: 'array', items: { type: 'string' } },
+            projectIds: { type: 'array', items: { type: 'string' } },
+            baseline: { type: 'object', additionalProperties: false, properties: {
+              text: { type: 'string' }, links: { type: 'array', items: { type: 'string' } },
+            } },
+            cadence: { type: 'string', enum: ['weekly'] }, paused: { type: 'boolean' },
+          } },
+        }, required: ['watchlistId', 'revision', 'patch'] },
       },
     },
     {
@@ -651,22 +754,23 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
       function: {
         name: 'remember',
         description:
-          "Saves a STANDING INSTRUCTION that Athena follows in all future conversations. Call it whenever Richard " +
+          "Saves a memory, guideline or mandatory written rule. Call it whenever Richard " +
           "states a lasting preference or correction — e.g. 'from now on…', 'always…', 'never…', 'remember that…', " +
           "'blog posts should include…', 'in future…'. Do NOT call it for one-off requests about the current reply. " +
-          "Write the instruction as a short, self-contained imperative (e.g. 'Include the source URL at the end of " +
+          "Choose kind='memory' for a fact, 'instruction' for adaptable guidance, or 'rule' only when he explicitly wants a mandatory constraint; ask when unclear. Written rules are not independently code-enforced. Write the entry as a short, self-contained statement (e.g. 'Include the source URL at the end of " +
           "every blog post package'). Choose the narrowest correct scope. After saving, confirm in one short line " +
           "starting 'Remembered:' — do not repeat it at length. If the scope is genuinely unclear, ask instead.",
         parameters: {
           type: 'object',
           properties: {
             instruction: { type: 'string', description: 'The standing instruction, imperative and self-contained.' },
+            kind: { type: 'string', enum: ['memory', 'instruction', 'rule'], description: 'Fact, adaptable guidance or explicitly mandatory written rule.' },
             scope: {
               type: 'string',
               enum: ['global', 'persona', 'project', 'output', 'agent'],
               description: "'global' = everywhere; 'persona' = one persona (general, brainstorming, copilot_coach, blog_post, demo_designer, podcast_prep, podcast_show_notes, web_designer); " +
                 "'project' = one workstream id; 'output' = one kind of output (e.g. 'blog post', 'newsletter', 'task summary', 'meeting notes'); " +
-                "'agent' = a lesson for one background agent's own prompts (agent id, e.g. 'task-researcher'), not Athena's chat.",
+                "'agent' = a fact, guideline or rule for one named agent's own prompts (e.g. 'iris'), not every agent.",
             },
             scopeValue: { type: 'string', description: "Persona id, workstream id, output type or named agent id (iris, calliope, momus, echo, daedalus, ariadne, themis, hephaestus, argus, metis, socrates). Omit for 'global'." },
           },
@@ -992,19 +1096,61 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
       type: 'function',
       function: {
         name: 'list_memories',
-        description: "Lists Athena's active standing instructions (with ids). Use when Richard asks what Athena remembers, or before forgetting one.",
-        parameters: { type: 'object', properties: {}, required: [] },
+        description: "Reads saved memory, instructions, written rules and a partial list of code-enforced application safeguards. Records and synced unsaved drafts are returned in bounded excerpts; unsynced local changes are inaccessible. Use memoryId with memoryContentOffset or draftContentOffset to retrieve subsequent content; use memoryOffset and offset to page records and drafts. Written rules are not independently code-enforced.",
+        parameters: { type: 'object', properties: {
+          memoryId: { type: 'string', description: 'Optional saved entry ID to read its synced draft.' },
+          memoryOffset: { type: 'integer', minimum: 0, description: 'Offset into saved records, ten per page.' },
+          memoryContentOffset: { type: 'integer', minimum: 0, description: 'Character offset within the selected saved entry; requires memoryId.' },
+          offset: { type: 'integer', minimum: 0, description: 'Offset into synced drafts, ten per page.' },
+          draftContentOffset: { type: 'integer', minimum: 0, description: 'Character offset within the selected entry’s synced draft; requires memoryId.' },
+        }, required: [] },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'create_feature_guidance',
+        description: 'Propose a new instruction for registered operational guidance only when no saved instruction exists. Read the feature with read_skills first. The user must confirm before it is saved; existing instructions and unsaved edits are never replaced.',
+        parameters: {
+          type: 'object',
+          properties: {
+            feature: { type: 'string', description: 'Registered operational guidance ID returned by read_skills.' },
+            content: { type: 'string', description: 'Complete new instruction requested by the user.' },
+          },
+          required: ['feature', 'content'],
+          additionalProperties: false,
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'update_memory',
+        description: 'Updates one saved memory, instruction, written rule or profile only when the user asks. Read it using list_memories first and pass its revision. Before replacing content, retrieve every chunk of the saved entry using memoryContentOffset; never replace it using a partial excerpt. Preserve fields not requested. An unsaved edit or revision conflict blocks the change.',
+        parameters: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            revision: { type: 'integer', minimum: 1 },
+            content: { type: 'string' },
+            scopeType: { type: 'string', enum: ['global', 'persona', 'project', 'output', 'agent', 'feature'] },
+            scopeValue: { type: ['string', 'null'] },
+            status: { type: 'string', enum: ['active', 'paused', 'suggested', 'dismissed'] },
+            kind: { type: 'string', enum: ['rule'], description: 'Only move an instruction to Rules when explicitly requested.' },
+          },
+          required: ['id', 'revision'],
+        },
       },
     },
     {
       type: 'function',
       function: {
         name: 'forget_memory',
-        description: "Removes a standing instruction by id (get ids from list_memories). Use when Richard says to stop doing something Athena was told to remember.",
+        description: "Removes a saved memory, instruction or rule only when the user asks. Read it with list_memories first and pass its revision; if it changed, reread and resolve the conflict rather than claiming success.",
         parameters: {
           type: 'object',
-          properties: { id: { type: 'string', description: 'Memory id from list_memories.' } },
-          required: ['id'],
+          properties: { id: { type: 'string', description: 'Memory id from list_memories.' }, revision: { type: 'integer', minimum: 1, description: 'Revision from list_memories.' } },
+          required: ['id', 'revision'],
         },
       },
     },
@@ -1138,6 +1284,9 @@ export async function executeToolCall(
     localFolders?: LocalFolder[]; localFileWrites?: LocalFileWriteProposal[];
     /** Intro/exit demo pages to append to this reply (create_demo_bookends). */
     demoBookends?: DemoBookends[];
+    memoryTurn?: string;
+    watchlistDraft?: { content: string; baseRevision: number; savedRevision: number } | undefined;
+    openWatchlistId?: string | undefined;
     /** Waits for background tasks still changing the open note (true if it waited). */
     beforeNoteEdit?: () => Promise<boolean>;
   } = {},
@@ -1158,10 +1307,61 @@ export async function executeToolCall(
       ? { ...args, projectId: activeProjectId }
       : args;
   if (TRACE_TOOL_NAMES.has(name)) return executeTraceTool(db, name, args, turn);
+  if (name === 'search_bluesky_posts' || name === 'read_clarity_analytics') {
+    if (turn.strictProjectId || turn.retrievalScope) {
+      return { error: 'External analytics are outside the enforced collection scope.', code: 'scope_mismatch' };
+    }
+    return name === 'search_bluesky_posts' ? searchBlueskyPosts(args, turn.signal) : readClarityAnalytics(args, turn.signal);
+  }
+  if (isGitHubMcpTool(name)) {
+    if (turn.strictProjectId || turn.retrievalScope) {
+      return { error: 'GitHub MCP is outside the enforced collection scope.', code: 'scope_mismatch' };
+    }
+    return callGitHubMcpTool(name, args);
+  }
   if (LEDGER_TOOL_NAMES.has(name)) return executeLedgerTool(db, name, args, turn);
   if (name === 'read_knowledge_health') return executeHealthTool(db, args,
     Boolean(turn.strictProjectId || turn.retrievalScope && Object.keys(turn.retrievalScope.filter).length > 0));
   if (name === 'manage_scheduled_jobs') return executeJobTool(db, args, turn.sessionId);
+  if (name === 'read_integrations' || name === 'read_activity') {
+    if (turn.strictProjectId || turn.retrievalScope && Object.keys(turn.retrievalScope.filter).length > 0) {
+      return { error: 'This is an app-wide management view, not a workstream-filtered knowledge collection. Do not use it to bypass the current retrieval restriction.' };
+    }
+    if (name === 'read_integrations') {
+      const id = args.id;
+      if (id !== undefined && (typeof id !== 'string' || id.length > 100)) throw new ValidationError('Invalid integration id.');
+      const category = args.category;
+      if (category !== undefined && category !== 'api' && category !== 'mcp' && category !== 'other') throw new ValidationError('Choose API, MCP or Other.');
+      if (id === 'repo-mappings') {
+        if (category !== undefined) throw new ValidationError('Repository mappings are separate from the integration categories.');
+        const [tags, filing] = await Promise.all([readRepoTagMappings(db), readRepoProjectMappingConfig(db)]);
+        return { tagMappings: tags, workstreamFiling: filing.data, setup: 'User-operated; these are separate mapping data models.' };
+      }
+      if (id === 'stream-deck' || id === 'local-folders') {
+        if (category !== undefined && category !== 'other') throw new ValidationError('The integration is not in the requested category.');
+        return { id, category: 'other', access: 'Desktop context required',
+          message: 'The server cannot inspect the local desktop bridge. Use actual current desktop page context or state that it is unavailable. Setup changes are user-operated.' };
+      }
+      const integrations = await listIntegrationStatus(db);
+      if (typeof id === 'string') {
+        const integration = integrations.find(row => row.id === id);
+        if (!integration) throw new NotFoundError('Integration');
+        if (category !== undefined && integration.category !== category) throw new ValidationError('The integration is not in the requested category.');
+        return integration;
+      }
+      return { integrations: category === undefined ? integrations : integrations.filter(row => row.category === category),
+        desktop: 'Local folder and Stream Deck status is available only in active desktop page context.' };
+    }
+    const page = args.page ?? 1;
+    const pageSize = args.pageSize ?? 50;
+    if (typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1 ||
+      typeof pageSize !== 'number' || !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100) throw new ValidationError('Choose a positive page and a page size from 1 to 100.');
+    const groups = args.groups;
+    if (groups !== undefined && (!Array.isArray(groups) || groups.length > ACTIVITY_GROUPS.length ||
+      groups.some(group => typeof group !== 'string' || !ACTIVITY_GROUPS.some(valid => valid === group)))) throw new ValidationError('Choose valid activity groups.');
+    return queryApplicationActivity(db, { page, pageSize,
+      ...(Array.isArray(groups) ? { groups: ACTIVITY_GROUPS.filter(group => groups.includes(group)) } : {}) });
+  }
   if (name === 'read_discover_picks') return (await getDiscoverPicks(db)) ?? { picks: [], note: 'No picks have been chosen yet.' };
   if (name === 'refresh_discover_picks') { await refreshDiscoverPicks(db, 'athena'); return getDiscoverPicks(db); }
   if (name === 'manage_publishing_feeds') {
@@ -1358,7 +1558,118 @@ export async function executeToolCall(
       };
     }
     case 'get_discover_sources': return getDiscoverSources(db);
+    case 'read_open_watchlist_draft': {
+      if (turn.strictProjectId || turn.retrievalScope && Object.keys(turn.retrievalScope.filter).length > 0) {
+        return { error: 'The open watchlist draft is outside the enforced retrieval scope.', code: 'scope_mismatch' };
+      }
+      if (turn.exclusionsFailed || turn.openWatchlistId && turn.excludedIds?.has(turn.openWatchlistId)) {
+        return { error: 'The open watchlist draft is unavailable under the current exclusion settings.' };
+      }
+      const draft = turn.watchlistDraft;
+      if (!draft || typeof draft.content !== 'string' || !Number.isSafeInteger(draft.baseRevision)
+        || draft.baseRevision < 0 || !Number.isSafeInteger(draft.savedRevision) || draft.savedRevision < 0) {
+        return { error: 'No readable watchlist draft was supplied by the current browser tab.' };
+      }
+      const offset = args['offset'] ?? 0;
+      if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset > draft.content.length) {
+        throw new ValidationError('Invalid draft offset.');
+      }
+      const end = Math.min(draft.content.length, offset + 8_000);
+      return { content: draft.content.slice(offset, end), offset, totalChars: draft.content.length,
+        nextOffset: end < draft.content.length ? end : null, baseRevision: draft.baseRevision,
+        savedRevision: draft.savedRevision, source: 'unsaved browser snapshot at turn start' };
+    }
     case 'get_discover_watchlist_records': return retrieveWatchlistRecords(db, args);
+    case 'read_shared_watchlist_draft':
+    case 'propose_shared_watchlist_draft_update': {
+      if (name === 'propose_shared_watchlist_draft_update' && turn.readOnly) {
+        return { error: 'This turn is read-only. No draft change was proposed.' };
+      }
+      if (turn.strictProjectId || turn.retrievalScope && Object.keys(turn.retrievalScope.filter).length > 0) {
+        return { error: 'Watchlists are outside the enforced retrieval scope.', code: 'scope_mismatch' };
+      }
+      const newDraft = args['watchlistId'] === undefined;
+      const id = newDraft ? undefined : watchlistId(args['watchlistId']);
+      if (turn.exclusionsFailed || (id && turn.excludedIds?.has(id))) {
+        return { error: 'This watchlist is excluded or exclusions could not be checked.', code: 'excluded' };
+      }
+      if (!id && !turn.userId) return { error: 'The current user identity is unavailable. The new watchlist draft cannot be read.' };
+      const savedShared = id ? await readSharedWatchlistDraft(db, id) : null;
+      const shared = id ? savedShared : turn.userId ? await readNewWatchlistDraft(db, turn.userId) : null;
+      if (!shared) return { found: false, message: 'No shared draft is available. Another browser may have unsynchronised local edits.' };
+      if (name === 'read_shared_watchlist_draft') {
+        const content = JSON.stringify(shared.draft);
+        const offset = args['offset'] ?? 0;
+        if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset > content.length) {
+          throw new ValidationError('Invalid draft offset.');
+        }
+        if (offset > 0 && args['version'] !== shared.version) {
+          return { error: 'The shared draft changed or no version was supplied. Start reading again.', code: 'WATCHLIST_DRAFT_CONFLICT' };
+        }
+        const end = Math.min(content.length, offset + 8_000);
+        return { found: true, content: content.slice(offset, end), offset, totalChars: content.length,
+          nextOffset: end < content.length ? end : null,
+          ...(savedShared ? { revision: savedShared.revision, savedRevision: savedShared.savedRevision } : { newWatchlist: true }),
+          sequence: shared.sequence, version: shared.version, leaseActive: shared.leaseActive,
+          source: 'last synchronised shared draft; browser-only edits may be newer' };
+      }
+      if (!turn.sessionId) return { error: 'Save the chat before proposing a draft change.' };
+      if ((savedShared && savedShared.revision !== args['revision']) || shared.sequence !== args['sequence'] || shared.version !== args['version']) {
+        return { error: 'The shared draft changed. Read it again before proposing an edit.', code: 'WATCHLIST_DRAFT_CONFLICT' };
+      }
+      if (savedShared && savedShared.revision !== savedShared.savedRevision) {
+        return { error: 'The saved watchlist changed since this draft was created. Restore and reconcile the draft in the editor.', code: 'WATCHLIST_DRAFT_CONFLICT' };
+      }
+      if (shared.leaseActive && (!turn.watchlistDraft || (id ?? undefined) !== turn.openWatchlistId)) {
+        return { error: 'A different editor is active. Open its draft in this browser before proposing a change.', code: 'WATCHLIST_EDIT_ACTIVE' };
+      }
+      if (shared.leaseActive && turn.watchlistDraft) {
+        let browserDraft: unknown;
+        try { browserDraft = JSON.parse(turn.watchlistDraft.content) as unknown; }
+        catch { return { error: 'The open browser draft could not be read.', code: 'WATCHLIST_DRAFT_CONFLICT' }; }
+        if (!isDeepStrictEqual(browserDraft, shared.draft)) {
+          return { error: 'The browser draft has not synchronised yet. Read it again before proposing an edit.', code: 'WATCHLIST_DRAFT_CONFLICT' };
+        }
+      }
+      const updated = patchSharedWatchlistDraft(shared.draft, args['patch']);
+      if (!id) return proposeJob(db, turn.sessionId, { operation: 'new-watchlist-draft-update', owner: turn.userId,
+        name: updated.config.name || 'New watchlist', sequence: shared.sequence, version: shared.version, current: shared.draft, draft: updated },
+      'Review the shared draft confirmation card in this chat. No watchlist will be created.');
+      const watchlist = await getWatchlist(db, id);
+      return proposeJob(db, turn.sessionId, { operation: 'watchlist-draft-update', id, name: watchlist.config.name,
+        revision: savedShared?.revision, sequence: shared.sequence, version: shared.version, current: shared.draft, draft: updated },
+      'Review the shared draft confirmation card in this chat. The saved watchlist will not change.');
+    }
+    case 'propose_watchlist_update': {
+      if (turn.readOnly) return { error: 'This turn is read-only. No watchlist change was proposed.' };
+      if (turn.strictProjectId || turn.retrievalScope && Object.keys(turn.retrievalScope.filter).length > 0) {
+        return { error: 'Watchlists are outside the enforced retrieval scope.', code: 'scope_mismatch' };
+      }
+      const id = watchlistId(args['watchlistId']);
+      if (turn.exclusionsFailed || turn.excludedIds?.has(id)) {
+        return { error: 'This watchlist is excluded or exclusions could not be checked.', code: 'excluded' };
+      }
+      if (!turn.sessionId) return { error: 'Save the chat before proposing a watchlist change.' };
+      if (!Number.isSafeInteger(args['revision']) || Number(args['revision']) < 1) return { error: 'Read the current watchlist revision before proposing changes.' };
+      const patch = args['patch'];
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return { error: 'Provide the fields to change.' };
+      const fields = patch as Record<string, unknown>;
+      const allowed = ['name', 'description', 'question', 'searchContext', 'entities', 'criteria', 'sourceIds', 'projectIds', 'baseline', 'cadence', 'paused'];
+      if (!Object.keys(fields).length || Object.keys(fields).some(key => !allowed.includes(key))) return { error: 'Provide valid watchlist fields to change.' };
+      const current = await getWatchlist(db, id);
+      if (current.revision !== args['revision']) return { error: 'The watchlist changed. Read it again before proposing an edit.', code: 'WATCHLIST_REVISION_CONFLICT' };
+      let baseline = current.config.baseline;
+      if (fields['baseline'] !== undefined) {
+        const change = fields['baseline'];
+        if (!change || typeof change !== 'object' || Array.isArray(change)
+          || Object.keys(change).some(key => key !== 'text' && key !== 'links')) return { error: 'Invalid baseline changes.' };
+        baseline = { ...baseline, ...change };
+      }
+      const config = parseWatchlist({ ...current.config, ...fields, baseline });
+      return proposeJob(db, turn.sessionId, { operation: 'watchlist-update', id, revision: current.revision,
+        name: current.config.name, current: current.config, config },
+      'Review the watchlist confirmation card in this chat. Nothing has been changed.');
+    }
     case 'inspect_discover_feed': {
       const url = args['feedUrl'];
       if (typeof url !== 'string' || url.trim() === '') return { error: 'Provide a public RSS/Atom feed, blog listing or YouTube channel URL.' };
@@ -1897,11 +2208,111 @@ Return ready and a short reason identifying the exact mismatch when not ready.` 
       turn.mapChanges?.push(...proposals);
       return { proposed: proposals.length, ...(problems.length > 0 && { skipped: problems }), note: 'Shown to the user as a preview with Apply/Discard.' };
     }
-    case 'list_memories':         return { memories: (await listMemories(db)).filter((m) => m.kind === 'instruction' && m.status === 'active').map((m) => ({ id: m.id, instruction: m.content, scope: m.scopeType, scopeValue: m.scopeValue })) };
+    case 'read_skills': {
+      if (turn.retrievalScope && Object.keys(turn.retrievalScope.filter).length > 0) return { error: 'Skills are outside this request’s enforced collection scope.', code: 'scope_mismatch' };
+      const agent = typeof args['agent'] === 'string' ? args['agent'] : undefined;
+      const offset = args['offset'] ?? 0;
+      if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) return { error: 'Offset must be a non-negative integer.' };
+      const result = await readSkills(db, agent);
+      return { ...result, skills: result.skills.map(skill => {
+        const total = skill.instructions.length;
+        const promptCount = skill.scheduledPrompts.length;
+        const operationalCount = Math.max(0, ...skill.operationalPrompts.map(prompt => prompt.instructions.length));
+        return { ...skill, instructions: agent ? skill.instructions.slice(offset, offset + 10).map(instruction => ({
+          ...instruction, content: instruction.content.slice(0, 800), contentLength: instruction.content.length,
+          truncated: instruction.content.length > 800,
+        })) : [],
+          scheduledPrompts: agent ? skill.scheduledPrompts.slice(offset, offset + 10).map(prompt => ({
+            ...prompt, prompt: prompt.prompt.slice(0, 800), promptLength: prompt.prompt.length,
+            truncated: prompt.prompt.length > 800,
+          })) : [],
+          operationalPrompts: agent ? skill.operationalPrompts.map(prompt => ({
+            ...prompt, instructions: prompt.instructions.slice(offset, offset + 10).map(instruction => ({
+              ...instruction, content: instruction.content.slice(0, 800), contentLength: instruction.content.length,
+              truncated: instruction.content.length > 800,
+            })),
+            instructionCount: prompt.instructions.length,
+          })) : [],
+          instructionCount: total, scheduledPromptCount: promptCount,
+          nextOffset: agent && offset + 10 < Math.max(total, promptCount, operationalCount) ? offset + 10 : null };
+      }) };
+    }
+    case 'list_memories': {
+      if (turn.retrievalScope && Object.keys(turn.retrievalScope.filter).length > 0) return { error: 'Memory settings are outside this request’s enforced collection scope.', code: 'scope_mismatch' };
+      const memoryId = args['memoryId'];
+      const offset = args['offset'] ?? 0;
+      const memoryOffset = args['memoryOffset'] ?? 0;
+      const memoryContentOffset = args['memoryContentOffset'] ?? 0;
+      const contentOffset = args['draftContentOffset'] ?? 0;
+      if (memoryId !== undefined && (typeof memoryId !== 'string' || !memoryId.trim())) return { error: 'Provide a valid memory ID.' };
+      if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) return { error: 'Offset must be a non-negative integer.' };
+      if (typeof memoryOffset !== 'number' || !Number.isSafeInteger(memoryOffset) || memoryOffset < 0) return { error: 'Memory offset must be a non-negative integer.' };
+      if (typeof memoryContentOffset !== 'number' || !Number.isSafeInteger(memoryContentOffset) || memoryContentOffset < 0
+        || (memoryContentOffset !== 0 && typeof memoryId !== 'string')) return { error: 'A non-negative memory content offset requires a memory ID.' };
+      if (typeof contentOffset !== 'number' || !Number.isSafeInteger(contentOffset) || contentOffset < 0
+        || (contentOffset !== 0 && typeof memoryId !== 'string')) return { error: 'A non-negative draft content offset requires a memory ID.' };
+      const [memories, sharedDrafts] = await Promise.all([listMemories(db), listSharedMemoryDrafts(db)]);
+      const records = typeof memoryId === 'string' ? memories.filter(item => item.id === memoryId) : memories;
+      const drafts = typeof memoryId === 'string' ? sharedDrafts.filter(item => item.memoryId === memoryId) : sharedDrafts;
+      const recordLimit = typeof memoryId === 'string' ? 4000 : 800;
+      return { memories: records.slice(memoryOffset, memoryOffset + 10).map(memory => ({
+        ...memory, content: memory.content.slice(memoryContentOffset, memoryContentOffset + recordLimit),
+        contentOffset: memoryContentOffset, contentLength: memory.content.length,
+        nextContentOffset: memoryContentOffset + recordLimit < memory.content.length ? memoryContentOffset + recordLimit : null,
+      })), nextMemoryOffset: memoryOffset + 10 < records.length ? memoryOffset + 10 : null,
+        applicationSafeguards: listApplicationSafeguards(),
+        syncedDrafts: drafts.slice(offset, offset + 10).map(({ memoryId: id, draft }) => ({
+          memoryId: id, draft: { ...draft, content: draft.content.slice(contentOffset, contentOffset + 4000) },
+          contentOffset, contentLength: draft.content.length,
+          nextContentOffset: contentOffset + 4000 < draft.content.length ? contentOffset + 4000 : null,
+        })), nextDraftOffset: offset + 10 < drafts.length ? offset + 10 : null,
+        note: 'Synced drafts are unsaved and can differ from the editor; unsynced local changes are inaccessible. Written rules are mandatory but are not independently code-enforced.' };
+    }
+    case 'update_memory': {
+      const id = typeof args['id'] === 'string' ? args['id'] : '';
+      const revision = args['revision'];
+      if (!id || typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) {
+        return { error: 'Read the entry and provide its id and current revision before changing it.' };
+      }
+      if (turn.retrievalScope && Object.keys(turn.retrievalScope.filter).length > 0) return { error: 'Memory settings are outside this request’s enforced collection scope.', code: 'scope_mismatch' };
+      const patch = parseMemoryPatch(args);
+      const current = (await listMemories(db)).find(memory => memory.id === id);
+      if (!current || current.revision !== revision) return { error: 'The entry changed or was removed. Read it again before changing it.', code: 'MEMORY_CONFLICT' };
+      if (current.scopeType === 'feature' || patch.scopeType === 'feature') {
+        if (!turn.sessionId) return { error: 'Save the chat before proposing operational guidance changes.' };
+        const name = operationalGuidance(current.scopeType === 'feature' ? current.scopeValue : patch.scopeValue)?.name ?? 'Operational guidance';
+        return proposeJob(db, turn.sessionId, { operation: 'feature-guidance', id, revision, patch, name, current: current.content });
+      }
+      const saved = await withMemoryMutation(db, id, { type: 'athena', ...(turn.memoryTurn !== undefined && { token: turn.memoryTurn }) },
+        client => updateMemory(client, id, patch, revision));
+      if (!saved) return { error: 'The entry changed or was removed. Read it again before changing it.', code: 'MEMORY_CONFLICT' };
+      return { memory: saved };
+    }
+    case 'create_feature_guidance': {
+      if (turn.retrievalScope && Object.keys(turn.retrievalScope.filter).length > 0) return { error: 'Memory settings are outside this request’s enforced collection scope.', code: 'scope_mismatch' };
+      const definition = operationalGuidance(args['feature']);
+      if (!definition) return { error: 'Read Skills and provide a registered operational guidance ID.' };
+      if (typeof args['content'] !== 'string' || !args['content'].trim()) return { error: 'Provide the complete instruction to propose.' };
+      if (!turn.sessionId) return { error: 'Save the chat before proposing operational guidance changes.' };
+      const existing = (await listMemories(db)).some(memory =>
+        memory.kind === 'instruction' && memory.scopeType === 'feature' && memory.scopeValue === definition.id);
+      if (existing) return { error: 'A saved instruction already exists for this feature. Read it and propose an update instead.', code: 'MEMORY_CONFLICT' };
+      return proposeJob(db, turn.sessionId, { operation: 'feature-guidance-create', feature: definition.id,
+        name: definition.name, current: definition.defaultGuidance, content: args['content'].trim() },
+      'Review the guidance confirmation card in this chat. Nothing is saved until confirmed.');
+    }
     case 'forget_memory': {
+      if (turn.retrievalScope && Object.keys(turn.retrievalScope.filter).length > 0) return { error: 'Memory settings are outside this request’s enforced collection scope.', code: 'scope_mismatch' };
       const id = typeof args['id'] === 'string' ? args['id'] : '';
       if (id === '') return { error: 'id required' };
-      await deleteMemory(db, id);
+      const revision = args['revision'];
+      if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) return { error: 'Read the entry and provide its current revision before deleting it.' };
+      const current = (await listMemories(db)).find(memory => memory.id === id);
+      if (!current || current.revision !== revision) return { error: 'The entry changed or was removed. Read it again before deleting.', code: 'MEMORY_CONFLICT' };
+      if (current.scopeType === 'feature') return { error: 'Remove operational guidance in Instructions; the built-in default will then apply.' };
+      const deleted = await withMemoryMutation(db, id, { type: 'athena', ...(turn.memoryTurn !== undefined && { token: turn.memoryTurn }) },
+        client => deleteMemory(client, id, revision));
+      if (!deleted) return { error: 'The entry changed or was removed. Read it again before deleting.', code: 'MEMORY_CONFLICT' };
       return { forgotten: id };
     }
     case 'fetch_web_page':        return fetchWebPage(args);
@@ -2430,16 +2841,24 @@ async function rememberInstruction(db: Pool, args: Record<string, unknown>, sess
   if (instruction === '') return { error: 'instruction required' };
   const scopeRaw = typeof args['scope'] === 'string' ? args['scope'] : 'global';
   const scope = (['global', 'persona', 'project', 'output', 'agent'] as const).find((s) => s === scopeRaw) ?? 'global';
-  const scopeValue = typeof args['scopeValue'] === 'string' ? args['scopeValue'].trim() : '';
+  let scopeValue = typeof args['scopeValue'] === 'string' ? args['scopeValue'].trim() : '';
   if (scope !== 'global' && scopeValue === '') return { error: `scopeValue required for scope "${scope}"` };
+  if (scope === 'agent') {
+    const agent = agentFor(scopeValue);
+    if (!agent || agent === 'system') return { error: 'Choose a named Athena agent for this scope.' };
+    scopeValue = agent;
+  }
+  const kind = args['kind'] ?? 'instruction';
+  if (kind !== 'memory' && kind !== 'instruction' && kind !== 'rule') return { error: 'kind must be memory, instruction or rule' };
   const memory = await createMemory(db, {
     content: instruction,
+    kind,
     scopeType: scope,
     scopeValue: scope === 'global' ? null : scopeValue,
     origin: 'chat',
     sourceSessionId: sessionId ?? null,
   });
-  return { saved: true, id: memory.id, instruction: memory.content, scope: memory.scopeType, scopeValue: memory.scopeValue };
+  return { saved: true, id: memory.id, kind: memory.kind, revision: memory.revision, instruction: memory.content, scope: memory.scopeType, scopeValue: memory.scopeValue };
 }
 
 // ── create_task / update_task ────────────────────────────────────────────────

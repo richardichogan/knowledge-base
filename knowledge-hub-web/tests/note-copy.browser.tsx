@@ -59,6 +59,34 @@ async function runNoteCopyChecks(): Promise<string[]> {
   await waitFor(() => document.querySelector('[role="alert"]')?.textContent?.includes('Could not copy') === true);
   await waitFor(() => !button.disabled);
   check(copied.includes('Body without a heading.'), 'Failure does not erase prior clipboard content');
-  return ['whole note', 'current unsaved content', 'title without duplication', 'paragraphs and lists', 'success feedback', 'clipboard error and retry'];
+  let resolveSource: ((value: { app: string | null; document: string | null; url: string | null }) => void) | undefined;
+  Object.defineProperty(window, 'athenaDesktop', { configurable: true, value: {
+    clipboardSource: () => new Promise(resolve => { resolveSource = resolve; }),
+  } });
+  editor.replaceBlocks(editor.document, [{ type: 'paragraph', content: '' }]);
+  editor.setTextCursorPosition(editor.document[0]!, 'start');
+  editor.focus();
+  const clipboard = new DataTransfer();
+  clipboard.setData('text/plain', 'Pasted material');
+  document.activeElement!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: clipboard, bubbles: true, cancelable: true }));
+  await waitFor(() => editor.document.some(block => block.type === 'sourceCaption'));
+  const caption = editor.document.find(block => block.type === 'sourceCaption')!;
+  check(JSON.stringify(caption.content).includes('pasted from external source on '), 'Unknown sources include the paste time');
+  editor.updateBlock(caption, { content: 'My source' });
+  resolveSource?.({ app: 'Microsoft Word', document: 'Proposal.docx', url: null });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  check(JSON.stringify(editor.getBlock(caption.id)?.content).includes('My source'), 'Late source details do not overwrite edits');
+  Object.defineProperty(window, 'athenaDesktop', { configurable: true, value: {
+    clipboardSource: async () => ({ app: 'Microsoft Word', document: 'Proposal.docx', url: null }),
+  } });
+  editor.replaceBlocks(editor.document, [{ type: 'paragraph', content: '' }]);
+  editor.setTextCursorPosition(editor.document[0]!, 'start');
+  editor.focus();
+  document.activeElement!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: clipboard, bubbles: true, cancelable: true }));
+  await waitFor(() => editor.document.some(block => block.type === 'sourceCaption' && JSON.stringify(block.content).includes('Proposal.docx')));
+  const sourced = editor.document.find(block => block.type === 'sourceCaption')!;
+  check(JSON.stringify(sourced.content).includes('Microsoft Word'), 'Available source app is shown');
+  delete window.athenaDesktop;
+  return ['whole note', 'current unsaved content', 'title without duplication', 'paragraphs and lists', 'success feedback', 'clipboard error and retry', 'paste source fallback', 'source edit preservation', 'available source details'];
 }
 Object.assign(window, { runNoteCopyChecks });

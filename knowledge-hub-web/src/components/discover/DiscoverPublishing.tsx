@@ -523,7 +523,7 @@ export function PublishingPickList({ picks, selected, onSelect }: {
 }
 const pickTime = (value: string): string => new Date(value).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 const pickDay = (value: string): string => new Date(value).toDateString() === new Date().toDateString() ? 'today' : new Date(value).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
-export function DiscoverPublishing({ onClose }: { onClose: () => void }): React.ReactElement {
+export function DiscoverPublishing({ onClose, initialSettingsOpen = false }: { onClose: () => void; initialSettingsOpen?: boolean }): React.ReactElement {
   const qc = useQueryClient();
   const [tab, setTab] = useState<'picks' | 'review' | 'upcoming' | 'history' | 'audit'>('review');
   const [selected, setSelected] = useState<string | null>(null);
@@ -595,7 +595,7 @@ export function DiscoverPublishing({ onClose }: { onClose: () => void }): React.
     <BlockingProgress message={progress} />
     <div className="kh-publishing" aria-busy={busy}>
       <p className="kh-publishing__meta">Drafts contains content awaiting preparation or approval. Discover Blog / LinkedIn packages count as one entry. Scheduling contains approved, unpublished posts.</p>
-      <details className="kh-publishing__settings">
+      <details className="kh-publishing__settings" open={initialSettingsOpen || undefined}>
       <summary>Automation and schedule{feeds.data ? ` · Bluesky ${feeds.data.find(feed => feed.id === 'bluesky')?.enabled ? 'on' : 'off'} · Blog / LinkedIn ${feeds.data.find(feed => feed.id === 'blog-linkedin')?.enabled ? 'on' : 'off'}` : ''}</summary>
       <div className="kh-publishing__feeds" aria-label="Posting automation">
         {feeds.isLoading && <p role="status">Loading feed settings…</p>}

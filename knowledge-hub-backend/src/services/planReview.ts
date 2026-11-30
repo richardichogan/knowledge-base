@@ -5,6 +5,7 @@
  */
 import type { Pool } from 'pg';
 import { FoundryClient } from '../ai/foundryClient.js';
+import { effectiveOperationalGuidance } from '../ai/operationalGuidance.js';
 
 export type ReviewAction = 'reschedule' | 'complete' | 'archive' | 'split';
 
@@ -130,10 +131,12 @@ function taskLine(t: OpenTask, today: string): string {
 export async function reviewPlan(db: Pool, today: string): Promise<{ proposals: ReviewProposal[]; source: 'athena' | 'rules'; reviewed: number }> {
   const tasks = await openTasks(db);
   if (tasks.length === 0) return { proposals: [], source: 'rules', reviewed: 0 };
+  const guidance = await effectiveOperationalGuidance(db, 'plan-review');
   try {
     const raw = await new FoundryClient('plan-review').chat('standard', [
       { role: 'system', content: [
-        'You are Athena running a weekly review of the user\'s task plan. Be selective: propose only changes that clearly help.',
+        'You are Athena running a weekly review of the user\'s task plan.',
+        `Review guidance: ${guidance}`,
         `Today is ${today}. Return JSON only: an array (max ${MAX_PROPOSALS}) of proposals:`,
         '{"taskId": string, "action": "reschedule" | "complete" | "archive" | "split", "reason": string, "dueDate"?: "YYYY-MM-DD", "subtasks"?: string[]}',
         '- reschedule: overdue or unrealistic dates. dueDate must be a future weekday.',

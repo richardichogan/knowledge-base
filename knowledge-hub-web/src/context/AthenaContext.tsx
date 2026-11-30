@@ -25,6 +25,7 @@ export interface AthenaPageContext {
   podcastTab?: string;
   buildSpecId?: string;
   useCaseId?: string;
+  watchlistDraft?: { content: string; baseRevision: number; savedRevision: number };
   /** e.g. "content-item", "task", "note", "spark", "document" */
   type: string;
   /** Display title shown in the panel header and splash */

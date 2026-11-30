@@ -631,7 +631,7 @@ export const ProjectsPage: React.FC = () => {
   return (
     <main className="page-root proj-page kh-review-page">
 
-      <PageHeader title="Workstreams" subtitle={`${visible.length} of ${projects.length} workstreams`} actions={
+      <PageHeader title="Workstreams" subtitle={!loading && !error ? `${visible.length} of ${projects.length} workstreams` : undefined} actions={
           <button type="button" className="docs-upload-btn" onClick={openCreate}><Add size={16} /> New workstream</button>
       } />
       <div className="dc-toolbar">

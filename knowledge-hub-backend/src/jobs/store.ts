@@ -227,7 +227,7 @@ export async function reconcileRun(db: Pool, id: string, body: unknown, actor: s
     return getRun(db, run.id);
   } catch (error) { await c.query('ROLLBACK'); throw error; } finally { c.release(); }
 }
-export async function proposeJob(db: Pool, sessionId: string, payload: unknown): Promise<unknown> {
+export async function proposeJob(db: Pool, sessionId: string, payload: unknown, message = 'Review the job confirmation card in this chat. Nothing is enabled or published until confirmed.'): Promise<unknown> {
   const result = await db.query<Record<string, unknown>>('INSERT INTO managed_job_proposals(session_id,payload) VALUES($1,$2) RETURNING id,payload,created_at', [sessionId, JSON.stringify(payload)]);
-  return { confirmationRequired: true, proposal: result.rows[0], message: 'Review the job confirmation card in this chat. Nothing is enabled or published until confirmed.' };
+  return { confirmationRequired: true, proposal: result.rows[0], message };
 }

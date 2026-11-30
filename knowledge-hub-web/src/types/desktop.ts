@@ -70,6 +70,7 @@ export interface DesktopSkippedFile {
 
 export interface AthenaDesktopBridge {
   version: string;
+  clipboardSource?(text: string): Promise<{ app: string | null; document: string | null; url: string | null } | null>;
   presentation?: DesktopPresentation;
   onCommand?(listener: (request: CommandRequest) => Promise<void>): () => void;
   voiceState?(value: { recording: boolean; transcribing: boolean }): Promise<void>;

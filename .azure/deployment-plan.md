@@ -2,6 +2,39 @@
 
 **Status:** Validated
 
+**Current release — Athena context, watchlist and guidance completion**
+
+- Reuse the existing production subscription, registry, Container App and Static
+  Web App. No infrastructure, dependency, identity or RBAC changes.
+- Complete Memory, Instructions, Rules, Skills and Jobs with revision-safe
+  shared drafts, explicit takeover and confirmation-backed guidance changes.
+- Preserve the existing watchlist editor and modal defaults; the watchlist
+  editor remains a supported non-modal task surface with matching-draft checks.
+- Add editable operational guidance, bounded Athena retrieval and truthful
+  routine coverage; preserve immutable evidence and publishing safeguards.
+
+**All validation checks pass — current release:**
+- [x] Synced with `origin/main`; both TypeScript checks and `git diff --check`.
+- [x] Direct affected backend regressions: memory drafts, managed Jobs and
+  Discover watchlists pass.
+- [x] Direct frontend watchlist draft regression passes.
+- [x] Production frontend build passes.
+- [x] Azure CLI target and active release image verified.
+- [x] Bicep compilation passes; no infrastructure or role changes.
+- [x] Static role review confirms the existing least-privilege Storage Blob
+  Data Contributor assignment is unchanged.
+
+**Section 7: Validation Proof — Athena context and guidance release (2026-11-30 UTC):**
+- `git fetch origin && git merge --no-edit origin/main` reported already current.
+- Backend `npx tsc --noEmit` passed. Frontend `npx tsc --noEmit && npm run build`
+  passed. `git diff --check` passed.
+- Isolated direct runs passed memory drafts (2/2), managed Jobs (1/1),
+  Discover watchlists (23/23), frontend watchlist draft comparison (2/2),
+  and Plan review (4/4).
+- `az bicep build --file infra/main.bicep --stdout` passed. No infrastructure,
+  dependency, identity or RBAC changes are included.
+- Existing Azure targets and active image `kh-prod-api:v364` were confirmed.
+
 **Current release — Athena topic boundaries and complete structured queries**
 
 - Reuse the existing production subscription, registry, Container App and Static

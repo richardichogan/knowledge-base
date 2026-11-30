@@ -16,6 +16,9 @@ import { useFlatTags } from '../hooks/useTaxonomy';
 import type { RepoTagMapping } from '../services/api';
 import { EntityChip } from '../identity';
 import { AppDialog } from './AppDialog';
+import { RepoProjectMappingsPage } from '../pages/RepoProjectMappingsPage';
+import { DataNotice } from './DataNotice';
+import './connectionTokens.scss';
 
 interface ProjectsModalProps {
   open: boolean;
@@ -43,7 +46,7 @@ function mappingToForm(m: RepoTagMapping): MappingForm {
 // ── ProjectsModal ─────────────────────────────────────────────────────────────
 
 export const ProjectsModal: React.FC<ProjectsModalProps> = ({ open, onClose }) => {
-  const { data: mappings = [], isPending } = useRepoMappings();
+  const { data: mappings = [], isPending, isSuccess, isError, error: mappingError } = useRepoMappings();
   const flatTags = useFlatTags();
   const createMapping = useCreateRepoMapping();
   const updateMapping = useUpdateRepoMapping();
@@ -102,9 +105,10 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({ open, onClose }) =
 
   const repoCount = (m: RepoTagMapping) => m.githubRepos.length + m.gitlabPaths.length;
 
-  return <AppDialog title="Repo to Tag Mappings" onClose={onClose} settings actions={
+  return <AppDialog title="Repository mappings" onClose={onClose} settings actions={
     <button type="button" className="kh-dialog__button" onClick={onClose}>Done</button>
   }>
+        <h3 className="kh-integration-section-title">Repository tags</h3>
         <p className="kh-settings-description">Map GitHub repos &amp; GitLab paths to taxonomy tags</p>
         {/* Body */}
         <div className="kh-settings-section">
@@ -119,6 +123,7 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({ open, onClose }) =
           )}
 
           {isPending && <InlineLoading description="Loading mappings…" />}
+          {isError && <DataNotice title="Repository tags could not be loaded" error={mappingError} />}
 
           {mappings.map((m) => (
             <div key={m.id} className="project-row">
@@ -172,7 +177,7 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({ open, onClose }) =
             </div>
           ))}
 
-          {!isPending && mappings.length === 0 && (
+          {isSuccess && mappings.length === 0 && (
             <p className="tag-panel-empty-state">No mappings yet. Add one below.</p>
           )}
 
@@ -195,6 +200,8 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({ open, onClose }) =
             </button>
           )}
         </div>
+        <h3 className="kh-integration-section-title">Workstream filing</h3>
+        <RepoProjectMappingsPage embedded />
   </AppDialog>;
 };
 

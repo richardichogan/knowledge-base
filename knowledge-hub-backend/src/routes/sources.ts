@@ -12,10 +12,29 @@ import { env } from '../config/env.js';
 import { emailAccountConnections } from '../integrations/email/accountConnections.js';
 import { getAllianceStatus } from '../integrations/alliance/allianceGraph.js';
 import { listConnectionCredentials, updateConnectionCredential } from '../services/connectionCredentials.js';
+import { listIntegrationStatus } from '../services/integrationStatus.js';
+import { mcpEndpointId, saveMcpEndpoint } from '../services/mcpEndpoints.js';
 import { audit } from '../jobs/store.js';
 import type { AuthenticatedRequest } from '../middleware/auth.js';
 
 const router = Router();
+
+router.get('/integrations', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  void listIntegrationStatus(getDb()).then(data => res.json({ success: true, data })).catch(next);
+});
+
+router.put('/integrations/:id/mcp-endpoint', (req: Request, res: Response, next: NextFunction): void => {
+  res.setHeader('Cache-Control', 'no-store');
+  const id = mcpEndpointId(req.params['id'] ?? '');
+  const body: unknown = req.body;
+  if (id === null) { next(new NotFoundError('MCP integration')); return; }
+  if (typeof body !== 'object' || body === null || !('endpoint' in body) || !('expectedEndpoint' in body)
+    || Object.keys(body).some(key => key !== 'endpoint' && key !== 'expectedEndpoint')) {
+    next(new ValidationError('The endpoint and its previously loaded value are required.')); return;
+  }
+  void saveMcpEndpoint(getDb(), id, body.endpoint, body.expectedEndpoint).then(endpoint => res.json({ success: true, data: { endpoint } })).catch(next);
+});
 
 router.get('/credentials', (_req: Request, res: Response, next: NextFunction): void => {
   res.setHeader('Cache-Control', 'no-store');
@@ -59,7 +78,7 @@ router.get('/', (_req: Request, res: Response, next: NextFunction): void => {
         last_sync_at: Date | null;
         item_count: number | null;
         last_error: string | null;
-      }>(`SELECT source, last_sync_at, item_count, last_error FROM sync_state WHERE source NOT LIKE 'connection-credential:%' AND source NOT LIKE 'integration:mural:%' ORDER BY source`);
+      }>(`SELECT source, last_sync_at, item_count, last_error FROM sync_state WHERE source NOT LIKE 'connection-credential:%' AND source NOT LIKE 'integration:mural:%' AND source NOT LIKE 'integration:mcp-endpoint:%' ORDER BY source`);
 
       const sources = result.rows.map((row: { source: string; last_sync_at: Date | null; item_count: number | null; last_error: string | null }) => ({
         source: row.source,

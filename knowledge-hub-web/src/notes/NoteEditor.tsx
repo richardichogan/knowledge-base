@@ -320,10 +320,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
       initialContent: parsedInitial as any,
       schema: editorSchema,
       pasteHandler: ({ event, editor: ed, defaultPasteHandler }) => {
-        watchPasteForSource(ed);
-        setTimeout(() => { uploadInlineImagesRef.current(); }, 0);
         const plain = event.clipboardData?.getData('text/plain');
         const html = event.clipboardData?.getData('text/html');
+        watchPasteForSource(ed, plain ?? '', html ?? '');
+        setTimeout(() => { uploadInlineImagesRef.current(); }, 0);
         const blockNoteHtml = event.clipboardData?.getData('blocknote/html');
         const tagged = prepareTaggedPaste(blockNoteHtml || html || '', ed.document);
         if (tagged) {

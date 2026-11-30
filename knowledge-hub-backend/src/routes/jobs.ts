@@ -12,6 +12,11 @@ import { localClock, nextOccurrence } from '../jobs/schedule.js';
 import { submitDailyInsightsImport } from '../services/dailyInsightsImport.js';
 import { feedId } from '../publishing/contracts.js';
 import { saveFeed } from '../publishing/store.js';
+import { listBuiltinRoutines, listInternalRoutines, saveBuiltinRoutine } from '../jobs/builtinRoutines.js';
+import { createMemory, listMemories, parseMemoryPatch, updateMemory } from '../ai/athenaMemory.js';
+import { withMemoryCreation, withMemoryMutation } from '../ai/memoryLeases.js';
+import { saveWatchlist } from '../services/discoverWatchlists.js';
+import { applyNewWatchlistDraftProposal, applySharedWatchlistDraftProposal, withWatchlistMutation } from '../services/watchlistDrafts.js';
 
 export function createJobsRouter(getDb: () => Pool = defaultGetDb): Router {
 const jobsRouter = Router();
@@ -37,6 +42,9 @@ function production(): void {
 }
 
 jobsRouter.get('/', route(() => listJobs(getDb())));
+jobsRouter.get('/builtin', route(() => listBuiltinRoutines(getDb())));
+jobsRouter.get('/internal', route(() => listInternalRoutines(getDb())));
+jobsRouter.put('/builtin/:id', route(req => saveBuiltinRoutine(getDb(), text(req.params.id, 'routine ID', JOB_LIMITS.name), req.body, actor(req))));
 jobsRouter.get('/devices', route(async () => (await getDb().query<Record<string, unknown>>('SELECT id,name,folders,seen_at AS "seenAt" FROM managed_job_devices ORDER BY name')).rows));
 jobsRouter.get('/proposals', route(async req => {
   const session = text(req.query.sessionId ?? '', 'chat session');
@@ -49,7 +57,11 @@ jobsRouter.post('/proposals/:id/confirm', route(async req => {
   const db = getDb();
   if (env.isDevelopment) {
     const pending = await db.query<{ payload: Record<string, unknown> }>("SELECT payload FROM managed_job_proposals WHERE id=$1 AND status='pending'", [id]);
-    if (pending.rows[0]?.payload.operation !== 'feed-settings') production();
+    if (pending.rows[0]?.payload.operation !== 'feed-settings' && pending.rows[0]?.payload.operation !== 'save'
+      && pending.rows[0]?.payload.operation !== 'builtin-settings' && pending.rows[0]?.payload.operation !== 'feature-guidance'
+      && pending.rows[0]?.payload.operation !== 'feature-guidance-create'
+      && pending.rows[0]?.payload.operation !== 'watchlist-update' && pending.rows[0]?.payload.operation !== 'watchlist-draft-update'
+      && pending.rows[0]?.payload.operation !== 'new-watchlist-draft-update') production();
   } else production();
   const proposed = await db.query<{ payload: Record<string, unknown> }>("UPDATE managed_job_proposals SET status='confirming' WHERE id=$1 AND status='pending' RETURNING payload", [id]);
   const p = proposed.rows[0]?.payload;
@@ -57,6 +69,44 @@ jobsRouter.post('/proposals/:id/confirm', route(async req => {
   try {
     let result: unknown;
     if (p.operation === 'feed-settings') result = await saveFeed(db, feedId(p.id), p.revision, p.enabled, p.policy, `chat:${actor(req)}`);
+    else if (p.operation === 'builtin-settings') result = await saveBuiltinRoutine(db, text(p.id, 'routine ID', JOB_LIMITS.name), p, `chat:${actor(req)}`);
+    else if (p.operation === 'feature-guidance') {
+      result = await withMemoryMutation(db, uuid(p.id), { type: 'editor' },
+        client => updateMemory(client, uuid(p.id), parseMemoryPatch(object(p.patch)), revision(p.revision)));
+      if (!result) throw new ConflictError('Guidance changed or was removed. Request a new proposal.', 'MEMORY_CONFLICT');
+    }
+    else if (p.operation === 'feature-guidance-create') {
+      const feature = text(p.feature, 'operational guidance');
+      const content = text(p.content, 'guidance');
+      result = await withMemoryCreation(db, async client => {
+        const existing = (await listMemories(client)).some(memory =>
+          memory.kind === 'instruction' && memory.scopeType === 'feature' && memory.scopeValue === feature);
+        if (existing) throw new ConflictError('Guidance now exists. Open Skills and request an update instead.', 'MEMORY_CONFLICT');
+        return createMemory(client, {
+          kind: 'instruction',
+          content,
+          scopeType: 'feature',
+          scopeValue: feature,
+          origin: 'chat',
+        });
+      });
+    }
+    else if (p.operation === 'watchlist-update') {
+      const watchlist = uuid(p.id);
+      result = await withWatchlistMutation(db, watchlist, {},
+        client => saveWatchlist(client, p.config, watchlist, revision(p.revision)));
+    }
+    else if (p.operation === 'watchlist-draft-update') {
+      const body = object(req.body ?? {});
+      result = await applySharedWatchlistDraftProposal(db, uuid(p.id), p.revision, p.sequence, p.version, p.current, p.draft,
+        body.editToken === undefined ? undefined : uuid(body.editToken));
+    }
+    else if (p.operation === 'new-watchlist-draft-update') {
+      if (p.owner !== actor(req)) throw new ValidationError('This draft proposal belongs to another user.');
+      const body = object(req.body ?? {});
+      result = await applyNewWatchlistDraftProposal(db, actor(req), p.sequence, p.version, p.current, p.draft,
+        body.editToken === undefined ? undefined : uuid(body.editToken));
+    }
     else if (p.operation === 'save') result = await saveJob(db, p.id ? uuid(p.id) : undefined, p.id ? revision(p.revision) : 0, p.definition, p.enabled === true, `chat:${actor(req)}`);
     else if (p.operation === 'approve') { await decideRun(db, uuid(p.runId), true, `chat:${actor(req)}`); result = await getRun(db, uuid(p.runId)); }
     else if (p.operation === 'run') {
@@ -80,17 +130,15 @@ jobsRouter.post('/proposals/:id/reject', route(async req => {
   return { rejected: true };
 }));
 jobsRouter.post('/', route(req => {
-  production();
   const b = object(req.body);
   return saveJob(getDb(), undefined, 0, b.definition, b.enabled === true, actor(req));
 }));
 jobsRouter.put('/:id', route(req => {
-  production();
   const b = object(req.body);
   return saveJob(getDb(), uuid(req.params.id), revision(b.revision), b.definition, b.enabled === true, actor(req));
 }));
-jobsRouter.post('/:id/pause', route(async req => { production(); await pauseJob(getDb(), uuid(req.params.id), actor(req)); return { paused: true }; }));
-jobsRouter.post('/:id/archive', route(async req => { production(); await pauseJob(getDb(), uuid(req.params.id), actor(req), true); return { archived: true }; }));
+jobsRouter.post('/:id/pause', route(async req => { await pauseJob(getDb(), uuid(req.params.id), actor(req)); return { paused: true }; }));
+jobsRouter.post('/:id/archive', route(async req => { await pauseJob(getDb(), uuid(req.params.id), actor(req), true); return { archived: true }; }));
 jobsRouter.post('/:id/run', route(async req => {
   production();
   const job = await getJob(getDb(), uuid(req.params.id));

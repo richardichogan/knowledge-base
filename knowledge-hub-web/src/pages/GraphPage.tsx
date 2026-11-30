@@ -70,10 +70,10 @@ export const GraphPage: React.FC = () => {
   }
   function toggle(type: string): void { setHidden(current => current.includes(type) ? current.filter(t => t !== type) : [...current, type]); setPath([]); }
   return <main className="atlas atlas--handoff" aria-label="Knowledge atlas">
-    <PageHeader title="Knowledge atlas" subtitle="Workstreams, people and the ideas between them" actions={
+    <PageHeader title="Knowledge graph" subtitle="Workstreams, people and the ideas between them" actions={
       <div className="atlas__summary">
-        <span title={`${data?.stats.truncated ? 'Partial graph: explore a record to load its neighbourhood.' : 'Loaded graph; not exhaustive coverage.'} Activity uses latest saved updates, not a historical event log.`}>
-          {visibleNodes.length === nodes.length ? nodes.length : `${visibleNodes.length} of ${nodes.length}`} entities · {visibleEdges.length} connections · {atlas.nodes.filter(n => n.hub).length} workstreams{data?.stats.truncated ? ' · partial graph' : ''}</span>
+        {data && <span title={`${data.stats.truncated ? 'Partial graph: explore a record to load its neighbourhood.' : 'Loaded graph; not exhaustive coverage.'} Activity uses latest saved updates, not a historical event log.`}>
+          {visibleNodes.length === nodes.length ? nodes.length : `${visibleNodes.length} of ${nodes.length}`} entities · {visibleEdges.length} connections · {atlas.nodes.filter(n => n.hub).length} workstreams{data.stats.truncated ? ' · partial graph' : ''}</span>}
         {!!history.length && <button className="kh-btn-ghost" onClick={() => {
           setParams(history.at(-1) ? { seed: history.at(-1)! } : {}); setHistory(h => h.slice(0, -1)); reset();
         }}>Back</button>}

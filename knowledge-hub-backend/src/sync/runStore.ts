@@ -57,10 +57,34 @@ export async function recoverInterruptedWork(db: Pool): Promise<void> {
   await db.query(`UPDATE ai_chat_sessions SET pending_turn = pending_turn || '{"status":"interrupted"}'::jsonb
     WHERE pending_turn IS NOT NULL`);
 }
-export async function runClaimedJob(db: Pool, job: string, period: string, run: () => Promise<unknown>): Promise<boolean> {
-  const { rows } = await db.query(
-    `INSERT INTO scheduled_job_claims (job,period,status,environment) VALUES ($1,$2,'running',$3)
-     ON CONFLICT DO NOTHING RETURNING job`, [job, period, env.isDevelopment ? 'dev' : 'prod']);
+export async function runClaimedJob(db: Pool, job: string, period: string, run: () => Promise<unknown>,
+  builtinRevision?: number): Promise<boolean> {
+  const claimSql = `INSERT INTO scheduled_job_claims (job,period,status,environment) VALUES ($1,$2,'running',$3)
+     ON CONFLICT DO NOTHING RETURNING job`;
+  const values = [job, period, env.isDevelopment ? 'dev' : 'prod'];
+  let rows: unknown[];
+  if (builtinRevision === undefined) {
+    ({ rows } = await db.query(claimSql, values));
+  } else {
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('athena-builtin-routine'),hashtext($1))", [job]);
+      const current = await client.query<{ enabled: boolean; revision: number }>('SELECT enabled,revision FROM builtin_routine_settings WHERE id=$1', [job]);
+      const setting = current.rows[0];
+      if ((setting?.revision ?? 0) !== builtinRevision || setting?.enabled === false) {
+        await client.query('COMMIT');
+        return false;
+      }
+      ({ rows } = await client.query(claimSql, values));
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
   if (rows.length === 0) return false;
   try {
     await withAiWorkflow(db, { feature: job, purpose: 'scheduled' }, run);

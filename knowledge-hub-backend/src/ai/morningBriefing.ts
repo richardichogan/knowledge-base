@@ -20,6 +20,7 @@ import { buildTodayScheduleBlock, workToday, WORK_TIMEZONE } from '../integratio
 import { DISCOVER_RECENCY_HALF_LIFE_DAYS } from '../config/constants.js';
 import { discoverRankSql, discoverDiversitySql } from '../integrations/cms/discoverRank.js';
 import { interestSql } from '../services/discoverInterests.js';
+import { effectiveOperationalGuidance } from './operationalGuidance.js';
 
 const STATE_KEY = 'morning-briefing';
 export const BRIEFING_HOUR = 9;
@@ -219,8 +220,6 @@ const BRIEFING_PROMPT = [
   '3. "## Today" — his meetings (times, and flag clashes or prep), then tasks due today.',
   '4. Optionally "## New documents" if any arrived.',
   '5. "## Content pick" — from the "Content pick" facts: the ONE suggested topic in the ONE format given, as a short block that opens with the FORMAT and the working title on one bold line (for example "**Blog post: <title>**" or "**Podcast topic: <title>**"), then a line on why it is worth doing now (the dated hook), his angle in one or two sentences, the link, and a closing line saying what is lined up for the next podcast and newsletter with their dates. Offer nothing else: no second format unless the facts give a reason. If a pick is carried over, say he has not acted on it yet. If the facts say there is no pick, write one line saying nothing was strong enough today. Never invent a topic.',
-  'If there are more than 5 open PRs, list the 5 most recent and add "and N more".',
-  'Keep it under 330 words. Only use links that appear in the facts — never placeholder links. Never invent anything not in the facts. No greeting line and no sign-off.',
 ].join('\n');
 
 /** Generates (or regenerates) today's briefing and saves it as the pinned "Morning briefing" chat. */
@@ -234,7 +233,7 @@ export async function generateMorningBriefing(db: Pool): Promise<Briefing> {
   const facts = `${await gatherFacts(db, since)}\n\n${await buildContentPickFacts(db).catch((err: unknown) => { console.warn('[Briefing] content pick failed:', err); return ''; })}`;
   const generated = await getFoundryClient('morning-brief').chat(
     'standard',
-    [{ role: 'system', content: BRIEFING_PROMPT }, { role: 'user', content: facts }],
+    [{ role: 'system', content: `${BRIEFING_PROMPT}\nEditorial guidance:\n${await effectiveOperationalGuidance(db, 'morning-briefing')}\nOnly use links that appear in the facts — never placeholder links. Never invent anything not in the facts.` }, { role: 'user', content: facts }],
     BRIEFING_MAX_TOKENS,
   );
   const markdown = `${generated}\n\n${roundup}`;
@@ -267,9 +266,9 @@ export async function generateMorningBriefing(db: Pool): Promise<Briefing> {
  * today — or one was made early (before 09:00) by hand, which the 09:00 run
  * remakes so it includes the morning sync.
  */
-export async function briefingDue(db: Pool, now = new Date()): Promise<boolean> {
-  if (workHour(now) < BRIEFING_HOUR) return false;
+export async function briefingDue(db: Pool, now = new Date(), startHour = BRIEFING_HOUR): Promise<boolean> {
+  if (workHour(now) < startHour) return false;
   const state = await loadState(db);
   if (state === null || state.date !== workToday(now)) return true;
-  return workHour(new Date(state.generatedAt)) < BRIEFING_HOUR;
+  return workHour(new Date(state.generatedAt)) < startHour;
 }

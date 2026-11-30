@@ -63,12 +63,6 @@
     &:hover { background: var(--cds-layer-hover-02); border-color: var(--cds-border-strong-01); color: var(--cds-text-primary); }
   }
   &__briefing-meta { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0 16px; color: var(--cds-text-secondary); font-size: 12px; line-height: 1.5; }
-  &__picks .kh-review-item__description {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    overflow: hidden;
-  }
   &__grid {
     display: grid;
     grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
@@ -180,7 +174,6 @@
 }
 
 // Your goals: health, measures, the weekly move and the Friday scorecard.
-.today-brief__goals .kh-review-item__description { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .today-goals {
   h4 { font-size: 0.875rem; font-weight: 600; line-height: 1.5; margin: 0 0 4px; }
   &__health {
@@ -254,3 +247,86 @@
 // The decision header above already names the topic.
 .today-decide__review .kh-publishing__review-title { display: none; }
 .today-decide__title { margin: 0; font-size: var(--kh-section-title); font-weight: 600; line-height: 1.4; color: var(--cds-text-primary); overflow-wrap: anywhere; }
+
+.today-brief .kh-review-workspace__detail {
+  color: var(--cds-text-primary);
+  font-size: var(--kh-text-body);
+  line-height: 1.6;
+
+  > :is(.today-decide__detail, .podcast-prep, .today-brief__meetings) {
+    display: block;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  :is(.today-brief__item > h3, .today-decide__title, .podcast-prep__heading h2,
+      .today-brief__meetings > h2, .kh-task-detail__header h2) {
+    font-family: inherit;
+    font-size: 2rem;
+    font-weight: 600;
+    line-height: 1.25;
+    margin: 12px 0 16px;
+    max-width: 40ch;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+  }
+
+  :is(.today-brief__meetings, .today-goals, .today-decide__detail, .kh-task-detail) :is(h3, h4):not(.today-decide__title):not(.today-brief__item > h3) {
+    font-size: var(--kh-section-title);
+    font-weight: 600;
+    line-height: 1.5;
+    margin: 24px 0 8px;
+  }
+
+  .podcast-prep__heading {
+    align-items: baseline;
+    justify-content: flex-start;
+  }
+
+  :is(.podcast-prep, .today-brief__meetings, .kh-task-detail) p,
+  .today-brief__reason {
+    font-size: var(--kh-text-body);
+    line-height: 1.6;
+    margin: 16px 0;
+    max-width: 72ch;
+  }
+
+  :is(.today-brief__meta, .today-goals__eyebrow, .podcast-prep__heading > span, .kh-task-detail .kh-task-detail__meta) {
+    font-size: var(--kh-text-meta);
+    line-height: 1.5;
+    margin: 0;
+  }
+
+  .podcast-prep__actions {
+    gap: 8px;
+    margin-top: 8px;
+    padding-top: 16px;
+    border-top: 1px solid var(--cds-border-subtle-01);
+  }
+
+  .podcast-prep :is(.podcast-prep__actions a, .podcast-prep__actions button, .podcast-prep__error button) {
+    min-height: var(--kh-control-height-compact);
+    padding: 4px 10px;
+    border-radius: var(--kh-radius-sm);
+    font-size: var(--kh-text-meta);
+    line-height: 1.4;
+    color: var(--kh-accent);
+    background: var(--kh-accent-bg);
+    border: 1px solid var(--kh-accent-border);
+    &:hover:not(:disabled) { background: var(--cds-layer-hover-01); border-color: var(--kh-accent); }
+    &:focus-visible { outline: 2px solid var(--cds-focus); outline-offset: 2px; }
+  }
+
+  .podcast-prep__error { color: var(--cds-support-error); }
+}
+
+@container (min-width: 700px) {
+  .today-brief .kh-review-workspace__detail :is(.today-brief__item > h3, .today-decide__title,
+      .podcast-prep__heading h2, .today-brief__meetings > h2, .kh-task-detail__header h2) {
+    font-size: 2.5rem;
+    line-height: 1.2;
+  }
+}

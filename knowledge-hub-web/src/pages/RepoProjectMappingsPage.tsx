@@ -3,8 +3,10 @@ import { Button, Dropdown, InlineLoading } from '@carbon/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { api } from '../services/api';
+import { requireApiData } from '../services/apiError';
 import type { RepoProjectMappingConfig } from '../services/api';
 import { PageHeader } from '../components/PageHeader';
+import { DataNotice } from '../components/DataNotice';
 
 interface TagOption {
   id: string | null;
@@ -28,7 +30,7 @@ export const RepoProjectMappingsPage: React.FC<{ embedded?: boolean }> = ({ embe
   const [selectedByRepo, setSelectedByRepo] = useState<Record<string, string | null>>({});
   const configQuery = useQuery({
     queryKey: ['repo-project-mapping-config'],
-    queryFn: () => api.getRepoProjectMappingConfig(),
+    queryFn: async () => requireApiData(await api.getRepoProjectMappingConfig()),
   });
 
   const saveMutation = useMutation({
@@ -40,7 +42,7 @@ export const RepoProjectMappingsPage: React.FC<{ embedded?: boolean }> = ({ embe
     },
   });
 
-  const config = configQuery.data?.success === true ? configQuery.data.data : null;
+  const config = configQuery.data ?? null;
   const options = useMemo(() => buildTagOptions(config), [config]);
   const mappingMap = useMemo(() => {
     const map = new Map<string, string | null>();
@@ -67,8 +69,9 @@ export const RepoProjectMappingsPage: React.FC<{ embedded?: boolean }> = ({ embe
         </div>
 
         {configQuery.isLoading && <InlineLoading description="Loading repo mappings…" className="kh-loading-inset" />}
+        {configQuery.isError && <DataNotice title="Repo mappings could not be loaded" error={configQuery.error} />}
 
-        {!configQuery.isLoading && (config?.repos.length ?? 0) === 0 && (
+        {configQuery.isSuccess && configQuery.data.repos.length === 0 && (
           <p className="today-github-empty">No connected repos found in current sync configuration.</p>
         )}
 
