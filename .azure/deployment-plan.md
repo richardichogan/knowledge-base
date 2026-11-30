@@ -1,6 +1,6 @@
 # Knowledge Hub Production Deployment Plan
 
-**Status:** Validated
+**Status:** Deployed
 
 ## Current release — publishing and Bluesky discovery
 
@@ -31,6 +31,12 @@
   preview and resource-group policy check completed. Infrastructure and role
   assignments are unchanged. ACR no-push build `cabn` passed from release
   commit `f0fd929b`. The preview was not applied.
+
+**Deployment result — 2026-11-30 UTC:** Backend image `kh-prod-api:v367`
+(ACR run `cabp`) is running on healthy revision `kh-prod-api-vnet--0000366`
+with 100% traffic. Migration 184 completed and the production frontend serves
+`assets/index-Bko__qbW.js`. The first Bluesky discovery run started at
+15:24 UTC; at verification it was running with 16 confirmed follows.
 
 ## Previous release — database-backed Athena skills
 
