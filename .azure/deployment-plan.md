@@ -1,6 +1,6 @@
 # Knowledge Hub Production Deployment Plan
 
-**Status:** Validated
+**Status:** Deployed
 
 ## Current release — database-backed Athena skills
 
@@ -55,6 +55,13 @@
 Template validation and what-if used non-production placeholder parameters;
 the preview would create additional resources and is not a deployment plan.
 No infrastructure template was applied.
+
+**Deployment result — 2026-11-30 UTC:** Backend image `kh-prod-api:v366` was
+built from release commit `ca537167` (ACR run `cabm`). Revision
+`kh-prod-api-vnet--0000365` is Healthy / RunningAtMaxScale with 100% traffic;
+startup logs show the server listening and migrations complete. The production
+frontend serves `assets/index-Bd-otLp0.js`. The live Container App identity
+has no role assignments; existing storage credentials are unchanged.
 
 ## Previous deployment
 
