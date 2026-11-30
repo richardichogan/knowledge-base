@@ -31,7 +31,7 @@ function draftFromRow(row: DraftRow): SharedMemoryDraft {
 function parseDraft(value: unknown): SharedMemoryDraft {
   if (!value || typeof value !== 'object') throw new ValidationError('A memory draft is required.');
   const input = value as Record<string, unknown>;
-  const scopeType = (['global', 'persona', 'project', 'output', 'agent', 'feature'] as const).find(scope => scope === input.scopeType);
+  const scopeType = (['global', 'persona', 'project', 'output', 'agent', 'feature', 'skill'] as const).find(scope => scope === input.scopeType);
   if (typeof input.content !== 'string' || typeof input.scopeValue !== 'string' || !scopeType
     || !Number.isSafeInteger(input.revision) || Number(input.revision) < 1
     || !Number.isSafeInteger(input.sequence) || Number(input.sequence) < 1) {

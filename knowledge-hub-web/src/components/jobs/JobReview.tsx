@@ -80,7 +80,7 @@ export function JobChatConfirmations({ sessionId }: { sessionId: string | null }
       if (confirm && items.some(item => item.id === id
         && (item.payload.operation === 'feature-guidance' || item.payload.operation === 'feature-guidance-create'))) {
         void queryClient.invalidateQueries({ queryKey: ['memories'] });
-        void queryClient.invalidateQueries({ queryKey: ['skills'] });
+        void queryClient.invalidateQueries({ queryKey: ['skill-catalogue'] });
       }
       if (confirm && items.some(item => item.id === id && (item.payload.operation === 'watchlist-update' || item.payload.operation === 'watchlist-draft-update'))) {
         void queryClient.invalidateQueries({ queryKey: ['watchlists'] });

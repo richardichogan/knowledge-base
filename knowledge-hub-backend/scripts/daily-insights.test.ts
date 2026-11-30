@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import type { Pool } from 'pg';
+import { Pool } from 'pg';
 import { PGlite } from '@electric-sql/pglite';
 import { captureDailyInsights as captureReport } from '../src/services/dailyInsights.js';
 import { londonTime, parseDailyInsights, type ExistingDailyTask } from '../src/services/dailyInsightsParser.js';
@@ -257,6 +257,7 @@ test('cancellation and non-timeout provider errors never trigger an automatic re
 });
 
 test('bulk transport timeouts are typed so extraction can retry without matching error text', async context => {
+  context.mock.method(Pool.prototype, 'query', async () => ({ rows: [], rowCount: 0 }));
   context.mock.method(globalThis, 'fetch', async () => {
     throw new DOMException('Deadline reached', 'TimeoutError');
   });
@@ -470,6 +471,7 @@ test('separate identical diary occurrences remain separate in storage and on rer
 
 test('bulk client requests strict JSON and rejects truncated responses even if their JSON parses', async context => {
   let truncated = false;
+  context.mock.method(Pool.prototype, 'query', async () => ({ rows: [], rowCount: 0 }));
   const schema = { name: 'fixture', schema: { type: 'object', properties: {}, additionalProperties: false } };
   context.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body));

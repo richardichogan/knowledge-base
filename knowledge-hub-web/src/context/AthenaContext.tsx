@@ -100,6 +100,7 @@ interface AthenaContextValue {
   setBackgroundWork: (context: BackgroundWorkContext | null) => void;
   pageContext: AthenaPageContext | null;
   setAthenaContext: (ctx: AthenaPageContext | null) => void;
+  setOverlayAthenaContext: (ctx: AthenaPageContext | null) => void;
   setThinkNavigation: (context: ThinkNavigationContext | null) => void;
   setNoteFiling: (context: NoteFilingContext | null) => void;
   request: { prompt: string; sequence: number } | null;
@@ -124,6 +125,7 @@ const AthenaContext = createContext<AthenaContextValue>({
   setBackgroundWork: () => undefined,
   pageContext: null,
   setAthenaContext: () => undefined,
+  setOverlayAthenaContext: () => undefined,
   setThinkNavigation: () => undefined,
   setNoteFiling: () => undefined,
   request: null,
@@ -142,10 +144,11 @@ const AthenaContext = createContext<AthenaContextValue>({
 export const AthenaContextProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [backgroundWork, setBackgroundWork] = useState<BackgroundWorkContext | null>(null);
   const [pageContext, setPageContext] = useState<AthenaPageContext | null>(null);
+  const [overlayContext, setOverlayAthenaContext] = useState<AthenaPageContext | null>(null);
   const [thinkNavigation, setThinkNavigation] = useState<ThinkNavigationContext | null>(null);
   const [noteFiling, setNoteFiling] = useState<NoteFilingContext | null>(null);
-  const effectivePageContext = useMemo(() => withThinkContext(pageContext, thinkNavigation, noteFiling),
-    [pageContext, thinkNavigation, noteFiling]);
+  const effectivePageContext = useMemo(() => overlayContext ?? withThinkContext(pageContext, thinkNavigation, noteFiling),
+    [overlayContext, pageContext, thinkNavigation, noteFiling]);
   const [request, setRequest] = useState<AthenaContextValue['request']>(null);
   const requestSequence = useRef(0);
   const [launchSequence, setLaunchSequence] = useState(0);
@@ -174,7 +177,7 @@ export const AthenaContextProvider: React.FC<{ children: React.ReactNode }> = ({
 
   return (
     <AthenaContext.Provider value={{ backgroundWork, setBackgroundWork, pageContext: effectivePageContext,
-      setAthenaContext: setPageContext, setThinkNavigation, setNoteFiling, request, openAthena, clearAthenaRequest,
+      setAthenaContext: setPageContext, setOverlayAthenaContext, setThinkNavigation, setNoteFiling, request, openAthena, clearAthenaRequest,
       launchSequence, hasEmbeddedAthena, launchAthena, registerAthenaLauncher,
       floatOpen, setFloatOpen, news, showNews }}>
       {children}

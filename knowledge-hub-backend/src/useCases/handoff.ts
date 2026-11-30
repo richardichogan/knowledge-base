@@ -7,7 +7,7 @@
 import type { Pool } from 'pg';
 import { HTTP_STATUS } from '../config/constants.js';
 import { KnowledgeHubError, ValidationError } from '../types/errors.js';
-import { IMAGINE_DEMO_BUILD_INSTRUCTION } from '../ai/imagineDemoBriefSkill.js';
+import { getSkill } from '../ai/skills.js';
 import { getUseCase, recordAction, REPO_RE, slugify, type ProductKind, type UseCaseDetail } from './useCaseStore.js';
 import { parseWriting, writeNote } from '../services/noteVersionService.js';
 import { validatePublicationPath } from '../services/noteGitHubService.js';
@@ -31,15 +31,16 @@ export function defaultHandoffPath(title: string, kind: ProductKind): string {
 }
 
 /** Pure: the prompt Richard pastes into GitHub Copilot once the spec file is in the repo. */
-export function copilotPrompt(useCase: Pick<UseCaseDetail, 'title' | 'productKind'>, repo: string, path: string): string {
+export function copilotPrompt(useCase: Pick<UseCaseDetail, 'title' | 'productKind'>, repo: string, path: string, buildInstruction?: string): string {
   if (isImagine(useCase.productKind)) {
+    if (!buildInstruction) throw new Error('The configured IMAGINE build instruction is required.');
     const what = useCase.productKind === 'imagine_demo' ? 'a new IMAGINE demo' : 'an update to the IMAGINE demo platform';
     return [
       `Implement ${what}: "${useCase.title}".`,
       `The demo brief is \`${path}\` in ${repo}. Read it first; treat anything marked "Not discussed yet" as an open decision to raise, not a gap to fill.`,
       HANDOFF_CONTRACT,
       '',
-      IMAGINE_DEMO_BUILD_INSTRUCTION,
+      buildInstruction,
     ].join('\n');
   }
   return [
@@ -78,6 +79,8 @@ export async function handoffUseCase(db: Pool, id: string, b: Record<string, unk
   const mode = b['mode'] === undefined ? 'github' : b['mode'];
   if (mode !== 'github' && mode !== 'build') throw new ValidationError('mode must be github or build', { mode: 'github, build' });
   const useCase = await getUseCase(db, id);
+  const instruction = isImagine(useCase.productKind) ? (await getSkill(db, 'imagine-demo-brief')).config.contract?.buildInstruction : undefined;
+  if (isImagine(useCase.productKind) && !instruction) throw new Error('The configured IMAGINE build instruction is required.');
   const note = useCase.specNoteId === null ? undefined
     : (await db.query(`SELECT revision, content FROM notes WHERE id::text = $1 AND status = 'active'`, [useCase.specNoteId])).rows[0] as { revision: number; content: string } | undefined;
   if (useCase.specNoteId === null || note === undefined) {
@@ -116,5 +119,5 @@ export async function handoffUseCase(db: Pool, id: string, b: Record<string, unk
   if (path === null) throw new ValidationError('Choose a Markdown path for GitHub handoff.');
   const published = await deps.publish(db, useCase.specNoteId, repo, path, `Add spec: ${useCase.title}`.slice(0, MAX_COMMIT_MESSAGE), Number(note.revision));
   const updated = await recordAction(db, id, { stage: 'handed_off', handoffRepo: repo, handoffPath: path, handoffUrl: published.url });
-  return { useCase: updated, mode, url: published.url, path, buildSpecId: null, prompt: copilotPrompt(useCase, repo, path) };
+  return { useCase: updated, mode, url: published.url, path, buildSpecId: null, prompt: copilotPrompt(useCase, repo, path, instruction) };
 }

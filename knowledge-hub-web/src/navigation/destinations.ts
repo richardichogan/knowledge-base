@@ -38,7 +38,8 @@ export const TOOL_GROUPS: NavigationGroup[] = [
     { id: 'memory', path: '/memory', label: 'Memory', icon: MachineLearningModel, description: 'Manage what Athena remembers' },
     { id: 'instructions', path: '/instructions', label: 'Instructions', icon: Book, description: 'Guidance for Athena and specialist agents' },
     { id: 'rules', path: '/rules', label: 'Rules', icon: Settings, description: 'Mandatory constraints and application safeguards' },
-    { id: 'skills', path: '/skills', label: 'Skills', icon: MachineLearningModel, description: 'Athena specialists, capabilities and agent guidance' },
+    { id: 'agents', path: '/agents', label: 'Agents', icon: UserMultiple, description: 'Athena agents, specialists and their guidance' },
+    { id: 'skills', path: '/skills', label: 'Skills', icon: MachineLearningModel, description: 'Athena skill catalogue' },
   ] },
   { label: 'Management', items: [
     { id: 'jobs', path: '/jobs', label: 'Jobs', icon: CalendarTools, description: 'Scheduled prompts, imports, publishing and audit history' },

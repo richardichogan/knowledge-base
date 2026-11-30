@@ -1,6 +1,6 @@
 import type { Location } from 'react-router-dom';
 
-export type SettingsView = 'memory' | 'instructions' | 'rules' | 'skills' | 'sync' | 'repo-projects' | 'jobs' | 'learning' | 'publishing';
+export type SettingsView = 'memory' | 'instructions' | 'rules' | 'skills' | 'agents' | 'sync' | 'repo-projects' | 'jobs' | 'learning' | 'publishing';
 
 export function settingsView(pathname: string, search = ''): SettingsView | undefined {
   if (pathname === '/learn') return 'learning';
@@ -8,6 +8,7 @@ export function settingsView(pathname: string, search = ''): SettingsView | unde
   if (pathname === '/instructions') return 'instructions';
   if (pathname === '/rules') return 'rules';
   if (pathname === '/skills') return 'skills';
+  if (pathname === '/agents') return 'agents';
   if (pathname === '/jobs') return 'jobs';
   if (pathname === '/publishing') return 'publishing';
   if (pathname === '/settings/repo-mappings') return 'repo-projects';

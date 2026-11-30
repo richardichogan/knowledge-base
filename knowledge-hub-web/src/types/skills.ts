@@ -1,17 +1,24 @@
-import type { AthenaMemory } from './ai';
-
-export interface AgentSkill {
-  id: string;
-  name: string;
-  title: string;
-  capabilities: string[];
-  specialists: Array<{ id: string; name: string; description: string; subjectType: string }>;
-  instructions: AthenaMemory[];
-  scheduledPrompts: Array<{ id: string; name: string; prompt: string; revision: number; enabled: boolean }>;
-  operationalPrompts: Array<{ id: string; name: string; defaultGuidance: string; instructions: AthenaMemory[] }>;
+export interface SkillContract {
+  template: string;
+  buildInstruction: string;
+  headings: string[];
+  tableRows: string[];
 }
 
-export interface AgentSkillsResponse {
-  skills: AgentSkill[];
-  note: string;
+export interface SkillConfig {
+  name: string;
+  description: string;
+  instructions: string;
+  persona: string | null;
+  personaDefault: boolean;
+  automatic: boolean;
+  contract?: SkillContract;
+}
+
+export interface Skill {
+  id: string;
+  memoryId: string;
+  revision: number;
+  status: 'active' | 'paused' | 'suggested' | 'dismissed';
+  config: SkillConfig;
 }

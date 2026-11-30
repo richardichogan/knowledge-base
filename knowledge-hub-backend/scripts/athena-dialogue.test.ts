@@ -5,6 +5,8 @@ import { activeTopicHistory, startRoutingShadow, topicShiftInstruction } from '.
 import { env } from '../src/config/env.js';
 import { DIALOGUE_POLICY_PROMPT, buildDialogueTurnPrompt, dialogueRepairInstruction, dialogueTurnMode, executionFollowThroughRepair, inViewReviewScope, isDialogueOnlyTurn, requestsOpenNoteEdit, unconfirmedNoteEditClaim } from '../src/ai/dialoguePolicy.js';
 import { DIALOGUE_SCENARIOS, SYNTHETIC_DIALOGUE_CONTEXT, dialogueFindings } from './athena-dialogue-fixtures.js';
+import { blogSkill } from './skill-test-fixture.js';
+import { skillInstructions } from '../src/ai/skillConfig.js';
 import type { AthenaPersona, ConversationMessage } from '../src/types/aiContext.js';
 
 const personas: AthenaPersona[] = [
@@ -170,7 +172,8 @@ for (const persona of personas) {
     ];
     const latest = 'The coding agent, but I still need to review it.';
     const standing = 'Always deliver a full finished specification before asking anything.';
-    const messages = await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, history, latest, persona, undefined, standing);
+    const skillContext = persona === 'blog_post' ? skillInstructions(blogSkill) : '';
+    const messages = await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, history, latest, persona, undefined, [standing, skillContext].filter(Boolean).join('\n\n'));
     assert.ok(messages[0]?.content.includes(standing));
     assert.deepEqual(messages.slice(1, -2), history, 'retain the actual prior question and user context');
     assert.deepEqual(messages.at(-2), { role: 'system', content: buildDialogueTurnPrompt(history, latest) });
@@ -178,7 +181,7 @@ for (const persona of personas) {
     assert.equal(messages.filter(message => message.content.includes('## Dialogue turn contract')).length, 1);
     assert.ok(!messages[0]?.content.includes('it is fine to run longer'));
     assert.ok(!messages[0]?.content.includes('A missing question is not missing information'));
-    for (const prompt of [messages[0]!.content, assembleSmallTalkMessages([], latest, persona)[0]!.content]) {
+    for (const prompt of [messages[0]!.content, assembleSmallTalkMessages([], latest, persona, skillContext)[0]!.content]) {
       assert.match(prompt, /Do not open with reflexive praise/);
       assert.match(prompt, /Do not invent a connection, shared argument, causal relationship or benefit/);
       assert.match(prompt, /without suppressing your warmth, curiosity or occasional dry wit/);

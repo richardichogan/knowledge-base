@@ -82,6 +82,17 @@ export async function setSessionPersona(db: Pool, sessionId: string, persona: st
   );
 }
 
+export async function getSessionSkill(db: Pool, sessionId: string): Promise<string | null> {
+  const { rows } = await db.query<{ selected_skill_id: string | null }>(
+    'SELECT selected_skill_id FROM ai_chat_sessions WHERE id=$1', [sessionId]);
+  return rows[0]?.selected_skill_id ?? null;
+}
+
+export async function setSessionSkill(db: Pool, sessionId: string, skillId: string | null): Promise<void> {
+  await db.query(`INSERT INTO ai_chat_sessions (id, selected_skill_id) VALUES ($1,$2)
+    ON CONFLICT (id) DO UPDATE SET selected_skill_id=EXCLUDED.selected_skill_id`, [sessionId, skillId]);
+}
+
 /** Reads the project associated with a session, if one has been assigned. */
 export async function getSessionProjectId(db: Pool, sessionId: string): Promise<string | null> {
   const { rows } = await db.query<{ project_id: string | null }>(

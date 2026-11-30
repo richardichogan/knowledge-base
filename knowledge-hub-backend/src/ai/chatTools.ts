@@ -25,7 +25,9 @@ import { readRepoProjectMappingConfig } from '../routes/repoProjectMappings.js';
 import { queueScriptVisuals, readScriptVisualJob } from '../services/scriptVisualJobs.js';
 import { scriptVisualJobEdits, SCRIPT_VISUAL_SPECIALIST } from '../utils/scriptVisualJobs.js';
 import { listAgentJobs } from '../agents/engine.js';
-import { readSkills } from '../agents/skills.js';
+import { readAgents } from '../agents/agentProfiles.js';
+import { getSkill, listSkills } from './skills.js';
+import { skillInstructions } from './skillConfig.js';
 import { agentFor } from '../agents/agentIdentity.js';
 import { readSectionVisuals, scriptVisualSource, visualSourceBlocks, visualSourceCurrent, visualSpokenText, SCRIPT_VISUAL_SOURCE_BUDGET, SCRIPT_VISUAL_INSTRUCTION_LIMIT, VISUAL_GRAMMAR, type VisualScriptBlock } from '../utils/scriptVisuals.js';
 import { readScriptDemo, scriptDemoFromPhrases, scriptNavigationFromPhrase, scriptWalkthroughFromPhrases, SCRIPT_DEMO_STEPS, TURNAROUND_ROUTES, type ScriptDemo } from '../utils/scriptDemo.js';
@@ -142,9 +144,14 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
     PROACTIVE_TOOL,
     DECIDE_TOOL,
     { type: 'function', function: {
-      name: 'read_skills',
-      description: 'Read Athena’s named agents and registered capabilities. Specify an agent to page previews of saved instructions and scheduled prompts, and to read available operational guidance. Use list_memories for full instruction content and update_memory to propose operational guidance changes. If no saved instruction exists for a feature, use create_feature_guidance to propose one; use manage_scheduled_jobs read for a full scheduled prompt. Developer Copilot skills are separate; other code-defined operational prompts are not yet managed here.',
+      name: 'read_agents',
+      description: 'Read Athena’s named agents and registered capabilities. Specify an agent to page previews of saved instructions and scheduled prompts, and to read available operational guidance. Use list_memories for full instruction content and update_memory to propose operational guidance changes. If no saved instruction exists for a feature, use create_feature_guidance to propose one; use manage_scheduled_jobs read for a full scheduled prompt. Other code-defined operational prompts are not yet managed here.',
       parameters: { type: 'object', properties: { agent: { type: 'string', description: 'Named agent id; omit to list agents without instruction or prompt content.' }, offset: { type: 'integer', minimum: 0, description: 'Page offset for the selected agent’s instructions and scheduled prompts.' } }, additionalProperties: false },
+    } },
+    { type: 'function', function: {
+      name: 'read_skills',
+      description: 'Read configured Athena skills. List descriptions, or specify an id to read its complete bounded instructions. Page through the configuration JSON with offset and read every configuration page before proposing changes. Load the relevant skill before using it. Agent profiles are separate.',
+      parameters: { type: 'object', properties: { id: { type: 'string' }, offset: { type: 'integer', minimum: 0 } }, additionalProperties: false },
     } },
     { type: 'function', function: {
       name: 'read_integrations',
@@ -1110,11 +1117,11 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
       type: 'function',
       function: {
         name: 'create_feature_guidance',
-        description: 'Propose a new instruction for registered operational guidance only when no saved instruction exists. Read the feature with read_skills first. The user must confirm before it is saved; existing instructions and unsaved edits are never replaced.',
+        description: 'Propose a new instruction for registered operational guidance only when no saved instruction exists. Read the feature with read_agents first. The user must confirm before it is saved; existing instructions and unsaved edits are never replaced.',
         parameters: {
           type: 'object',
           properties: {
-            feature: { type: 'string', description: 'Registered operational guidance ID returned by read_skills.' },
+            feature: { type: 'string', description: 'Registered operational guidance ID returned by read_agents.' },
             content: { type: 'string', description: 'Complete new instruction requested by the user.' },
           },
           required: ['feature', 'content'],
@@ -2210,23 +2217,42 @@ Return ready and a short reason identifying the exact mismatch when not ready.` 
     }
     case 'read_skills': {
       if (turn.retrievalScope && Object.keys(turn.retrievalScope.filter).length > 0) return { error: 'Skills are outside this request’s enforced collection scope.', code: 'scope_mismatch' };
+      const id = args['id'];
+      const offset = args['offset'] ?? 0;
+      if (id !== undefined && typeof id !== 'string') return { error: 'Skill id must be text.' };
+      if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) return { error: 'Offset must be a non-negative integer.' };
+      if (typeof id !== 'string') return { skills: (await listSkills(db)).map(skill => ({
+        id: skill.id, memoryId: skill.memoryId, name: skill.config.name, description: skill.config.description,
+        automatic: skill.config.automatic, status: skill.status, revision: skill.revision,
+      })) };
+      const skill = await getSkill(db, id);
+      const content = skillInstructions(skill.config);
+      const configuration = JSON.stringify(skill.config);
+      return { id: skill.id, memoryId: skill.memoryId, name: skill.config.name, revision: skill.revision, status: skill.status,
+        ...(offset === 0 ? { instructions: content } : {}), offset, contentLength: content.length,
+        configuration: configuration.slice(offset, offset + 8000), configurationLength: configuration.length,
+        nextConfigurationOffset: offset + 8000 < configuration.length ? offset + 8000 : null,
+        note: 'The first page contains the complete instructions. Read every configuration page before changing the skill; concatenate those pages and use update_memory with the complete JSON and current revision to propose a change.' };
+    }
+    case 'read_agents': {
+      if (turn.retrievalScope && Object.keys(turn.retrievalScope.filter).length > 0) return { error: 'Agents are outside this request’s enforced collection scope.', code: 'scope_mismatch' };
       const agent = typeof args['agent'] === 'string' ? args['agent'] : undefined;
       const offset = args['offset'] ?? 0;
       if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) return { error: 'Offset must be a non-negative integer.' };
-      const result = await readSkills(db, agent);
-      return { ...result, skills: result.skills.map(skill => {
-        const total = skill.instructions.length;
-        const promptCount = skill.scheduledPrompts.length;
-        const operationalCount = Math.max(0, ...skill.operationalPrompts.map(prompt => prompt.instructions.length));
-        return { ...skill, instructions: agent ? skill.instructions.slice(offset, offset + 10).map(instruction => ({
+      const result = await readAgents(db, agent);
+      return { ...result, agents: result.agents.map(profile => {
+        const total = profile.instructions.length;
+        const promptCount = profile.scheduledPrompts.length;
+        const operationalCount = Math.max(0, ...profile.operationalPrompts.map(prompt => prompt.instructions.length));
+        return { ...profile, instructions: agent ? profile.instructions.slice(offset, offset + 10).map(instruction => ({
           ...instruction, content: instruction.content.slice(0, 800), contentLength: instruction.content.length,
           truncated: instruction.content.length > 800,
         })) : [],
-          scheduledPrompts: agent ? skill.scheduledPrompts.slice(offset, offset + 10).map(prompt => ({
+          scheduledPrompts: agent ? profile.scheduledPrompts.slice(offset, offset + 10).map(prompt => ({
             ...prompt, prompt: prompt.prompt.slice(0, 800), promptLength: prompt.prompt.length,
             truncated: prompt.prompt.length > 800,
           })) : [],
-          operationalPrompts: agent ? skill.operationalPrompts.map(prompt => ({
+          operationalPrompts: agent ? profile.operationalPrompts.map(prompt => ({
             ...prompt, instructions: prompt.instructions.slice(offset, offset + 10).map(instruction => ({
               ...instruction, content: instruction.content.slice(0, 800), contentLength: instruction.content.length,
               truncated: instruction.content.length > 800,
@@ -2278,9 +2304,11 @@ Return ready and a short reason identifying the exact mismatch when not ready.` 
       const patch = parseMemoryPatch(args);
       const current = (await listMemories(db)).find(memory => memory.id === id);
       if (!current || current.revision !== revision) return { error: 'The entry changed or was removed. Read it again before changing it.', code: 'MEMORY_CONFLICT' };
-      if (current.scopeType === 'feature' || patch.scopeType === 'feature') {
+      if (current.scopeType === 'feature' || patch.scopeType === 'feature' || current.scopeType === 'skill') {
         if (!turn.sessionId) return { error: 'Save the chat before proposing operational guidance changes.' };
-        const name = operationalGuidance(current.scopeType === 'feature' ? current.scopeValue : patch.scopeValue)?.name ?? 'Operational guidance';
+        const name = current.scopeType === 'skill' && current.scopeValue
+          ? (await getSkill(db, current.scopeValue)).config.name
+          : operationalGuidance(current.scopeType === 'feature' ? current.scopeValue : patch.scopeValue)?.name ?? 'Operational guidance';
         return proposeJob(db, turn.sessionId, { operation: 'feature-guidance', id, revision, patch, name, current: current.content });
       }
       const saved = await withMemoryMutation(db, id, { type: 'athena', ...(turn.memoryTurn !== undefined && { token: turn.memoryTurn }) },
@@ -2309,7 +2337,7 @@ Return ready and a short reason identifying the exact mismatch when not ready.` 
       if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) return { error: 'Read the entry and provide its current revision before deleting it.' };
       const current = (await listMemories(db)).find(memory => memory.id === id);
       if (!current || current.revision !== revision) return { error: 'The entry changed or was removed. Read it again before deleting.', code: 'MEMORY_CONFLICT' };
-      if (current.scopeType === 'feature') return { error: 'Remove operational guidance in Instructions; the built-in default will then apply.' };
+      if (current.scopeType === 'feature' || current.scopeType === 'skill') return { error: 'Manage this configuration in its editor.' };
       const deleted = await withMemoryMutation(db, id, { type: 'athena', ...(turn.memoryTurn !== undefined && { token: turn.memoryTurn }) },
         client => deleteMemory(client, id, revision));
       if (!deleted) return { error: 'The entry changed or was removed. Read it again before deleting.', code: 'MEMORY_CONFLICT' };

@@ -29,6 +29,7 @@ const SCOPE_TITLES: Record<MemoryScopeType, string> = {
   output: 'Per kind of output',
   agent: 'Per agent (lessons from reviewing its work)',
   feature: 'Operational guidance',
+  skill: 'Skill',
 };
 
 /** The named workforce agents; mirrors WORKFORCE_ROLES in the backend. */
@@ -81,8 +82,8 @@ const ORIGIN_LABEL: Record<AthenaMemory['origin'], string> = {
 const ScopeFields: React.FC<{ scopeType: MemoryScopeType; scopeValue: string; disabled?: boolean; allowFeature: boolean; onChange: (t: MemoryScopeType, v: string) => void }> = ({ scopeType, scopeValue, disabled = false, allowFeature, onChange }) => {
   const projectPickerId = useId();
   const { data: projects = [], error, refetch } = useProjects();
-  const skills = useQuery({ queryKey: ['skills'], queryFn: async () => requireApiData(await api.listSkills()), enabled: allowFeature && scopeType === 'feature' });
-  const guidanceOptions = skills.data?.skills.flatMap(skill => skill.operationalPrompts ?? []) ?? [];
+  const agents = useQuery({ queryKey: ['agents'], queryFn: async () => requireApiData(await api.listAgents()), enabled: allowFeature && scopeType === 'feature' });
+  const guidanceOptions = agents.data?.agents.flatMap(agent => agent.operationalPrompts ?? []) ?? [];
   const options = groupProjectsByParent(projects, [scopeValue]).flatMap(group =>
     group.projects.map(project => ({ id: project.id, name: `${group.label} / ${project.name}` })));
   if (scopeValue !== '' && !options.some((project) => project.id === scopeValue)) {
@@ -120,14 +121,14 @@ const ScopeFields: React.FC<{ scopeType: MemoryScopeType; scopeValue: string; di
       </select>
     )}
     {scopeType === 'feature' && <>
-      <select className="memory-select" disabled={disabled || skills.isLoading} value={scopeValue}
+      <select className="memory-select" disabled={disabled || agents.isLoading} value={scopeValue}
         aria-label="Operational guidance" onChange={(e) => { onChange(scopeType, e.target.value); }}>
         <option value="">Choose…</option>
         {guidanceOptions.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         {scopeValue && !guidanceOptions.some(item => item.id === scopeValue) && <option value={scopeValue}>{scopeValue}</option>}
       </select>
-      {skills.isError && <div className="memory-notice" role="alert">
-        Could not load operational guidance. <button type="button" className="kb-import-btn" onClick={() => { void skills.refetch(); }}>Retry</button>
+      {agents.isError && <div className="memory-notice" role="alert">
+        Could not load operational guidance. <button type="button" className="kb-import-btn" onClick={() => { void agents.refetch(); }}>Retry</button>
       </div>}
     </>}
     {scopeType === 'output' && (
@@ -319,7 +320,7 @@ export const MemoryPage: React.FC<{ embedded?: boolean; category?: 'memory' | 'i
   const kind = category === 'instructions' || (category === 'memory' && legacy) ? 'instruction' : category === 'rules' ? 'rule' : 'memory';
   const matchesFeature = (m: AthenaMemory): boolean => !initialFeature || (m.scopeType === 'feature' && m.scopeValue === initialFeature);
   const suggestions = memories.filter((m) => m.kind === kind && m.status === 'suggested' && matchesAgent(m) && matchesFeature(m));
-  const instructions = memories.filter((m) => m.kind === kind && (m.status === 'active' || m.status === 'paused') && matchesAgent(m) && matchesFeature(m));
+  const instructions = memories.filter((m) => m.scopeType !== 'skill' && m.kind === kind && (m.status === 'active' || m.status === 'paused') && matchesAgent(m) && matchesFeature(m));
   const examples = memories.filter((m) => m.kind === 'example' && m.status === 'active');
   const byScope = useMemo(() => (['global', 'persona', 'project', 'output', 'agent', 'feature'] as MemoryScopeType[])
     .map((scope) => ({ scope, items: instructions.filter((m) => m.scopeType === scope) }))

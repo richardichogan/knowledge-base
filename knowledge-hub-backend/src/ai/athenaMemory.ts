@@ -16,9 +16,10 @@
 import type { Pool, PoolClient } from 'pg';
 import { ValidationError } from '../types/errors.js';
 import { OPERATIONAL_GUIDANCE, operationalGuidance } from './operationalGuidance.js';
+import { parseSkillConfig } from './skillConfig.js';
 
 export type MemoryKind = 'instruction' | 'example' | 'profile' | 'memory' | 'rule';
-export type MemoryScopeType = 'global' | 'persona' | 'project' | 'output' | 'agent' | 'feature';
+export type MemoryScopeType = 'global' | 'persona' | 'project' | 'output' | 'agent' | 'feature' | 'skill';
 export type MemoryStatus = 'active' | 'paused' | 'suggested' | 'dismissed';
 export type MemoryOrigin = 'chat' | 'feedback' | 'weekly' | 'manual' | 'profile-import' | 'agent-review';
 
@@ -47,7 +48,7 @@ export function parseMemoryPatch(input: Record<string, unknown>): MemoryPatch {
     patch.content = input.content.trim();
   }
   if ('scopeType' in input) {
-    const scope = (['global', 'persona', 'project', 'output', 'agent', 'feature'] as const).find(value => value === input.scopeType);
+    const scope = (['global', 'persona', 'project', 'output', 'agent', 'feature', 'skill'] as const).find(value => value === input.scopeType);
     if (!scope) throw new ValidationError('Invalid scope.');
     patch.scopeType = scope;
   }
@@ -167,6 +168,20 @@ export async function updateMemory(
   patch: MemoryPatch,
   expectedRevision: number,
 ): Promise<AthenaMemory | null> {
+  const current = await db.query<{ scope_type: MemoryScopeType; scope_value: string | null }>(
+    'SELECT scope_type, scope_value FROM athena_memories WHERE id::text=$1 AND revision=$2', [id, expectedRevision]);
+  const saved = current.rows[0];
+  if (saved?.scope_type === 'skill') {
+    if ((patch.scopeType !== undefined && patch.scopeType !== 'skill')
+      || ('scopeValue' in patch && patch.scopeValue !== saved.scope_value)
+      || patch.kind !== undefined) throw new ValidationError('A skill cannot be moved to another category or identifier.');
+    if (patch.content !== undefined) {
+      const config = parseSkillConfig(patch.content);
+      if (saved.scope_value === 'imagine-demo-brief' && !config.contract) throw new ValidationError('The IMAGINE skill needs its output contract.');
+    }
+  } else if (patch.scopeType === 'skill') {
+    throw new ValidationError('Create skills through the Skills editor.');
+  }
   const { rows } = await db.query<MemoryRow>(
     `UPDATE athena_memories SET
         content     = COALESCE($2, content),

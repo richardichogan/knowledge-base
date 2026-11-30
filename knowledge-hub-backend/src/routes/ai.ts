@@ -50,6 +50,8 @@ import type { BuildTurnState } from '../ai/buildTools.js';
 import type { UseCaseTurnState } from '../ai/useCaseTools.js';
 import { linkTraceMessage, linkTraceSession, listTurnTraces, readTurnTrace, recordTurnTrace, withTurnTrace, withTurnSpan } from '../ai/turnTrace.js';
 import { linkChatHandoffs } from '../agents/engine.js';
+import { getSessionSkill, setSessionSkill } from '../ai/chatSessionStore.js';
+import { getSkill } from '../ai/skills.js';
 
 const router = Router();
 const MAX_MENTION_QUERY_CHARS = 200;
@@ -116,7 +118,7 @@ export interface ChatTurnResult {
 /** Runs one chat turn from a /chat request body: saves it to the session and returns the reply payload. */
 export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnHooks = {}, userId?: string, browserOrigin?: string): Promise<ChatTurnResult> {
   hooks.signal?.throwIfAborted();
-  const { sessionId: providedSessionId, message, model, persona: requestedPersona, projectId, pageContext: requestedPageContext, noteId, itemKey, screenReview, outputsPanel, localFolders: requestedLocalFolders } = reqBody as {
+  const { sessionId: providedSessionId, message, model, persona: requestedPersona, projectId, pageContext: requestedPageContext, noteId, itemKey, screenReview, outputsPanel, localFolders: requestedLocalFolders, skillId } = reqBody as {
     sessionId?: string;
     message?: string;
     model?: 'standard' | 'light' | 'reasoning';
@@ -132,6 +134,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     outputsPanel?: boolean;
     /** Folders on his PC that Athena Desktop has access to (absent in the browser). */
     localFolders?: unknown;
+    skillId?: unknown;
   };
   if (outputsPanel === false) hooks = { ...hooks, noOutputsPanel: true };
 
@@ -151,6 +154,11 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   return await withTurnTrace(db, effectiveSessionId, { message, uiContext: reqBody['uiContext'], requestedPageContext, noteId, projectId, model,
     persona: requestedPersona, outputsPanel, screenReview }, hooks.signal, async () => {
   const fullHistory = await withTurnSpan('chat.load_session', 'context', () => getOrCreateSessionHistory(db, effectiveSessionId));
+  if ('skillId' in reqBody) {
+    if (skillId !== null && (typeof skillId !== 'string' || !skillId)) throw new ValidationError('Provide a skill ID or null.');
+    if (typeof skillId === 'string' && (await getSkill(db, skillId)).status !== 'active') throw new ValidationError('This skill is paused.');
+    await setSessionSkill(db, effectiveSessionId, skillId);
+  }
   await linkTraceSession(effectiveSessionId);
   await recordTurnTrace('context.ui', { uiContext: reqBody['uiContext'] ?? null, modelPageContextSupplied: requestedPageContext !== undefined });
   if (screenReview !== undefined && message !== undefined) {
@@ -669,6 +677,21 @@ router.patch('/session/:sessionId/persona', (req: Request, res: Response, next: 
   })();
 });
 
+router.patch('/session/:sessionId/skill', (req: Request, res: Response, next: NextFunction): void => {
+  void (async () => {
+    const skillId: unknown = (req.body as Record<string, unknown>)['skillId'];
+    if (skillId !== null && (typeof skillId !== 'string' || !skillId)) throw new ValidationError('Provide a skill ID or null.');
+    const db = getDb();
+    if (typeof skillId === 'string') {
+      const skill = await getSkill(db, skillId);
+      if (skill.status !== 'active') throw new ValidationError('This skill is paused.');
+    }
+    const sessionId = String(req.params['sessionId']);
+    await setSessionSkill(db, sessionId, skillId);
+    res.status(HTTP_STATUS.OK).json({ success: true, data: { sessionId, skillId } });
+  })().catch(next);
+});
+
 /**
  * PATCH /api/ai/session/:sessionId/project
  * Assigns or clears a project for a conversation.
@@ -869,9 +892,10 @@ router.get('/session/:sessionId/history', (req: Request, res: Response, next: Ne
       const history = await getOrCreateSessionHistory(db, sessionId);
       const persona = await getSessionPersona(db, sessionId);
       const projectId = await getSessionProjectId(db, sessionId);
-      const body: ApiSuccess<{ sessionId: string; messages: typeof history; persona: string; projectId: string | null }> = {
+      const skillId = await getSessionSkill(db, sessionId);
+      const body: ApiSuccess<{ sessionId: string; messages: typeof history; persona: string; projectId: string | null; skillId: string | null }> = {
         success: true,
-        data: { sessionId, messages: history, persona, projectId },
+        data: { sessionId, messages: history, persona, projectId, skillId },
       };
       res.status(HTTP_STATUS.OK).json(body);
     } catch (err) {

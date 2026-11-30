@@ -17,7 +17,8 @@ import { commissionManualBlogRecheck, commissionPreparedManualBlog, prepareManua
 import { workerPool } from '../agents/engine.js';
 import { beginManualBlogEdit } from '../agents/workforce/blogDomain.js';
 import { record } from '../agents/workforce/contracts.js';
-import { readSkills } from '../agents/skills.js';
+import { readAgents } from '../agents/agentProfiles.js';
+import { createSkill, listSkills } from '../ai/skills.js';
 
 export const agentJobsRouter = Router();
 const HEARTBEAT_MS = 15_000;
@@ -62,7 +63,13 @@ function appCommissionContext(req: Request, scopeValue: unknown, requestId: unkn
 }
 
 agentJobsRouter.get('/specialists', wrap(() => Promise.resolve(listSpecialists().map(({ id, name, description, subjectType }) => ({ id, name, description, subjectType })))));
-agentJobsRouter.get('/skills', wrap(req => readSkills(getDb(), optionalText(req.query['agent'], 'Agent'))));
+agentJobsRouter.get('/agents', wrap(req => readAgents(getDb(), optionalText(req.query['agent'], 'Agent'))));
+agentJobsRouter.get('/skills', wrap(() => listSkills(getDb()).then(skills => ({ skills }))));
+agentJobsRouter.post('/skills', wrap(req => {
+  ownerId(req);
+  const body = record(req.body, 'Skill');
+  return createSkill(getDb(), text(body['id'], 'Skill ID'), body['config']);
+}));
 
 agentJobsRouter.get('/assignments', wrap(req => listAssignmentSummaries(getDb(), ownerId(req))));
 agentJobsRouter.get('/workforce-capabilities', wrap(req => {

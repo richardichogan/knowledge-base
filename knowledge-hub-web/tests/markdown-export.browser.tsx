@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { textToBlocks } from '../../knowledge-hub-backend/src/ai/markdownToNoteBlocks';
-import { IMAGINE_DEMO_BRIEF_TEMPLATE } from '../../knowledge-hub-backend/src/ai/imagineDemoBriefSkill';
+import skillMigration from '../../knowledge-hub-backend/src/db/migrations/183_athena_skills.sql?raw';
 import { NoteEditor } from '../src/notes/NoteEditor';
 import { api } from '../src/services/api';
 import './note-draft-identity';
@@ -12,6 +12,11 @@ import { plainTextToNoteBlocks } from '../src/notes/markdownToBlocks';
 import '../src/styles/global.scss';
 
 const sample = '# IMAGINE: Client Report Assurance\n## High fidelity prototype specification\nVersion: 0.1\n\n## Purpose\nBody **bold** and [policy](https://example.test/policy).\n\nAssumptions:\n- First\n  - Nested\n- Second\n\n3. Third\n4. Fourth\n\n- [x] Done\n- [ ] Waiting\n\n> Human approval remains required.\n\n```text\n## literal code\n```\n\n';
+const imagineSeed = [...skillMigration.matchAll(/\$skill\$([\s\S]*?)\$skill\$/g)]
+  .map(match => JSON.parse(match[1]!) as { name: string; contract?: { template: string } })
+  .find(skill => skill.name === 'IMAGINE demo brief');
+if (!imagineSeed?.contract) throw new Error('Missing IMAGINE skill seed.');
+const IMAGINE_DEMO_BRIEF_TEMPLATE = imagineSeed.contract.template;
 api.getTaxonomy = async () => ({ success: true, data: [] });
 api.getNoteTags = async () => ({ success: true, data: [] });
 api.getProjects = async () => ({ success: true, data: [] });

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BLOG_CATEGORIES, BLOG_CATEGORY_RULES, BLOG_PACKAGE_RULES } from '../src/ai/blogHouseStyle.js';
-import { SHOW_NOTES_PERSONA_BLURB } from '../src/ai/showNotesPersona.js';
 
 process.env['BLOG_POSTS_API_KEY'] = 'isolated-fixture-key';
 process.env['BLOG_POSTS_URL'] = 'https://blog.fixture.test/api/v2/posts/';
@@ -13,15 +12,13 @@ const fields = {
   keyTakeaways: [], categories: ['AI', 'Copilot'], tags: ['Dynamics 365'],
 };
 
-test('taxonomy matches the blog rejection contract and every blog-writing prompt shares it', () => {
+test('taxonomy matches the blog rejection contract', () => {
   assert.deepEqual(BLOG_CATEGORIES, [
     'AI', 'Copilot', 'Microsoft Azure', 'Bicep', 'Virtual Machines', 'Cost Management',
     'Security', 'Entra', 'Azure AD', 'Governance', 'GitHub', 'Development', 'PowerShell',
     'Microsoft 365', 'SharePoint Online', 'Architecture', 'Thought Leadership', 'Training',
   ]);
   assert.ok(BLOG_PACKAGE_RULES.includes(BLOG_CATEGORY_RULES));
-  assert.ok(SHOW_NOTES_PERSONA_BLURB.includes(BLOG_CATEGORY_RULES));
-  assert.ok(SHOW_NOTES_PERSONA_BLURB.includes(`**4. Categories.** ${BLOG_CATEGORY_RULES}`));
 });
 
 test('all publishing formats canonicalise and deduplicate accepted categories, keeping topical tags', () => {

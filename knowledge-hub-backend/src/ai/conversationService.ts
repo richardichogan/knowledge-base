@@ -40,6 +40,9 @@ import type { ConversationMessage } from '../types/aiContext.js';
 import type { AiModel, ChatPageContext } from '../types/aiContext.js';
 import { getSessionProjectId } from './chatSessionStore.js';
 import { ToolCatalog, LOAD_TOOLS } from './toolCatalog.js';
+import { getSessionSkill } from './chatSessionStore.js';
+import { listSkills } from './skills.js';
+import { skillInstructions } from './skillConfig.js';
 import { createRetrievalAudit, declaredRetrievalScope, RETRIEVAL_DICTIONARY, type RetrievalScope } from './knowledge/retrievalScope.js';
 import { continuationInstruction, openFoundInstruction, unreadFoundCandidates, updatePendingRead, type PendingRead } from './knowledge/openFound.js';
 import { DEFAULT_PAGE_CHARS, MAX_PAGE_CHARS } from '../services/knowledge/projections.js';
@@ -239,8 +242,9 @@ async function smallTalkTurn(
     buildStandingInstructionsBlock(db, { persona, projectId: activeProjectId, includeExamples: false }),
     scrubExcludedHistory(db, history, excluded).catch(() => history.filter((m) => m.role !== 'assistant')),
   ]);
+  const skills = await resolveSkillContext(db, persona, sessionId, false);
   hooks.signal?.throwIfAborted();
-  const messages: LlmMessage[] = assembleSmallTalkMessages(safeHistory, userMessage, persona, standingBlock, `Current UK date: ${ukClock().day}.`)
+  const messages: LlmMessage[] = assembleSmallTalkMessages(safeHistory, userMessage, persona, [standingBlock, skills].filter(Boolean).join('\n\n'), `Current UK date: ${ukClock().day}.`)
     .map((m) => ({ role: m.role, content: m.content }) as LlmMessage);
   const client = getFoundryClient('chat').scoped({ persona, sessionId });
   const maxTokens = model === 'reasoning' ? AI_REASONING_MODEL_MAX_TOKENS : AI_CHAT_MAX_TOKENS;
@@ -249,6 +253,23 @@ async function smallTalkTurn(
     ? await client.chatWithToolsStream(model, messages, [], maxTokens, 'auto', timeoutMs, hooks.onDelta ?? NOT_FOLLOWED_LIVE, hooks.signal, hooks.modelRoute)
     : await client.chatWithTools(model, messages, [], maxTokens, 'auto', timeoutMs, hooks.signal);
   return response.content ?? '';
+}
+
+async function resolveSkillContext(db: Pool, persona: string | undefined, sessionId: string | undefined, allowAutomatic: boolean): Promise<string> {
+  const [skills, selectedId] = await Promise.all([listSkills(db), sessionId ? getSessionSkill(db, sessionId) : Promise.resolve(null)]);
+  const selected = selectedId ? skills.find(skill => skill.id === selectedId) : undefined;
+  if (selectedId && (!selected || selected.status !== 'active')) {
+    throw new Error('The selected skill is unavailable or paused. Choose another skill before continuing.');
+  }
+  const personaSkills = !selectedId ? skills.filter(skill => skill.status === 'active' && skill.config.personaDefault && skill.config.persona === persona) : [];
+  if (personaSkills.length > 1) throw new Error('More than one active default skill is configured for this persona. Update the Skills configuration before continuing.');
+  const personaSkill = personaSkills[0];
+  if (selected) return `## Active skill: ${selected.config.name}\n${skillInstructions(selected.config)}`;
+  const sections = personaSkill ? [`## Active skill: ${personaSkill.config.name}\n${skillInstructions(personaSkill.config)}`] : [];
+  const available = allowAutomatic ? skills.filter(skill => skill.status === 'active' && skill.config.automatic && skill.id !== personaSkill?.id) : [];
+  if (available.length) sections.push(['## Available skills', 'When a skill is relevant to the request, use read_skills with its id to load its complete instructions before applying it. Do not invent skill content or activate a skill for an unrelated request.',
+    ...available.map(skill => `- ${skill.id}: ${skill.config.description}`)].join('\n'));
+  return sections.join('\n\n');
 }
 
 async function conversationTurn(
@@ -434,7 +455,8 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
     ? await noteInsightsContextBlock(db, toolContext.noteId).catch((err: unknown) => { console.error('[note-insights] context failed:', err); return ''; })
     : '';
   hooks.signal?.throwIfAborted();
-  const systemExtras = [RETRIEVAL_DICTIONARY, topicShift, reviewBlock, designBlock, podcastBlock, actionBlock, hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? NO_OUTPUTS_PANEL_NOTE : '', hooks.referenceBlock ?? '', standingBlock, peopleBlock, dateBlock, mapBlock, insightsBlock, decisionsBlock, outputsBlock, screensBlock, sheetsBlock, localFilesPrompt(localFolders)].filter((b) => b !== '').join('\n\n---\n\n');
+  const skillContext = await resolveSkillContext(db, persona, sessionId, hooks.allowedTools === undefined || hooks.allowedTools.includes('read_skills'));
+  const systemExtras = [RETRIEVAL_DICTIONARY, topicShift, reviewBlock, designBlock, podcastBlock, actionBlock, hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? NO_OUTPUTS_PANEL_NOTE : '', hooks.referenceBlock ?? '', standingBlock, skillContext, peopleBlock, dateBlock, mapBlock, insightsBlock, decisionsBlock, outputsBlock, screensBlock, sheetsBlock, localFilesPrompt(localFolders)].filter((b) => b !== '').join('\n\n---\n\n');
   const safeHistory = await scrubExcludedHistory(db, history, excluded).catch(() => history.filter((m) => m.role !== 'assistant'));
   const baseMessages = await assembleMessages(context, safeHistory, userMessage, persona, pageContext, systemExtras);
   hooks.signal?.throwIfAborted();
@@ -477,6 +499,7 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
     .filter((t) => !['read_script_visuals', 'design_script_visuals', 'apply_script_visuals'].includes(t.function.name) || noteOpen && !design && !toolContext.podcastOwner)
     .filter((t) => t.function.name !== 'propose_map_changes' || mapOutlineResult !== null);
   const catalog = new ToolCatalog(permittedTools);
+  catalog.loadPermitted(['read_skills']);
   if (hooks.initialTools?.length) catalog.load([...hooks.initialTools]);
   if (hooks.allowedTools?.includes('save_output')) catalog.load(['save_output']);
   const supportsScope = (name: string, scope = retrievalScope, projectId = strictProjectId): boolean => {

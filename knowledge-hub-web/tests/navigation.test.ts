@@ -17,6 +17,8 @@ test('primary workspaces retain their routes including GitHub Build', () => {
 
 test('configuration routes open settings dialogs while working destinations stay pages', () => {
   assert.equal(settingsView('/memory'), 'memory');
+  assert.equal(settingsView('/agents'), 'agents');
+  assert.equal(settingsView('/skills'), 'skills');
   assert.equal(settingsView('/publishing'), 'publishing');
   assert.equal(settingsView('/settings/repo-mappings'), 'repo-projects');
   assert.equal(settingsView('/my-work', '?sync=1'), 'sync');
@@ -53,10 +55,12 @@ test('settings navigation preserves the exact workspace location, including unsa
 test('supporting records, configuration and management are separated without losing destinations', () => {
   assert.deepEqual(TOOL_GROUPS.map((group) => group.label), ['Context and records', 'Athena configuration', 'Management']);
   assert.deepEqual(TOOL_GROUPS[0]!.items.map((item) => [item.label, item.path]), [
-    ['Quick learning', '/learn'], ['People', '/people'], ['Companies', '/companies'], ['Activity', '/my-work'], ['Sources', '/library'], ['Knowledge graph', '/graph'],
+    ['Quick learning', '/learn'], ['People', '/people'], ['Companies', '/companies'], ['Activity', '/my-work'], ['Documents', '/library'], ['Knowledge graph', '/graph'],
   ]);
   assert.equal(selectedTool('/learn', '')?.label, 'Quick learning');
   assert.equal(selectedTool('/memory', '')?.label, 'Memory');
+  assert.equal(selectedTool('/agents', '')?.label, 'Agents');
+  assert.equal(selectedTool('/skills', '')?.label, 'Skills');
   assert.equal(selectedTool('/people', '?personId=abc')?.label, 'People');
   assert.equal(selectedTool('/companies', '?companyId=abc')?.label, 'Companies');
   assert.equal(selectedTool('/projects', '')?.label, 'Workstreams');
@@ -67,9 +71,9 @@ test('supporting records, configuration and management are separated without los
   assert.equal(settingsView('/jobs', '?jobId=job-1&runId=run-1'), 'jobs', 'run deep links retain the modal');
   assert.equal(TOOL_GROUPS[2]!.items.find((item) => item.id === 'projects')?.path, '/projects');
   assert.equal(selectedTool('/my-work', '')?.label, 'Activity');
-  assert.equal(selectedTool('/my-work', '?sync=1')?.label, 'Connections and sync');
-  assert.equal(selectedTool('/library', '')?.label, 'Sources');
-  assert.equal(selectedTool('/settings/repo-mappings', '')?.id, 'repo-projects');
+  assert.equal(selectedTool('/my-work', '?sync=1')?.label, 'Sync history');
+  assert.equal(selectedTool('/library', '')?.label, 'Documents');
+  assert.equal(selectedTool('/settings/repo-mappings', '')?.id, undefined);
   assert.equal(selectedTool('/think', '?noteId=note')?.id, undefined);
   assert.ok(TOOL_GROUPS.flatMap((group) => group.items).every((item) => item.description && (item.path || item.action)));
 });

@@ -22,7 +22,7 @@ test('sections resolve from routes, including tools and standalone windows', () 
   assert.equal(sectionTitle('/', ''), 'Today');
   assert.equal(sectionTitle('/think', '?view=sparks'), 'Think');
   assert.equal(sectionTitle('/think/notes/abc/popout', ''), 'Think');
-  assert.equal(sectionTitle('/my-work', '?sync=1'), 'Connections and sync');
+  assert.equal(sectionTitle('/my-work', '?sync=1'), 'Sync history');
   assert.equal(sectionTitle('/health', ''), 'Knowledge health');
   assert.equal(sectionTitle('/chat', ''), 'Chat');
   assert.equal(sectionTitle('/nowhere', ''), undefined);

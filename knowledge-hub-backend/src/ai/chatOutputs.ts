@@ -7,6 +7,7 @@ import type { Pool, PoolClient } from 'pg';
 import { currentAgent, recordAiAuthored, recordUserEdit } from './aiLedger.js';
 import { getFoundryClient } from './foundryClient.js';
 import { validateImagineDemoBrief } from './imagineDemoBriefSkill.js';
+import { getSkill } from './skills.js';
 
 export type OutputFormat = 'markdown' | 'text' | 'html';
 
@@ -81,7 +82,11 @@ export async function saveOutputVersion(
 ): Promise<{ id: string; version: number; title: string }> {
   let content = input.content.trim();
   if (content === '') throw new Error('content is empty');
-  if (input.author === 'athena') validateImagineDemoBrief(content);
+  if (input.author === 'athena' && /^# IMAGINE demo brief:/m.test(content)) {
+    const contract = (await getSkill(db, 'imagine-demo-brief')).config.contract;
+    if (!contract) throw new Error('The IMAGINE skill output contract is unavailable.');
+    validateImagineDemoBrief(content, contract);
+  }
   const client = transactionClient ?? await db.connect();
   try {
     if (!transactionClient) await client.query('BEGIN');
@@ -267,6 +272,10 @@ async function nameDeliverable(
  * show and store (unchanged when nothing was saved).
  */
 export async function moveDeliverableToOutputs(db: Pool, sessionId: string, persona: string, userMessage: string, reply: string, signal?: AbortSignal): Promise<string> {
+  if (/\bhtml\b/i.test(userMessage)
+    && (/\b(?:source|literal|plain[ -]text|code block|tags visible)\b/i.test(userMessage)
+      || !/\b(?:preview|rendered|mock-?up)\b/i.test(userMessage))
+    && !/\b(?:save|store|put)\b.{0,40}\boutputs?\b/i.test(userMessage)) return reply;
   const isPage = HTML_PAGE.test(reply);
   if (!OUTPUT_PERSONAS.has(persona) || (!isPage && !PROMPT_ASK.test(userMessage))) return reply;
   const blocks = [...reply.matchAll(/```([\w-]*)\n([\s\S]*?)\n```/g)].map((m) => Object.assign([m[0], m[2]] as [string, string], { lang: m[1] ?? '' }));

@@ -100,6 +100,13 @@ function priorityChipHtml(priority: string): string {
 /** Lookups the card renderer needs from the component (project names). */
 export interface RenderContext {
   projectNameById: Map<string, string>;
+  htmlSourceRequested?: boolean;
+}
+
+export function wantsHtmlSource(userMessage: string, reply: string): boolean {
+  if (/\bhtml\b/i.test(userMessage) && /\b(?:source|literal|plain[ -]text|code block|tags visible)\b/i.test(userMessage)) return true;
+  if (/\b(?:preview|rendered|mock-?up)\b/i.test(userMessage)) return false;
+  return /\bhtml\b/i.test(userMessage) || /\b(?:actual|literal|raw)\s+html\b/i.test(reply);
 }
 
 const APP_ROUTES = ['/plan', '/think', '/today', '/discover', '/library', '/projects', '/my-work', '/chat'];
@@ -220,11 +227,29 @@ const TASK_FIELD_RE = /^(?:[-*•]\s+)?\*{0,2}(Status|Priority|Project|Due|Link)
 const TASK_OVERDUE_RE = /^(?:⚠️\s*)?overdue\s*$/i;
 const STRUCTURED_FIELD_RE = /^([A-Z][A-Za-z0-9 /&().'-]{1,48})\s*:\s*(.*)$/;
 
+/** Recover malformed HTML fences and unfenced source without changing ordinary rich-text replies. */
+export function prepareHtmlSource(raw: string, requested: boolean): string {
+  const repaired = raw.replace(/^`html[ \t]*\r?\n([\s\S]*?)^`[ \t]*\r?$/gim, '```html\n$1```');
+  if (!requested || /^(\s*)```/m.test(repaired)) return repaired;
+
+  const lines = repaired.split('\n');
+  const first = lines.findIndex(line => /^\s*<(?:!doctype\s+html|html|p|h[1-6]|ul|ol|div|section|article|table)\b/i.test(line));
+  if (first < 0) return repaired;
+  let last = -1;
+  for (let i = first; i < lines.length; i++) {
+    if (/<\/(?:html|p|h[1-6]|ul|ol|div|section|article|table)\s*>/i.test(lines[i] ?? '')) last = i;
+  }
+  if (last < first) return repaired;
+  lines.splice(last + 1, 0, '```');
+  lines.splice(first, 0, '```html');
+  return lines.join('\n');
+}
+
 // Scans assistant text line-by-line for task-summary blocks and swaps them
 // for real cards, running everything else through the normal markdown +
 // chip pipeline unchanged.
 export function renderAssistantMessage(raw: string, ctx: RenderContext): string {
-  const lines = raw.split('\n');
+  const lines = prepareHtmlSource(raw, ctx.htmlSourceRequested === true).split('\n');
   const htmlParts: string[] = [];
   let textBuf: string[] = [];
 

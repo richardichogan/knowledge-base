@@ -29,7 +29,7 @@ export function readMemoryDraft(id: string): MemoryDraft | null {
     || !('token' in value) || typeof value.token !== 'string') {
     throw new Error('The saved local memory draft is invalid. It has not been removed.');
   }
-  const scopeType = (['global', 'persona', 'project', 'output', 'agent', 'feature'] as const).find(scope => scope === value.scopeType);
+  const scopeType = (['global', 'persona', 'project', 'output', 'agent', 'feature', 'skill'] as const).find(scope => scope === value.scopeType);
   if (!scopeType) throw new Error('The saved local memory draft has an invalid scope. It has not been removed.');
   if ('sequence' in value && (!Number.isSafeInteger(value.sequence) || Number(value.sequence) < 1)) {
     throw new Error('The saved local memory draft has an invalid sequence. It has not been removed.');
@@ -62,7 +62,7 @@ export function readNewMemoryDraft(category: string): NewMemoryDraft | null {
     || !('scopeType' in value) || !('scopeValue' in value) || typeof value.scopeValue !== 'string') {
     throw new Error('The saved new-entry draft is invalid. It has not been removed.');
   }
-  const scopeType = (['global', 'persona', 'project', 'output', 'agent', 'feature'] as const).find(scope => scope === value.scopeType);
+  const scopeType = (['global', 'persona', 'project', 'output', 'agent', 'feature', 'skill'] as const).find(scope => scope === value.scopeType);
   if (!scopeType) throw new Error('The saved new-entry draft has an invalid scope. It has not been removed.');
   return { content: value.content, scopeType, scopeValue: value.scopeValue };
 }

@@ -11,7 +11,7 @@ process.env.DATABASE_URL = 'postgresql://isolated.invalid/jobs-api';
 const { createJobsRouter } = await import('../src/routes/jobs.js');
 const { env } = await import('../src/config/env.js');
 const { executeJobTool } = await import('../src/ai/jobTools.js');
-const { readSkills } = await import('../src/agents/skills.js');
+const { readAgents } = await import('../src/agents/agentProfiles.js');
 const { acquireMemoryEdit, saveSharedMemoryDraft } = await import('../src/ai/memoryLeases.js');
 const { proposeJob } = await import('../src/jobs/store.js');
 const { errorHandler } = await import('../src/middleware/errorHandler.js');
@@ -66,26 +66,26 @@ test('chat and UI share versioned jobs; confirmation is a user endpoint, not a m
     assert.equal(confirmed.status, 200);
     const jobId = confirmed.body.data.id;
     assert.equal(confirmed.body.data.enabled, true);
-    const athena = (await readSkills(db, 'athena')).skills[0]!;
+    const athena = (await readAgents(db, 'athena')).agents[0]!;
     assert.equal(athena.scheduledPrompts.find(job => job.id === jobId)?.prompt, config.prompt);
-    assert.equal((await readSkills(db, 'iris')).skills[0]!.scheduledPrompts.some(job => job.id === jobId), false);
-    const argus = (await readSkills(db, 'argus')).skills[0]!;
-    assert.ok((await readSkills(db, 'echo')).skills[0]!.operationalPrompts.find(prompt => prompt.id === 'podcast-preparation')?.instructions.length);
-    assert.ok((await readSkills(db, 'calliope')).skills[0]!.operationalPrompts.find(prompt => prompt.id === 'short-social-drafting')?.instructions.length);
+    assert.equal((await readAgents(db, 'iris')).agents[0]!.scheduledPrompts.some(job => job.id === jobId), false);
+    const argus = (await readAgents(db, 'argus')).agents[0]!;
+    assert.ok((await readAgents(db, 'echo')).agents[0]!.operationalPrompts.find(prompt => prompt.id === 'podcast-preparation')?.instructions.length);
+    assert.ok((await readAgents(db, 'calliope')).agents[0]!.operationalPrompts.find(prompt => prompt.id === 'short-social-drafting')?.instructions.length);
     const briefing = argus.operationalPrompts.find(prompt => prompt.id === 'morning-briefing');
     const guidance = briefing?.instructions[0];
     assert.ok(guidance);
     await proposeJob(db, 'guidance-chat', { operation: 'feature-guidance', id: guidance.id, name: briefing.name,
       revision: guidance.revision, current: guidance.content, patch: { content: 'Keep the briefing concise.' } });
     const guidanceProposal = (await call('/proposals?sessionId=guidance-chat')).body.data[0]!;
-    assert.equal((await readSkills(db, 'argus')).skills[0]!.operationalPrompts.find(prompt => prompt.id === 'morning-briefing')?.instructions[0]?.content, guidance.content);
+    assert.equal((await readAgents(db, 'argus')).agents[0]!.operationalPrompts.find(prompt => prompt.id === 'morning-briefing')?.instructions[0]?.content, guidance.content);
     assert.equal((await call(`/proposals/${guidanceProposal.id}/confirm`, 'POST', {})).status, 200);
-    assert.equal((await readSkills(db, 'argus')).skills[0]!.operationalPrompts.find(prompt => prompt.id === 'morning-briefing')?.instructions[0]?.content, 'Keep the briefing concise.');
+    assert.equal((await readAgents(db, 'argus')).agents[0]!.operationalPrompts.find(prompt => prompt.id === 'morning-briefing')?.instructions[0]?.content, 'Keep the briefing concise.');
     await proposeJob(db, 'stale-guidance-chat', { operation: 'feature-guidance', id: guidance.id, name: briefing.name,
       revision: guidance.revision, current: guidance.content, patch: { content: 'Stale content' } });
     const staleGuidance = (await call('/proposals?sessionId=stale-guidance-chat')).body.data[0]!;
     assert.equal((await call(`/proposals/${staleGuidance.id}/confirm`, 'POST', {})).status, 409);
-    const updatedGuidance = (await readSkills(db, 'argus')).skills[0]!.operationalPrompts
+    const updatedGuidance = (await readAgents(db, 'argus')).agents[0]!.operationalPrompts
       .find(prompt => prompt.id === 'morning-briefing')!.instructions[0]!;
     const lease = await acquireMemoryEdit(db, updatedGuidance.id);
     await saveSharedMemoryDraft(db, updatedGuidance.id, lease.token, {
@@ -96,7 +96,7 @@ test('chat and UI share versioned jobs; confirmation is a user endpoint, not a m
       revision: updatedGuidance.revision, current: updatedGuidance.content, patch: { content: 'Do not overwrite the draft' } });
     const protectedGuidance = (await call('/proposals?sessionId=protected-guidance-chat')).body.data[0]!;
     assert.equal((await call(`/proposals/${protectedGuidance.id}/confirm`, 'POST', {})).status, 409);
-    assert.equal((await readSkills(db, 'argus')).skills[0]!.operationalPrompts
+    assert.equal((await readAgents(db, 'argus')).agents[0]!.operationalPrompts
       .find(prompt => prompt.id === 'morning-briefing')!.instructions[0]!.content, updatedGuidance.content);
     assert.equal((await call(`/proposals/${proposals[0]!.id}/confirm`, 'POST', {})).status, 409);
     assert.equal((await call(`/${jobId}`, 'PUT', { definition: config, revision: 0, enabled: true })).status, 422);

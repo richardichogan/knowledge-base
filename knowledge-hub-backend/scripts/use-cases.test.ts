@@ -10,6 +10,7 @@ import { countStalled, defaultLinkTitle, parseCreate, slugify } from '../src/use
 import { copilotPrompt, defaultHandoffPath, handoffUseCase, selectedVisualLinks, type HandoffDeps } from '../src/useCases/handoff.js';
 import { HANDOFF_CONTRACT } from '../src/build/handoffContract.js';
 import { buildSpecPrompt, cleanDraft, draftUseCaseSpec, PER_SOURCE_CHARS, TOTAL_SOURCE_CHARS, type DraftDeps } from '../src/useCases/specDraft.js';
+import { imagineContract, imagineTemplate, seedSkillFixture } from './skill-test-fixture.js';
 
 const NOTE = '00000000-0000-4000-8000-0000000000a1';
 const NOTE_ARCHIVED = '00000000-0000-4000-8000-0000000000a2';
@@ -20,6 +21,7 @@ const MISSING = '00000000-0000-4000-8000-0000000000ff';
 
 async function fixtureDb(): Promise<PGlite> {
   const db = new PGlite();
+  await seedSkillFixture(db);
   await db.exec(`
     CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT);
     CREATE TABLE notes (id UUID PRIMARY KEY, content TEXT, status TEXT DEFAULT 'active', project_id TEXT, revision INT DEFAULT 1, updated_at TIMESTAMPTZ DEFAULT NOW());
@@ -198,12 +200,12 @@ test('buildSpecPrompt includes every source type, clips each source and the tota
   assert.ok(p.system.includes('_Not discussed yet._'));
 
   const many = Array.from({ length: 20 }, (_, i) => SRC('spark', `S${i.toString()}`, 'y'.repeat(PER_SOURCE_CHARS)));
-  const big = buildSpecPrompt({ title: 'Claims', summary: '', productKind: 'imagine_demo' }, product, many);
+  const big = buildSpecPrompt({ title: 'Claims', summary: '', productKind: 'imagine_demo' }, product, many, imagineTemplate);
   assert.ok(big.user.length < TOTAL_SOURCE_CHARS + 2_000, 'total source text stays within budget');
   assert.match(big.user, /more sources omitted for length/);
   assert.ok(big.system.includes('## 1. Business problem and demonstrable outcome'), 'Imagine uses the demo brief template');
   assert.ok(big.system.includes('a new demo'));
-  const platform = buildSpecPrompt({ title: 'C', summary: '', productKind: 'imagine_platform' }, product, []);
+  const platform = buildSpecPrompt({ title: 'C', summary: '', productKind: 'imagine_platform' }, product, [], imagineTemplate);
   assert.ok(platform.system.includes('a platform update'));
   assert.ok(platform.user.includes('(none yet'));
   assert.equal(cleanDraft('```markdown\n# Title: spec\n\n## Summary\nText\n```'), '## Summary\nText');
@@ -252,10 +254,10 @@ test('handoff defaults, copilot prompt, stage changes and the no-spec 400', asyn
   assert.ok(product.includes('`docs/specs/inbox-zero.md` in me/app'));
   assert.ok(!product.includes('evidence-led-demo'));
   assert.ok(product.includes(HANDOFF_CONTRACT));
-  const demo = copilotPrompt({ title: 'Claims', productKind: 'imagine_demo' }, 'ibm/imagine', 'docs/prds/claims.md');
+  const demo = copilotPrompt({ title: 'Claims', productKind: 'imagine_demo' }, 'ibm/imagine', 'docs/prds/claims.md', imagineContract.buildInstruction);
   assert.ok(demo.includes('new IMAGINE demo') && demo.includes('evidence-led-demo'));
   assert.ok(demo.includes(HANDOFF_CONTRACT));
-  assert.ok(copilotPrompt({ title: 'X', productKind: 'imagine_platform' }, 'a/b', 'p.md').includes('IMAGINE demo platform'));
+  assert.ok(copilotPrompt({ title: 'X', productKind: 'imagine_platform' }, 'a/b', 'p.md', imagineContract.buildInstruction).includes('IMAGINE demo platform'));
 
   const db = await fixtureDb();
   const published: unknown[] = [];

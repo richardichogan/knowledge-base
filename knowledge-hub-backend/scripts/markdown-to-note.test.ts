@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { textToBlocks } from '../src/ai/markdownToNoteBlocks.js';
-import { IMAGINE_DEMO_BRIEF_TEMPLATE } from '../src/ai/imagineDemoBriefSkill.js';
+import { imagineTemplate as IMAGINE_DEMO_BRIEF_TEMPLATE } from './skill-test-fixture.js';
 import { checkEditsAgainstNote, validateNoteEdits } from '../src/ai/noteEdits.js';
 import { blocksToTextWithImages } from '../src/utils/noteContent.js';
 
-test('saved Script cards expose section IDs without hidden delivery directions or omitting bodies', () => {
+test('saved Script cards expose section IDs, presenter directions and bodies', () => {
   const cards = [{ id: 'opening', type: 'heading',
     props: { level: 2, scriptSection: true, scriptDirection: 'Warmly' },
     content: [{ text: 'Opening' }], children: [{ type: 'paragraph', content: [{ text: 'Speak this.' }] }] }];
   assert.equal(blocksToTextWithImages(cards, new Map(), true),
-    '## Opening\n[Script section id: opening]\nSpeak this.');
+    '## Opening\n[Script section id: opening]\n[Presenter directions (not spoken):\nWarmly\n]\nSpeak this.');
   assert.equal(blocksToTextWithImages(cards, new Map()), 'Opening\nSpeak this.');
 });
 

@@ -1526,8 +1526,8 @@ export class KnowledgeHubApi {
   /** Fetches (and lazily creates) a session's persisted message history, so a reload/reopen can restore it. */
   async getSessionHistory(
     sessionId: string,
-  ): Promise<ApiResponse<{ sessionId: string; messages: ChatMessage[]; persona?: AthenaPersona; projectId: string | null }>> {
-    const r = await this.client.get<ApiResponse<{ sessionId: string; messages: ChatMessage[]; persona?: AthenaPersona; projectId: string | null }>>(
+  ): Promise<ApiResponse<{ sessionId: string; messages: ChatMessage[]; persona?: AthenaPersona; projectId: string | null; skillId: string | null }>> {
+    const r = await this.client.get<ApiResponse<{ sessionId: string; messages: ChatMessage[]; persona?: AthenaPersona; projectId: string | null; skillId: string | null }>>(
       `/api/ai/session/${sessionId}/history`,
     );
     return r.data;
@@ -1556,8 +1556,18 @@ export class KnowledgeHubApi {
     return r.data;
   }
 
-  async listSkills(): Promise<ApiResponse<import('../types/skills').AgentSkillsResponse>> {
-    const r = await this.client.get<ApiResponse<import('../types/skills').AgentSkillsResponse>>('/api/agent-jobs/skills');
+  async listAgents(): Promise<ApiResponse<import('../types/agents').AgentProfilesResponse>> {
+    const r = await this.client.get<ApiResponse<import('../types/agents').AgentProfilesResponse>>('/api/agent-jobs/agents');
+    return r.data;
+  }
+
+  async skillCatalogue(): Promise<ApiResponse<{ skills: import('../types/skills').Skill[] }>> {
+    const r = await this.client.get<ApiResponse<{ skills: import('../types/skills').Skill[] }>>('/api/agent-jobs/skills');
+    return r.data;
+  }
+
+  async createSkill(id: string, config: import('../types/skills').SkillConfig): Promise<ApiResponse<import('../types/skills').Skill>> {
+    const r = await this.client.post<ApiResponse<import('../types/skills').Skill>>('/api/agent-jobs/skills', { id, config });
     return r.data;
   }
 
@@ -1696,6 +1706,12 @@ export class KnowledgeHubApi {
       `/api/ai/session/${sessionId}/persona`,
       { persona },
     );
+    return r.data;
+  }
+
+  async setSessionSkill(sessionId: string, skillId: string | null): Promise<ApiResponse<{ sessionId: string; skillId: string | null }>> {
+    const r = await this.client.patch<ApiResponse<{ sessionId: string; skillId: string | null }>>(
+      `/api/ai/session/${sessionId}/skill`, { skillId });
     return r.data;
   }
 

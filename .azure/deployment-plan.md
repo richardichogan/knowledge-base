@@ -1,5 +1,63 @@
 # Knowledge Hub Production Deployment Plan
 
+**Status:** Validated
+
+## Current release — database-backed Athena skills
+
+- **Goal:** Deploy the existing local skills, separate agent catalogue and HTML
+  source-display changes. Skill configuration lives in the shared database;
+  migration 183 has already been applied there.
+- **Environment:** Production, existing Alliance Tenant Reporting subscription.
+  Backend Container App `kh-prod-api-vnet` and registry `cad79107555facr` are
+  in UK South; Static Web App `kh-prod-web` is in West Europe.
+- **Recipe:** AZCLI application release using the repository's existing manual
+  deployment runbook. No infrastructure, subscription, region, RBAC or
+  dependency changes are planned.
+- **Capacity:** No new Azure infrastructure resources are being provisioned.
+  The existing Container App receives a new image revision, and the existing
+  Static Web App receives a new frontend build.
+- **Validation:** Synchronize with `origin/main`, run both TypeScript checks,
+  the required release suites and builds, check the unchanged infrastructure
+  and policy, and validate the backend container build. Record actual results
+  before marking this release validated.
+- **Deployment:** Commit the release changes, push the synchronized branch and
+  main, build the next registry image from main, update the existing Container
+  App, deploy the frontend build, and check startup logs, revision health and
+  the served frontend. Do not include unrelated `.impeccable` files.
+- **Known limitation:** Automatic skill activation and a saved Athena-proposed
+  edit have not yet been verified end to end.
+
+**Release validation checklist (AZCLI):**
+- [x] Azure CLI and authentication.
+- [x] Compile Bicep, validate the template and inspect a what-if preview.
+- [x] Validate the backend container build and Azure policy.
+- [x] Run release suites, TypeScript checks and application builds.
+- [x] Record current validation proof before deployment.
+
+**Section 7: Validation proof — skills release (2026-11-30):**
+- `git fetch origin` confirmed the local base matches `origin/main`; both
+  `npx tsc --noEmit` checks, application builds and `git diff --check` passed.
+- The frontend isolated suite reported two stale navigation assertions; both
+  affected files passed after correction. The HTML source checks passed 3/3.
+- The backend full run was interrupted after 46 passing workforce checks.
+  The remaining 18 workforce checks passed separately, and the 103 other
+  unreported files reported 1,073 passing and four failing. The affected Jobs,
+  dialogue, Daily Insights and focused-context checks passed after corrections.
+  Additional affected backend checks reported 38 passing and one stale
+  assertion, which passed on rerun.
+- Daily Insights transport tests now isolate their memory queries. The
+  focused-tool schema budget was adjusted from 65% to 66% for the separate
+  agent and skill tools; measured size is 104,880 of 160,921 characters.
+- Azure CLI authentication, Bicep compilation, template validation, what-if
+  preview and resource-group policy check completed. ACR no-push container
+  build `cabk` passed. Infrastructure and role definitions are unchanged.
+
+Template validation and what-if used non-production placeholder parameters;
+the preview would create additional resources and is not a deployment plan.
+No infrastructure template was applied.
+
+## Previous deployment
+
 **Status:** Deployed
 
 **Current release — Athena context, watchlist and guidance completion**

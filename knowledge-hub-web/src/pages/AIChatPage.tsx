@@ -8,7 +8,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { notifyPromptCompleted, requestCompletionNotifications } from '../chat/completionNotification';
 import { usePageTitle } from '../navigation/PageTitle';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
 import {
   Button,
@@ -24,7 +24,7 @@ import { confirmDialog, alertDialog } from '../services/appDialogs';
 import { useProjects } from '../hooks/useProjects';
 import { ProjectOptions, type ProjectPickerItem } from '../components/ProjectOptions';
 import { DataNotice } from '../components/DataNotice';
-import { renderAssistantMessage, handleCodeCopyClick } from '../components/athena/renderReply';
+import { renderAssistantMessage, handleCodeCopyClick, wantsHtmlSource } from '../components/athena/renderReply';
 import { LiveReply, ThinkingReply } from '../components/athena/LiveReply';
 import { BackgroundTaskCard } from '../components/athena/BackgroundTaskCard';
 import { BackgroundWork } from '../components/athena/BackgroundWork';
@@ -390,9 +390,10 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   const [savingResponseIndex, setSavingResponseIndex] = useState<number | null>(null);
   // A link shared from the phone or browser (manifest share_target → /chat?title&text&url) always starts a new chat.
   const [isShareLaunch] = useState(() => standalone && hasShareParams(new URLSearchParams(window.location.search)));
+  const [skillLaunch] = useState(() => standalone ? new URLSearchParams(window.location.search).get('skill') : null);
   const [sessionId, setSessionId] = useState<string | null>(() => {
     if (fixedSessionId !== undefined) return fixedSessionId;
-    if (isNoteLinkedPanel || isItemLinked || isShareLaunch) return null;
+    if (isNoteLinkedPanel || isItemLinked || isShareLaunch || skillLaunch) return null;
     try {
       // /chat?session=<id> — opens that chat (e.g. from a Plan task's linked chat).
       const linked = standalone ? new URLSearchParams(window.location.search).get('session') : null;
@@ -427,6 +428,11 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   const hasUserWorkRef = useRef(false);
   hasUserWorkRef.current = sessionId !== null || input !== '' || messages.length > 0;
   const [persona, setPersona] = useState<AthenaPersona>(initialPersona ?? 'general');
+  const [selectedSkillId, setSelectedSkillId] = useState<string | null>(skillLaunch);
+  const [skillPickerOpen, setSkillPickerOpen] = useState(false);
+  const [skillBusy, setSkillBusy] = useState(false);
+  const [skillError, setSkillError] = useState<string | null>(null);
+  const skillQuery = useQuery({ queryKey: ['skill-catalogue'], queryFn: async () => requireApiData(await api.skillCatalogue()), refetchInterval: 30_000 });
   const [activeProjectId, setActiveProjectId] = useState('');
   // Per-message chip override. 'none' = user cleared the action chip, null = let
   // the parser/inference decide. Deliberately separate from `persona`, which is
@@ -636,6 +642,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
       if (result.success && result.data.persona) {
         setPersona(result.data.persona);
       }
+      if (result.success) setSelectedSkillId(result.data.skillId);
       if (result.success) setActiveProjectId(result.data.projectId ?? '');
       setIsRestoringHistory(false);
       resumeSessionTurn(sessionId);
@@ -689,6 +696,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     // below. Without this, a fresh chat kept the previous note's persona
     // (e.g. Blog post) instead of starting as General.
     setPersona(initialPersona ?? 'general');
+    setSelectedSkillId(null);
     setNoteSummary(null);
     setNoteSummaryError(null);
     setIsNoteSummaryLoading(false);
@@ -707,6 +715,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
         if (history.success) {
           setMessages(stripHistoryContextPrefixes(history.data.messages));
           if (history.data.persona) setPersona(history.data.persona);
+          setSelectedSkillId(history.data.skillId);
           setActiveProjectId(history.data.projectId ?? '');
         }
         setIsRestoringHistory(false);
@@ -742,6 +751,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     setPendingActions([]);
     // Same reset as the note-linked panel: don't leak the previous item's persona into a fresh chat.
     setPersona(initialPersona ?? 'general');
+    setSelectedSkillId(null);
     setIsRestoringHistory(true);
     setHistoryError(null);
     void api.getSessionIdForItem(linkedItemKey).then(async (result) => {
@@ -755,6 +765,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
         if (!history.success) throw new Error(history.error.message);
         setMessages(stripHistoryContextPrefixes(history.data.messages));
         if (history.data.persona) setPersona(history.data.persona);
+        setSelectedSkillId(history.data.skillId);
         setActiveProjectId(history.data.projectId ?? '');
         setIsRestoringHistory(false);
         resumeSessionTurn(linkedSessionId);
@@ -879,6 +890,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
       if (!result.success) throw new Error(result.error.message);
       if (result.success) setMessages(stripHistoryContextPrefixes(result.data.messages));
       if (result.success && result.data.persona) setPersona(result.data.persona);
+      if (result.success) setSelectedSkillId(result.data.skillId);
       if (result.success) setActiveProjectId(result.data.projectId ?? '');
       setIsRestoringHistory(false);
       resumeSessionTurn(id);
@@ -891,6 +903,12 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   // The first location is handled by the initial state above.
   useEffect(() => {
     if (!standalone || location.key === firstLocationKeyRef.current) return;
+    const skill = searchParams.get('skill');
+    if (skill) {
+      handleNewChat();
+      setSelectedSkillId(skill);
+      return;
+    }
     const linked = searchParams.get('session');
     if (linked === null || linked === '') return;
     handleSelectSession(linked);
@@ -909,7 +927,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   useEffect(() => {
     if (isNoteLinkedPanel || isItemLinked || promptRequest !== undefined || fixedSessionId !== undefined) return undefined;
     // Opened on a specific chat (e.g. from a Plan task) — that chat wins.
-    if (standalone && new URLSearchParams(window.location.search).get('session')) return undefined;
+    if (standalone && (new URLSearchParams(window.location.search).get('session') || skillLaunch)) return undefined;
     let cancelled = false;
     void api.getMorningBriefing().then((r) => {
       if (cancelled || hasUserWorkRef.current || !r.success || r.data === null || briefingSeenToday(r.data.date)) return;
@@ -1210,6 +1228,11 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
           if (turnRunRef.current !== run) return;
           liveTurnIdRef.current = turnId;
           if (sessionId === null) persistSessionId(newSessionId, true);
+          if (standalone && searchParams.has('skill')) {
+            const next = new URLSearchParams(searchParams);
+            next.delete('skill');
+            setSearchParams(next, { replace: true });
+          }
           if (composerDraft !== undefined) setInput((current) => current === composerDraft ? '' : current);
         },
         onActivity: (activity) => {
@@ -1275,6 +1298,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
           {
             message: text,
             persona,
+            skillId: selectedSkillId,
             projectId: conversationProjectId(isNoteLinkedPanel, noteProjectId, activeProjectId),
             sessionId: requestSessionId,
             uiContext,
@@ -1436,10 +1460,10 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     };
   }
 
-  function captureSendTarget(): { view: number; request: Pick<ChatRequest, 'persona' | 'projectId' | 'sessionId' | 'uiContext' | 'backgroundWork'> } {
+  function captureSendTarget(): { view: number; request: Pick<ChatRequest, 'persona' | 'projectId' | 'sessionId' | 'uiContext' | 'backgroundWork' | 'skillId'> } {
     return {
       view: turnRunRef.current,
-      request: { persona, projectId: conversationProjectId(isNoteLinkedPanel, noteProjectId, activeProjectId), sessionId: chatIdForUploads(), uiContext: captureUiContext(),
+      request: { persona, skillId: selectedSkillId, projectId: conversationProjectId(isNoteLinkedPanel, noteProjectId, activeProjectId), sessionId: chatIdForUploads(), uiContext: captureUiContext(),
         ...(!isContextDismissed && backgroundWork ? { backgroundWork } : {}) },
     };
   }
@@ -1841,8 +1865,26 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   }
 
   async function submitMessage(inputOverride?: string): Promise<void> {
-    if (chatMutation.isPending || isRestoringHistory || historyError !== null || uploadProgress !== null) return;
+    if (chatMutation.isPending || isRestoringHistory || historyError !== null || uploadProgress !== null || skillBusy) return;
     const composerDraft = inputOverride ?? input;
+    const skillCommand = /^\/skill(?:\s+(.+?))?\s*$/i.exec(composerDraft.trim());
+    if (skillCommand) {
+      const name = skillCommand[1]?.trim().toLowerCase();
+      if (!name) { setSkillPickerOpen(true); setInput(''); return; }
+      if (name === 'auto' || name === 'none') {
+        if (await handleSkillChange(null)) setInput('');
+        return;
+      }
+      const matches = (skillQuery.data?.skills ?? []).filter(skill => skill.status === 'active'
+        && (skill.id.toLowerCase() === name || skill.config.name.toLowerCase() === name));
+      if (matches.length !== 1) {
+        setSkillError(skillQuery.isError ? describeApiError(skillQuery.error) : skillQuery.isLoading
+          ? 'Skills are still loading.' : matches.length > 1 ? 'More than one skill has that name. Use its ID or /skill to choose one.' : 'Skill not found. Use /skill to choose one.');
+        return;
+      }
+      if (await handleSkillChange(matches[0]!.id)) setInput('');
+      return;
+    }
     const intent = buildComposerIntent({
       input: composerDraft,
       projects: uploadProjectOptions,
@@ -2063,6 +2105,9 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     setPendingActions([]);
     setPendingThinkSave(null);
     setPersona(initialPersona ?? 'general');
+    setSelectedSkillId(null);
+    setSkillPickerOpen(false);
+    setSkillError(null);
     setActiveProjectId('');
     setActionOverride(null);
     setProjectError(null);
@@ -2112,6 +2157,17 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
         // Non-fatal — the next chat() call also carries the persona, so it still takes effect.
       });
     }
+  }
+
+  async function handleSkillChange(id: string | null): Promise<boolean> {
+    if (chatMutation.isPending || skillBusy) return false;
+    setSkillBusy(true); setSkillError(null);
+    try {
+      if (sessionId !== null) requireApiData(await api.setSessionSkill(sessionId, id));
+      setSelectedSkillId(id); setSkillPickerOpen(false);
+      return true;
+    } catch (error) { setSkillError(describeApiError(error)); return false; }
+    finally { setSkillBusy(false); }
   }
 
   const exportMutation = useMutation({
@@ -2378,6 +2434,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
 
   const activePersona = getPersona(persona);
   const PersonaChipIcon = activePersona.Icon;
+  const selectedSkill = skillQuery.data?.skills.find(skill => skill.id === selectedSkillId);
 
   const composerChipBar = (
     <div className="kh-composer-chips">
@@ -2396,6 +2453,17 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
           ))}
         </select>
       </div>
+      </ComposerControl>
+      <ComposerControl label={`Skill: ${selectedSkill?.config.name ?? (selectedSkillId ? selectedSkillId : 'Automatic')}`} icon={<Idea size={16} />} active={selectedSkillId !== null}>
+        <div className="kh-composer-chip kh-composer-chip--persona">
+          <Idea size={14} className="kh-composer-chip__icon" />
+          <span className="kh-composer-chip__value">{selectedSkill?.config.name ?? (selectedSkillId ? selectedSkillId : 'Automatic skill')}</span>
+          <select className="kh-composer-chip__select" aria-label="Athena skill" value={selectedSkillId ?? ''} disabled={chatMutation.isPending || skillBusy || skillQuery.isLoading || skillQuery.isError}
+            onChange={event => { void handleSkillChange(event.target.value || null); }}>
+            <option value="">Automatic</option>
+            {skillQuery.data?.skills.filter(skill => skill.status === 'active').map(skill => <option key={skill.id} value={skill.id}>{skill.config.name}</option>)}
+          </select>
+        </div>
       </ComposerControl>
       {pageContext !== undefined && !isContextDismissed && (
         <ComposerControl label={`Context: ${pageContext.title}`} icon={<View size={16} />} active>
@@ -2818,8 +2886,10 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
                 <div className="ai-bubble-text"><PeopleMessageText text={msg.content} /></div>
               ) : (() => {
                 const { text, bookends } = splitDemoBookends(msg.content);
+                const userMessage = messages.slice(0, i).reverse().find(message => message.role === 'user')?.content ?? '';
+                const htmlSourceRequested = wantsHtmlSource(userMessage, text);
                 return <>
-                  <AnswerText html={renderAssistantMessage(text, { projectNameById })}
+                  <AnswerText html={renderAssistantMessage(text, { projectNameById, htmlSourceRequested })}
                     arrivalAt={i === lastAssistantIndex && replyArrival?.complete ? replyArrival.startedAt : null}
                     onComplete={() => { setRevealingAnswer(false); }} />
                   {bookends.map((b, n) => <DemoBookendsCard key={n} bookends={b} />)}
@@ -2849,7 +2919,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
                       messageId={msg.id}
                       alternates={alternatesByMessage[msg.id] ?? []}
                       models={modelChoices}
-                      renderContext={{ projectNameById }}
+                      renderContext={{ projectNameById, htmlSourceRequested: wantsHtmlSource(messages.slice(0, i).reverse().find(message => message.role === 'user')?.content ?? '', msg.content) }}
                       onAdded={(alt) => { setAlternatesByMessage((m) => ({ ...m, [alt.messageId]: [...(m[alt.messageId] ?? []), alt] })); }}
                       onUsed={(messageId, content) => {
                         setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, content } : m)));
@@ -3043,6 +3113,12 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
             </button>
           </div>
         )}
+        {skillPickerOpen && <div className="ai-skill-picker" role="group" aria-label="Choose a skill">
+          <button type="button" disabled={chatMutation.isPending || skillBusy} onClick={() => { void handleSkillChange(null); }}>Automatic</button>
+          {skillQuery.data?.skills.filter(skill => skill.status === 'active').map(skill =>
+            <button type="button" key={skill.id} disabled={chatMutation.isPending || skillBusy} onClick={() => { void handleSkillChange(skill.id); }}>{skill.config.name}</button>)}
+          <button type="button" onClick={() => setSkillPickerOpen(false)}>Close</button>
+        </div>}
         <form onSubmit={handleSend} className="ai-input-row">
           <input
             ref={fileInputRef}
@@ -3147,7 +3223,8 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
           )}
         </form>
         {projectError !== null && <p className="kh-composer-chips__error" role="alert">{projectError}</p>}
-        <p className="ai-composer__hint">@ references · /spec specification</p>
+        {(skillError || skillQuery.isError) && <p className="kh-composer-chips__error" role="alert">{skillError ?? describeApiError(skillQuery.error)}</p>}
+        <p className="ai-composer__hint">@ references · /spec specification · /skill</p>
         </div>
       </div>
       </div>

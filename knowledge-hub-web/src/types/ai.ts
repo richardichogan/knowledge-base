@@ -75,6 +75,7 @@ export interface ChatRequest {
   sessionId?: string;
   model?: AiModel;
   persona?: AthenaPersona;
+  skillId?: string | null;
   projectId?: string | null;
   /**
    * What the user is currently viewing (e.g. the note open alongside this
@@ -295,7 +296,7 @@ export interface SavedMemory {
   revision?: number;
 }
 
-export type MemoryScopeType = 'global' | 'persona' | 'project' | 'output' | 'agent' | 'feature';
+export type MemoryScopeType = 'global' | 'persona' | 'project' | 'output' | 'agent' | 'feature' | 'skill';
 export type MemoryStatus = 'active' | 'paused' | 'suggested' | 'dismissed';
 
 /** Athena's learned memory (Memory page). */

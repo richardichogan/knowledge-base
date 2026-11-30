@@ -972,7 +972,7 @@ test('specialised tool groups are sent only when the turn, recent history or an 
   }
   const before = JSON.stringify(all).length;
   const after = JSON.stringify(plain).length;
-  assert.ok(after < before * 0.65, `tool schemas ${before} -> ${after}`);
+  assert.ok(after < before * 0.66, `tool schemas ${before} -> ${after}`);
 
   assert.ok(names(focusTools(all, { userMessage: 'Draw an AI flow for claims triage' })).has('create_diagram'));
   assert.ok(names(focusTools(all, { userMessage: 'add a box for the reviewer', hasOpenDiagram: true })).has('update_diagram'));

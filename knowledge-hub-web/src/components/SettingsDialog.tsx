@@ -11,9 +11,10 @@ const Jobs = deferredView('Jobs', async () => ({ default: (await import('../page
 const Learning = deferredView('Quick learning', async () => ({ default: (await import('../pages/LearningPage')).LearningPage }));
 const Publishing = deferredView('Publishing', async () => ({ default: (await import('./discover/DiscoverPublishing')).DiscoverPublishing }));
 const Skills = deferredView('Skills', async () => ({ default: (await import('../pages/SkillsPage')).SkillsPage }));
+const Agents = deferredView('Agents', async () => ({ default: (await import('../pages/AgentsPage')).AgentsPage }));
 
 const TITLES: Record<SettingsView, string> = {
-  memory: 'Memory', instructions: 'Instructions', rules: 'Rules', skills: 'Skills', sync: 'Sync history', 'repo-projects': 'Repository mappings', jobs: 'Jobs', learning: 'Quick learning', publishing: 'Publishing',
+  memory: 'Memory', instructions: 'Instructions', rules: 'Rules', skills: 'Skills', agents: 'Agents', sync: 'Sync history', 'repo-projects': 'Repository mappings', jobs: 'Jobs', learning: 'Quick learning', publishing: 'Publishing',
 };
 
 export function SettingsDialog({ view, onClose }: { view: SettingsView; onClose: () => void }): React.ReactElement {
@@ -25,6 +26,7 @@ export function SettingsDialog({ view, onClose }: { view: SettingsView; onClose:
   }>
     {(view === 'memory' || view === 'instructions' || view === 'rules') && <Memory embedded category={view} initialAgent={view === 'instructions' ? new URLSearchParams(location.search).get('agent') ?? '' : ''} initialFeature={view === 'instructions' ? new URLSearchParams(location.search).get('feature') ?? '' : ''} />}
     {view === 'skills' && <Skills />}
+    {view === 'agents' && <Agents />}
     {view === 'sync' && <Connections settingsOnly />}
     {view === 'jobs' && <Jobs onClose={onClose} />}
     {view === 'learning' && <Learning />}

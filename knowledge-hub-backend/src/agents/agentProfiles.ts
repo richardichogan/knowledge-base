@@ -7,7 +7,7 @@ import { listSpecialists } from './registry.js';
 import { listJobs } from '../jobs/store.js';
 import { OPERATIONAL_GUIDANCE } from '../ai/operationalGuidance.js';
 
-export interface AgentSkill {
+export interface AgentProfile {
   id: string;
   name: string;
   title: string;
@@ -17,13 +17,12 @@ export interface AgentSkill {
   scheduledPrompts: Array<{ id: string; name: string; prompt: string; revision: number; enabled: boolean }>;
   operationalPrompts: Array<{ id: string; name: string; defaultGuidance: string; instructions: AthenaMemory[] }>;
 }
-
-export async function readSkills(db: Pool, agentId?: string): Promise<{ skills: AgentSkill[]; note: string }> {
+export async function readAgents(db: Pool, agentId?: string): Promise<{ agents: AgentProfile[]; note: string }> {
   if (agentId && !WORKFORCE_ROLES.some(role => role.id === agentId)) throw new ValidationError('Unknown Athena agent.');
   const [memories, jobs] = await Promise.all([listMemories(db), listJobs(db)]);
   const roles = WORKFORCE_ROLES.filter(role => agentId === undefined || role.id === agentId);
   return {
-    skills: roles.map(role => ({
+    agents: roles.map(role => ({
       ...role,
       capabilities: capabilitiesFor(role.id),
       specialists: listSpecialists().filter(specialist => resolveAgent(specialist.id) === role.id)

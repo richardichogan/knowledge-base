@@ -9,7 +9,8 @@ import { renderNoteAsText } from '../services/noteTextService.js';
 import { diagramEvidence } from '../services/diagramContext.js';
 import type { DiagramDocument } from '../types/diagram.js';
 import { textToBlocks } from '../ai/markdownToNoteBlocks.js';
-import { IMAGINE_DEMO_BRIEF_TEMPLATE } from '../ai/imagineDemoBriefSkill.js';
+import { getSkill } from '../ai/skills.js';
+import { skillTemplate } from '../ai/skillConfig.js';
 import { getUseCase, noteTitle, recordAction, type UseCaseDetail, type UseCaseSourceType } from './useCaseStore.js';
 
 /** Below this many characters of budget, a source is omitted rather than shown as a stub. */
@@ -51,7 +52,7 @@ The capabilities, in plain terms. Add user stories ("As a …, I want …, so th
 ## Next steps
 ## Sources`;
 
-function imagineSystem(kind: 'imagine_demo' | 'imagine_platform'): string {
+function imagineSystem(kind: 'imagine_demo' | 'imagine_platform', template: string): string {
   return `You turn the material Richard has gathered for one IMAGINE use case into the FIRST DRAFT of an IMAGINE demo brief, which a coding agent will later build from. Write Markdown.
 
 ${RULES}
@@ -62,14 +63,15 @@ ${RULES}
 
 Template:
 
-${IMAGINE_DEMO_BRIEF_TEMPLATE}`;
+${template}`;
 }
 
 const clip = (t: string, n: number): string => (t.length > n ? `${t.slice(0, n)}\n[… truncated …]` : t);
 
 /** Pure: the system and user messages for the draft. Sources are clipped per item and in total. */
-export function buildSpecPrompt(useCase: Pick<UseCaseDetail, 'title' | 'summary' | 'productKind'>, product: ProductContext, sources: GatheredSource[]): { system: string; user: string } {
-  const system = useCase.productKind === 'product' ? PRODUCT_SYSTEM : imagineSystem(useCase.productKind);
+export function buildSpecPrompt(useCase: Pick<UseCaseDetail, 'title' | 'summary' | 'productKind'>, product: ProductContext, sources: GatheredSource[], template?: string): { system: string; user: string } {
+  if (useCase.productKind !== 'product' && !template) throw new Error('The configured IMAGINE brief template is required.');
+  const system = useCase.productKind === 'product' ? PRODUCT_SYSTEM : imagineSystem(useCase.productKind, template!);
   const context = [
     `Use case: ${useCase.title}`,
     useCase.summary.trim() !== '' ? `Richard's summary: ${useCase.summary.trim()}` : '',
@@ -181,7 +183,9 @@ export async function draftUseCaseSpec(db: Pool, id: string, opts: { replace: bo
   }
 
   const sources = await gatherSources(db, useCase);
-  const { system, user } = buildSpecPrompt(useCase, await productContext(db, useCase), sources);
+  const contract = useCase.productKind === 'product' ? undefined : (await getSkill(db, 'imagine-demo-brief')).config.contract;
+  const template = contract ? skillTemplate(contract) : undefined;
+  const { system, user } = buildSpecPrompt(useCase, await productContext(db, useCase), sources, template);
   const markdown = cleanDraft(await deps.generate(system, user));
   const writing = { title: `${useCase.title}: spec`, contentType: 'spec', contentJson: JSON.stringify(textToBlocks(markdown)) };
 
