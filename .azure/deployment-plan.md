@@ -1,6 +1,6 @@
 # Knowledge Hub Production Deployment Plan
 
-**Status:** Validated
+**Status:** Deployed
 
 **Current release — Athena context, watchlist and guidance completion**
 
@@ -34,6 +34,18 @@
 - `az bicep build --file infra/main.bicep --stdout` passed. No infrastructure,
   dependency, identity or RBAC changes are included.
 - Existing Azure targets and active image `kh-prod-api:v364` were confirmed.
+
+**Deployment result — 2026-11-30 UTC:**
+- Backend image `kh-prod-api:v365` built and pushed by ACR run `cabj` from commit
+  `7b3f249f739e25594d9d2dc9b53194f55bdc1851`.
+- Container App revision `kh-prod-api-vnet--0000364` reports Healthy /
+  RunningAtMaxScale and serves the `v365` image. Startup completed migrations,
+  prewarmed 8/8 database connections and the `/health` endpoint returned `ok`.
+- Frontend production deployment served custom domain
+  https://athena.themicrosoftcloudblog.com with the validated bundle.
+- Live Container App identity role check found no managed role assignments;
+  the application continues to use its existing account-key/connection-string
+  secret configuration for storage access.
 
 **Current release — Athena topic boundaries and complete structured queries**
 
