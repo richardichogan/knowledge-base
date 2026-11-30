@@ -80,19 +80,11 @@ export async function reserveDelivery(db: Pool, destination: Destination, accoun
         if (withdrawn.rowCount) throw new PublicationDeferred('Source material was archived or shelved after selection.');
       }
       if (draft.held || draft.approval !== 'approved') throw new PublicationDeferred('Draft is held or its approval was withdrawn.');
-      if (draft.variant === 'blog' && destination !== 'blog') {
+      if (draft.variant === 'blog' && destination === 'linkedin') {
         const blog = topicDrafts.find(d => d.destination === 'blog');
         if (!blog) throw new PublicationDeferred('The scheduled blog is unavailable.');
         const published = isDiscardedDraft(blog) ? null : await c.query<{ receipt: Record<string, unknown> }>("SELECT receipt FROM publishing_deliveries WHERE draft_id=$1 AND version=$2 AND destination='blog' AND status='sent'", [blog.id, blog.version]);
         if (!isDiscardedDraft(blog) && !published?.rows[0]?.receipt.verifiedAt) throw new PublicationDeferred('The public blog has not been verified.');
-        if (destination === 'bluesky' && !isDiscardedDraft(blog)) {
-          const linkedin = topicDrafts.find(d => d.destination === 'linkedin');
-          if (!linkedin) throw new PublicationDeferred('The scheduled LinkedIn post is unavailable.');
-          if (!isDiscardedDraft(linkedin)) {
-            const posted = await c.query("SELECT id FROM publishing_deliveries WHERE draft_id=$1 AND version=$2 AND destination='linkedin' AND status='sent'", [linkedin.id, linkedin.version]);
-            if (!posted.rowCount) throw new PublicationDeferred('Waiting for the approved LinkedIn post to be confirmed before Bluesky.');
-          }
-        }
       }
     }
     if (existing?.status === 'failed' && (!existing.nextAttemptAt || new Date(existing.nextAttemptAt) > now)) throw new PublicationDeferred(existing.error ?? 'Delivery is held.');

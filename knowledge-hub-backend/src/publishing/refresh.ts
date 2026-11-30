@@ -36,10 +36,12 @@ async function refreshDrafts(db: Pool, services: EditorialServices, actor: strin
             priority DESC,created_at DESC,id) AS position
       FROM publishing_topics t
       WHERE state IN ('pending','ready')
+        AND (EXISTS(SELECT 1 FROM publishing_drafts recent WHERE recent.topic_id=t.id AND recent.created_at>=NOW()-INTERVAL '7 days')
+          OR (NOT EXISTS(SELECT 1 FROM publishing_drafts existing WHERE existing.topic_id=t.id) AND t.created_at>=NOW()-INTERVAL '7 days'))
         AND NOT (t.id=ANY($2::uuid[]))
         AND ${writtenPublishingSourcesSql('t.id')}
         AND (NOT EXISTS(SELECT 1 FROM publishing_drafts d WHERE d.topic_id=t.id)
-          OR EXISTS(SELECT 1 FROM publishing_drafts d WHERE d.topic_id=t.id AND d.review<>'pass' AND NOT d.held))
+          OR EXISTS(SELECT 1 FROM publishing_drafts d WHERE d.topic_id=t.id AND d.review<>'pass' AND NOT d.held AND d.created_at>=NOW()-INTERVAL '7 days'))
         AND NOT EXISTS(SELECT 1 FROM publishing_drafts d WHERE d.topic_id=t.id AND d.approval='rejected')
         AND NOT EXISTS(SELECT 1 FROM publishing_drafts d WHERE d.topic_id=t.id
           AND (d.destination IN ('blog','linkedin') OR d.variant='source') AND d.held)
@@ -87,9 +89,9 @@ async function refreshDrafts(db: Pool, services: EditorialServices, actor: strin
               JOIN publishing_drafts d ON d.id=s.draft_id AND d.version=s.version WHERE d.topic_id=$1 AND s.scheduled_at IS NOT NULL
               UNION ALL SELECT draft_id FROM publishing_deliveries WHERE topic_id=$1`, [topic.id]);
             if (scheduled.rowCount) break;
-            const draft = (await db.query<Draft>(`SELECT ${draftColumns} FROM publishing_drafts WHERE id=$1`, [previous.id])).rows[0];
+            const draft = (await db.query<Draft>(`SELECT ${draftColumns} FROM publishing_drafts WHERE id=$1 AND created_at>=NOW()-INTERVAL '7 days'`, [previous.id])).rows[0];
             if (!draft || draft.held || draft.approval !== 'pending' || draft.review === 'pass') continue;
-            if (draft.variant === 'blog' && draft.destination !== 'blog') {
+            if (draft.variant === 'blog' && draft.destination === 'linkedin') {
               const blog = await db.query("SELECT id FROM publishing_drafts WHERE topic_id=$1 AND destination='blog' AND review='pass'", [topic.id]);
               if (!blog.rowCount) continue;
             }

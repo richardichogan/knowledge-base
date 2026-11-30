@@ -60,7 +60,11 @@ export async function campaignDeliveries(db: Db, noteId: string): Promise<Delive
 }
 export async function listPodcastSchedule(db: Pool, includeDrafts = false): Promise<ScheduledPodcastPost[]> {
   const campaigns = (await db.query<PodcastCampaign>(`SELECT ${campaignColumns} FROM podcast_campaigns
-    WHERE ${includeDrafts ? '' : "state IN ('approved','paused') AND approved_at IS NOT NULL AND"} plan IS NOT NULL ORDER BY approved_at`)).rows;
+    WHERE ${includeDrafts ? `(approved_at IS NOT NULL OR COALESCE(
+      (SELECT MAX(e.created_at) FROM publishing_events e
+        WHERE e.event IN ('podcast-campaign-prepared','podcast-recording-teaser-prepared')
+          AND e.detail->>'noteId'=podcast_campaigns.note_id::text),created_at)>=NOW()-INTERVAL '7 days') AND `
+      : "state IN ('approved','paused') AND approved_at IS NOT NULL AND "}plan IS NOT NULL ORDER BY approved_at`)).rows;
   if (!campaigns.length) return [];
   const settings = await feeds(db);
   const history = (await db.query<Delivery>(`SELECT ${deliveryColumns} FROM publishing_deliveries

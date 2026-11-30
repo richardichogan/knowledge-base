@@ -2,7 +2,7 @@ import 'dotenv/config';
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import express from 'express';
-import { BLUESKY_POST_LIMIT, blueskyCopyAllowance, composeBlueskyText, graphemeLength, postToBluesky } from '../src/integrations/social/bluesky.js';
+import { addBlueskyInlineHashtags, BLUESKY_POST_LIMIT, blueskyCopyAllowance, composeBlueskyText, graphemeLength, postToBluesky } from '../src/integrations/social/bluesky.js';
 import { AtpAgent, RichText } from '@atproto/api';
 import { renderPodcastArtwork } from '../src/publishing/podcastCampaignAssets.js';
 import { blogLinkForCopyBudget } from '../src/services/blogPublisher.js';
@@ -15,6 +15,14 @@ import { errorHandler } from '../src/middleware/errorHandler.js';
 import { publishingFixture } from './publishing-fixture.js';
 
 const url = 'https://example.com/news/article';
+
+test('adds relevant hashtags inline without changing existing tags or partial words', () => {
+  const copy = 'Azure and GitHub support DevOps and GenAI. #AI is useful; AzureStack is separate.';
+  const tagged = addBlueskyInlineHashtags(copy);
+  assert.equal(tagged, '#Azure and #GitHub support #DevOps and #GenAI. #AI is useful; AzureStack is separate.');
+  assert.equal(addBlueskyInlineHashtags(tagged), tagged);
+  assert.equal(graphemeLength(composeBlueskyText(tagged, url)), graphemeLength(tagged) + graphemeLength(url) + 2);
+});
 
 test('Bluesky embeds actual PNG dimensions without changing reviewed artwork or copy', async () => {
   const previousIdentifier = env.BLUESKY_IDENTIFIER;

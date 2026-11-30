@@ -193,7 +193,7 @@ test('draft review hides published destinations while retaining an unpublished c
     nextAttemptAt: null, receipt: null, error: null };
   query.setQueryData(['publishing', 'topic', 'topic'], { topic, drafts: topic.drafts, sources: [], deliveries: [delivery], events: [], versions: [] } satisfies PublishingDetail);
   const html = renderToStaticMarkup(<QueryClientProvider client={query}><TopicReview id="topic" initialDestination="bluesky"
-    unpublishedOnly feeds={feeds} busy={false} act={async () => true} /></QueryClientProvider>);
+    unpublishedOnly visibleDraftIds={['blue']} feeds={feeds} busy={false} act={async () => true} /></QueryClientProvider>);
   assert.match(html, /The complete saved copy/);
   assert.ok(!html.includes('Published article'));
   assert.ok(!html.includes('>Blog</button>'));

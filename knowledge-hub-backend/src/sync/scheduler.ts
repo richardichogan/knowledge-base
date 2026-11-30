@@ -15,6 +15,7 @@ import { runTraceEvaluationSweepJob } from '../jobs/traceEvaluationSweepJob.js';
 import { runKnowledgeNightlyReviewJob } from '../jobs/knowledgeNightlyReviewJob.js';
 import { runNoteReindexJob } from '../jobs/noteReindexJob.js';
 import { collectBlueskyEngagement } from '../publishing/blueskyEngagement.js';
+import { discoverAndFollowBluesky } from '../publishing/blueskyDiscovery.js';
 import { briefingDue, generateMorningBriefing, workHour } from '../ai/morningBriefing.js';
 import { tickBuildRunner } from '../build/buildRunner.js';
 import { archiveCompletedTasks } from '../services/taskArchiveService.js';
@@ -58,6 +59,7 @@ let lastTraceEvalSweepAt = 0;
 const ISO_DATE_LENGTH = 10;
 let lastKnowledgeReviewDay = ''; // UTC date of the last nightly knowledge review attempt
 let lastEngagementDay = ''; // UTC date of the last Bluesky engagement snapshot attempt
+let lastBlueskyDiscoveryDay = '';
 
 export function connectionCheckDue(now: number, lastRun: number): boolean {
   return now - lastRun >= CONNECTION_CHECK_INTERVAL_MS;
@@ -149,6 +151,7 @@ export function startSyncScheduler(): void {
           if (setting.id === 'memory-review' || setting.id === 'agent-lesson-review') lastReviewWeeks.delete(setting.id);
           if (setting.id === 'knowledge-nightly-review') lastKnowledgeReviewDay = '';
           if (setting.id === 'bluesky-engagement') lastEngagementDay = '';
+          if (setting.id === 'bluesky-discovery') lastBlueskyDiscoveryDay = '';
           if (setting.id === 'connections') lastConnectionCheckAt = 0;
           if (setting.id === 'foundry-backfill') lastFoundryBackfillAt = 0;
           if (setting.id === 'tagging-sweep') lastTaggingSweepAt = 0;
@@ -292,6 +295,13 @@ export function startSyncScheduler(): void {
         void claimBuiltin('bluesky-engagement', reviewDay, async () => { await collectBlueskyEngagement(db); }).catch((err: unknown) => {
           if (lastEngagementDay === reviewDay) lastEngagementDay = '';
           console.error('[Scheduler] Bluesky engagement collection failed:', err instanceof Error ? err.message : String(err));
+        });
+      }
+      if (!env.isDevelopment && routine('bluesky-discovery').enabled && reviewNow.getUTCHours() >= dailyHour('bluesky-discovery') && lastBlueskyDiscoveryDay !== reviewDay) {
+        lastBlueskyDiscoveryDay = reviewDay;
+        const revision = routine('bluesky-discovery').revision;
+        void claimBuiltin('bluesky-discovery', reviewDay, () => discoverAndFollowBluesky(db, revision)).catch((error: unknown) => {
+          console.error('[Scheduler] Bluesky discovery failed:', error instanceof Error ? error.message : String(error));
         });
       }
       })().catch((err: unknown) => {

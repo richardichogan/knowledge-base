@@ -8,6 +8,11 @@ import { fetchPublic } from '../discovery/feedReader.js';
 import { validateSocialImage, type SocialImage } from './image.js';
 
 export const BLUESKY_POST_LIMIT = 300;
+export const BLUESKY_HASHTAG_GUIDANCE = 'Use relevant topic hashtags naturally within the sentences, for example #Azure, #GitHub, #DevOps, #AI or #GenAI when those topics are present. Do not append a hashtag list or add unrelated topics; count hashtags within the copy limit.';
+export function addBlueskyInlineHashtags(copy: string): string {
+  return copy.replace(/(^|[^\p{L}\p{N}_#])(Azure|GitHub|DevOps|GenAI|AI)(?![\p{L}\p{N}_])/giu,
+    (_match, prefix: string, word: string) => `${prefix}#${word}`);
+}
 const LINK_SEPARATOR = '\n\n';
 const CARD_TITLE_CHARS = 300;
 const CARD_DESCRIPTION_CHARS = 300;

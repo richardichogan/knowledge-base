@@ -1,23 +1,27 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { Pool } from 'pg';
 import { env } from '../config/env.js';
 import { ValidationError, IntegrationError } from '../types/errors.js';
 import { blogLinkForCopyBudget, parsePublishBody, sendToBlog } from '../services/blogPublisher.js';
-import { postToBluesky } from '../integrations/social/bluesky.js';
+import { blueskyCopyAllowance, composeBlueskyText, graphemeLength, postToBluesky } from '../integrations/social/bluesky.js';
 import { postToLinkedIn, getLinkedInMember } from '../integrations/social/linkedin.js';
 import { articleProse, readPublicPage } from '../utils/articleReading.js';
 import { microsoftRelevanceSql } from '../utils/microsoftRelevance.js';
-import { assessTopic, editorialServices, readSources, reviewDraft, type EditorialServices } from './editorial.js';
+import { assessTopic, editorialServices, parseDraftContent, readSources, reviewDraft, shortenApprovedBlueskyCopy, type EditorialServices } from './editorial.js';
 import { normalisePublishingBlogCategories } from './blogCategories.js';
 import { BlogVerificationPending, deliver, destinationAccount, PublicationDeferred, PublicationUnconfirmed, type DeliveryContext } from './delivery.js';
 import { deliveryColumns, draftColumns, event, feeds, closeDeadPackages, holdTopic, intake, isDiscardedDraft, regenerateStoppedPackages, releaseTopic, listTopics, sourceColumns, topicColumns, transaction, writtenPublishingSourcesSql } from './store.js';
 import { PUBLISH_LIMITS, type Delivery, type Draft, type Source, type Topic } from './contracts.js';
 import { refreshSchedule } from './schedule.js';
 import { MS_PER_MINUTE } from '../config/constants.js';
+import { lockPublishingEditors } from './editorPresence.js';
+import { recordPublishingDraft } from '../ai/aiLedger.js';
 
 export interface PublishingServices {
   blog: typeof sendToBlog; bluesky: typeof postToBluesky; linkedin: typeof postToLinkedIn; read: typeof readPublicPage;
   member: typeof getLinkedInMember;
+  shortenBluesky?: typeof shortenApprovedBlueskyCopy;
 }
 const publishingServices: PublishingServices = { blog: sendToBlog, bluesky: postToBluesky, linkedin: postToLinkedIn, read: readPublicPage, member: getLinkedInMember };
 const normalise = (value: string): string => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -123,6 +127,69 @@ export async function publishBlogWithVerification(db: Pool, account: string, con
     }
   });
 }
+async function saveShortenedBluesky(db: Pool, draft: Draft, copy: string, url: string): Promise<Draft> {
+  const parsed = parseDraftContent('bluesky', { copy });
+  composeBlueskyText(String(parsed.copy), url);
+  if (graphemeLength(String(parsed.copy).trim()) >= graphemeLength(String(draft.content.copy).trim())) {
+    throw new ValidationError('The revised Bluesky copy was not shortened.');
+  }
+  const saved = await transaction(db, async c => {
+    await c.query("SELECT pg_advisory_xact_lock(hashtext('athena-publishing-schedule'))");
+    const feed = await c.query<{ enabled: boolean }>("SELECT enabled FROM publishing_feeds WHERE id='bluesky' FOR UPDATE");
+    if (!feed.rows[0]?.enabled) throw new PublicationDeferred('Posting automation is off for this feed.');
+    await lockPublishingEditors(c, draft.topicId);
+    if ((await c.query('SELECT 1 FROM publishing_editor_presence WHERE topic_id=$1 LIMIT 1', [draft.topicId])).rowCount) {
+      throw new PublicationDeferred('A publishing editor is open. Delivery will resume when editing is finished.');
+    }
+    const topic = await c.query<{ state: string }>('SELECT state FROM publishing_topics WHERE id=$1 FOR NO KEY UPDATE', [draft.topicId]);
+    if (!topic.rows[0] || ['held', 'rejected'].includes(topic.rows[0].state)) throw new PublicationDeferred('Topic is held or rejected.');
+    const current = (await c.query<Draft>(`SELECT ${draftColumns} FROM publishing_drafts WHERE id=$1 FOR UPDATE`, [draft.id])).rows[0];
+    if (!current || current.version !== draft.version || !isDeepStrictEqual(current.content, draft.content)
+      || current.approval !== 'approved' || current.held || current.review !== 'pass') {
+      throw new PublicationDeferred('The approved draft changed while its copy was being shortened.');
+    }
+    const scheduled = await c.query('SELECT draft_id FROM publishing_schedule WHERE draft_id=$1 AND version=$2 AND scheduled_at<=NOW() FOR UPDATE', [draft.id, draft.version]);
+    if (!scheduled.rowCount) throw new PublicationDeferred('The publishing slot changed while the copy was being shortened.');
+    const attempts = (await c.query<Delivery>(`SELECT ${deliveryColumns} FROM publishing_deliveries
+      WHERE draft_id=$1 ORDER BY attempted_at DESC FOR UPDATE`, [draft.id])).rows;
+    if (attempts.some(attempt => ['sent', 'sending', 'unconfirmed'].includes(attempt.status))) {
+      throw new PublicationDeferred('This draft has a sent or unresolved delivery. Reconcile it before continuing.');
+    }
+    const failed = attempts.find(attempt => attempt.version === draft.version && attempt.status === 'failed');
+    if (failed && (!failed.nextAttemptAt || Date.parse(failed.nextAttemptAt) > Date.now())) {
+      throw new PublicationDeferred(failed.error ?? 'Delivery is held.');
+    }
+    const link = (await c.query<{ url: string }>(`SELECT COALESCE(
+      (SELECT p.receipt->>'url' FROM publishing_drafts b JOIN publishing_deliveries p
+        ON p.draft_id=b.id AND p.version=b.version AND p.destination='blog' AND p.status='sent'
+        WHERE $2='blog' AND b.topic_id=$1 AND b.destination='blog' AND p.receipt->>'verifiedAt' IS NOT NULL
+          AND NOT (b.approval='rejected' AND b.reason IS NOT DISTINCT FROM 'Discarded by the user; source article retained.') LIMIT 1),
+      (SELECT s.url FROM publishing_sources s WHERE s.topic_id=$1 AND s.read_at IS NOT NULL ORDER BY s.url,s.discovered_at LIMIT 1)
+      ) AS url`, [draft.topicId, draft.variant])).rows[0]?.url;
+    if (link !== url) throw new PublicationDeferred('The destination link changed while the copy was being shortened.');
+    const next = current.version + 1;
+    const content = { ...current.content, copy: String(parsed.copy).trim() };
+    const changed = await c.query<Draft>(`UPDATE publishing_drafts SET version=$2,content=$3,
+      reason='Approved copy shortened automatically to fit the delivery link.',updated_at=NOW()
+      WHERE id=$1 AND version=$4 RETURNING ${draftColumns}`, [draft.id, next, JSON.stringify(content), draft.version]);
+    const version = await c.query(`INSERT INTO publishing_versions(draft_id,version,content,reviews,approved_by,approved_at)
+      SELECT draft_id,$3,$4,'[]'::jsonb,approved_by,approved_at FROM publishing_versions WHERE draft_id=$1 AND version=$2 RETURNING draft_id`,
+    [draft.id, draft.version, next, JSON.stringify(content)]);
+    if (!version.rowCount) throw new PublicationDeferred('The approved version history is unavailable.');
+    await c.query('UPDATE publishing_schedule SET version=$2 WHERE draft_id=$1 AND version=$3', [draft.id, next, draft.version]);
+    if (failed) await c.query(`INSERT INTO publishing_deliveries
+      (identity,destination,topic_id,draft_id,version,account,status,attempted_at,next_attempt_at,attempts,receipt,error)
+      SELECT $2,destination,topic_id,draft_id,$3,account,status,attempted_at,next_attempt_at,attempts,receipt,error
+      FROM publishing_deliveries WHERE id=$1`, [failed.id, `draft:${draft.id}:v${next}`, next]);
+    await event(c, draft.topicId, 'publisher', 'bluesky-copy-shortened', {
+      draftId: draft.id, previousVersion: draft.version, version: next, url, previousCopy: current.content.copy, copy: content.copy,
+      approvalCarried: true, reviewInheritedFromVersion: draft.version,
+    });
+    return changed.rows[0]!;
+  });
+  recordPublishingDraft(db, saved.id, saved.content, true);
+  return saved;
+}
 export async function publishDraft(db: Pool, draft: Draft, services = publishingServices): Promise<void> {
   const feed = draft.destination === 'bluesky' ? 'bluesky' : 'blog-linkedin';
   const account = draft.destination === 'linkedin' ? String(draft.content.account) : destinationAccount(draft.destination);
@@ -136,11 +203,16 @@ export async function publishDraft(db: Pool, draft: Draft, services = publishing
   const blog = draft.variant === 'blog'
     ? (await db.query<Draft>(`SELECT ${draftColumns} FROM publishing_drafts WHERE topic_id=$1 AND destination='blog'`, [draft.topicId])).rows[0]
     : undefined;
-  if (draft.variant === 'blog' && !isDiscardedDraft(blog)) {
+  const blogReceipt = blog && !isDiscardedDraft(blog)
+    ? (await db.query<Delivery>(`SELECT ${deliveryColumns} FROM publishing_deliveries WHERE draft_id=$1 AND version=$2 AND destination='blog' AND status='sent'`, [blog.id, blog.version])).rows[0]?.receipt
+    : undefined;
+  if (draft.variant === 'blog' && draft.destination !== 'bluesky' && !isDiscardedDraft(blog)) {
     if (!blog) throw new PublicationDeferred('The companion blog is missing.');
-    const receipt = (await db.query<Delivery>(`SELECT ${deliveryColumns} FROM publishing_deliveries WHERE draft_id=$1 AND version=$2 AND destination='blog' AND status='sent'`, [blog.id, blog.version])).rows[0]?.receipt;
-    if (!receipt?.verifiedAt || typeof receipt.url !== 'string') throw new PublicationDeferred('Waiting for the verified public blog URL.');
-    url = receipt.url;
+    if (!blogReceipt?.verifiedAt || typeof blogReceipt.url !== 'string') throw new PublicationDeferred('Waiting for the verified public blog URL.');
+    url = blogReceipt.url;
+    title = String(blog.content.title);
+  } else if (draft.destination === 'bluesky' && blog && blogReceipt?.verifiedAt && typeof blogReceipt.url === 'string') {
+    url = blogReceipt.url;
     title = String(blog.content.title);
   } else {
     const source = (await db.query<Source>(`SELECT ${sourceColumns} FROM publishing_sources WHERE topic_id=$1 AND read_at IS NOT NULL ORDER BY url,discovered_at LIMIT 1`, [draft.topicId])).rows[0];
@@ -148,6 +220,11 @@ export async function publishDraft(db: Pool, draft: Draft, services = publishing
     url = source.url; title = source.title;
   }
   const copy = String(draft.content.copy);
+  if (draft.destination === 'bluesky' && graphemeLength(copy.trim()) > blueskyCopyAllowance(url)) {
+    const shortened = await (services.shortenBluesky ?? shortenApprovedBlueskyCopy)(copy, url);
+    await saveShortenedBluesky(db, draft, shortened, url);
+    return;
+  }
   const receipt = draft.destination === 'bluesky'
     ? await deliver(db, 'bluesky', account, context, () => services.bluesky(copy, { url, title, description: '' }))
     : await deliver(db, 'linkedin', account, context, () => services.linkedin(copy, { url, title }, account));
@@ -202,6 +279,7 @@ export async function tickPublishing(db: Pool, editorial: EditorialServices = ed
     const topic = (await db.query<Topic>(`UPDATE publishing_topics SET state='assessing',lease=$1,lease_until=NOW()+INTERVAL '15 minutes'
       WHERE id=(SELECT id FROM publishing_topics WHERE state='pending'
         AND ${writtenPublishingSourcesSql('publishing_topics.id')}
+        AND created_at>=NOW()-INTERVAL '7 days'
         AND $2
         ORDER BY EXISTS(SELECT 1 FROM publishing_sources s WHERE s.topic_id=publishing_topics.id AND ${microsoftRelevanceSql('s')}) DESC,
           (SELECT MAX(discovered_at) FROM publishing_sources s WHERE s.topic_id=publishing_topics.id) DESC,priority DESC,created_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED)
@@ -216,10 +294,11 @@ export async function tickPublishing(db: Pool, editorial: EditorialServices = ed
       } finally { await db.query('UPDATE publishing_topics SET lease=NULL,lease_until=NULL WHERE id=$1 AND lease=$2', [topic.id, lease]); }
     }
     const review = (await db.query<Draft>(`SELECT ${draftColumns} FROM publishing_drafts WHERE review='pending' AND NOT held AND approval='pending'
+      AND created_at>=NOW()-INTERVAL '7 days'
       AND ${writtenPublishingSourcesSql('publishing_drafts.topic_id')}
-      AND NOT EXISTS(SELECT 1 FROM publishing_schedule s JOIN publishing_drafts d ON d.id=s.draft_id AND d.version=s.version
-        WHERE d.topic_id=publishing_drafts.topic_id AND s.scheduled_at IS NOT NULL)
-      AND (variant='source' OR destination='blog' OR EXISTS(SELECT 1 FROM publishing_drafts blog
+      AND (destination='bluesky' OR NOT EXISTS(SELECT 1 FROM publishing_schedule s JOIN publishing_drafts d ON d.id=s.draft_id AND d.version=s.version
+        WHERE d.topic_id=publishing_drafts.topic_id AND s.scheduled_at IS NOT NULL))
+      AND (variant='source' OR destination IN ('blog','bluesky') OR EXISTS(SELECT 1 FROM publishing_drafts blog
         WHERE blog.topic_id=publishing_drafts.topic_id AND blog.destination='blog' AND blog.review='pass'))
       AND topic_id IN(SELECT id FROM publishing_topics WHERE state='ready')
       ORDER BY CASE destination WHEN 'blog' THEN 0 WHEN 'linkedin' THEN 1 ELSE 2 END,updated_at LIMIT 1`)).rows[0];

@@ -143,13 +143,12 @@ export async function getPublishingPicks(db: Pool): Promise<PublishingPicksView 
 }
 
 /**
- * Holds every Discover draft pending approval for more than COLD_DAYS, except today's picks. Held drafts stay in
- * Drafts as "Held" and can be resumed. Only on the user's explicit confirmation; not recorded as an editorial lesson.
+ * Holds older Discover drafts only on the user's explicit confirmation; their records remain outside Drafts.
  */
 export async function holdColdDrafts(db: Pool, actor: string): Promise<{ held: number }> {
   const keep = (await getPublishingPicks(db))?.picks.map(p => p.draftId) ?? [];
   return transaction(db, async c => {
-    const reason = `Held after ${COLD_DAYS} days without approval; resume it from Drafts if it is still worth posting.`;
+    const reason = `Held after ${COLD_DAYS} days without approval; the saved record remains outside Drafts.`;
     const rows = (await c.query<{ id: string; topic_id: string; version: number }>(
       `UPDATE publishing_drafts SET held = TRUE, reason = $3, updated_at = NOW()
         WHERE id IN (SELECT d.id ${COLD_SQL}) RETURNING id::text, topic_id::text, version`, [COLD_DAYS, keep, reason])).rows;

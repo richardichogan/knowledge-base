@@ -328,6 +328,30 @@ draft or the unapproved Blog/LinkedIn package, retaining approved and scheduled
 posts and sources. Destination tabs appear Blog, LinkedIn, Bluesky.
 If the removed blog was the link for an approved social post, that post uses the
 original source article instead and remains approved.
+Bluesky can be reviewed and scheduled independently of the Blog/LinkedIn package.
+It uses the verified blog link when available, otherwise the original source.
+Copy generation reserves space for the source link; if the actual delivery link
+later leaves less room, Athena automatically shortens the approved copy, preserves
+the schedule and authorization, and records the new version and original approval
+in the audit without requesting another review. An open editor or changed draft
+defers the change. After a topic is posted to Bluesky, its unapproved drafts no
+longer appear in Drafts; approved commitments and source material are retained.
+Drafts only shows unapproved Discover drafts and publishing job runs created
+within the last seven days, and podcast plans prepared within that period.
+Older saved records are retained outside Drafts; approved posts remain in
+Scheduling regardless of age.
+New Bluesky copy uses relevant hashtags naturally within its sentences rather
+than appending a hashtag list; their characters count against the link budget.
+Existing approved copy and authored podcast campaign text are not silently changed.
+The daily Bluesky account-discovery routine searches recent public posts across
+topics informed by active Discover sources and recent articles. Athena assesses
+each candidate's profile and recent original posts, and follows relevant accounts
+without a daily follow-count cap. Jobs exposes its schedule and pause control;
+Athena can read the saved outcomes and post evidence. Already-followed, muted and
+blocked accounts are not followed again. Interrupted follow attempts are checked
+before any further action; uncertain outcomes are recorded rather than resent.
+Provider rate limits stop the current run; a refusal blocks it until the routine
+settings are changed. Automatic following never runs on a development server.
 Publication dates are read directly from saved campaign headings; the application
 adds the configured account time and resolves its timezone, retaining explicit
 source times. Date-only authored headings are valid input. Source selection does

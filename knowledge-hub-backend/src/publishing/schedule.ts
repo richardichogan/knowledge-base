@@ -59,7 +59,7 @@ function readiness(draft: Candidate): string | null {
 }
 const destinationNames = { blog: 'Blog', linkedin: 'LinkedIn', bluesky: 'Bluesky' };
 function packageBlocker(draft: Draft, candidates: Candidate[]): string | null {
-  if (draft.variant !== 'blog') return null;
+  if (draft.variant !== 'blog' || draft.destination === 'bluesky') return null;
   for (const destination of ['blog', 'linkedin'] as const) {
     const companion = candidates.find(d => d.topicId === draft.topicId && d.destination === destination);
     if (!companion) return `${destinationNames[destination]} draft is missing. Complete the package before scheduling.`;
@@ -154,17 +154,9 @@ export function planSchedule(candidates: Candidate[], settings: PublishingFeed[]
     const publishedBlog = history.find(d => d.draftId === blog?.id && d.version === blog?.version && d.destination === 'blog' && d.status === 'sent' && d.receipt?.verifiedAt);
     const blogPlan = blog ? planned.get(blog.id) : undefined;
     let dependency = 0;
-    if (!reason && draft.variant === 'blog' && draft.destination !== 'blog' && !isDiscardedDraft(blog) && !publishedBlog) {
+    if (!reason && draft.variant === 'blog' && draft.destination === 'linkedin' && !isDiscardedDraft(blog) && !publishedBlog) {
       if (!blogPlan?.scheduledAt) reason = 'Waiting for the blog to be scheduled and its public URL verified.';
       else dependency = Math.max(dependency, Date.parse(blogPlan.scheduledAt) + LEAD);
-    }
-    if (!reason && draft.variant === 'blog' && draft.destination === 'bluesky' && !isDiscardedDraft(blog)) {
-      const linkedin = pair.find(d => d.destination === 'linkedin');
-      const publishedLinkedIn = history.find(d => d.draftId === linkedin?.id && d.version === linkedin?.version
-        && d.destination === 'linkedin' && d.status === 'sent');
-      const linkedinAt = publishedLinkedIn?.publishedAt ?? (linkedin ? planned.get(linkedin.id)?.scheduledAt : null);
-      if (!linkedinAt && !isDiscardedDraft(linkedin)) reason = 'Waiting for LinkedIn to be scheduled and its delivery confirmed before Bluesky.';
-      else if (linkedinAt) dependency = Math.max(dependency, Date.parse(linkedinAt) + LEAD);
     }
     let at: Date | undefined;
     if (!reason) {
@@ -210,7 +202,7 @@ export function planSchedule(candidates: Candidate[], settings: PublishingFeed[]
       destination: draft.destination, version: draft.version, scheduledAt: at?.toISOString() ?? null,
       timezone: feed.policy.timezone, paused: !feed.enabled,
       reason: reason ?? (draft.variant === 'blog' && draft.destination === 'bluesky'
-        ? 'After LinkedIn is confirmed; uses the verified public blog URL.'
+        ? 'Uses the verified blog URL if published; otherwise the original source.'
         : draft.variant === 'blog' && draft.destination !== 'blog' && !publishedBlog
           ? 'After the blog is live and its public URL is verified.' : 'Approved; sends at this time.'),
     });
@@ -243,15 +235,16 @@ export async function refreshSchedule(db: Pool): Promise<void> {
 export async function listSchedule(db: Pool, includeDrafts = false): Promise<ScheduledPost[]> {
   const settings = await feeds(db);
   const candidates = (await db.query<Candidate>(`${scheduleCandidates}
-    ${includeDrafts ? '' : "WHERE d.topic_id IN(SELECT topic_id FROM publishing_drafts WHERE approval='approved')"}
+    ${includeDrafts ? "WHERE d.approval='approved' OR d.created_at>=NOW()-INTERVAL '7 days'" : "WHERE d.topic_id IN(SELECT topic_id FROM publishing_drafts WHERE approval='approved')"}
     ORDER BY s.scheduled_at NULLS LAST,d.created_at`)).rows;
   const history = (await db.query<Delivery>(`SELECT ${deliveryColumns} FROM publishing_deliveries
-    WHERE draft_id=ANY($1::uuid[])`, [candidates.map(d => d.id)])).rows;
+    WHERE draft_id=ANY($1::uuid[]) OR topic_id=ANY($2::uuid[])`, [candidates.map(d => d.id), candidates.map(d => d.topicId)])).rows;
   const sources = includeDrafts ? (await db.query<{ topicId: string; id: string; title: string; url: string | null }>(
     `SELECT s.topic_id AS "topicId",s.item_id AS id,COALESCE(c.title,s.title) AS title,COALESCE(c.url,s.url) AS url FROM publishing_sources s
       LEFT JOIN content_items c ON c.id=s.item_id WHERE s.topic_id=ANY($1::uuid[])`, [candidates.map(d => d.topicId)])).rows : [];
   return candidates.filter(d => d.approval !== 'rejected' && (d.topicState !== 'rejected' || d.approval === 'approved')
-    && (includeDrafts || d.approval === 'approved') && !completed(d, history)).map(d => {
+    && (includeDrafts || d.approval === 'approved') && !completed(d, history)
+    && !(includeDrafts && d.approval !== 'approved' && history.some(p => p.topicId === d.topicId && p.destination === 'bluesky' && p.status === 'sent'))).map(d => {
     const feed = feedFor(d, settings);
     const committed = d.approval === 'approved' && Boolean(d.scheduledAt) && !d.held;
     const blocker = committed ? null : d.approval === 'approved'

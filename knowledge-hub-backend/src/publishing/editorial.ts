@@ -7,7 +7,7 @@ import { quickTakeRules } from '../ai/blogDraft.js';
 import { BLOG_PASSAGE_EDITS_SCHEMA, editablePassages, indexSource } from '../ai/blogEditorial.js';
 import { findTropes } from '../ai/styleCheck.js';
 import { blogLinkForCopyBudget, parsePublishBody } from '../services/blogPublisher.js';
-import { blueskyCopyAllowance, composeBlueskyText, graphemeLength } from '../integrations/social/bluesky.js';
+import { addBlueskyInlineHashtags, BLUESKY_HASHTAG_GUIDANCE, blueskyCopyAllowance, composeBlueskyText, graphemeLength } from '../integrations/social/bluesky.js';
 import { composeLinkedInText } from '../integrations/social/linkedin.js';
 import { readPublicPage } from '../utils/articleReading.js';
 import { isMicrosoftRelevant } from '../utils/microsoftRelevance.js';
@@ -65,8 +65,10 @@ const stringList = { type: 'array', items: stringField };
 const socialSchema = jsonObject({ copy: stringField });
 const blueskySchema = jsonObject({ copy: { ...stringField, maxLength: PUBLISH_LIMITS.maxBlueCopy } });
 function blueskyAllowance(variant: Draft['variant'], sources: Source[], blog?: Record<string, unknown>): number {
-  const url = variant === 'source' ? sources[0]!.url : blog ? blogLinkForCopyBudget(blog) : null;
-  return Math.min(PUBLISH_LIMITS.maxBlueCopy, blueskyCopyAllowance(url));
+  const source = blueskyCopyAllowance(sources[0]!.url);
+  const blogAllowance = variant === 'blog' && typeof blog?.slug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(blog.slug)
+    ? blueskyCopyAllowance(blogLinkForCopyBudget(blog)) : source;
+  return Math.min(PUBLISH_LIMITS.maxBlueCopy, source, blogAllowance);
 }
 function destinationSchema(destination: Draft['destination'], variant: Draft['variant'], sources: Source[], blog?: Record<string, unknown>): LlmJsonSchema {
   if (destination !== 'bluesky') return destination === 'blog' ? EDITORIAL_SCHEMAS.blog : EDITORIAL_SCHEMAS.social;
@@ -206,7 +208,8 @@ Use Richard's supplied standing preferences and saved feed guidance to shape a p
 The comment must add something beyond paraphrasing the headline or saying "worth a look". Reserve space for it by shortening the announcement.
 Present interpretation as interpretation, not a new reported fact. Do not invent Richard's personal experience, private beliefs, client work or prior endorsement.
 Draft the proposed comment for Richard to approve; no forced "I think", "my take" or other stock opinion label is needed.
-For blog-linked Bluesky posts, use the supplied blog argument as the basis for the comment instead of inventing a separate position.`;
+For blog-linked Bluesky posts, use the supplied blog argument as the basis for the comment instead of inventing a separate position.
+${BLUESKY_HASHTAG_GUIDANCE}`;
 function destinationRules(destination: Draft['destination']): string {
   if (destination === 'blog') return `Return only the blog fields in the supplied schema.\n${QUICK_PACKAGE_RULES}`;
   if (destination === 'bluesky') return `Return only {"copy":string}. The entire copy must be at most 240 graphemes including spaces. Use one clear claim, not every source detail. Plain text only; no URLs. The source or verified blog URL is appended separately. Do not generate a blog, LinkedIn copy or a CMS package.\n${BLUESKY_COMMENTARY}`;
@@ -229,9 +232,30 @@ export function parseDraftContent(destination: Draft['destination'], value: unkn
   if (/https?:\/\//i.test(copy)) throw new ValidationError('Keep links in the reviewed link field, not the social copy.');
   return { copy };
 }
+export async function shortenApprovedBlueskyCopy(copy: string, url: string, service = editorialServices): Promise<string> {
+  const allowance = Math.min(PUBLISH_LIMITS.maxBlueCopy, blueskyCopyAllowance(url));
+  let feedback = '';
+  for (let attempt = 0; attempt < MAX_PASSAGE_REPAIR_ATTEMPTS; attempt++) {
+    const result = await service.chat(`Shorten the approved Bluesky copy to fit the supplied limit. Preserve its central claim, qualifiers and editorial meaning.
+Remove or tighten wording only; do not introduce facts, claims, links or hashtags. Preserve existing inline hashtags where space permits. Return only the revised copy.`,
+    { copy, maximumGraphemes: allowance, feedback }, PASSAGE_REPAIR_OUTPUT_TOKENS,
+    { name: 'shortened_bluesky_copy', schema: jsonObject({ copy: { ...stringField, maxLength: allowance } }) }, 'social-author');
+    try {
+      const shortened = String(parseDraftContent('bluesky', result).copy).trim();
+      composeBlueskyText(shortened, url);
+      if (graphemeLength(shortened) >= graphemeLength(copy.trim())) throw new ValidationError('The revised copy was not shortened.');
+      return shortened;
+    } catch (error) {
+      if (!(error instanceof ValidationError)) throw error;
+      feedback = error.message;
+    }
+  }
+  throw new ValidationError(`The approved Bluesky copy could not be shortened safely for its link. ${feedback}`);
+}
 function prepareContent(destination: Draft['destination'], value: unknown): Record<string, unknown> {
   const input = object(value);
-  const raw = destination === 'blog' ? normalisePublishingBlogCategories(input) : input;
+  const raw = destination === 'blog' ? normalisePublishingBlogCategories(input)
+    : destination === 'bluesky' && typeof input.copy === 'string' ? { ...input, copy: addBlueskyInlineHashtags(input.copy) } : input;
   const required = destination === 'blog' ? ['title', 'summary', 'content'] : ['copy'];
   if (required.some(field => typeof raw[field] !== 'string' || !raw[field].trim())) {
     throw new ValidationError(`The model did not return complete ${destination} draft text. No empty draft was saved.`);
@@ -387,6 +411,7 @@ Write this ${current.destination} draft again from the supplied sources. An earl
 Do not reuse its wording. Avoid every problem listed in problemsToAvoid. This is generation, not a review.
 Return only this destination's content JSON. Do not return a package or review findings.
 Social copy is plain text without URLs. Bluesky copy must fit within 240 graphemes.
+Bluesky copy must stand alone with the original source when the blog is not published; never claim that a blog is live.
 For LinkedIn, write a hook for the supplied companion blog, not a separate article.
 Preserved hooks have already passed or been approved. Do not rewrite them. A replacement blog must remain factually consistent with them and the sources; do not invent facts to accommodate a hook.
 ${BLOG_WRITING_RULES}\n${destinationRules(current.destination)}
@@ -423,7 +448,9 @@ async function reviewDraftContent(db: Pool, draft: Draft, sources: Source[], ser
   if (current.version !== draft.version) throw new ConflictError('Draft changed before review. Reload the current version.', 'PUBLISHING_CONFLICT');
   if (current.review === 'pass') return;
   const scheduled = await db.query(`SELECT s.draft_id FROM publishing_schedule s
-    JOIN publishing_drafts d ON d.id=s.draft_id AND d.version=s.version WHERE d.topic_id=$1 AND s.scheduled_at IS NOT NULL`, [current.topicId]);
+    JOIN publishing_drafts d ON d.id=s.draft_id AND d.version=s.version
+    WHERE d.topic_id=$1 AND s.scheduled_at IS NOT NULL AND ($2::boolean=FALSE OR d.id=$3)`,
+  [current.topicId, current.destination === 'bluesky', current.id]);
   if (scheduled.rowCount) return;
   draft = current;
   if (draft.destination === 'blog' && allowRevisions) {
@@ -480,8 +507,9 @@ ${preferences}\nSaved editorial guidance:\n${feed.policy.guidance}`,
     try {
       parseDraftContent(draft.destination, draft.content);
       validateQuickPackage(draft, sources);
-      if (draft.destination === 'bluesky') composeBlueskyText(String(draft.content.copy),
-        draft.variant === 'source' ? sources[0]!.url : blogLinkForCopyBudget(companionBlog?.content ?? {}));
+      if (draft.destination === 'bluesky' && graphemeLength(String(draft.content.copy).trim()) > blueskyAllowance(draft.variant, sources, companionBlog?.content)) {
+        throw new ValidationError(`The Bluesky copy exceeds the ${blueskyAllowance(draft.variant, sources, companionBlog?.content)}-character allowance for its link.`);
+      }
       if (draft.destination === 'linkedin') composeLinkedInText(String(draft.content.copy), null);
     }
     catch (error) { if (!(error instanceof ValidationError)) throw error; validation.push(error.message); }
@@ -500,7 +528,7 @@ Do not invent passage IDs or source IDs.
 Include actionable deterministic style and validation issues in the voice review. For a length error, identify a sentence that can be shortened without losing supported facts.
 Use revise only for an actionable factual, contract or house-style defect. Optional preferences or alternative phrasing are not failures.
 Do not reject a grounded editorial interpretation merely because it is not a quotation from the source.
-For source-linked posts, no companion blog is needed. For a blog-linked hook, check consistency with the supplied companion blog.
+For source-linked posts, no companion blog is needed. For a blog-linked hook, check consistency with the supplied companion blog when available. Bluesky can stand alone against its sources; do not require a completed or published companion blog.
 ${draft.variant === 'blog' ? quickDestinationRules(draft.destination) : ''}
 ${draft.destination === 'bluesky' ? check === 'voice'
     ? `${BLUESKY_COMMENTARY}\nA bare announcement without an added editorial comment needs a targeted revision.`
@@ -660,7 +688,7 @@ ${BLOG_WRITING_RULES}\n${preferences}`;
       }
       const unsupportedClaims = group.filter(item => item.kind === 'unsupported').map(item => item.claim);
       const lengthAllowance = draft.destination === 'bluesky' && group.some(item => item.kind === 'length')
-        ? blueskyCopyAllowance(draft.variant === 'source' ? sources[0]!.url : blogLinkForCopyBudget(companionBlog?.content ?? {}))
+        ? blueskyAllowance(draft.variant, sources, companionBlog?.content)
         : undefined;
       const excess = lengthAllowance === undefined ? 0 : Math.max(0, graphemeLength(String(revised.copy).trim()) - lengthAllowance);
       const codeUnitExcess = lengthAllowance === undefined ? 0 : Math.max(0, String(revised.copy).length - PUBLISH_LIMITS.maxBlueCopy);
@@ -928,8 +956,10 @@ export async function editDraft(db: Pool, id: string, version: unknown, value: u
         }
       }
       const scheduled = await c.query(`SELECT s.draft_id FROM publishing_schedule s
-        JOIN publishing_drafts d ON d.id=s.draft_id AND d.version=s.version WHERE d.topic_id=$1 AND s.scheduled_at IS NOT NULL
-        UNION ALL SELECT draft_id FROM publishing_deliveries WHERE topic_id=$1`, [d.topicId]);
+        JOIN publishing_drafts d ON d.id=s.draft_id AND d.version=s.version
+        WHERE d.topic_id=$1 AND s.scheduled_at IS NOT NULL AND ($2::boolean=FALSE OR d.id=$3)
+        UNION ALL SELECT draft_id FROM publishing_deliveries WHERE topic_id=$1 AND ($2::boolean=FALSE OR draft_id=$3)`,
+      [d.topicId, d.destination === 'bluesky', d.id]);
       if (scheduled.rowCount) throw new ConflictError('Scheduled copy cannot be changed by automatic revisions.', 'PUBLISHING_CONFLICT');
     }
     const delivered = await c.query("SELECT id FROM publishing_deliveries WHERE draft_id=$1 AND status IN ('sending','sent','unconfirmed')", [id]);
@@ -978,6 +1008,7 @@ export async function editDraft(db: Pool, id: string, version: unknown, value: u
       approval=CASE WHEN $3 AND approval='approved' THEN approval ELSE 'pending' END,reviewed_at=NULL,
       reason=CASE WHEN $3 AND approval='approved' THEN 'Blog was edited; existing scheduling authorization retained.'
         ELSE 'Blog changed; hook must be reviewed and approved again.' END WHERE topic_id=$1 AND destination IN ('linkedin','bluesky') AND variant='blog'
+      AND NOT (destination='bluesky' AND approval='approved')
       AND (NOT $2::boolean OR (approval='pending' AND NOT held))`, [d.topicId, editorialRevision, carryAuthorization]);
     await event(c, d.topicId, actor, 'draft-edited', { draftId: id, version: next, authorizationCarried: carryAuthorization });
     saved = content;
@@ -1072,9 +1103,10 @@ Set blog/linkedin to null unless selected.blog=true; set bluesky to null unless 
 ${QUICK_PACKAGE_RULES}
 LinkedIn is a hook for the blog argument, never a standalone article. Do not include a URL: the verified blog URL is appended later.
 Bluesky copy must be at most ${copyAllowance} graphemes including spaces, with no URL in copy.
-The full destination URL and two line breaks must fit in its 300-grapheme total. For a blog hook, reserve the blog site's origin plus /YYYY/MM/slug/ using the generated blog slug; shorten the hook accordingly. The exact allowance is checked during review.
+The full destination URL and two line breaks must fit in its 300-grapheme total. Reserve space for the original source and, for a blog hook, the blog site's origin plus /YYYY/MM/slug/ using the generated blog slug. The exact allowance is checked during review.
 ${BLUESKY_COMMENTARY}
 If blog selected, Bluesky (if selected) promotes its distinct argument, not a second announcement. Otherwise Bluesky links to the first original source.
+Bluesky must also stand alone with the original source when the blog is not published; never claim that a blog is live.
 Never manufacture personal authority.`, { selected: selection, sources, blogOrigin: `https://${destinationAccount('blog')}` }, PUBLISH_LIMITS.draftTokens, packageSchema, selection.blog ? 'blog-author' : 'social-author');
   const blogContent = selection.blog ? prepareContent('blog', packageData.blog) : null;
   const linkedInContent = selection.blog ? prepareContent('linkedin', packageData.linkedin) : null;
@@ -1101,7 +1133,7 @@ Never manufacture personal authority.`, { selected: selection, sources, blogOrig
   }
   const preparedDrafts = (await drafts(db, topic.id)).sort((a, b) => Number(a.destination !== 'blog') - Number(b.destination !== 'blog'));
   for (const draft of preparedDrafts) {
-    if (draft.variant === 'blog' && draft.destination !== 'blog'
+    if (draft.variant === 'blog' && draft.destination === 'linkedin'
       && !(await drafts(db, topic.id)).some(companion => companion.destination === 'blog' && companion.review === 'pass')) continue;
     try { await reviewDraft(db, draft, sources, service); }
     catch (error) {

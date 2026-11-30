@@ -105,6 +105,79 @@ test('combined publishing reads pending LinkedIn drafts and source evidence with
   } finally { await f.close(); }
 });
 
+test('Drafts excludes posts over seven days old without changing approved scheduling or saved content', async () => {
+  const f = await publishingFixture();
+  try {
+    const oldTopic = await topic(f.db); const old = await draft(f.db, oldTopic.id);
+    const freshTopic = await topic(f.db); const fresh = await draft(f.db, freshTopic.id);
+    const approvedTopic = await topic(f.db); const approved = await draft(f.db, approvedTopic.id);
+    await f.db.query("UPDATE publishing_drafts SET approval='pending',created_at=NOW()-INTERVAL '8 days' WHERE id=$1", [old.id]);
+    await f.db.query("UPDATE publishing_drafts SET approval='pending',created_at=NOW()-INTERVAL '6 days' WHERE id=$1", [fresh.id]);
+    await f.db.query("UPDATE publishing_drafts SET created_at=NOW()-INTERVAL '8 days' WHERE id=$1", [approved.id]);
+    const entries = await listSchedule(f.db, true);
+    assert.ok(!entries.some(entry => entry.draftId === old.id));
+    assert.ok(entries.some(entry => entry.draftId === fresh.id));
+    assert.ok(entries.some(entry => entry.draftId === approved.id && entry.approved));
+    assert.ok((await listSchedule(f.db)).some(entry => entry.draftId === approved.id));
+    assert.equal((await f.db.query('SELECT id FROM publishing_drafts WHERE id=$1', [old.id])).rowCount, 1);
+  } finally { await f.close(); }
+});
+
+test('a legacy sent Bluesky delivery hides unapproved topic drafts but preserves approved posts', async () => {
+  const f = await publishingFixture();
+  try {
+    const t = await topic(f.db);
+    const b = await draft(f.db, t.id, 'blog', 'blog');
+    const blue = await draft(f.db, t.id, 'bluesky', 'blog');
+    await f.db.query(`INSERT INTO publishing_deliveries(identity,topic_id,destination,account,status,published_at)
+      VALUES('legacy-source',$1,'bluesky','fixture.bsky.social','sent',NOW())`, [t.id]);
+    const entries = await listSchedule(f.db, true);
+    assert.ok(!entries.some(entry => entry.draftId === b.id));
+    assert.ok(entries.some(entry => entry.draftId === blue.id && entry.approved));
+    assert.equal((await f.db.query('SELECT id FROM publishing_drafts WHERE id=$1', [b.id])).rowCount, 1);
+  } finally { await f.close(); }
+});
+
+test('Bluesky is approved and delivered independently, shortening for the actual source link', async () => {
+  const f = await publishingFixture();
+  try {
+    const t = await topic(f.db); const evidence = await source(f.db, t.id); await enable(f.db);
+    const b = await draft(f.db, t.id, 'blog', 'blog');
+    const blue = await draft(f.db, t.id, 'bluesky', 'blog');
+    const url = `https://source.fixture.invalid/${'long-source-path-'.repeat(7)}`;
+    await f.db.query('UPDATE publishing_sources SET url=$2 WHERE topic_id=$1', [t.id, url]);
+    await f.db.query("UPDATE publishing_drafts SET approval='pending',content=content || $2::jsonb WHERE id=$1",
+      [blue.id, JSON.stringify({ copy: 'A practical announcement and its implications. '.repeat(4).trim() })]);
+    await f.db.query("UPDATE publishing_versions SET content=(SELECT content FROM publishing_drafts WHERE id=$1) WHERE draft_id=$1 AND version=1", [blue.id]);
+    await store.decideDraft(f.db, blue.id, blue.version, 'approve', 'human', '');
+    const original = (await f.db.query<Draft>(`SELECT ${store.draftColumns} FROM publishing_drafts WHERE id=$1`, [blue.id])).rows[0]!;
+    let sent = 0;
+    const services = {
+      member, read: async () => ({ title: evidence.title, text: prose }),
+      blog: async () => { throw new Error('Blog must not be sent'); },
+      linkedin: async () => { throw new Error('LinkedIn must not be sent'); },
+      shortenBluesky: async () => 'A practical announcement and its implications.',
+      bluesky: async (copy: string, link: { url: string } | null) => {
+        sent++; assert.equal(link?.url, url); assert.equal(copy, 'A practical announcement and its implications.');
+        return { uri: 'uri', url: 'https://bsky.example/post' };
+      },
+    };
+    const editorId = randomUUID(); const registrationId = randomUUID();
+    await setPublishingEditorPresence(f.db, blue.id, blue.version, editorId, registrationId, 'human', true);
+    await assert.rejects(publishDraft(f.db, original, services), /editor is open/);
+    await setPublishingEditorPresence(f.db, blue.id, blue.version, editorId, registrationId, 'human', false);
+    await publishDraft(f.db, original, services);
+    const shortened = (await f.db.query<Draft>(`SELECT ${store.draftColumns} FROM publishing_drafts WHERE id=$1`, [blue.id])).rows[0]!;
+    assert.equal(shortened.version, 2); assert.equal(shortened.approval, 'approved');
+    assert.equal((await f.db.query('SELECT version FROM publishing_schedule WHERE draft_id=$1', [blue.id])).rows[0]!.version, 2);
+    assert.equal((await f.db.query("SELECT id FROM publishing_events WHERE event='bluesky-copy-shortened' AND topic_id=$1", [t.id])).rowCount, 1);
+    assert.equal(sent, 0);
+    await publishDraft(f.db, shortened, services);
+    assert.equal(sent, 1);
+    assert.equal((await f.db.query('SELECT approval FROM publishing_drafts WHERE id=$1', [b.id])).rows[0]!.approval, 'pending');
+  } finally { await f.close(); }
+});
+
 test('a draft awaiting editorial review does not report approval as its blocker', async () => {
   const f = await publishingFixture();
   try {
@@ -481,9 +554,10 @@ test('Drafts has at most eight entries across all feeds, ordered by Microsoft re
     const result = await store.listTopics(f.db, 0, true);
     assert.equal(result.length, 8);
     assert.ok(result.filter(t => t.drafts.some(d => d.destination === 'bluesky')).length <= 7);
-    assert.ok(result.filter(t => t.drafts.some(d => d.destination === 'blog')).length <= 6);
+    assert.ok(result.filter(t => t.drafts.some(d => d.destination === 'blog')
+      && t.drafts.some(d => d.destination === 'linkedin')).length <= 6);
     assert.equal((await store.listTopics(f.db, 8, true)).length, 0, 'pagination cannot expose more drafts beyond the eight-entry shortlist');
-    assert.ok(!result.some(t => [empty.id, unreviewed.id, generic.id, missingHook.id].includes(t.id)));
+    assert.ok(!result.some(t => [empty.id, unreviewed.id, generic.id].includes(t.id)));
     const selectedBluesky = result.filter(t => blueskyIds.includes(t.id));
     assert.deepEqual(selectedBluesky.map(t => t.id), blueskyIds.slice(0, selectedBluesky.length));
   } finally { await f.close(); }
@@ -772,7 +846,7 @@ test('blog-linked Bluesky review cannot pass copy which exceeds the combined per
     assert.equal(result.rows[0]!.content.copy, blue.content.copy);
     assert.equal(result.rows[0]!.approval, 'approved');
     const history = await f.db.query<{ reviews: unknown }>('SELECT reviews FROM publishing_versions WHERE draft_id=$1 AND version=$2', [blue.id, blue.version]);
-    assert.match(JSON.stringify(history.rows[0]!.reviews), /Bluesky allows 300/);
+    assert.match(JSON.stringify(history.rows[0]!.reviews), /Bluesky copy exceeds the \d+-character allowance for its link/);
   } finally { await f.close(); }
 });
 test('editorial repairs patch only exact passages and leave all other text and metadata untouched', () => {
@@ -1757,7 +1831,7 @@ test('a verified blog survives LinkedIn rejection and retry without republishing
   } finally { await f.close(); }
 });
 
-test('accepted blog confirmation recovers from 404 without recreating it and gates LinkedIn before Bluesky', async () => {
+test('accepted blog confirmation recovers from 404 without recreating it and Bluesky does not wait for LinkedIn', async () => {
   const f = await publishingFixture();
   try {
     const t = await topic(f.db); await source(f.db, t.id); await enable(f.db);
@@ -1788,14 +1862,13 @@ test('accepted blog confirmation recovers from 404 without recreating it and gat
     assert.equal(confirmed.approval, 'approved');
     assert.equal(confirmed.version, 1);
     await publishDraft(f.db, b, services);
-    await assert.rejects(publishDraft(f.db, blue, services), /LinkedIn/);
-    await publishDraft(f.db, l, services);
     await publishDraft(f.db, blue, services);
-    assert.deepEqual(order, ['blog', 'linkedin', 'bluesky']);
+    await publishDraft(f.db, l, services);
+    assert.deepEqual(order, ['blog', 'bluesky', 'linkedin']);
   } finally { await f.close(); }
 });
 
-test('blog-flow slots follow Blog then LinkedIn then Bluesky while standalone Bluesky has no dependency', async () => {
+test('LinkedIn follows its blog while Bluesky has no package dependency', async () => {
   const f = await publishingFixture();
   try {
     const t = await topic(f.db); await source(f.db, t.id); await enable(f.db);
@@ -1810,7 +1883,7 @@ test('blog-flow slots follow Blog then LinkedIn then Bluesky while standalone Bl
     const plan = planSchedule(candidates, settings, [], now);
     const at = (destination: Draft['destination']): number => Date.parse(plan.find(p => p.destination === destination)!.scheduledAt!);
     assert.ok(at('blog') < at('linkedin'));
-    assert.ok(at('linkedin') < at('bluesky'));
+    assert.ok(Number.isFinite(at('bluesky')));
     const standalone = planSchedule([{ ...candidates[2]!, variant: 'source' }], settings, [], now);
     assert.ok(standalone[0]!.scheduledAt);
     assert.doesNotMatch(standalone[0]!.reason, /LinkedIn|blog/);

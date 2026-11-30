@@ -52,6 +52,7 @@ export async function listPublishingContent(db: Pool): Promise<Array<ScheduledPo
     db.query<Delivery>(`SELECT ${deliveryColumns} FROM publishing_deliveries
       WHERE destination IN ('linkedin','bluesky') AND status='sent' AND published_at>NOW()-INTERVAL '2 days'`),
   ]);
-  return [...regular, ...podcast, ...runs.rows.flatMap(run => jobPublishingPosts(run, jobSlots(run, history.rows)))]
+  return [...regular, ...podcast, ...runs.rows.flatMap(run => jobPublishingPosts(run, jobSlots(run, history.rows))
+    .filter(post => post.approved || Date.parse(run.createdAt) >= Date.now() - 7 * 24 * 60 * 60 * 1000))]
     .sort((a, b) => (a.scheduledAt ?? 'z').localeCompare(b.scheduledAt ?? 'z'));
 }

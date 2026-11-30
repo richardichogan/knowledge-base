@@ -75,6 +75,7 @@ export async function listTopics(db: Pool, offset = 0, shortlist = false): Promi
       ORDER BY ${microsoft} DESC,${fresh} DESC,priority DESC,publishing_topics.created_at DESC,publishing_topics.id) AS position
     FROM publishing_topics JOIN publishing_drafts d ON d.topic_id=publishing_topics.id
     WHERE state='ready' AND d.destination IN ('bluesky','blog') AND d.review='pass' AND NOT d.held
+      AND d.created_at>=NOW()-INTERVAL '7 days'
       AND ${writtenPublishingSourcesSql('publishing_topics.id')}
       AND d.approval='pending' AND d.reviewed_at IS NOT NULL
       AND NOT EXISTS(SELECT 1 FROM publishing_drafts scheduled
@@ -91,7 +92,8 @@ export async function listTopics(db: Pool, offset = 0, shortlist = false): Promi
         AND NULLIF(BTRIM(d.content->>'title'),'') IS NOT NULL AND NULLIF(BTRIM(d.content->>'summary'),'') IS NOT NULL
         ELSE NULLIF(BTRIM(d.content->>'copy'),'') IS NOT NULL END)
       AND NOT EXISTS(SELECT 1 FROM publishing_deliveries p WHERE p.draft_id=d.id AND p.version=d.version AND p.status IN ('sent','sending','unconfirmed'))
-      AND (d.variant='source' OR (SELECT COUNT(*) FROM publishing_drafts companion
+      AND NOT EXISTS(SELECT 1 FROM publishing_deliveries p WHERE p.topic_id=d.topic_id AND p.destination='bluesky' AND p.status='sent')
+      AND (d.destination='bluesky' OR d.variant='source' OR (SELECT COUNT(*) FROM publishing_drafts companion
         WHERE companion.topic_id=d.topic_id AND companion.destination IN ('blog','linkedin') AND companion.review='pass'
           AND NOT companion.held AND companion.approval<>'rejected'
           AND companion.reviewed_at IS NOT NULL)=${PUBLISH_LIMITS.packageDestinations})
@@ -223,7 +225,7 @@ export async function decideDraft(db: Pool, id: string, version: unknown, action
       if (action === 'approve') {
         const topic = await c.query<{ state: string }>('SELECT state FROM publishing_topics WHERE id=$1', [d.topicId]);
         if (topic.rows[0]?.state !== 'ready') throw new ValidationError('Finish preparing the topic before scheduling.');
-        if (d.variant === 'blog') {
+        if (d.variant === 'blog' && d.destination !== 'bluesky') {
           const pair = (await c.query<Draft>(`SELECT ${draftColumns} FROM publishing_drafts
             WHERE topic_id=$1 AND destination IN ('blog','linkedin') ORDER BY id`, [d.topicId])).rows;
           if (pair.length !== PUBLISH_LIMITS.packageDestinations) throw new ValidationError('Finish the Blog/LinkedIn package before scheduling.');
@@ -233,8 +235,7 @@ export async function decideDraft(db: Pool, id: string, version: unknown, action
           if (linkedin.reviewedBlogVersion !== blog.version || (d.destination !== 'blog' && d.reviewedBlogVersion !== blog.version)) {
             throw new ValidationError('Finish checking the hooks against the current blog before scheduling.');
           }
-          if (d.destination !== 'bluesky') throw new ValidationError('Use the single package approval to approve Blog and LinkedIn together.');
-          if (pair.some(companion => companion.approval !== 'approved')) throw new ValidationError('Approve the Blog/LinkedIn package before scheduling its Bluesky promotion.');
+          throw new ValidationError('Use the single package approval to approve Blog and LinkedIn together.');
         }
       }
       if (action === 'approve' && d.destination === 'bluesky') {

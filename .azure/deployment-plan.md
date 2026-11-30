@@ -1,8 +1,28 @@
 # Knowledge Hub Production Deployment Plan
 
-**Status:** Deployed
+**Status:** Ready for Validation
 
-## Current release — database-backed Athena skills
+## Current release — publishing and Bluesky discovery
+
+- Deploy the existing publishing fixes and daily Bluesky discovery to the
+  established Container App and Static Web App, without infrastructure changes.
+- Keep unrelated workspace edits out of the release. Validate the release
+  snapshot with both TypeScript checks, release suites and builds before
+  pushing or deploying it.
+- Release checks: Azure authentication, Bicep compilation, template validation,
+  what-if preview, backend container build, Azure policy and static role review.
+- Live automatic following has not been verified.
+
+**Release validation checklist (AZCLI):**
+- [ ] Azure CLI installation and authentication.
+- [ ] Bicep compilation, template validation and what-if preview.
+- [ ] Backend container build and Azure policy validation.
+- [ ] Release suites, TypeScript checks and application builds.
+- [ ] Static role review and recorded validation proof.
+
+## Previous release — database-backed Athena skills
+
+**Status:** Deployed
 
 - **Goal:** Deploy the existing local skills, separate agent catalogue and HTML
   source-display changes. Skill configuration lives in the shared database;

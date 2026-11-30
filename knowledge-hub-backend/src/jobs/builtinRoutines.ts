@@ -120,6 +120,7 @@ const DEFINITIONS: readonly Definition[] = [
   { id: 'trace-eval-sweep', name: 'Trace evaluation', description: 'Evaluates completed Athena traces.', schedule: { kind: 'interval', minutes: 60 } },
   { id: 'knowledge-nightly-review', name: 'Knowledge health review', description: 'Aggregates knowledge-turn health measurements.', schedule: { kind: 'daily', hour: 2, timezone: 'UTC' } },
   { id: 'bluesky-engagement', name: 'Bluesky engagement snapshot', description: 'Collects public engagement measurements.', schedule: { kind: 'daily', hour: 0, timezone: 'UTC' } },
+  { id: 'bluesky-discovery', name: 'Bluesky account discovery', description: 'Assesses recent posts and follows relevant accounts.', schedule: { kind: 'daily', hour: 0, timezone: 'UTC' } },
   { id: 'morning-briefing', name: 'Morning briefing', description: 'Prepares the daily briefing after the morning sync.', schedule: { kind: 'window', day: null, startHour: 9, endHour: 18, timezone: 'Europe/London' } },
   { id: 'podcast-preparation', name: 'Podcast preparation', description: 'Prepares for the next Friday recording on the preceding Thursday.', schedule: { kind: 'window', day: 4, startHour: 7, endHour: 18, timezone: 'Europe/London' } },
   { id: 'learning-preparation', name: 'Learning preparation', description: 'Prepares the next day’s learning session.', schedule: { kind: 'weekdays', days: [0, 1, 2, 3, 4], hour: 22, timezone: 'Europe/London' } },

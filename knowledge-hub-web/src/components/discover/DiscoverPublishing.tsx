@@ -216,7 +216,7 @@ export function publishingApprovalBlocker(draft: PublishingDraft): string | null
     : `This draft did not pass its checks.${why ? ` ${why}` : ''} Use Rewrite from source to have Athena draft it again.`;
   return null;
 }
-export function TopicReview({ id, act, busy, feeds, readyOnly = false, unpublishedOnly = false, initialDestination = null }: { id: string; act: Action; busy: boolean; feeds: PublishingFeed[]; readyOnly?: boolean; unpublishedOnly?: boolean; initialDestination?: PublishingDraft['destination'] | null }): React.ReactElement {
+export function TopicReview({ id, act, busy, feeds, readyOnly = false, unpublishedOnly = false, visibleDraftIds, initialDestination = null }: { id: string; act: Action; busy: boolean; feeds: PublishingFeed[]; readyOnly?: boolean; unpublishedOnly?: boolean; visibleDraftIds?: string[]; initialDestination?: PublishingDraft['destination'] | null }): React.ReactElement {
   const { setAthenaContext } = useAthenaContext();
   const [editing, setEditing] = useState<string | null>(null);
   const [destination, setDestination] = useState<PublishingDraft['destination'] | null>(initialDestination);
@@ -226,6 +226,8 @@ export function TopicReview({ id, act, busy, feeds, readyOnly = false, unpublish
   const d = detail.data;
   const destinationOrder = { blog: 0, linkedin: 1, bluesky: 2 };
   const visibleDrafts = (d?.drafts ?? []).filter(draft => draft.approval !== 'rejected' && (!readyOnly || isReadyDraft(draft))
+    && (!unpublishedOnly || visibleDraftIds?.includes(draft.id))
+    && (!unpublishedOnly || draft.approval === 'approved' || !d?.deliveries.some(delivery => delivery.destination === 'bluesky' && delivery.status === 'sent'))
     && (!unpublishedOnly || !d?.deliveries.some(delivery => delivery.draftId === draft.id && delivery.version === draft.version && delivery.status === 'sent')))
     .sort((a, b) => destinationOrder[a.destination] - destinationOrder[b.destination]);
   const current = visibleDrafts.find(draft => draft.destination === destination)
@@ -333,7 +335,9 @@ export function TopicReview({ id, act, busy, feeds, readyOnly = false, unpublish
             {feed?.enabled === false ? ` ${names[feedId]} automation is off; planned times are paused, not promised delivery times.`
               : feed?.enabled ? ' See Scheduling for the assigned time and any delivery blockers.' : ' Feed settings are unavailable; scheduling cannot be confirmed.'}</p>}
           <div className="kh-publishing__post"><PublishingDraftPreview draft={draft} /></div>
-          {draft.destination !== 'blog' && <p className="kh-publishing__meta">{draft.variant === 'blog' ? 'The verified public blog URL is appended at delivery.' : `Source link: ${d.sources[0]?.url ?? 'Unavailable'}`}</p>}
+          {draft.destination !== 'blog' && <p className="kh-publishing__meta">{draft.destination === 'bluesky' && draft.variant === 'blog'
+            ? 'The verified blog URL is used if published; otherwise the original source link is used.'
+            : draft.variant === 'blog' ? 'The verified public blog URL is appended at delivery.' : `Source link: ${d.sources[0]?.url ?? 'Unavailable'}`}</p>}
           {draft.reason && <details className="kh-publishing__evidence"><summary>Publishing status and findings</summary><pre>{draft.reason}</pre></details>}
         </>}
         <details className="kh-publishing__evidence"><summary>Version history, accuracy and voice findings</summary>
@@ -560,7 +564,7 @@ export function DiscoverPublishing({ onClose, initialSettingsOpen = false }: { o
       if (path.startsWith('/podcasts/') && path.endsWith('/delete')) await qc.invalidateQueries({ queryKey: ['podcast-campaign'] });
       const held = path === '/drafts/hold-cold' && typeof result === 'object' && result !== null && 'held' in result ? Number(result.held) : 0;
       setMessage(path === '/picks/refresh' ? 'Athena chose again from the drafts awaiting approval. Nothing was approved.'
-        : path === '/drafts/hold-cold' ? `${held} ${held === 1 ? 'draft' : 'drafts'} held. They remain in Drafts as Held and can be resumed.`
+        : path === '/drafts/hold-cold' ? `${held} older ${held === 1 ? 'draft' : 'drafts'} held. Saved content is retained outside Drafts.`
         : path === '/drafts/refresh' ? 'Draft refresh started. New candidates are being prepared and reviewed; approved and scheduled posts are unchanged.'
         : path.endsWith('/reject-draft') ? 'Draft rejected. All destination copies were removed from Drafts; the source article is unchanged.'
         : path.endsWith('/discard') ? 'Draft deleted. The source article and all approved/scheduled posts are unchanged.'
@@ -585,7 +589,7 @@ export function DiscoverPublishing({ onClose, initialSettingsOpen = false }: { o
   const pick = pickList.find(p => p.draftId === pickEntry?.draftId);
   const holdCold = async (): Promise<void> => {
     const count = picks.data?.cold ?? 0;
-    if (!await confirmDialog(`Hold ${count} Discover ${count === 1 ? 'draft' : 'drafts'} that ${count === 1 ? 'has' : 'have'} waited more than ${picks.data?.coldDays ?? 7} days for approval? Today's picks are kept. Held drafts stay in Drafts and can be resumed.`, { title: 'Hold cold drafts?', confirmLabel: 'Hold drafts' })) return;
+    if (!await confirmDialog(`Hold ${count} older Discover ${count === 1 ? 'draft' : 'drafts'}? Saved content is retained outside Drafts.`, { title: 'Hold cold drafts?', confirmLabel: 'Hold drafts' })) return;
     await act('/drafts/hold-cold', 'POST', {});
   };
   const historyEntry = history.data?.find(entry => entry.id === selected) ?? history.data?.[0];
@@ -594,7 +598,7 @@ export function DiscoverPublishing({ onClose, initialSettingsOpen = false }: { o
     actions={<button className="kh-dialog__button" type="button" onClick={onClose}>Close</button>}>
     <BlockingProgress message={progress} />
     <div className="kh-publishing" aria-busy={busy}>
-      <p className="kh-publishing__meta">Drafts contains content awaiting preparation or approval. Discover Blog / LinkedIn packages count as one entry. Scheduling contains approved, unpublished posts.</p>
+      <p className="kh-publishing__meta">Drafts contains content up to seven days old awaiting preparation or approval. Discover Blog / LinkedIn packages count as one entry. Scheduling contains approved, unpublished posts.</p>
       <details className="kh-publishing__settings" open={initialSettingsOpen || undefined}>
       <summary>Automation and schedule{feeds.data ? ` · Bluesky ${feeds.data.find(feed => feed.id === 'bluesky')?.enabled ? 'on' : 'off'} · Blog / LinkedIn ${feeds.data.find(feed => feed.id === 'blog-linkedin')?.enabled ? 'on' : 'off'}` : ''}</summary>
       <div className="kh-publishing__feeds" aria-label="Posting automation">
@@ -640,7 +644,7 @@ export function DiscoverPublishing({ onClose, initialSettingsOpen = false }: { o
           {draft && <><PublishingSources post={draft} />
             {'jobId' in draft ? <PublishingJobPreview post={draft} onOpen={onClose} />
               : 'noteId' in draft ? <ScheduledPodcastPreview post={draft} onOpen={onClose} act={act} busy={busy} />
-                : <TopicReview key={draft.draftId} id={draft.topicId} initialDestination={draft.destination} unpublishedOnly act={act} busy={busy} feeds={feeds.data ?? []} />}
+                : <TopicReview key={draft.draftId} id={draft.topicId} initialDestination={draft.destination} unpublishedOnly visibleDraftIds={drafts.filter(post => 'topicId' in post && post.topicId === draft.topicId).map(post => post.draftId)} act={act} busy={busy} feeds={feeds.data ?? []} />}
           </>}
           {!draft && <p className="kh-publishing__empty">No draft is selected.</p>}
         </article>} />}
@@ -653,7 +657,7 @@ export function DiscoverPublishing({ onClose, initialSettingsOpen = false }: { o
             <PublishingSources post={pickEntry} />
             {'jobId' in pickEntry ? <PublishingJobPreview post={pickEntry} onOpen={onClose} />
               : 'noteId' in pickEntry ? <ScheduledPodcastPreview post={pickEntry} onOpen={onClose} act={act} busy={busy} />
-                : <TopicReview key={pickEntry.draftId} id={pickEntry.topicId} initialDestination={pickEntry.destination} unpublishedOnly act={act} busy={busy} feeds={feeds.data ?? []} />}
+                : <TopicReview key={pickEntry.draftId} id={pickEntry.topicId} initialDestination={pickEntry.destination} unpublishedOnly visibleDraftIds={drafts.filter(post => 'topicId' in post && post.topicId === pickEntry.topicId).map(post => post.draftId)} act={act} busy={busy} feeds={feeds.data ?? []} />}
           </>}
           {!pickEntry && <p className="kh-publishing__empty">{content.isLoading ? 'Loading draft…' : 'This draft is no longer awaiting approval.'}</p>}
         </article>} />}

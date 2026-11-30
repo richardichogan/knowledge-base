@@ -498,6 +498,24 @@ test('Scheduling projects approved campaign posts without creating jobs or alter
   } finally { await f.close(); }
 });
 
+test('Drafts ages a podcast from plan preparation, not link creation or later edits', async () => {
+  const f = await fixture();
+  try {
+    await store.savePodcastLinks(f.db, f.noteId, 0, links, 'human');
+    await f.db.query(`UPDATE podcast_campaigns SET plan=$2,created_at=NOW()-INTERVAL '10 days',updated_at=NOW()
+      WHERE note_id=$1`, [f.noteId, JSON.stringify(plan())]);
+    assert.deepEqual(await store.listPodcastSchedule(f.db, true), []);
+    await f.db.query(`INSERT INTO publishing_events(actor,event,detail,created_at)
+      VALUES('human','podcast-campaign-prepared',$1,NOW())`, [JSON.stringify({ noteId: f.noteId })]);
+    assert.equal((await store.listPodcastSchedule(f.db, true)).length, 3);
+    await f.db.query(`UPDATE publishing_events SET created_at=NOW()-INTERVAL '8 days' WHERE event='podcast-campaign-prepared'`);
+    await f.db.query('UPDATE podcast_campaigns SET updated_at=NOW() WHERE note_id=$1', [f.noteId]);
+    assert.deepEqual(await store.listPodcastSchedule(f.db, true), []);
+    await f.db.query("UPDATE podcast_campaigns SET state='approved',approved_at=NOW() WHERE note_id=$1", [f.noteId]);
+    assert.equal((await store.listPodcastSchedule(f.db)).length, 3);
+  } finally { await f.close(); }
+});
+
 function repairDraft(): PodcastPlan {
   const result = plan();
   result.posts = result.posts.slice(2);
