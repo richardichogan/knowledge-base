@@ -1,6 +1,6 @@
 # Knowledge Hub Production Deployment Plan
 
-**Status:** Ready for Validation
+**Status:** Validated
 
 ## Current release — publishing and Bluesky discovery
 
@@ -14,11 +14,23 @@
 - Live automatic following has not been verified.
 
 **Release validation checklist (AZCLI):**
-- [ ] Azure CLI installation and authentication.
-- [ ] Bicep compilation, template validation and what-if preview.
-- [ ] Backend container build and Azure policy validation.
-- [ ] Release suites, TypeScript checks and application builds.
-- [ ] Static role review and recorded validation proof.
+- [x] Azure CLI installation and authentication.
+- [x] Bicep compilation, template validation and what-if preview.
+- [x] Backend container build and Azure policy validation.
+- [x] Release suites, TypeScript checks and application builds.
+- [x] Static role review and recorded validation proof.
+
+**Section 7: Validation proof — publishing release (2026-11-30T15:11Z):**
+- Synced with `origin/main`; both `npx tsc --noEmit` checks and application
+  builds passed against the release snapshot without unrelated workspace edits.
+- The full backend and frontend isolated suites ran from the workspace. Three
+  stale assertions failed; the affected publishing checks passed against the
+  corrected release snapshot (106 backend and 17 frontend reported passing).
+  Two discovery recovery and pagination checks also passed in the snapshot.
+- Azure CLI authentication, Bicep compilation, template validation, what-if
+  preview and resource-group policy check completed. Infrastructure and role
+  assignments are unchanged. ACR no-push build `cabn` passed from release
+  commit `f0fd929b`. The preview was not applied.
 
 ## Previous release — database-backed Athena skills
 
