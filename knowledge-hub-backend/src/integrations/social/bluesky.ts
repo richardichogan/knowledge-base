@@ -52,6 +52,10 @@ export class BlueskyPostUnconfirmedError extends IntegrationError {
 
 export interface BlueskyLink { url: string; title: string; description: string }
 export interface BlueskyPostResult { uri: string; url: string }
+export interface BlueskyReplyRef {
+  root: { uri: string; cid: string };
+  parent: { uri: string; cid: string };
+}
 
 const segmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
 export function graphemeLength(text: string): number {
@@ -76,6 +80,32 @@ export function composeBlueskyText(copy: string, url: string | null): string {
     throw new ValidationError(`The post and link are ${graphemeLength(text).toString()} characters; Bluesky allows ${BLUESKY_POST_LIMIT.toString()}.`);
   }
   return text;
+}
+
+export async function replyToBluesky(copy: string, reply: BlueskyReplyRef, accountDid: string): Promise<BlueskyPostResult> {
+  const identifier = env.BLUESKY_IDENTIFIER;
+  const password = env.BLUESKY_APP_PASSWORD;
+  if (!identifier || !password) throw new IntegrationError('bluesky', 'Bluesky posting is not configured (BLUESKY_APP_PASSWORD).');
+  const text = composeBlueskyText(copy, null);
+  const agent = new AtpAgent({ service: env.BLUESKY_SERVICE });
+  try {
+    await agent.login({ identifier, password });
+  } catch (error) {
+    throw new IntegrationError('bluesky', `Sign-in failed. ${error instanceof Error ? error.message : ''}`.trim());
+  }
+  if (agent.session?.did !== accountDid) throw new ValidationError('The connected Bluesky account changed. Review the reply before sending.');
+  const rich = new RichText({ text });
+  await rich.detectFacets(agent);
+  try {
+    const created = await agent.post({
+      text: rich.text, ...(rich.facets ? { facets: rich.facets } : {}),
+      reply, langs: ['en-GB'], createdAt: new Date().toISOString(),
+    });
+    const rkey = created.uri.split('/').pop() ?? '';
+    return { uri: created.uri, url: `https://bsky.app/profile/${agent.session.handle}/post/${rkey}` };
+  } catch (error) {
+    throw new BlueskyPostUnconfirmedError(`The reply may or may not have been published. Check your Bluesky profile before trying again. ${error instanceof Error ? error.message : ''}`.trim());
+  }
 }
 
 function metaContent(html: string, key: string): string {

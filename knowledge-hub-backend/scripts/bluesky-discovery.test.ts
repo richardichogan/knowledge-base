@@ -1,6 +1,5 @@
 import 'dotenv/config';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 import { AtpAgent } from '@atproto/api';
 import { getFoundryClient } from '../src/ai/foundryClient.js';
@@ -12,7 +11,6 @@ async function setup(t: TestContext) {
   const fixture = await publishingFixture();
   await fixture.pg.exec(`CREATE TABLE builtin_routine_settings (id text PRIMARY KEY, enabled boolean, revision integer);
     CREATE TABLE discovery_sources (title text, group_name text, is_active boolean);`);
-  await fixture.pg.exec(readFileSync(new URL('../src/db/migrations/184_bluesky_discovery.sql', import.meta.url), 'utf8'));
   const previousEnvironment = env.NODE_ENV;
   const previousIdentifier = env.BLUESKY_IDENTIFIER;
   env.NODE_ENV = 'production';

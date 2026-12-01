@@ -29,6 +29,8 @@ export interface PodcastTurnState {
   readCampaignRevision?: number;
   readCampaignPostIds?: Set<string>;
   readPublishingTopicId?: string;
+  readBlueskyReplyId?: string;
+  readBlueskyReplyVersion?: number;
   publishingChanged?: boolean;
 }
 

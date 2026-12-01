@@ -1,9 +1,10 @@
-import { AtpAgent, XRPCError } from '@atproto/api';
+import { AppBskyFeedPost, AtpAgent, XRPCError } from '@atproto/api';
 import type { Pool } from 'pg';
 import { env } from '../config/env.js';
 import { getFoundryClient } from '../ai/foundryClient.js';
 import { authorizeBuiltinRoutineStart } from '../jobs/builtinRoutines.js';
 import { requestEditorialJson } from './editorial.js';
+import { selectBlueskyDiscoveryReplies } from './blueskyReplies.js';
 
 const ROUTINE = 'bluesky-discovery';
 const PAGE_SIZE = 100;
@@ -176,6 +177,12 @@ export async function discoverAndFollowBluesky(db: Pool, revision: number): Prom
       });
       for (const post of page.data.posts) {
         if (post.author.did === accountDid) continue;
+        if (AppBskyFeedPost.isRecord(post.record) && !post.record.reply && typeof post.record.text === 'string' && post.record.text.trim()) {
+          await db.query(`INSERT INTO bluesky_discovery_posts(run_id,uri,cid,author_did,author_handle,text,record,created_at,likes,replies,reposts)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(run_id,uri) DO NOTHING`,
+          [run.id, post.uri, post.cid, post.author.did, post.author.handle, post.record.text,
+            JSON.stringify(post.record), post.indexedAt, post.likeCount ?? 0, post.replyCount ?? 0, post.repostCount ?? 0]);
+        }
         await db.query(`INSERT INTO bluesky_discovery_accounts(account_did,subject_did,run_id,handle,status)
           VALUES($1,$2,$3,$4,'pending') ON CONFLICT(account_did,subject_did) DO UPDATE
           SET run_id=EXCLUDED.run_id,handle=EXCLUDED.handle,status='pending',reason=NULL,evidence='[]',updated_at=NOW()
@@ -190,6 +197,7 @@ export async function discoverAndFollowBluesky(db: Pool, revision: number): Prom
       await db.query('UPDATE bluesky_discovery_runs SET query_index=$2,cursor=$3,updated_at=NOW() WHERE id=$1',
         [run.id, run.queryIndex, run.cursor]);
     }
+    await selectBlueskyDiscoveryReplies(db, run.id, accountDid, run.queries);
     await db.query("UPDATE bluesky_discovery_runs SET status='completed',error=NULL,updated_at=NOW() WHERE id=$1", [run.id]);
   } catch (error) {
     if (run && !(run.status === 'blocked' && run.blockedRevision === revision)) {

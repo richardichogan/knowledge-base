@@ -84,7 +84,7 @@ async function generate(db: Pool, trigger: PublishingPicks['trigger']): Promise<
   const candidates = groups.sort((a, b) => age(b) - age(a)).slice(0, CANDIDATES);
   const facts = candidates.map(g => {
     const lead = g[0]!;
-    const copy = isDiscover(lead) ? publishingDraftText(drafts.get(lead.draftId)?.content ?? {}) : 'copy' in lead ? lead.copy : '';
+    const copy = isDiscover(lead) ? publishingDraftText(drafts.get(lead.draftId)?.content ?? {}) : 'copy' in lead ? lead.copy ?? '' : '';
     const created = drafts.get(lead.draftId)?.created_at;
     return { id: lead.draftId, title: lead.title, destinations: [...new Set(g.map(e => e.destination))], origin: lead.origin ?? 'Discover',
       ageDays: created ? Math.floor((Date.now() - created.getTime()) / DAY_MS) : null, excerpt: copy.slice(0, EXCERPT_CHARS) };

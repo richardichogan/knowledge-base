@@ -2,7 +2,33 @@
 
 **Status:** Validated
 
-## Current release — scheduled Bluesky hashtags
+## Current release — Bluesky reply drafts
+
+- Deploy the existing reply-drafting changes to the established Container App
+  and Static Web App. Keep unrelated workspace edits out.
+- Recipe: AZCLI application release; migration 185 creates reply-draft tables.
+  Infrastructure, roles and existing targets are unchanged.
+
+**Release validation checklist (AZCLI):**
+- [x] Azure CLI authentication and existing target verified.
+- [x] Bicep compilation, template validation and what-if preview.
+- [x] Backend container build, Azure policy and static role review.
+- [x] Release suites, TypeScript checks and application builds.
+
+**Section 7: Validation proof — Bluesky replies (2026-12-01T15:17Z):**
+- `git fetch origin` confirmed the release base matches `origin/main`.
+  Both `npx tsc --noEmit` checks and `npm run build` passed in the isolated
+  release snapshot, excluding unrelated workspace edits.
+- `node scripts/run-isolated-tests.mjs` reported 1,164 backend passes and no
+  failures; all seven reply and both discovery tests were reported passing.
+  The frontend isolated release suite passed.
+- Azure CLI authentication, `az bicep build`, template validation, what-if
+  preview and resource-group policy check completed. ACR no-push container
+  build `cabs` passed. Infrastructure and role definitions are unchanged.
+  The what-if preview used non-production placeholder parameters and was not
+  applied.
+
+## Previous release — scheduled Bluesky hashtags
 
 - Deploy the existing Bluesky-only scheduled-post changes to the established
   Container App and Static Web App. Keep unrelated workspace edits out.

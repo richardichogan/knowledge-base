@@ -5,10 +5,15 @@ import { deliveryColumns } from './store.js';
 import type { Delivery } from './contracts.js';
 import { listPodcastSchedule } from './podcastCampaignStore.js';
 import type { ScheduledPodcastPost } from './podcastCampaign.js';
+import { listBlueskyReplies, type BlueskyReplyDraft } from './blueskyReplies.js';
 
 export interface PublishingJobPost extends Omit<ScheduledPost, 'topicId'> {
   jobId: string; runId: string; copy: string;
   blog: Record<string, unknown> | null;
+}
+export interface PublishingReplyPost extends Omit<ScheduledPost, 'topicId'> {
+  replyId: string; copy: string | null; reply: BlueskyReplyDraft;
+  deliveryStatus: string | null; deliveryError: string | null;
 }
 
 export function jobPublishingPosts(run: JobRun, slots: JobSlot[] = []): PublishingJobPost[] {
@@ -45,14 +50,32 @@ export function jobPublishingPosts(run: JobRun, slots: JobSlot[] = []): Publishi
   });
 }
 
-export async function listPublishingContent(db: Pool): Promise<Array<ScheduledPost | ScheduledPodcastPost | PublishingJobPost>> {
-  const [regular, podcast, runs, history] = await Promise.all([
+export async function listPublishingContent(db: Pool): Promise<Array<ScheduledPost | ScheduledPodcastPost | PublishingJobPost | PublishingReplyPost>> {
+  const [regular, podcast, runs, history, replies, blueskyFeed] = await Promise.all([
     listSchedule(db, true), listPodcastSchedule(db, true),
     db.query<JobRun>(activeJobRunsSql),
     db.query<Delivery>(`SELECT ${deliveryColumns} FROM publishing_deliveries
       WHERE destination IN ('linkedin','bluesky') AND status='sent' AND published_at>NOW()-INTERVAL '2 days'`),
+    listBlueskyReplies(db),
+    db.query<{ enabled: boolean }>("SELECT enabled FROM publishing_feeds WHERE id='bluesky'"),
   ]);
+  const replyPosts: PublishingReplyPost[] = replies.map(reply => ({
+    draftId: `reply:${reply.id}`, replyId: reply.id, title: `Reply to @${reply.sourceAuthorHandle}`,
+    destination: 'bluesky', version: reply.version, scheduledAt: null, timezone: 'UTC',
+    paused: blueskyFeed.rows[0]?.enabled === false, approved: reply.status === 'approved',
+    status: reply.status === 'preparing' ? 'Preparing'
+      : reply.deliveryStatus === 'unconfirmed' || reply.deliveryStatus === 'sending' ? 'Awaiting confirmation'
+        : reply.deliveryStatus === 'failed' ? 'Needs attention' : reply.status === 'approved' ? 'Approved' : 'Draft',
+    reason: reply.deliveryError ?? reply.error ?? (reply.status === 'preparing' ? 'Preparing a reply.'
+      : reply.status === 'approved' ? 'Approved; awaiting delivery.' : 'Awaiting your approval.'),
+    origin: reply.kind === 'reply' ? 'Reply to your post' : 'Bluesky discovery',
+    sources: [{
+      id: reply.sourceUri, title: `@${reply.sourceAuthorHandle}`,
+      url: `https://bsky.app/profile/${encodeURIComponent(reply.sourceAuthorDid)}/post/${encodeURIComponent(reply.sourceUri.split('/').pop() ?? '')}`,
+    }],
+    copy: reply.copy, reply, deliveryStatus: reply.deliveryStatus, deliveryError: reply.deliveryError,
+  }));
   return [...regular, ...podcast, ...runs.rows.flatMap(run => jobPublishingPosts(run, jobSlots(run, history.rows))
-    .filter(post => post.approved || Date.parse(run.createdAt) >= Date.now() - 7 * 24 * 60 * 60 * 1000))]
+    .filter(post => post.approved || Date.parse(run.createdAt) >= Date.now() - 7 * 24 * 60 * 60 * 1000)), ...replyPosts]
     .sort((a, b) => (a.scheduledAt ?? 'z').localeCompare(b.scheduledAt ?? 'z'));
 }

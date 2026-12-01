@@ -16,6 +16,7 @@ import { runKnowledgeNightlyReviewJob } from '../jobs/knowledgeNightlyReviewJob.
 import { runNoteReindexJob } from '../jobs/noteReindexJob.js';
 import { collectBlueskyEngagement } from '../publishing/blueskyEngagement.js';
 import { discoverAndFollowBluesky } from '../publishing/blueskyDiscovery.js';
+import { activateBlueskyReplies, collectBlueskyReplies, prepareBlueskyReplies, sendApprovedBlueskyReplies } from '../publishing/blueskyReplies.js';
 import { briefingDue, generateMorningBriefing, workHour } from '../ai/morningBriefing.js';
 import { tickBuildRunner } from '../build/buildRunner.js';
 import { archiveCompletedTasks } from '../services/taskArchiveService.js';
@@ -60,6 +61,9 @@ const ISO_DATE_LENGTH = 10;
 let lastKnowledgeReviewDay = ''; // UTC date of the last nightly knowledge review attempt
 let lastEngagementDay = ''; // UTC date of the last Bluesky engagement snapshot attempt
 let lastBlueskyDiscoveryDay = '';
+let lastBlueskyReplyScanAt = 0;
+let blueskyRepliesChecking = false;
+let blueskyRepliesWorking = false;
 
 export function connectionCheckDue(now: number, lastRun: number): boolean {
   return now - lastRun >= CONNECTION_CHECK_INTERVAL_MS;
@@ -72,6 +76,11 @@ export function startSyncScheduler(): void {
   console.warn('[Scheduler] Starting managed jobs and internal maintenance...');
 
   const db = getDb();
+  const repliesStartedAt = new Date();
+  if (!env.isDevelopment) {
+    void activateBlueskyReplies(db, repliesStartedAt).catch((error: unknown) =>
+      console.error('[Bluesky replies] Activation failed:', error));
+  }
   function prepareLearningIfDue(setting: BuiltinRoutine): void {
     if (setting.schedule.kind !== 'weekdays') throw new Error('Invalid learning schedule.');
     if (!setting.enabled || learningRunning) return;
@@ -127,6 +136,12 @@ export function startSyncScheduler(): void {
     if (started) void tickManagedJobs(db).catch((error: unknown) => console.error('[Jobs] Scheduler failed:', error));
     if (started && !env.isDevelopment) void tickPublishing(db).catch((error: unknown) => console.error('[Publishing] Scheduler failed:', error));
     if (started && !env.isDevelopment) void tickPodcastCampaigns(db).catch((error: unknown) => console.error('[Podcast] Scheduler failed:', error));
+    if (started && !env.isDevelopment && !blueskyRepliesWorking) {
+      blueskyRepliesWorking = true;
+      void prepareBlueskyReplies(db).then(() => sendApprovedBlueskyReplies(db))
+        .catch((error: unknown) => console.error('[Bluesky replies] Worker failed:', error))
+        .finally(() => { blueskyRepliesWorking = false; });
+    }
   }, MS_PER_MINUTE));
 
   // Check every 5 minutes if it's time to run the scheduled sync
@@ -281,6 +296,13 @@ export function startSyncScheduler(): void {
       }
       // Nightly knowledge-turn review — production only, from 02:00 UTC, once per day (claimed). Model-free aggregation.
       const reviewNow = new Date();
+      if (!env.isDevelopment && !blueskyRepliesChecking && Date.now() - lastBlueskyReplyScanAt >= 60 * MS_PER_MINUTE) {
+        blueskyRepliesChecking = true;
+        void activateBlueskyReplies(db, repliesStartedAt).then(() => collectBlueskyReplies(db))
+          .then(() => { lastBlueskyReplyScanAt = Date.now(); })
+          .catch((error: unknown) => console.error('[Bluesky replies] Collection failed:', error))
+          .finally(() => { blueskyRepliesChecking = false; });
+      }
       const reviewDay = reviewNow.toISOString().slice(0, ISO_DATE_LENGTH);
       if (!env.isDevelopment && routine('knowledge-nightly-review').enabled && reviewNow.getUTCHours() >= dailyHour('knowledge-nightly-review') && lastKnowledgeReviewDay !== reviewDay) {
         lastKnowledgeReviewDay = reviewDay;

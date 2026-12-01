@@ -21,7 +21,15 @@ export interface ScheduledPodcastPost extends Omit<ScheduledPost, 'topicId'> {
 export interface PublishingJobPost extends Omit<ScheduledPost, 'topicId'> {
   jobId: string; runId: string; copy: string; blog: Record<string, unknown> | null;
 }
-export type PublishingScheduleEntry = ScheduledPost | ScheduledPodcastPost | PublishingJobPost;
+export interface PublishingReplyPost extends Omit<ScheduledPost, 'topicId'> {
+  replyId: string; copy: string | null;
+  reply: {
+    id: string; sourceUri: string; sourceAuthorHandle: string; sourceText: string; sourceContext: unknown;
+    kind: 'reply' | 'discovery'; status: 'preparing' | 'draft' | 'approved' | 'rejected' | 'sent';
+  };
+  deliveryStatus: string | null; deliveryError: string | null;
+}
+export type PublishingScheduleEntry = ScheduledPost | ScheduledPodcastPost | PublishingJobPost | PublishingReplyPost;
 export interface PublishingPick { draftId: string; title: string; destinations: string[]; origin: string; reason: string }
 export interface PublishingPicks {
   generatedAt: string; trigger: 'job' | 'manual' | 'athena'; picks: PublishingPick[]; considered: number; note: string | null;

@@ -101,6 +101,8 @@ const tests = frontend ? [
   'scripts/linkedin.test.ts',
   'scripts/linkedin-draft.test.ts',
   'scripts/bluesky.test.ts',
+  'scripts/bluesky-discovery.test.ts',
+  'scripts/bluesky-replies.test.ts',
   'scripts/mural.test.ts',
   'scripts/focused-context.test.ts',
   'scripts/tool-catalog.test.ts',

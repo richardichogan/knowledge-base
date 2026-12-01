@@ -349,6 +349,14 @@ original post is sent rather than held for hashtag selection.
 The existing approval and schedule remain valid without another review.
 Discover records the updated version and original approval; podcast and Jobs
 receipts record the actual published copy. Other destinations are unchanged.
+Bluesky replies received after reply collection starts are checked hourly and
+prepared as drafts, including replies to posts created directly on Bluesky.
+The daily Bluesky discovery run also selects one or two relevant public posts
+for reply drafts when candidates are available. Publishing Drafts shows the
+source post and author; the user can edit or reject each reply. Approving sends
+the exact saved version immediately, unless Bluesky posting is paused. Uncertain
+delivery is recorded and must be reconciled before another attempt. Athena can
+read and edit reply drafts but cannot approve or send them.
 The daily Bluesky account-discovery routine searches recent public posts across
 topics informed by active Discover sources and recent articles. Athena assesses
 each candidate's profile and recent original posts, and follows relevant accounts

@@ -21,6 +21,7 @@ import { publishingRefreshStatus, startPublishingDraftRefresh } from '../publish
 import { listPublishingContent } from '../publishing/content.js';
 import { getPublishingPicks, holdColdDrafts, refreshPublishingPicks } from '../publishing/picks.js';
 import { publishingEditorSnapshot, releasePublishingEditors, setPublishingEditorPresence } from '../publishing/editorPresence.js';
+import { decideBlueskyReply, editBlueskyReply, listBlueskyReplyEditors, readBlueskyReply, releaseBlueskyReplyEditors, setBlueskyReplyEditor } from '../publishing/blueskyReplies.js';
 
 export function publishingProduction(): void {
   if (env.NODE_ENV !== 'production' && !env.isDevelopment) throw new ValidationError('Publishing changes require an application server or an isolated production-mode test.');
@@ -129,6 +130,42 @@ export function createPublishingRouter(getDb: () => Pool = defaultGetDb): Router
   };
   router.get('/schedule', route(schedule));
   router.get('/content', route(() => listPublishingContent(getDb())));
+  router.get('/replies/:id', route(async req => {
+    const id = uuid(req.params.id);
+    const reply = await readBlueskyReply(getDb(), id);
+    const delivery = (await getDb().query<Delivery>(`SELECT ${deliveryColumns} FROM publishing_deliveries
+      WHERE identity=$1 AND destination='bluesky'`, [`bluesky-reply:${id}`])).rows[0] ?? null;
+    return { reply, delivery };
+  }));
+  router.post('/replies/:id/editor-presence', route(async req => {
+    const b = object(req.body);
+    if (typeof b.open !== 'boolean') throw new ValidationError('Provide the editor state.');
+    await setBlueskyReplyEditor(getDb(), uuid(req.params.id), b.version, uuid(b.editorId), uuid(b.registrationId), actor(req), b.open);
+    return { registered: b.open };
+  }));
+  router.get('/replies/:id/editors', route(req => listBlueskyReplyEditors(getDb(), uuid(req.params.id), actor(req))));
+  router.post('/replies/:id/editors/release', route(async req => {
+    const b = object(req.body);
+    if (!Array.isArray(b.editors)) throw new ValidationError('Provide the editor registrations to release.');
+    const editors = b.editors.map(value => {
+      const entry = object(value);
+      return { editorId: uuid(entry.editorId), registrationId: uuid(entry.registrationId) };
+    });
+    await releaseBlueskyReplyEditors(getDb(), uuid(req.params.id), actor(req), editors);
+    return { released: true };
+  }));
+  router.put('/replies/:id', route(async req => {
+    publishingProduction();
+    const b = object(req.body);
+    await editBlueskyReply(getDb(), uuid(req.params.id), b.version, b.copy, actor(req));
+    return { saved: true };
+  }));
+  router.post('/replies/:id/decision', route(async req => {
+    publishingProduction();
+    const b = object(req.body);
+    if (b.action !== 'approve' && b.action !== 'reject') throw new ValidationError('Choose approve or reject.');
+    return { status: await decideBlueskyReply(getDb(), uuid(req.params.id), b.version, b.action, actor(req)) };
+  }));
   router.get('/picks', route(() => getPublishingPicks(getDb())));
   router.post('/picks/refresh', route(async () => {
     await refreshPublishingPicks(getDb(), 'manual'); return getPublishingPicks(getDb());
