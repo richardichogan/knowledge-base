@@ -157,6 +157,7 @@ test('Bluesky is approved and delivered independently, shortening for the actual
       blog: async () => { throw new Error('Blog must not be sent'); },
       linkedin: async () => { throw new Error('LinkedIn must not be sent'); },
       shortenBluesky: async () => 'A practical announcement and its implications.',
+      prepareBluesky: async (copy: string) => copy,
       bluesky: async (copy: string, link: { url: string } | null) => {
         sent++; assert.equal(link?.url, url); assert.equal(copy, 'A practical announcement and its implications.');
         return { uri: 'uri', url: 'https://bsky.example/post' };
@@ -175,6 +176,44 @@ test('Bluesky is approved and delivered independently, shortening for the actual
     await publishDraft(f.db, shortened, services);
     assert.equal(sent, 1);
     assert.equal((await f.db.query('SELECT approval FROM publishing_drafts WHERE id=$1', [b.id])).rows[0]!.approval, 'pending');
+  } finally { await f.close(); }
+});
+
+test('scheduled Bluesky hashtags carry approval and slot forward before delivery', async () => {
+  const f = await publishingFixture();
+  try {
+    const t = await topic(f.db); await source(f.db, t.id); await enable(f.db);
+    const blue = await draft(f.db, t.id);
+    await f.db.query('UPDATE publishing_drafts SET content=content || $2::jsonb WHERE id=$1',
+      [blue.id, JSON.stringify({ copy: 'GitHub ships a practical update.' })]);
+    const original = (await f.db.query<Draft>(`SELECT ${store.draftColumns} FROM publishing_drafts WHERE id=$1`, [blue.id])).rows[0]!;
+    const slot = (await f.db.query('SELECT scheduled_at FROM publishing_schedule WHERE draft_id=$1', [blue.id])).rows[0]!.scheduled_at;
+    let sent = 0;
+    const services = {
+      member, read: async () => ({ title: 'Source', text: prose }),
+      blog: async () => { throw new Error('Unexpected blog'); },
+      linkedin: async () => { throw new Error('Unexpected LinkedIn'); },
+      prepareBluesky: async (copy: string) => copy.replace('GitHub', '#GitHub'),
+      bluesky: async (copy: string) => {
+        assert.equal(copy, '#GitHub ships a practical update.');
+        sent++;
+        return { uri: 'uri', url: 'https://bsky.example/post' };
+      },
+    };
+    const editorId = randomUUID(); const registrationId = randomUUID();
+    await setPublishingEditorPresence(f.db, blue.id, blue.version, editorId, registrationId, 'human', true);
+    await assert.rejects(publishDraft(f.db, original, services), /editor is open/);
+    await setPublishingEditorPresence(f.db, blue.id, blue.version, editorId, registrationId, 'human', false);
+    await publishDraft(f.db, original, services);
+    assert.equal(sent, 1);
+    const saved = (await f.db.query<Draft>(`SELECT ${store.draftColumns} FROM publishing_drafts WHERE id=$1`, [blue.id])).rows[0]!;
+    assert.equal(saved.content.copy, '#GitHub ships a practical update.');
+    assert.equal(saved.version, blue.version + 1);
+    assert.equal(saved.approval, 'approved');
+    const schedule = (await f.db.query('SELECT version,scheduled_at FROM publishing_schedule WHERE draft_id=$1', [blue.id])).rows[0]!;
+    assert.equal(schedule.version, saved.version);
+    assert.deepEqual(schedule.scheduled_at, slot);
+    assert.equal((await f.db.query("SELECT id FROM publishing_events WHERE event='bluesky-hashtags-added' AND topic_id=$1", [t.id])).rowCount, 1);
   } finally { await f.close(); }
 });
 
@@ -321,6 +360,7 @@ test('approved social posts use the original source when their unapproved blog i
       member: async () => ({ id: 'member', name: 'Fixture' }),
       read: async () => ({ title: evidence.title, text: prose }),
       blog: async () => { throw new Error('Deleted blog must not be sent'); },
+      prepareBluesky: async (copy: string) => copy,
       linkedin: async (_copy: string, link: { url: string } | null) => { urls.push(link!.url); return { urn: 'urn', url: 'https://linkedin.example/post' }; },
       bluesky: async (_copy: string, link: { url: string } | null) => { urls.push(link!.url); return { uri: 'uri', url: 'https://bsky.example/post' }; },
     };
@@ -1845,6 +1885,7 @@ test('accepted blog confirmation recovers from 404 without recreating it and Blu
     const services = {
       member: async () => ({ id: 'member', name: 'Fixture' }),
       blog: async () => { order.push('blog'); return { httpStatus: 200, payload: { success: true as const, data: { url, editUrl: null, status: 'published' as const } } }; },
+      prepareBluesky: async (copy: string) => copy,
       read: async () => { if (!available) throw new Error('Page returned HTTP 404'); return { title: blog.title, text: prose }; },
       linkedin: async (_copy: string, link: { url: string } | null) => { assert.equal(link?.url, url); order.push('linkedin'); return { urn: 'urn', url: 'https://www.linkedin.com/fixture' }; },
       bluesky: async (_copy: string, link: { url: string } | null) => { assert.equal(link?.url, url); order.push('bluesky'); return { uri: 'uri', url: 'https://bsky.app/fixture' }; },

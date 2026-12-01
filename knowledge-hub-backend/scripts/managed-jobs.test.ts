@@ -514,8 +514,9 @@ test('blog then LinkedIn then Bluesky use the new blog URL and resume without re
     artifacts.blog.content = `<p>${publicText}</p>`;
     const delivery = {
       blog: async () => { counts.blog++; return { httpStatus: 200, payload: { success: true as const, data: { url, editUrl: null, status: 'published' as const } } }; },
-      bluesky: async (_copy: string, link: { url: string } | null) => { assert.equal(link?.url, url); counts.bluesky++; return { uri: 'fixture-uri', url: 'https://bsky.app/fixture' }; },
-      linkedin: async (_copy: string, link: { url: string } | null) => { assert.equal(link?.url, url); counts.linkedin++; if (counts.linkedin === 1) throw new (await import('../src/types/errors.js')).IntegrationError('linkedin', 'Definite rejection'); return { urn: 'fixture-urn', url: 'https://www.linkedin.com/fixture' }; },
+      prepareBluesky: async (copy: string) => `#${copy}`,
+      bluesky: async (copy: string, link: { url: string } | null) => { assert.equal(copy, '#A practical update.'); assert.equal(link?.url, url); counts.bluesky++; return { uri: 'fixture-uri', url: 'https://bsky.app/fixture' }; },
+      linkedin: async (copy: string, link: { url: string } | null) => { assert.equal(copy, 'A practical update for administrators.'); assert.equal(link?.url, url); counts.linkedin++; if (counts.linkedin === 1) throw new (await import('../src/types/errors.js')).IntegrationError('linkedin', 'Definite rejection'); return { urn: 'fixture-urn', url: 'https://www.linkedin.com/fixture' }; },
       read: async () => ({ title: artifacts.blog.title, text: publicText }),
     };
     await executeRun(db, claim.run, claim.lease, delivery);
@@ -525,7 +526,11 @@ test('blog then LinkedIn then Bluesky use the new blog URL and resume without re
     await store.retryRun(db, run.id, 'user');
     const retry = (await store.leaseRun(db))!;
     await executeRun(db, retry.run, retry.lease, delivery);
-    assert.equal((await store.getRun(db, run.id)).status, 'succeeded');
+    const completed = await store.getRun(db, run.id);
+    assert.equal(completed.status, 'succeeded');
+    assert.equal(completed.artifacts.bluesky, '#A practical update.');
+    assert.equal(completed.artifacts.blueskyApprovedCopy, 'A practical update.');
+    assert.equal(completed.artifacts.linkedin, 'A practical update for administrators.');
     assert.deepEqual(counts, { blog: 1, bluesky: 1, linkedin: 2 });
   } finally { await pg.close(); }
 });
@@ -566,6 +571,7 @@ test('posting spacing never holds an approved job: LinkedIn then Bluesky send wi
     const order: string[] = [];
     const deliveries = {
       blog: async (): Promise<never> => { assert.fail('The accepted blog must not be republished.'); },
+      prepareBluesky: async (copy: string) => copy,
       bluesky: async () => { order.push('bluesky'); return { uri: 'uri', url: 'https://bsky.app/fixture' }; },
       linkedin: async () => { order.push('linkedin'); return { urn: 'fixture-urn', url: 'https://www.linkedin.com/fixture' }; },
       read: async () => ({ title: blog.title, text: prose }),
@@ -591,6 +597,7 @@ test('accepted blog 404 and LinkedIn rate limits recover in order without recrea
     let available = false;
     const delivery = {
       blog: async () => { order.push('blog'); return { httpStatus: 200, payload: { success: true as const, data: { url, editUrl: null, status: 'published' as const } } }; },
+      prepareBluesky: async (copy: string) => copy,
       read: async () => { if (!available) throw new Error('Page returned HTTP 404'); return { title: blog.title, text: prose }; },
       linkedin: async (_copy: string, link: { url: string } | null) => {
         assert.equal(link?.url, url); order.push('linkedin');

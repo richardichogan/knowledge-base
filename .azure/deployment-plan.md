@@ -1,8 +1,32 @@
 # Knowledge Hub Production Deployment Plan
 
-**Status:** Deployed
+**Status:** Validated
 
-## Current release — publishing and Bluesky discovery
+## Current release — scheduled Bluesky hashtags
+
+- Deploy the existing Bluesky-only scheduled-post changes to the established
+  Container App and Static Web App. Keep unrelated workspace edits out.
+- Recipe: AZCLI application release; no infrastructure, role or migration changes.
+
+**Release validation checklist (AZCLI):**
+- [x] Azure CLI authentication and existing target verified.
+- [x] Bicep compilation, template validation and what-if preview.
+- [x] Backend container build, Azure policy and static role review.
+- [x] Release suites, TypeScript checks and application builds.
+
+**Section 7: Validation proof — Bluesky hashtags (2026-12-01):**
+- Fetched and merged `origin/main`; both TypeScript checks and application
+  builds passed against an isolated release snapshot without unrelated edits.
+- The backend isolated release suite reported 1,149 passing and zero failures;
+  affected hashtag, Discover, podcast and Jobs cases were reported passing.
+  The frontend isolated release suite passed.
+- Azure CLI authentication, Bicep compilation, template validation, what-if
+  preview and resource-group policy check completed. ACR no-push container
+  build `cabq` passed. Infrastructure and role definitions are unchanged.
+  The what-if preview used non-production placeholder parameters and was not
+  applied.
+
+## Previous release — publishing and Bluesky discovery
 
 - Deploy the existing publishing fixes and daily Bluesky discovery to the
   established Container App and Static Web App, without infrastructure changes.

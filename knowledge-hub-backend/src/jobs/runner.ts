@@ -19,6 +19,7 @@ import { object, text, JOB_LIMITS } from './contracts.js';
 import { MS_PER_MINUTE } from '../config/constants.js';
 import { deliver, destinationAccount, PublicationDeferred, PublicationUnconfirmed } from '../publishing/delivery.js';
 import { verifyBlog, verifyBlogForPromotion } from '../publishing/worker.js';
+import { prepareScheduledBlueskyCopy } from '../publishing/blueskyHashtags.js';
 import { readPublicPage } from '../utils/articleReading.js';
 import { reviewWeeklyJob } from './editorial.js';
 import { parseWeeklyPackage } from './weeklyPackage.js';
@@ -43,6 +44,7 @@ export interface JobDeliveries {
   bluesky: typeof postToBluesky;
   linkedin: typeof postToLinkedIn;
   read?: typeof readPublicPage;
+  prepareBluesky?: typeof prepareScheduledBlueskyCopy;
 }
 const deliveries: JobDeliveries = { blog: sendToBlog, bluesky: postToBluesky, linkedin: postToLinkedIn };
 export function completedSyncWithSourceErrors(result: OrchestratorResult): boolean {
@@ -380,7 +382,7 @@ export async function executeRun(db: Pool, run: JobRun, lease: string, delivery:
         const current = await getJob(db, run.jobId);
         if (!current.enabled || current.revision !== run.revision) { run.status = 'rejected'; return; }
         try {
-          await step(db, run, lease, channel, async () => {
+          const result = await step(db, run, lease, channel, async () => {
             if (channel === 'slack') {
               if (!env.SLACK_WEBHOOK_URL) throw new Error('Slack is not connected. Configure its webhook before retrying.');
               let response: Response;
@@ -394,13 +396,32 @@ export async function executeRun(db: Pool, run: JobRun, lease: string, delivery:
             }
             if (channel === 'bluesky') {
               if (object(run.artifacts.publishTargets).blueskyAccount !== (env.BLUESKY_IDENTIFIER ?? '(not connected)')) throw new Error('The Bluesky account changed. Generate and approve a new run.');
-              return deliver(db, 'bluesky', destinationAccount('bluesky'), { identity: `jobs:${run.id}:bluesky`, ...(options.independentSchedule ? { independentSchedule: true } : {}) },
-                () => delivery.bluesky(text(run.artifacts.bluesky, 'Bluesky copy'), link));
+              const copy = await (delivery.prepareBluesky ?? prepareScheduledBlueskyCopy)(text(run.artifacts.bluesky, 'Bluesky copy'), link?.url ?? null);
+              return deliver(db, 'bluesky', destinationAccount('bluesky'), { identity: `jobs:${run.id}:bluesky`, ...(options.independentSchedule ? { independentSchedule: true } : {}),
+                initialReceipt: { publishedCopy: copy },
+                authorize: async client => {
+                  const setting = (await client.query<{ enabled: boolean; archived: boolean; revision: number }>(
+                    'SELECT enabled,archived,revision FROM managed_jobs WHERE id=$1 FOR SHARE', [run.jobId])).rows[0];
+                  if (!setting?.enabled || setting.archived || setting.revision !== run.revision) {
+                    throw new PublicationDeferred('Job permissions changed or the job was paused before delivery.');
+                  }
+                  const leased = await client.query('SELECT id FROM managed_job_runs WHERE id=$1 AND lease=$2 AND lease_until>NOW() FOR UPDATE',
+                    [run.id, lease]);
+                  if (!leased.rowCount) throw new PublicationDeferred('The job run lease expired before delivery.');
+                } },
+                async () => ({ ...await delivery.bluesky(copy, link), publishedCopy: copy }));
             }
             const memberId = text(object(run.artifacts.linkedinAccount).id, 'LinkedIn account');
             return deliver(db, 'linkedin', memberId, { identity: `jobs:${run.id}:linkedin`, ...(options.independentSchedule ? { independentSchedule: true } : {}) },
               () => delivery.linkedin(text(run.artifacts.linkedin, 'LinkedIn copy', JOB_LIMITS.linkedinCopy), link, memberId));
           }, true);
+          if (channel === 'bluesky' && result && typeof result === 'object' && 'publishedCopy' in result
+            && typeof result.publishedCopy === 'string') {
+            run.artifacts.blueskyApprovedCopy ??= run.artifacts.bluesky;
+            run.artifacts.bluesky = result.publishedCopy;
+            run.artifacts.blueskyReceipt = result;
+            await persistRun(db, run, lease);
+          }
         } catch (error) {
           if (error instanceof PublicationDeferred) { deferred = true; run.artifacts.error = error.message; continue; }
           if (channel !== 'slack') {

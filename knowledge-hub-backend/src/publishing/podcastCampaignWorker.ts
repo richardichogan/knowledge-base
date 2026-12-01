@@ -11,6 +11,7 @@ import { inspectAcceptedBlog, publishBlogWithVerification, type PublishingServic
 import { campaignColumns, campaignDeliveries, podcastDeliveryPost } from './podcastCampaignStore.js';
 import { podcastIdentity, type PodcastCampaign, type PodcastPost } from './podcastCampaign.js';
 import { loadPodcastImage } from './podcastCampaignAssets.js';
+import { prepareScheduledBlueskyCopy } from './blueskyHashtags.js';
 
 const services: PublishingServices = { blog: sendToBlog, bluesky: postToBluesky, linkedin: postToLinkedIn, read: readPublicPage, member: getLinkedInMember };
 async function authorizePost(c: PoolClient, snapshot: PodcastCampaign, post: PodcastPost): Promise<void> {
@@ -46,9 +47,10 @@ export async function publishPodcastPost(db: Pool, campaign: PodcastCampaign, po
     await deliver(db, 'linkedin', account, context, () => send.linkedin(post.copy, null, account, image));
   } else {
     if (!post.url && !campaign.plan.recordingTease) throw new PublicationDeferred('The approved episode listening URL is missing.');
-    await deliver(db, 'bluesky', account, context, () => send.bluesky(post.copy, post.url ? {
+    const copy = await (send.prepareBluesky ?? prepareScheduledBlueskyCopy)(post.copy, post.url);
+    await deliver(db, 'bluesky', account, { ...context, initialReceipt: { publishedCopy: copy } }, async () => ({ ...await send.bluesky(copy, post.url ? {
       url: post.url, title: campaign.plan!.title, description: '',
-    } : null, image));
+    } : null, image), publishedCopy: copy }));
   }
 }
 

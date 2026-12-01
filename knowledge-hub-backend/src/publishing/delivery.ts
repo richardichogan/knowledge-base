@@ -23,6 +23,7 @@ export interface DeliveryContext {
   identity: string; topicId?: string; draftId?: string; version?: number; feed?: FeedId;
   distinctArgument?: boolean; now?: Date;
   independentSchedule?: boolean;
+  initialReceipt?: Record<string, unknown>;
   authorize?: (client: PoolClient) => Promise<void>;
 }
 export function inWindow(policy: FeedPolicy, now: Date): boolean {
@@ -101,10 +102,12 @@ export async function reserveDelivery(db: Pool, destination: Destination, accoun
       if (!scheduled.rowCount) throw new PublicationDeferred('Waiting for the assigned publishing slot.');
     }
     await context.authorize?.(c);
-    const result = await c.query<Delivery>(`INSERT INTO publishing_deliveries(identity,destination,topic_id,draft_id,version,account,status,attempted_at)
-      VALUES($1,$2,COALESCE($3::uuid,(SELECT topic_id FROM publishing_sources WHERE 'discover:' || item_id=$1 LIMIT 1)),$4,$5,$6,'sending',$7)
-      ON CONFLICT(identity,destination) DO UPDATE SET status='sending',attempted_at=$7,attempts=publishing_deliveries.attempts+1,error=NULL
-      RETURNING ${deliveryColumns}`, [context.identity, destination, context.topicId ?? null, context.draftId ?? null, context.version ?? null, account, now.toISOString()]);
+    const result = await c.query<Delivery>(`INSERT INTO publishing_deliveries(identity,destination,topic_id,draft_id,version,account,status,attempted_at,receipt)
+      VALUES($1,$2,COALESCE($3::uuid,(SELECT topic_id FROM publishing_sources WHERE 'discover:' || item_id=$1 LIMIT 1)),$4,$5,$6,'sending',$7,$8)
+      ON CONFLICT(identity,destination) DO UPDATE SET status='sending',attempted_at=$7,attempts=publishing_deliveries.attempts+1,error=NULL,
+        receipt=COALESCE($8::jsonb,publishing_deliveries.receipt)
+      RETURNING ${deliveryColumns}`, [context.identity, destination, context.topicId ?? null, context.draftId ?? null, context.version ?? null,
+      account, now.toISOString(), context.initialReceipt ? JSON.stringify(context.initialReceipt) : null]);
     await event(c, context.topicId ?? null, 'publisher', 'delivery-started', { destination, identity: context.identity, account });
     return result.rows[0]!;
   });

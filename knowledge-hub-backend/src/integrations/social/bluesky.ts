@@ -13,6 +13,27 @@ export function addBlueskyInlineHashtags(copy: string): string {
   return copy.replace(/(^|[^\p{L}\p{N}_#])(Azure|GitHub|DevOps|GenAI|AI)(?![\p{L}\p{N}_])/giu,
     (_match, prefix: string, word: string) => `${prefix}#${word}`);
 }
+export function hasBlueskyInlineHashtag(copy: string): boolean {
+  const rich = new RichText({ text: copy });
+  rich.detectFacetsWithoutResolution();
+  return rich.facets?.some(facet => facet.features.some(feature => feature.$type === 'app.bsky.richtext.facet#tag')) ?? false;
+}
+export function mapBlueskyNonLinkText(copy: string, transform: (text: string) => string): string {
+  const rich = new RichText({ text: copy });
+  rich.detectFacetsWithoutResolution();
+  const links = (rich.facets ?? []).filter(facet =>
+    facet.features.some(feature => feature.$type === 'app.bsky.richtext.facet#link'));
+  const bytes = Buffer.from(copy);
+  let result = '';
+  let offset = 0;
+  for (const link of links) {
+    if (link.index.byteStart < offset) continue;
+    result += transform(bytes.subarray(offset, link.index.byteStart).toString('utf8'));
+    result += bytes.subarray(link.index.byteStart, link.index.byteEnd).toString('utf8');
+    offset = link.index.byteEnd;
+  }
+  return result + transform(bytes.subarray(offset).toString('utf8'));
+}
 const LINK_SEPARATOR = '\n\n';
 const CARD_TITLE_CHARS = 300;
 const CARD_DESCRIPTION_CHARS = 300;

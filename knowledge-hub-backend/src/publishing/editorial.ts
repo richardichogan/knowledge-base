@@ -7,7 +7,7 @@ import { quickTakeRules } from '../ai/blogDraft.js';
 import { BLOG_PASSAGE_EDITS_SCHEMA, editablePassages, indexSource } from '../ai/blogEditorial.js';
 import { findTropes } from '../ai/styleCheck.js';
 import { blogLinkForCopyBudget, parsePublishBody } from '../services/blogPublisher.js';
-import { addBlueskyInlineHashtags, BLUESKY_HASHTAG_GUIDANCE, blueskyCopyAllowance, composeBlueskyText, graphemeLength } from '../integrations/social/bluesky.js';
+import { addBlueskyInlineHashtags, BLUESKY_HASHTAG_GUIDANCE, blueskyCopyAllowance, composeBlueskyText, graphemeLength, hasBlueskyInlineHashtag } from '../integrations/social/bluesky.js';
 import { composeLinkedInText } from '../integrations/social/linkedin.js';
 import { readPublicPage } from '../utils/articleReading.js';
 import { isMicrosoftRelevant } from '../utils/microsoftRelevance.js';
@@ -232,18 +232,22 @@ export function parseDraftContent(destination: Draft['destination'], value: unkn
   if (/https?:\/\//i.test(copy)) throw new ValidationError('Keep links in the reviewed link field, not the social copy.');
   return { copy };
 }
-export async function shortenApprovedBlueskyCopy(copy: string, url: string, service = editorialServices): Promise<string> {
+export async function shortenApprovedBlueskyCopy(copy: string, url: string | null, service = editorialServices): Promise<string> {
   const allowance = Math.min(PUBLISH_LIMITS.maxBlueCopy, blueskyCopyAllowance(url));
+  const hasHashtag = hasBlueskyInlineHashtag(copy);
   let feedback = '';
   for (let attempt = 0; attempt < MAX_PASSAGE_REPAIR_ATTEMPTS; attempt++) {
     const result = await service.chat(`Shorten the approved Bluesky copy to fit the supplied limit. Preserve its central claim, qualifiers and editorial meaning.
-Remove or tighten wording only; do not introduce facts, claims, links or hashtags. Preserve existing inline hashtags where space permits. Return only the revised copy.`,
+Remove or tighten wording only; do not introduce facts, claims, links or hashtags. If the original has inline hashtags, retain at least one. Return only the revised copy.`,
     { copy, maximumGraphemes: allowance, feedback }, PASSAGE_REPAIR_OUTPUT_TOKENS,
     { name: 'shortened_bluesky_copy', schema: jsonObject({ copy: { ...stringField, maxLength: allowance } }) }, 'social-author');
     try {
       const shortened = String(parseDraftContent('bluesky', result).copy).trim();
       composeBlueskyText(shortened, url);
       if (graphemeLength(shortened) >= graphemeLength(copy.trim())) throw new ValidationError('The revised copy was not shortened.');
+      if (hasHashtag && !hasBlueskyInlineHashtag(shortened)) {
+        throw new ValidationError('Retain at least one existing inline hashtag.');
+      }
       return shortened;
     } catch (error) {
       if (!(error instanceof ValidationError)) throw error;

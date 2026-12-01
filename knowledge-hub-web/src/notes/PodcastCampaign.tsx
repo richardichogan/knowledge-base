@@ -211,6 +211,8 @@ export function PodcastCampaign({ noteId, noteRevision, beforePrepare, recording
       <div className="notes-podcast__posts">{data.plan.posts.map(post => {
         const delivery = data.deliveries.find(item => item.identity === `podcast:${noteId}:${post.id}`);
         const receiptUrl = typeof delivery?.receipt?.url === 'string' && /^https:\/\/[^\s]+$/i.test(delivery.receipt.url) ? delivery.receipt.url : null;
+        const publishedCopy = delivery?.status === 'sent' && typeof delivery.receipt?.publishedCopy === 'string'
+          ? delivery.receipt.publishedCopy : post.copy;
         return <details key={post.id} className="notes-podcast__post" open={Boolean(post.asset)}>
           <summary>
             <span className="notes-podcast__post-title">{destinations[post.destination]}{post.platform ? ` · ${platformNames[post.platform]}` : ''}</span>
@@ -222,7 +224,7 @@ export function PodcastCampaign({ noteId, noteRevision, beforePrepare, recording
             <h4>{post.blog.title}</h4>
             <p className="notes-podcast__help">{post.blog.summary}</p>
             <div className="notes-podcast__blog" dangerouslySetInnerHTML={{ __html: sanitizeHtml(post.blog.content) }} />
-          </> : <div className="notes-podcast__copy">{post.copy}{post.url ? `\n\n${post.url}` : ''}</div>}
+          </> : <div className="notes-podcast__copy">{publishedCopy}{post.url ? `\n\n${post.url}` : ''}</div>}
           {delivery?.error && <Failure error={delivery.error} />}
           {delivery?.nextAttemptAt && <p className="notes-podcast__help">Next confirmation or retry: {when(delivery.nextAttemptAt)}</p>}
           {receiptUrl && <a className="notes-podcast__receipt" href={receiptUrl} target="_blank" rel="noopener noreferrer">Open published post</a>}

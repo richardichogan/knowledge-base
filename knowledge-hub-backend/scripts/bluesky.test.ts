@@ -13,6 +13,8 @@ import { getDb } from '../src/db/db.js';
 import { discoverRouter } from '../src/routes/discover.js';
 import { errorHandler } from '../src/middleware/errorHandler.js';
 import { publishingFixture } from './publishing-fixture.js';
+import { prepareScheduledBlueskyCopy } from '../src/publishing/blueskyHashtags.js';
+import { editorialServices } from '../src/publishing/editorial.js';
 
 const url = 'https://example.com/news/article';
 
@@ -22,6 +24,40 @@ test('adds relevant hashtags inline without changing existing tags or partial wo
   assert.equal(tagged, '#Azure and #GitHub support #DevOps and #GenAI. #AI is useful; AzureStack is separate.');
   assert.equal(addBlueskyInlineHashtags(tagged), tagged);
   assert.equal(graphemeLength(composeBlueskyText(tagged, url)), graphemeLength(tagged) + graphemeLength(url) + 2);
+});
+
+test('scheduled copy tags relevant existing terms without altering URLs or other wording', async () => {
+  const service = { ...editorialServices, chat: async () => ({ terms: ['Dataverse', 'Copilot'] }) };
+  const copy = 'Dataverse joins Copilot. Read https://example.com/Dataverse#details';
+  assert.equal(await prepareScheduledBlueskyCopy(copy, null, service),
+    '#Dataverse joins #Copilot. Read https://example.com/Dataverse#details');
+  assert.equal(await prepareScheduledBlueskyCopy('#Dataverse joins #Copilot.', null, service),
+    '#Dataverse joins #Copilot.');
+  assert.equal(await prepareScheduledBlueskyCopy('Read https://example.com/#fragment about Dataverse.', null,
+    { ...editorialServices, chat: async () => ({ terms: ['Dataverse'] }) }),
+  'Read https://example.com/#fragment about #Dataverse.');
+  assert.equal(await prepareScheduledBlueskyCopy('Visit GitHub.com for updates.', null,
+    { ...editorialServices, chat: async () => ({ terms: [] }) }), 'Visit GitHub.com for updates.');
+  assert.equal(await prepareScheduledBlueskyCopy('(Dataverse) news.', null,
+    { ...editorialServices, chat: async () => ({ terms: ['Dataverse'] }) }), '(Dataverse) news.');
+  assert.equal(await prepareScheduledBlueskyCopy('No product here.', null,
+    { ...editorialServices, chat: async () => ({ terms: ['Invented'] }) }), 'No product here.');
+  assert.equal(await prepareScheduledBlueskyCopy('No product here.', null,
+    { ...editorialServices, chat: async () => ({ terms: [] }) }), 'No product here.');
+  assert.equal(await prepareScheduledBlueskyCopy('No product here.', null,
+    { ...editorialServices, chat: async () => { throw new Error('Model unavailable'); } }), 'No product here.');
+});
+
+test('scheduled copy shortens for the actual link while retaining an inline hashtag', async () => {
+  const link = `https://example.com/${'x'.repeat(100)}`;
+  const copy = `GitHub ${'details '.repeat(24)}`.trim();
+  const service = { ...editorialServices, chat: async () => ({ copy: '#GitHub details remain.' }) };
+  assert.equal(await prepareScheduledBlueskyCopy(copy, link, service), '#GitHub details remain.');
+  await assert.rejects(prepareScheduledBlueskyCopy(copy, link,
+    { ...editorialServices, chat: async () => ({ copy: 'Details remain.' }) }), /retain at least one/i);
+  const tightCopy = `GitHub ${'x'.repeat(blueskyCopyAllowance(link) - 7)}`;
+  assert.equal(await prepareScheduledBlueskyCopy(tightCopy, link,
+    { ...editorialServices, chat: async () => ({ copy: 'Details remain.' }) }), tightCopy);
 });
 
 test('Bluesky embeds actual PNG dimensions without changing reviewed artwork or copy', async () => {

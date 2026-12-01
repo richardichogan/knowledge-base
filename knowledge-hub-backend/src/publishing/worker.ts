@@ -9,6 +9,7 @@ import { postToLinkedIn, getLinkedInMember } from '../integrations/social/linked
 import { articleProse, readPublicPage } from '../utils/articleReading.js';
 import { microsoftRelevanceSql } from '../utils/microsoftRelevance.js';
 import { assessTopic, editorialServices, parseDraftContent, readSources, reviewDraft, shortenApprovedBlueskyCopy, type EditorialServices } from './editorial.js';
+import { prepareScheduledBlueskyCopy } from './blueskyHashtags.js';
 import { normalisePublishingBlogCategories } from './blogCategories.js';
 import { BlogVerificationPending, deliver, destinationAccount, PublicationDeferred, PublicationUnconfirmed, type DeliveryContext } from './delivery.js';
 import { deliveryColumns, draftColumns, event, feeds, closeDeadPackages, holdTopic, intake, isDiscardedDraft, regenerateStoppedPackages, releaseTopic, listTopics, sourceColumns, topicColumns, transaction, writtenPublishingSourcesSql } from './store.js';
@@ -22,6 +23,7 @@ export interface PublishingServices {
   blog: typeof sendToBlog; bluesky: typeof postToBluesky; linkedin: typeof postToLinkedIn; read: typeof readPublicPage;
   member: typeof getLinkedInMember;
   shortenBluesky?: typeof shortenApprovedBlueskyCopy;
+  prepareBluesky?: typeof prepareScheduledBlueskyCopy;
 }
 const publishingServices: PublishingServices = { blog: sendToBlog, bluesky: postToBluesky, linkedin: postToLinkedIn, read: readPublicPage, member: getLinkedInMember };
 const normalise = (value: string): string => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -127,10 +129,10 @@ export async function publishBlogWithVerification(db: Pool, account: string, con
     }
   });
 }
-async function saveShortenedBluesky(db: Pool, draft: Draft, copy: string, url: string): Promise<Draft> {
+async function saveAutomaticBlueskyCopy(db: Pool, draft: Draft, copy: string, url: string, reason: 'shortened' | 'hashtags'): Promise<Draft> {
   const parsed = parseDraftContent('bluesky', { copy });
   composeBlueskyText(String(parsed.copy), url);
-  if (graphemeLength(String(parsed.copy).trim()) >= graphemeLength(String(draft.content.copy).trim())) {
+  if (reason === 'shortened' && graphemeLength(String(parsed.copy).trim()) >= graphemeLength(String(draft.content.copy).trim())) {
     throw new ValidationError('The revised Bluesky copy was not shortened.');
   }
   const saved = await transaction(db, async c => {
@@ -145,11 +147,11 @@ async function saveShortenedBluesky(db: Pool, draft: Draft, copy: string, url: s
     if (!topic.rows[0] || ['held', 'rejected'].includes(topic.rows[0].state)) throw new PublicationDeferred('Topic is held or rejected.');
     const current = (await c.query<Draft>(`SELECT ${draftColumns} FROM publishing_drafts WHERE id=$1 FOR UPDATE`, [draft.id])).rows[0];
     if (!current || current.version !== draft.version || !isDeepStrictEqual(current.content, draft.content)
-      || current.approval !== 'approved' || current.held || current.review !== 'pass') {
-      throw new PublicationDeferred('The approved draft changed while its copy was being shortened.');
+      || current.approval !== 'approved' || current.held) {
+      throw new PublicationDeferred('The approved draft changed while its copy was being updated.');
     }
     const scheduled = await c.query('SELECT draft_id FROM publishing_schedule WHERE draft_id=$1 AND version=$2 AND scheduled_at<=NOW() FOR UPDATE', [draft.id, draft.version]);
-    if (!scheduled.rowCount) throw new PublicationDeferred('The publishing slot changed while the copy was being shortened.');
+    if (!scheduled.rowCount) throw new PublicationDeferred('The publishing slot changed while the copy was being updated.');
     const attempts = (await c.query<Delivery>(`SELECT ${deliveryColumns} FROM publishing_deliveries
       WHERE draft_id=$1 ORDER BY attempted_at DESC FOR UPDATE`, [draft.id])).rows;
     if (attempts.some(attempt => ['sent', 'sending', 'unconfirmed'].includes(attempt.status))) {
@@ -166,12 +168,14 @@ async function saveShortenedBluesky(db: Pool, draft: Draft, copy: string, url: s
           AND NOT (b.approval='rejected' AND b.reason IS NOT DISTINCT FROM 'Discarded by the user; source article retained.') LIMIT 1),
       (SELECT s.url FROM publishing_sources s WHERE s.topic_id=$1 AND s.read_at IS NOT NULL ORDER BY s.url,s.discovered_at LIMIT 1)
       ) AS url`, [draft.topicId, draft.variant])).rows[0]?.url;
-    if (link !== url) throw new PublicationDeferred('The destination link changed while the copy was being shortened.');
+    if (link !== url) throw new PublicationDeferred('The destination link changed while the copy was being updated.');
     const next = current.version + 1;
     const content = { ...current.content, copy: String(parsed.copy).trim() };
     const changed = await c.query<Draft>(`UPDATE publishing_drafts SET version=$2,content=$3,
-      reason='Approved copy shortened automatically to fit the delivery link.',updated_at=NOW()
-      WHERE id=$1 AND version=$4 RETURNING ${draftColumns}`, [draft.id, next, JSON.stringify(content), draft.version]);
+      reason=$5,updated_at=NOW()
+      WHERE id=$1 AND version=$4 RETURNING ${draftColumns}`, [draft.id, next, JSON.stringify(content), draft.version,
+      reason === 'shortened' ? 'Approved copy shortened automatically to fit the delivery link.'
+        : 'Inline hashtags added automatically to the approved copy.']);
     const version = await c.query(`INSERT INTO publishing_versions(draft_id,version,content,reviews,approved_by,approved_at)
       SELECT draft_id,$3,$4,'[]'::jsonb,approved_by,approved_at FROM publishing_versions WHERE draft_id=$1 AND version=$2 RETURNING draft_id`,
     [draft.id, draft.version, next, JSON.stringify(content)]);
@@ -181,7 +185,7 @@ async function saveShortenedBluesky(db: Pool, draft: Draft, copy: string, url: s
       (identity,destination,topic_id,draft_id,version,account,status,attempted_at,next_attempt_at,attempts,receipt,error)
       SELECT $2,destination,topic_id,draft_id,$3,account,status,attempted_at,next_attempt_at,attempts,receipt,error
       FROM publishing_deliveries WHERE id=$1`, [failed.id, `draft:${draft.id}:v${next}`, next]);
-    await event(c, draft.topicId, 'publisher', 'bluesky-copy-shortened', {
+    await event(c, draft.topicId, 'publisher', reason === 'shortened' ? 'bluesky-copy-shortened' : 'bluesky-hashtags-added', {
       draftId: draft.id, previousVersion: draft.version, version: next, url, previousCopy: current.content.copy, copy: content.copy,
       approvalCarried: true, reviewInheritedFromVersion: draft.version,
     });
@@ -190,7 +194,7 @@ async function saveShortenedBluesky(db: Pool, draft: Draft, copy: string, url: s
   recordPublishingDraft(db, saved.id, saved.content, true);
   return saved;
 }
-export async function publishDraft(db: Pool, draft: Draft, services = publishingServices): Promise<void> {
+export async function publishDraft(db: Pool, draft: Draft, services = publishingServices, hasPreparedBluesky = false): Promise<void> {
   const feed = draft.destination === 'bluesky' ? 'bluesky' : 'blog-linkedin';
   const account = draft.destination === 'linkedin' ? String(draft.content.account) : destinationAccount(draft.destination);
   const context = { identity: `draft:${draft.id}:v${draft.version}`, topicId: draft.topicId, draftId: draft.id, version: draft.version, feed, distinctArgument: draft.distinctArgument } as const;
@@ -222,8 +226,25 @@ export async function publishDraft(db: Pool, draft: Draft, services = publishing
   const copy = String(draft.content.copy);
   if (draft.destination === 'bluesky' && graphemeLength(copy.trim()) > blueskyCopyAllowance(url)) {
     const shortened = await (services.shortenBluesky ?? shortenApprovedBlueskyCopy)(copy, url);
-    await saveShortenedBluesky(db, draft, shortened, url);
+    await saveAutomaticBlueskyCopy(db, draft, shortened, url, 'shortened');
     return;
+  }
+  if (draft.destination === 'bluesky' && !hasPreparedBluesky) {
+    let tagged = await (services.prepareBluesky ?? prepareScheduledBlueskyCopy)(copy, url);
+    if (tagged.length > PUBLISH_LIMITS.maxBlueCopy && copy.length <= PUBLISH_LIMITS.maxBlueCopy) {
+      try {
+        tagged = await (services.shortenBluesky ?? shortenApprovedBlueskyCopy)(tagged, url);
+      } catch (error) {
+        console.warn('[Publishing] Could not fit added hashtags within the draft limit; publishing the original copy:',
+          error instanceof Error ? error.message : 'Unknown shortening error');
+        tagged = copy;
+      }
+    }
+    if (tagged !== copy) {
+      const saved = await saveAutomaticBlueskyCopy(db, draft, tagged, url, 'hashtags');
+      await publishDraft(db, saved, services, true);
+      return;
+    }
   }
   const receipt = draft.destination === 'bluesky'
     ? await deliver(db, 'bluesky', account, context, () => services.bluesky(copy, { url, title, description: '' }))

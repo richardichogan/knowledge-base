@@ -398,11 +398,12 @@ test('delivery enforces approval and pause but not post order, uses listening UR
   prepared.posts.forEach((post, index) => { post.scheduledAt = new Date(Date.now() - (10 - index) * 60_000).toISOString(); });
   const send: PublishingServices = {
     member: async () => ({ id: 'member', name: 'Richard' }),
+    prepareBluesky: async copy => `#${copy}`,
     blog: async () => { sends.push('blog'); return { httpStatus: 200, payload: { success: true, data: { status: 'published', editUrl: null, url: 'https://blog.fixture.invalid/episode/' } } }; },
     read: async () => ({ title: blog.title, text: prose }),
     linkedin: async (copy, link) => { Object.values(links).forEach(url => assert.ok(copy.includes(url))); assert.equal(link, null);
       sends.push('linkedin'); return { urn: 'urn', url: 'https://www.linkedin.com/feed/update/fixture' }; },
-    bluesky: async (_copy, link) => { assert.equal(link?.url, links.youtube); sends.push('bluesky'); return { uri: 'uri', url: 'https://bsky.app/profile/fixture/post/1' }; },
+    bluesky: async (copy, link) => { assert.equal(copy, `#${prepared.posts[2]!.copy}`); assert.equal(link?.url, links.youtube); sends.push('bluesky'); return { uri: 'uri', url: 'https://bsky.app/profile/fixture/post/1' }; },
   };
   try {
     await store.savePodcastLinks(f.db, f.noteId, 0, links, 'human');
@@ -424,6 +425,9 @@ test('delivery enforces approval and pause but not post order, uses listening UR
     campaign = await store.getPodcastCampaign(f.db, f.noteId);
     await publishPodcastPost(f.db, campaign, prepared.posts[2]!, send);
     assert.deepEqual(sends, ['linkedin', 'blog', 'bluesky']);
+    const saved = await store.getPodcastCampaign(f.db, f.noteId);
+    assert.equal(saved.deliveries.find(delivery => delivery.destination === 'bluesky')?.receipt?.publishedCopy, `#${prepared.posts[2]!.copy}`);
+    assert.equal(saved.plan!.posts[2]!.copy, prepared.posts[2]!.copy);
   } finally { await f.close(); }
 });
 test('approved follow-up campaigns deliver existing socials independently without republishing a launch blog', async () => {
@@ -435,6 +439,7 @@ test('approved follow-up campaigns deliver existing socials independently withou
   prepared.posts.forEach((post, index) => { post.scheduledAt = new Date(Date.now() - (10 - index) * 60_000).toISOString(); });
   const send: PublishingServices = {
     member: async () => ({ id: 'member', name: 'Richard' }),
+    prepareBluesky: async copy => copy,
     blog: async () => { throw new Error('A follow-up must not publish the launch blog.'); },
     read: async () => { throw new Error('A follow-up must not depend on a new launch receipt.'); },
     linkedin: async () => { sends.push('linkedin'); return { urn: 'urn', url: 'https://www.linkedin.com/feed/update/fixture' }; },

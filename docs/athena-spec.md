@@ -340,9 +340,15 @@ Drafts only shows unapproved Discover drafts and publishing job runs created
 within the last seven days, and podcast plans prepared within that period.
 Older saved records are retained outside Drafts; approved posts remain in
 Scheduling regardless of age.
-New Bluesky copy uses relevant hashtags naturally within its sentences rather
-than appending a hashtag list; their characters count against the link budget.
-Existing approved copy and authored podcast campaign text are not silently changed.
+Scheduled Bluesky posts, including approved Discover drafts, podcast campaigns
+and Jobs, add relevant hashtags to words already in the copy rather than
+appending a list. Characters count against the actual delivery-link budget;
+when needed, the existing automatic shortening preserves an inline hashtag.
+If no suitable hashtag can be identified or added hashtags cannot fit, the
+original post is sent rather than held for hashtag selection.
+The existing approval and schedule remain valid without another review.
+Discover records the updated version and original approval; podcast and Jobs
+receipts record the actual published copy. Other destinations are unchanged.
 The daily Bluesky account-discovery routine searches recent public posts across
 topics informed by active Discover sources and recent articles. Athena assesses
 each candidate's profile and recent original posts, and follows relevant accounts
