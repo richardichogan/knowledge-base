@@ -47,7 +47,8 @@ export async function publishPodcastPost(db: Pool, campaign: PodcastCampaign, po
     await deliver(db, 'linkedin', account, context, () => send.linkedin(post.copy, null, account, image));
   } else {
     if (!post.url && !campaign.plan.recordingTease) throw new PublicationDeferred('The approved episode listening URL is missing.');
-    const copy = await (send.prepareBluesky ?? prepareScheduledBlueskyCopy)(post.copy, post.url);
+    const copy = send.prepareBluesky ? await send.prepareBluesky(post.copy, post.url)
+      : await prepareScheduledBlueskyCopy(post.copy, post.url, db);
     await deliver(db, 'bluesky', account, { ...context, initialReceipt: { publishedCopy: copy } }, async () => ({ ...await send.bluesky(copy, post.url ? {
       url: post.url, title: campaign.plan!.title, description: '',
     } : null, image), publishedCopy: copy }));

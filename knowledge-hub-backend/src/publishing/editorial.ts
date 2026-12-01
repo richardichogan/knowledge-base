@@ -7,7 +7,7 @@ import { quickTakeRules } from '../ai/blogDraft.js';
 import { BLOG_PASSAGE_EDITS_SCHEMA, editablePassages, indexSource } from '../ai/blogEditorial.js';
 import { findTropes } from '../ai/styleCheck.js';
 import { blogLinkForCopyBudget, parsePublishBody } from '../services/blogPublisher.js';
-import { addBlueskyInlineHashtags, BLUESKY_HASHTAG_GUIDANCE, blueskyCopyAllowance, composeBlueskyText, graphemeLength, hasBlueskyInlineHashtag } from '../integrations/social/bluesky.js';
+import { blueskyCopyAllowance, composeBlueskyText, graphemeLength, hasBlueskyInlineHashtag } from '../integrations/social/bluesky.js';
 import { composeLinkedInText } from '../integrations/social/linkedin.js';
 import { readPublicPage } from '../utils/articleReading.js';
 import { isMicrosoftRelevant } from '../utils/microsoftRelevance.js';
@@ -209,7 +209,7 @@ The comment must add something beyond paraphrasing the headline or saying "worth
 Present interpretation as interpretation, not a new reported fact. Do not invent Richard's personal experience, private beliefs, client work or prior endorsement.
 Draft the proposed comment for Richard to approve; no forced "I think", "my take" or other stock opinion label is needed.
 For blog-linked Bluesky posts, use the supplied blog argument as the basis for the comment instead of inventing a separate position.
-${BLUESKY_HASHTAG_GUIDANCE}`;
+Do not add hashtags: the application applies the central Bluesky hashtag word list at delivery.`;
 function destinationRules(destination: Draft['destination']): string {
   if (destination === 'blog') return `Return only the blog fields in the supplied schema.\n${QUICK_PACKAGE_RULES}`;
   if (destination === 'bluesky') return `Return only {"copy":string}. The entire copy must be at most 240 graphemes including spaces. Use one clear claim, not every source detail. Plain text only; no URLs. The source or verified blog URL is appended separately. Do not generate a blog, LinkedIn copy or a CMS package.\n${BLUESKY_COMMENTARY}`;
@@ -258,8 +258,7 @@ Remove or tighten wording only; do not introduce facts, claims, links or hashtag
 }
 function prepareContent(destination: Draft['destination'], value: unknown): Record<string, unknown> {
   const input = object(value);
-  const raw = destination === 'blog' ? normalisePublishingBlogCategories(input)
-    : destination === 'bluesky' && typeof input.copy === 'string' ? { ...input, copy: addBlueskyInlineHashtags(input.copy) } : input;
+  const raw = destination === 'blog' ? normalisePublishingBlogCategories(input) : input;
   const required = destination === 'blog' ? ['title', 'summary', 'content'] : ['copy'];
   if (required.some(field => typeof raw[field] !== 'string' || !raw[field].trim())) {
     throw new ValidationError(`The model did not return complete ${destination} draft text. No empty draft was saved.`);

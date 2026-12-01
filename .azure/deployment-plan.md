@@ -2,7 +2,34 @@
 
 **Status:** Validated
 
-## Current release — Bluesky reply drafts
+## Current release — central Bluesky hashtag words
+
+- Deploy the Bluesky scheduled-post hashtag word list and Athena management to
+  the established production targets. Exclude unrelated workspace changes.
+- Recipe: AZCLI application release; migration 186 seeds the editable list.
+  Infrastructure, roles and existing targets are unchanged.
+
+**Release validation checklist (AZCLI):**
+- [x] Azure CLI authentication and existing target verified.
+- [x] Bicep compilation, template validation and what-if preview.
+- [x] Backend container build, Azure policy and static role review.
+- [x] Release suites, TypeScript checks and application builds.
+
+**Section 7: Validation proof — central Bluesky hashtag words (2026-12-01T23:50Z):**
+- `git fetch origin` confirmed the release base matches `origin/main`.
+  Backend and frontend `npx tsc --noEmit` and `npm run build` passed in the
+  isolated release snapshot, excluding unrelated workspace edits.
+- `node scripts/run-isolated-tests.mjs` reported 1,151 backend passes and one
+  failing test that added a duplicate seeded word. After correcting that test,
+  isolated `node --import tsx/esm --test scripts/bluesky.test.ts
+  scripts/publishing-api.test.ts` passed all 12 cases without forced exit.
+  The frontend isolated release suite passed.
+- Azure CLI authentication, `az bicep build`, resource-group policy check,
+  managed-identity role query and ACR no-push container build `cabu` passed.
+  Infrastructure and roles are unchanged; template validation and what-if
+  preview from the previous release remain applicable and were not applied.
+
+## Previous release — Bluesky reply drafts
 
 - Deploy the existing reply-drafting changes to the established Container App
   and Static Web App. Keep unrelated workspace edits out.

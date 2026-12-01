@@ -55,9 +55,12 @@ export async function feeds(db: Pick<Pool, 'query'>): Promise<PublishingFeed[]> 
 }
 export async function saveFeed(db: Pool, id: FeedId, revision: unknown, enabled: unknown, policy: unknown, actor: string): Promise<PublishingFeed> {
   if (!Number.isInteger(revision) || typeof enabled !== 'boolean') throw new ValidationError('Provide the current feed revision and explicit automation setting.');
-  const parsed = parsePolicy(policy);
   return transaction(db, async c => {
     const prior = (await c.query<PublishingFeed>('SELECT id,enabled,revision,policy FROM publishing_feeds WHERE id=$1 FOR UPDATE', [id])).rows[0];
+    const parsed = parsePolicy(policy);
+    if (id === 'bluesky' && parsed.hashtagWords === undefined && prior?.policy.hashtagWords !== undefined) {
+      parsed.hashtagWords = prior.policy.hashtagWords;
+    }
     const result = await c.query<PublishingFeed>(`UPDATE publishing_feeds SET enabled=$3,policy=$4,revision=revision+1,updated_at=NOW()
       WHERE id=$1 AND revision=$2 RETURNING id,enabled,revision,policy`, [id, revision, enabled, JSON.stringify(parsed)]);
     if (!result.rows[0]) throw new ConflictError('Feed changed. Reload before saving.', 'PUBLISHING_CONFLICT');

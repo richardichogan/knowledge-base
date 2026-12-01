@@ -23,13 +23,14 @@ export const PUBLISHING_TOOL: LlmToolDefinition = {
     name: 'manage_publishing_feeds',
     description: 'Inspect and configure Athena Discover publishing from any chat. Two feeds: bluesky and blog-linkedin. Work with the user on editorial guidance and saved settings. Read first; save produces an exact confirmation card, never silently enables posting. Can hold/reject topics with reasons. Use retry on a held topic whose preparation stopped (read shows the reason in topic.error); it releases the package for re-preparation and never approves anything. Use regenerate on a package whose Blog, LinkedIn or Bluesky draft is stuck in Needs review or Held after failed checks (the draft reason says why): it rewrites each failed draft from its sources and reviews it again, and never approves anything. To reject and remove an entire unapproved draft, use reject_draft only on explicit request after reading the topic and providing every current draft version. Approved, scheduled or attempted posts are protected; the source is retained. One human package approval in the publishing UI approves the exact Blog and LinkedIn versions together. Bluesky can be approved independently, and uses the verified blog URL if available or the original source otherwise; you CANNOT grant approval, reconcile deliveries or send a post. Drafts shows unapproved content at most seven days old; older saved records remain available outside Drafts, and approved schedules are retained. Queues, source evidence, accuracy/voice findings and audit are shared with the UI. There are no daily posting limits; audio/podcast preparation is independent. Today\'s picks: picks returns the three unapproved drafts Athena chose as most worth approving today (chosen each morning at 08:30 UK), each with a one-line reason, plus how many Discover drafts have waited over 7 days; repick chooses again now. Picking never approves anything. hold_cold holds older Discover drafts; their saved records remain outside Drafts. Use hold_cold only when the user explicitly asks in this chat.',
     parameters: { type: 'object', properties: {
-      action: { type: 'string', enum: ['list', 'content', 'read', 'read_podcast', 'read_reply', 'edit_reply', 'delete_draft', 'delete_podcast_draft', 'save', 'hold', 'reject', 'reject_draft', 'retry', 'regenerate', 'picks', 'repick', 'hold_cold'],
-        description: 'For a Bluesky reply use read_reply with its replyId from content, then edit_reply only on explicit request with that version and full replacement copy. Never approve or send. For an explicit deletion request, read the current topic or podcast campaign first. delete_draft deletes the selected pending Bluesky draft or pending Blog/LinkedIn package; delete_podcast_draft deletes only the selected unapproved campaign post. Both preserve approved posts and source content.' },
+      action: { type: 'string', enum: ['list', 'content', 'read', 'read_hashtag_words', 'save_hashtag_words', 'read_podcast', 'read_reply', 'edit_reply', 'delete_draft', 'delete_podcast_draft', 'save', 'hold', 'reject', 'reject_draft', 'retry', 'regenerate', 'picks', 'repick', 'hold_cold'],
+        description: 'Read the central Bluesky hashtag word list with read_hashtag_words; on explicit request use save_hashtag_words with the read revision and complete updated words. This proposes a confirmation, it does not change settings until confirmed. For a Bluesky reply use read_reply with its replyId from content, then edit_reply only on explicit request with that version and full replacement copy. Never approve or send. For an explicit deletion request, read the current topic or podcast campaign first. delete_draft deletes the selected pending Bluesky draft or pending Blog/LinkedIn package; delete_podcast_draft deletes only the selected unapproved campaign post. Both preserve approved posts and source content.' },
       offset: { type: 'integer', description: 'For content: zero-based offset in the combined saved publishing list. Returns full paged entries, including source, copy, campaign and job identifiers.' },
       id: { type: 'string', description: 'Feed ID bluesky|blog-linkedin for save; topic UUID for read/hold/reject/retry.' },
       draftId: { type: 'string', description: 'Reply UUID from replyId for read_reply/edit_reply; Discover draft UUID for delete_draft, or podcast post UUID for delete_podcast_draft.' },
       noteId: { type: 'string', description: 'Podcast campaign note UUID for read_podcast or delete_podcast_draft.' },
       revision: { type: 'integer' }, enabled: { type: 'boolean' },
+      words: { type: 'array', items: { type: 'string' }, description: 'Complete central Bluesky hashtag word list for save_hashtag_words; single words without #, matched with this capitalisation.' },
       copy: { type: 'string', description: 'For edit_reply: complete replacement reply text, only on explicit request after reading its current revision. Never approves or publishes.' },
       policy: { type: 'object', description: 'Complete existing policy with requested edits: timezone, startHour, endHour, days:[0 Sunday..6], guidance. Retain unspecified legacy fields; expiryHours is ignored for scheduling and delivery.', additionalProperties: true },
       reason: { type: 'string' },
@@ -59,6 +60,27 @@ export async function executePublishingTool(db: Pool, args: Record<string, unkno
     feeds: await feeds(db), topics: await listTopics(db, 0, true), reviewUrl: '/discover?publishing=1',
     selectionPolicy: `This list is the finished, reviewed shortlist. The content action exposes unfinished drafts and posts sent for scheduling, including actual blockers. Microsoft-first, newest relevant evidence first. At most ${PUBLISH_LIMITS.draftShortlist} shortlist entries; blog/social packages count as one entry. Sending a Discover post for scheduling is its authorization; do not ask for it again. Existing assigned times are preserved, and saved user edits retain authorization without representing them as independently reviewed. Spacing is preferred, not a delivery blocker. Explicit holds and real delivery outcomes remain authoritative. Non-Microsoft stories need an exceptional, explicit audience-relevance rationale.`,
   };
+  if (args.action === 'read_hashtag_words' || args.action === 'save_hashtag_words') {
+    if (access.exclusionsFailed || access.strictProjectId || (access.excludedIds?.size ?? 0) > 0) {
+      throw new ValidationError('Global Bluesky settings are unavailable in this restricted conversation.');
+    }
+    const current = (await feeds(db)).find(feed => feed.id === 'bluesky');
+    if (!current || !Array.isArray(current.policy.hashtagWords)) throw new ValidationError('The Bluesky hashtag word list is unavailable.');
+    if (args.action === 'read_hashtag_words') {
+      if (access.state) access.state.readBlueskyHashtagRevision = current.revision;
+      return { words: current.policy.hashtagWords, revision: current.revision };
+    }
+    if (access.readOnly || !sessionId || !access.state || access.state.readBlueskyHashtagRevision !== args.revision
+      || current.revision !== args.revision) {
+      throw new ValidationError('Read the current list in an editable saved chat before proposing changes.');
+    }
+    if (!Array.isArray(args.words)) throw new ValidationError('Provide the complete Bluesky hashtag word list.');
+    const policy = parsePolicy({ ...current.policy, hashtagWords: args.words });
+    const proposal = await proposeJob(db, sessionId, { operation: 'feed-settings', id: current.id,
+      revision: current.revision, enabled: current.enabled, policy });
+    delete access.state.readBlueskyHashtagRevision;
+    return proposal;
+  }
   if (args.action === 'read') {
     const id = uuid(args.id);
     const topic = await topicDetail(db, id);

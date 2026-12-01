@@ -8,6 +8,7 @@ export async function addPublishingSchema(pg: PGlite): Promise<void> {
   await pg.exec(readFileSync(new URL('../src/db/migrations/168_publishing_editor_presence.sql', import.meta.url), 'utf8'));
   await pg.exec(readFileSync(new URL('../src/db/migrations/184_bluesky_discovery.sql', import.meta.url), 'utf8'));
   await pg.exec(readFileSync(new URL('../src/db/migrations/185_bluesky_replies.sql', import.meta.url), 'utf8'));
+  await pg.exec(readFileSync(new URL('../src/db/migrations/186_bluesky_hashtag_words.sql', import.meta.url), 'utf8'));
   await pg.exec(`CREATE TABLE IF NOT EXISTS content_items(
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),title TEXT NOT NULL,body TEXT DEFAULT '',url TEXT,source TEXT,
     metadata JSONB DEFAULT '{}',workflow_state TEXT,published_at TIMESTAMPTZ DEFAULT NOW(),

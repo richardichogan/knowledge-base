@@ -341,11 +341,14 @@ within the last seven days, and podcast plans prepared within that period.
 Older saved records are retained outside Drafts; approved posts remain in
 Scheduling regardless of age.
 Scheduled Bluesky posts, including approved Discover drafts, podcast campaigns
-and Jobs, add relevant hashtags to words already in the copy rather than
+and Jobs, add inline hashtags only to words already in the copy that match the
+central Bluesky hashtag word list with matching capitalisation, rather than
 appending a list. Characters count against the actual delivery-link budget;
 when needed, the existing automatic shortening preserves an inline hashtag.
-If no suitable hashtag can be identified or added hashtags cannot fit, the
-original post is sent rather than held for hashtag selection.
+If no listed word is present or added hashtags cannot fit, the post is sent
+without added hashtags. Off-list hashtags are removed before scheduled delivery,
+including on already-approved posts. Athena can read the central word list and
+propose revision-checked changes for confirmation.
 The existing approval and schedule remain valid without another review.
 Discover records the updated version and original approval; podcast and Jobs
 receipts record the actual published copy. Other destinations are unchanged.

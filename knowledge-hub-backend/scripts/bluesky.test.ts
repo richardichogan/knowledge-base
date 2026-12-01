@@ -26,37 +26,34 @@ test('adds relevant hashtags inline without changing existing tags or partial wo
   assert.equal(graphemeLength(composeBlueskyText(tagged, url)), graphemeLength(tagged) + graphemeLength(url) + 2);
 });
 
-test('scheduled copy tags relevant existing terms without altering URLs or other wording', async () => {
-  const service = { ...editorialServices, chat: async () => ({ terms: ['Dataverse', 'Copilot'] }) };
+test('scheduled copy uses only the saved word list, preserving links and other wording', async t => {
+  const { db, close } = await publishingFixture();
+  t.after(close);
   const copy = 'Dataverse joins Copilot. Read https://example.com/Dataverse#details';
-  assert.equal(await prepareScheduledBlueskyCopy(copy, null, service),
+  assert.equal(await prepareScheduledBlueskyCopy(copy, null, db),
     '#Dataverse joins #Copilot. Read https://example.com/Dataverse#details');
-  assert.equal(await prepareScheduledBlueskyCopy('#Dataverse joins #Copilot.', null, service),
+  assert.equal(await prepareScheduledBlueskyCopy('#Dataverse joins #Copilot.', null, db),
     '#Dataverse joins #Copilot.');
-  assert.equal(await prepareScheduledBlueskyCopy('Read https://example.com/#fragment about Dataverse.', null,
-    { ...editorialServices, chat: async () => ({ terms: ['Dataverse'] }) }),
-  'Read https://example.com/#fragment about #Dataverse.');
-  assert.equal(await prepareScheduledBlueskyCopy('Visit GitHub.com for updates.', null,
-    { ...editorialServices, chat: async () => ({ terms: [] }) }), 'Visit GitHub.com for updates.');
-  assert.equal(await prepareScheduledBlueskyCopy('(Dataverse) news.', null,
-    { ...editorialServices, chat: async () => ({ terms: ['Dataverse'] }) }), '(Dataverse) news.');
-  assert.equal(await prepareScheduledBlueskyCopy('No product here.', null,
-    { ...editorialServices, chat: async () => ({ terms: ['Invented'] }) }), 'No product here.');
-  assert.equal(await prepareScheduledBlueskyCopy('No product here.', null,
-    { ...editorialServices, chat: async () => ({ terms: [] }) }), 'No product here.');
-  assert.equal(await prepareScheduledBlueskyCopy('No product here.', null,
-    { ...editorialServices, chat: async () => { throw new Error('Model unavailable'); } }), 'No product here.');
+  assert.equal(await prepareScheduledBlueskyCopy('Read https://example.com/#fragment about (Dataverse).', null, db),
+    'Read https://example.com/#fragment about (#Dataverse).');
+  assert.equal(await prepareScheduledBlueskyCopy('Visit GitHub.com for updates.', null, db), 'Visit GitHub.com for updates.');
+  assert.equal(await prepareScheduledBlueskyCopy('Our teams use Microsoft Teams.', null, db), 'Our teams use #Microsoft #Teams.');
+  assert.equal(await prepareScheduledBlueskyCopy('#NTLM and #TargetInfo updates.', null, db), 'NTLM and TargetInfo updates.');
+  await db.query("UPDATE publishing_feeds SET policy=jsonb_set(policy,'{hashtagWords}', $1::jsonb) WHERE id='bluesky'", [JSON.stringify(['NTLM'])]);
+  assert.equal(await prepareScheduledBlueskyCopy('NTLM and Azure updates.', null, db), '#NTLM and Azure updates.');
 });
 
-test('scheduled copy shortens for the actual link while retaining an inline hashtag', async () => {
+test('scheduled copy shortens for the actual link while retaining an inline hashtag', async t => {
+  const { db, close } = await publishingFixture();
+  t.after(close);
   const link = `https://example.com/${'x'.repeat(100)}`;
   const copy = `GitHub ${'details '.repeat(24)}`.trim();
   const service = { ...editorialServices, chat: async () => ({ copy: '#GitHub details remain.' }) };
-  assert.equal(await prepareScheduledBlueskyCopy(copy, link, service), '#GitHub details remain.');
-  await assert.rejects(prepareScheduledBlueskyCopy(copy, link,
+  assert.equal(await prepareScheduledBlueskyCopy(copy, link, db, service), '#GitHub details remain.');
+  await assert.rejects(prepareScheduledBlueskyCopy(copy, link, db,
     { ...editorialServices, chat: async () => ({ copy: 'Details remain.' }) }), /retain at least one/i);
   const tightCopy = `GitHub ${'x'.repeat(blueskyCopyAllowance(link) - 7)}`;
-  assert.equal(await prepareScheduledBlueskyCopy(tightCopy, link,
+  assert.equal(await prepareScheduledBlueskyCopy(tightCopy, link, db,
     { ...editorialServices, chat: async () => ({ copy: 'Details remain.' }) }), tightCopy);
 });
 

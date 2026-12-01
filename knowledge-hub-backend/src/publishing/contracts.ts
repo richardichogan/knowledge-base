@@ -5,6 +5,7 @@ export type FeedId = 'bluesky' | 'blog-linkedin';
 export type Destination = 'bluesky' | 'blog' | 'linkedin';
 export interface FeedPolicy {
   timezone: string; startHour: number; endHour: number; days: number[]; expiryHours: number; guidance: string;
+  hashtagWords?: string[];
 }
 export interface PublishingFeed { id: FeedId; enabled: boolean; revision: number; policy: FeedPolicy }
 export interface Topic {
@@ -65,6 +66,16 @@ export function parsePolicy(value: unknown): FeedPolicy {
   const startHour = integer(p.startHour, 0, PUBLISH_LIMITS.maxHour);
   const endHour = integer(p.endHour, 1, PUBLISH_LIMITS.dayHours);
   if (endHour <= startHour) throw new ValidationError('Publishing window must finish after it starts.');
+  let hashtagWords: string[] | undefined;
+  if (p.hashtagWords !== undefined) {
+    if (!Array.isArray(p.hashtagWords) || p.hashtagWords.length > 200 || !p.hashtagWords.every(word =>
+      typeof word === 'string' && /^[\p{L}\p{N}_]+$/u.test(word) && /\p{L}/u.test(word) && word.length <= 64)) {
+      throw new ValidationError('Hashtag words must be single words containing a letter, without #, and at most 64 characters.');
+    }
+    hashtagWords = p.hashtagWords;
+    if (new Set(hashtagWords).size !== hashtagWords.length) throw new ValidationError('Hashtag words must be unique.');
+  }
   return { timezone, startHour, endHour, days: [...new Set(p.days.map(day => integer(day, 0, PUBLISH_LIMITS.weekDays - 1)))],
-    expiryHours: integer(p.expiryHours, 1, PUBLISH_LIMITS.maxExpiry), guidance: text(p.guidance ?? '', 'editorial guidance', PUBLISH_LIMITS.maxGuidance) };
+    expiryHours: integer(p.expiryHours, 1, PUBLISH_LIMITS.maxExpiry), guidance: text(p.guidance ?? '', 'editorial guidance', PUBLISH_LIMITS.maxGuidance),
+    ...(hashtagWords !== undefined ? { hashtagWords } : {}) };
 }

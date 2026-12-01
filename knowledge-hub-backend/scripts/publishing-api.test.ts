@@ -11,6 +11,26 @@ const { createJobsRouter } = await import('../src/routes/jobs.js');
 const { executePublishingTool } = await import('../src/ai/publishingTools.js');
 const { env } = await import('../src/config/env.js');
 const { errorHandler } = await import('../src/middleware/errorHandler.js');
+const { feeds, saveFeed } = await import('../src/publishing/store.js');
+
+test('Athena reads and proposes revision-checked changes to the central Bluesky hashtag list', async t => {
+  const fixture = await publishingFixture();
+  t.after(fixture.close);
+  const state = { readCardIds: new Set<string>(), changed: false };
+  const read = await executePublishingTool(fixture.db, { action: 'read_hashtag_words' }, 'chat', { state }) as { words: string[]; revision: number };
+  assert.ok(read.words.includes('GitHub'));
+  assert.ok(read.words.includes('Copilot'));
+  const words = [...read.words, 'Snowflake'];
+  const proposed = await executePublishingTool(fixture.db, { action: 'save_hashtag_words', revision: read.revision, words }, 'chat', { state }) as {
+    confirmationRequired: boolean; proposal: { payload: { id: 'bluesky'; revision: number; enabled: boolean; policy: unknown } };
+  };
+  assert.equal(proposed.confirmationRequired, true);
+  assert.ok(!(await feeds(fixture.db)).find(feed => feed.id === 'bluesky')!.policy.hashtagWords!.includes('Snowflake'));
+  const p = proposed.proposal.payload;
+  await saveFeed(fixture.db, p.id, p.revision, p.enabled, p.policy, 'human');
+  assert.ok((await feeds(fixture.db)).find(feed => feed.id === 'bluesky')!.policy.hashtagWords!.includes('Snowflake'));
+  await assert.rejects(saveFeed(fixture.db, p.id, p.revision, p.enabled, p.policy, 'human'), /changed/i);
+});
 
 test('chat proposes the same two feed settings; only user confirmation changes them, with audit and stale-write guards', async () => {
   const fixture = await publishingFixture();

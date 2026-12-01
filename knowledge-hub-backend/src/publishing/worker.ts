@@ -23,7 +23,7 @@ export interface PublishingServices {
   blog: typeof sendToBlog; bluesky: typeof postToBluesky; linkedin: typeof postToLinkedIn; read: typeof readPublicPage;
   member: typeof getLinkedInMember;
   shortenBluesky?: typeof shortenApprovedBlueskyCopy;
-  prepareBluesky?: typeof prepareScheduledBlueskyCopy;
+  prepareBluesky?: (copy: string, url: string | null) => Promise<string>;
 }
 const publishingServices: PublishingServices = { blog: sendToBlog, bluesky: postToBluesky, linkedin: postToLinkedIn, read: readPublicPage, member: getLinkedInMember };
 const normalise = (value: string): string => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -175,7 +175,7 @@ async function saveAutomaticBlueskyCopy(db: Pool, draft: Draft, copy: string, ur
       reason=$5,updated_at=NOW()
       WHERE id=$1 AND version=$4 RETURNING ${draftColumns}`, [draft.id, next, JSON.stringify(content), draft.version,
       reason === 'shortened' ? 'Approved copy shortened automatically to fit the delivery link.'
-        : 'Inline hashtags added automatically to the approved copy.']);
+        : 'Inline hashtags updated automatically from the approved word list.']);
     const version = await c.query(`INSERT INTO publishing_versions(draft_id,version,content,reviews,approved_by,approved_at)
       SELECT draft_id,$3,$4,'[]'::jsonb,approved_by,approved_at FROM publishing_versions WHERE draft_id=$1 AND version=$2 RETURNING draft_id`,
     [draft.id, draft.version, next, JSON.stringify(content)]);
@@ -230,16 +230,9 @@ export async function publishDraft(db: Pool, draft: Draft, services = publishing
     return;
   }
   if (draft.destination === 'bluesky' && !hasPreparedBluesky) {
-    let tagged = await (services.prepareBluesky ?? prepareScheduledBlueskyCopy)(copy, url);
-    if (tagged.length > PUBLISH_LIMITS.maxBlueCopy && copy.length <= PUBLISH_LIMITS.maxBlueCopy) {
-      try {
-        tagged = await (services.shortenBluesky ?? shortenApprovedBlueskyCopy)(tagged, url);
-      } catch (error) {
-        console.warn('[Publishing] Could not fit added hashtags within the draft limit; publishing the original copy:',
-          error instanceof Error ? error.message : 'Unknown shortening error');
-        tagged = copy;
-      }
-    }
+    const tagged = services.prepareBluesky
+      ? await services.prepareBluesky(copy, url)
+      : await prepareScheduledBlueskyCopy(copy, url, db, undefined, PUBLISH_LIMITS.maxBlueCopy);
     if (tagged !== copy) {
       const saved = await saveAutomaticBlueskyCopy(db, draft, tagged, url, 'hashtags');
       await publishDraft(db, saved, services, true);

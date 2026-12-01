@@ -2,7 +2,7 @@ import type { PodcastPost } from './podcastCampaign';
 
 export type FeedId = 'bluesky' | 'blog-linkedin';
 export interface FeedPolicy {
-  timezone: string; startHour: number; endHour: number; days: number[]; expiryHours: number; guidance: string;
+  timezone: string; startHour: number; endHour: number; days: number[]; expiryHours: number; guidance: string; hashtagWords?: string[];
 }
 export interface PublishingFeed { id: FeedId; enabled: boolean; revision: number; policy: FeedPolicy }
 export interface ScheduledPost {
