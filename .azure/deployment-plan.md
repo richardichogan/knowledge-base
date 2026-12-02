@@ -2,12 +2,14 @@
 
 **Status:** Validated
 
-## Current release — Athena context selection
+## Current release — Athena context safeguards
 
-- Deploy commit `6778b5f7` to the existing production targets, excluding unrelated
-  workspace changes. `ATHENA_CONTEXT_SELECTION` remains off.
-- Recipe: AZCLI application release; migration 187 adds a nullable topic
-  boundary. Infrastructure, identities, roles and deployment targets are unchanged.
+- Deploy the committed Athena context safeguards to the existing production
+  targets, excluding unrelated workspace changes. `ATHENA_CONTEXT_SELECTION`
+  remains enabled.
+- Recipe: AZCLI application release; migration 188 adds protected user-summary
+  and notification watermarks. Infrastructure, identities, roles and targets
+  are unchanged.
 
 **Release validation checklist (AZCLI):**
 - [x] Azure CLI authentication and existing target verified.
@@ -15,18 +17,21 @@
 - [x] Backend container build, Azure policy and static role review.
 - [x] Release suites, TypeScript checks and application builds.
 
-**Section 7: Validation proof — Athena context selection:**
+**Section 7: Validation proof — Athena context safeguards (2026-12-02T11:19Z):**
 - `git fetch origin` and `git merge --no-edit origin/main` confirmed the release
-  base matched production main. Migration 187 is included in the release image.
+  base matched main at `3a1a9aed`. The release contains migration 188.
 - Azure CLI authentication, `az bicep build`, template validation, what-if
-  preview and resource-group policy check completed. What-if used non-production
-  placeholder parameters and was not applied. Infrastructure and roles are
-  unchanged. ACR no-push container build `cabw` passed.
-- On the isolated release snapshot, both `npx tsc --noEmit` checks and
-  `npm run build` passed. The backend isolated suite reported 1,147 passes and
-  no failures, including all 18 dialogue and five chat-session cases. The
-  frontend isolated suite passed. The additional specialist handoff tests
-  passed 3/3 without forced exit.
+  preview and resource-group policy and role checks passed. What-if used
+  non-production placeholder parameters and was not applied. ACR no-push
+  container builds `caby` and `cac0` passed.
+- Both `npx tsc --noEmit` checks and `npm run build` passed in the isolated
+  release snapshot. The frontend release suite passed 406 tests.
+- The backend suite coordinator stalled after reporting 64 passing workforce
+  tests. Unreported test files were completed individually: 97 passed, and six
+  failed or timed out initially. After fixing the podcast fixture, the six
+  affected checks passed, including 93 publishing, 29 semantic and eight
+  podcast tests. The changed backend checks passed after the exclusion error
+  fix, including all 15 safety cases and all eight specialist handoff cases.
 
 ## Previous release — central Bluesky hashtag words
 
