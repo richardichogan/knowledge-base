@@ -3,8 +3,9 @@ import { mock, test } from 'node:test';
 import { Pool } from 'pg';
 import { handleConversationTurn } from '../src/ai/conversationService.js';
 import { executeToolCall } from '../src/ai/chatTools.js';
-import { FoundryClient, type LlmMessage } from '../src/ai/foundryClient.js';
+import { FoundryClient } from '../src/ai/foundryClient.js';
 import { emptyContextUsed } from '../src/ai/contextUsage.js';
+import { KnowledgeHubError } from '../src/types/errors.js';
 import { readKnowledgeRecord, type ReadContext } from '../src/services/knowledge/reader.js';
 import { needsWithheldTurnNotice, scrubExcludedHistory, WITHHELD_TURN_NOTICE } from '../src/services/knowledge/historyScrub.js';
 import { pageHasExcludedSource } from '../src/services/knowledge/pageExclusions.js';
@@ -196,17 +197,14 @@ test('CTX-06 when exclusions cannot be loaded, retrieval fails closed with a vis
     if (sql.includes('excluded_sources')) throw new Error('db down');
     return { rows: [] };
   });
-  const seen: LlmMessage[][] = [];
-  const completion = mock.method(FoundryClient.prototype, 'chatWithTools', async (_m, messages) => {
-    seen.push([...messages]);
-    return seen.length === 1
-      ? { content: '', toolCalls: [{ id: 'c1', type: 'function', function: { name: 'read_knowledge_record', arguments: JSON.stringify({ kind: 'note', id: NOTE_A }) } }], finishReason: 'tool_calls' }
-      : { content: 'I could not check your exclusions, so I did not read it.', toolCalls: [], finishReason: 'stop' };
-  });
+  const completion = mock.method(FoundryClient.prototype, 'chatWithTools', async () => ({ content: 'unexpected', toolCalls: [], finishReason: 'stop' }));
   try {
-    await handleConversationTurn(db, [], 'Read my launch note', 'standard', 'general', SESSION, undefined, undefined, {}, { contextUsed: emptyContextUsed() });
-    const toolMessage = (seen[1] ?? []).find((m) => m.role === 'tool');
-    assert.ok(toolMessage && String(toolMessage.content).includes('exclusions_unavailable'));
+    await assert.rejects(
+      handleConversationTurn(db, [], 'Read my launch note', 'standard', 'general', SESSION, undefined, undefined, {}, { contextUsed: emptyContextUsed() }),
+      (error: unknown) => error instanceof KnowledgeHubError && error.statusCode === 503
+        && error.code === 'EXCLUSIONS_UNAVAILABLE' && error.message.includes('no sources were read'),
+    );
+    assert.equal(completion.mock.callCount(), 0);
     assert.ok(!sqls.some((sql) => /FROM notes|FROM content_items/.test(sql)), sqls.join('\n'));
     const direct = await executeToolCall(db, 'search_knowledge_base', JSON.stringify({ query: 'launch' }), undefined, { sessionId: SESSION, exclusionsFailed: true });
     assert.equal((direct as { code: string }).code, 'exclusions_unavailable');

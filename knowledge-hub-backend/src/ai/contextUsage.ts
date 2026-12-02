@@ -4,6 +4,7 @@
  * auto-retrieval for the rest of the chat.
  */
 import type { Pool } from 'pg';
+import { KnowledgeHubError } from '../types/errors.js';
 import { RECORD_TOOLS, recordRecordTool, recordStructuredTool, STRUCTURED_RESULT_TOOLS } from './knowledge/toolRecords.js';
 import { markUnavailable, noteFound, noteRead, summariseLedger, type EvidenceLedger, type EvidenceSummary } from './knowledge/evidence.js';
 
@@ -237,11 +238,16 @@ export function filterExcluded(result: unknown, excluded: Set<string>): unknown 
 }
 
 export async function getExcludedSources(db: Pool, sessionId: string): Promise<UsedSource[]> {
-  const { rows } = await db.query<{ excluded_sources: UsedSource[] | null }>(
-    `SELECT excluded_sources FROM ai_chat_sessions WHERE id = $1`,
-    [sessionId],
-  );
-  return rows[0]?.excluded_sources ?? [];
+  try {
+    const { rows } = await db.query<{ excluded_sources: UsedSource[] | null }>(
+      `SELECT excluded_sources FROM ai_chat_sessions WHERE id = $1`,
+      [sessionId],
+    );
+    return rows[0]?.excluded_sources ?? [];
+  } catch (error) {
+    console.error('[Athena] Source exclusions unavailable:', error);
+    throw new KnowledgeHubError('Source exclusions could not be verified, so no sources were read. Try again shortly.', 503, 'EXCLUSIONS_UNAVAILABLE');
+  }
 }
 
 export async function excludeSource(db: Pool, sessionId: string, source: UsedSource): Promise<UsedSource[]> {
