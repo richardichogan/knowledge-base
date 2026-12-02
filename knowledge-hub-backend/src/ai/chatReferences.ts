@@ -2,6 +2,10 @@ import type { Pool } from 'pg';
 import { canonicalContentSql } from '../db/contentVisibility.js';
 import { renderNoteAsText } from '../services/noteTextService.js';
 import { ValidationError } from '../types/errors.js';
+import { resolveCanonical } from '../services/knowledge/reader.js';
+import { isExcluded } from '../services/knowledge/exclusions.js';
+import { hasExcludedLinkedSources } from '../services/knowledge/linkedNoteAccess.js';
+import { parseNoteContent } from '../utils/noteContent.js';
 
 type MentionType = 'person' | 'company' | 'project' | 'note' | 'document';
 export interface ChatMentionTarget { type: MentionType; id: string; title: string; href: string; detail: string }
@@ -72,7 +76,9 @@ export async function resolveChatReferences(db: Pool, texts: string[], excluded 
   const sections: string[] = [];
   const sources: Array<{ id: string; kind: string; title: string; url: string }> = [];
   for (const ref of refs) {
-    if (excluded.has(ref.id)) {
+    const canonical = excluded.size > 0
+      ? await resolveCanonical(db, ref.type === 'note' ? 'note' : 'content-item', ref.id) : null;
+    if (isExcluded(canonical?.aliases ?? [ref.id], excluded)) {
       if (current.some(item => item.type === ref.type && item.id === ref.id)) {
         throw new ValidationError('This mentioned source was excluded from the chat. Choose “Use again” in its Used sources before mentioning it.');
       }
@@ -91,6 +97,12 @@ export async function resolveChatReferences(db: Pool, texts: string[], excluded 
         throw new ValidationError(`The mentioned ${ref.type} is unavailable or has no readable content. Remove it or choose another source.`);
       }
       sections.push(`Previously mentioned ${ref.type} ${ref.id} is now unavailable. Do not infer its contents.`);
+      continue;
+    }
+    if (ref.type === 'note' && await hasExcludedLinkedSources(db, parseNoteContent(row.body).blocks, excluded)) {
+      if (current.some(item => item.type === ref.type && item.id === ref.id)) {
+        throw new ValidationError('This mentioned note refers to a source excluded from the chat. Choose “Use again” before mentioning it.');
+      }
       continue;
     }
     const body = ref.type === 'note' ? await renderNoteAsText(db, row.body) : row.body;

@@ -44,6 +44,7 @@ import { startTurnJob } from '../ai/turnJobs.js';
 import { offeredModelChoices, findModelChoice, defaultModelIdForPersona } from '../ai/modelChoices.js';
 import { AI_BACKGROUND_TURN_BUDGET_MS } from '../config/constants.js';
 import { getExcludedSources, excludeSource, includeSource } from '../ai/contextUsage.js';
+import { excludedSafeUserContent, needsWithheldTurnNotice, WITHHELD_TURN_NOTICE } from '../services/knowledge/historyScrub.js';
 import { writeXlsx, type SheetRows } from '../integrations/github/xlsxWriter.js';
 import { addScreen, listScreens, getScreenImage, updateScreen, reorderScreens, setAnnotation, clearAnnotation, deleteScreen } from '../ai/chatScreens.js';
 import { textToBlocks } from '../ai/chatTools.js';
@@ -246,14 +247,22 @@ router.post('/session/:sessionId/messages/:messageId/alternates', route(async (r
   const messageId = param(req, 'messageId');
   const turn = await getTurnForAlternate(db, sessionId, messageId);
   if (turn === null) throw new NotFoundError('Reply');
+  const initialExclusions = (await getExcludedSources(db, sessionId)).map(source => source.id);
+  const message = initialExclusions.length ? excludedSafeUserContent(turn.originalUserMessage) : turn.userMessage;
+  if (message === null) throw new ValidationError('This earlier message cannot be separated safely from an attached document while sources are excluded. The original conversation is unchanged.');
   const turnId = randomUUID();
   startTurnJob(
-    turnId, sessionId, turn.userMessage,
+    turnId, sessionId, message,
     async (hooks) => {
-      const reply = await handleConversationTurn(
-        db, turn.history, turn.userMessage, choice.model, turn.persona, sessionId, undefined, undefined, {},
-        { ...hooks, budgetMs: AI_BACKGROUND_TURN_BUDGET_MS, readOnlyTools: true, ...(choice.route !== undefined && { modelRoute: choice.route }) },
+      let reply = await handleConversationTurn(
+        db, turn.history, message, choice.model, turn.persona, sessionId, undefined, undefined, {},
+        { ...hooks, referenceExclusionIds: initialExclusions, budgetMs: AI_BACKGROUND_TURN_BUDGET_MS, readOnlyTools: true,
+          ...(choice.route !== undefined && { modelRoute: choice.route }) },
       );
+      if (initialExclusions.length && needsWithheldTurnNotice(turn.history)) {
+        reply = `${reply.trim()}\n\n${WITHHELD_TURN_NOTICE}`;
+        hooks.onDelta?.(`\n\n${WITHHELD_TURN_NOTICE}`);
+      }
       const { rows } = await db.query<{ id: string }>(
         `INSERT INTO chat_alternates (session_id, message_id, model, content) VALUES ($1, $2, $3, $4) RETURNING id::text`,
         [sessionId, messageId, choice.id, reply],

@@ -75,6 +75,10 @@ test('page selection keeps explicit, ambiguous and attached sources', () => {
   assert.equal(excludeUnrelatedPage(true, prediction, { ...page, images: 'An attached image' }, 'What is the weather?'), false);
   assert.equal(excludeUnrelatedPage(true, prediction, { ...page, type: 'canvas' }, 'What is the weather?'), true);
   assert.equal(excludeUnrelatedPage(true, prediction, { ...page, designId: 'design-123' }, 'What is the weather?'), true);
+  assert.equal(excludeUnrelatedPage(true, prediction, { ...page, designId: 'design-123' }, 'Check design-123'), false);
+  assert.equal(excludeUnrelatedPage(true, prediction, { ...page, workContentId: 'work-123' }, 'What is the weather?', undefined, ['work-123']), false);
+  assert.equal(excludeUnrelatedPage(true, prediction, page, 'What is the weather?', undefined, ['NOTE-456'], 'map:note-456'), false);
+  assert.equal(excludeUnrelatedPage(true, prediction, { ...page, podcastEpisodeId: 'episode-123' }, 'Read episode-123'), false);
   assert.equal(excludeUnrelatedPage(true, prediction, { ...page, type: 'document', id: 'doc:123' }, 'What is the weather?'), true);
   assert.equal(excludeUnrelatedPage(true, prediction, { ...page, selectedIds: { nodes: ['node'], edges: [] } }, 'What is the weather?'), false);
   assert.equal(excludeUnrelatedPage(true, prediction, { ...page, type: 'comparison' }, 'What is the weather?'), false);

@@ -7,7 +7,7 @@
  * new one (a direct model call, a Foundry agent or a worker service such as a
  * Microsoft Agent Framework app) needs no changes anywhere else.
  */
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 
 /** What a running specialist can do: report progress and check for shutdown. */
 export interface SpecialistContext {
@@ -37,6 +37,10 @@ export interface SpecialistResult {
   summary: string;
   /** Retained work is unfinished; requeue the same job after this delay, without a completion notice. */
   continueAfterMs?: number;
+  /** Revalidate conversation access in the same transaction that saves the outcome. */
+  beforeCommit?: (client: PoolClient) => Promise<void>;
+  /** Preserve this job's saved result and restart its work in a separate job. */
+  restartInput?: Record<string, unknown>;
 }
 
 export interface Specialist {
@@ -51,6 +55,8 @@ export interface Specialist {
   parseInput?: (input: Record<string, unknown>) => Record<string, unknown>;
   /** Captures server-owned source context at handoff rather than at worker execution. */
   captureInput?: (db: Pool, subjectId: string, input: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  /** Excludes server-captured context from the identity of a repeated request. */
+  requestIdentity?: (input: Record<string, unknown>) => Record<string, unknown>;
   /** Jobs that must run first. Evaluated at handoff time. */
   prerequisites?: (db: Pool, subjectId: string, input: Record<string, unknown>) => Promise<Prerequisite[]>;
   /** Rewrites existing work, so the user must confirm before it starts. */

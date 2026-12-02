@@ -7,7 +7,9 @@ import type { Request, Response, NextFunction } from 'express';
 import { getDb } from '../db/db.js';
 import { handleConversationTurn, type TurnHooks, summariseSession, rollUpConversationSummary, formatSessionForThink, summarizeNoteContent, generateSessionTitle } from '../ai/conversationService.js';
 import { activeTopicHistory, startRoutingShadow } from '../ai/routingShadow.js';
-import { getOrCreateSessionHistory, getModelHistory, appendTurn, toConversationMessages, setSessionTitleIfMissing, listSessions, deleteSession, rollUpSummaryIfNeeded, getSessionPersona, setSessionPersona, getSessionProjectId, setSessionProjectId, getSessionIdForNote, linkSessionToNote, getSessionIdForItem, linkSessionToItem, ITEM_KEY_PATTERN, setGeneratedSessionTitle, renameSession, setSessionPinned, countUserTurns, searchSessions, setPendingTurn, getPendingTurn, setNextSteps, setNoteEditReceipt, parseNoteEditReceipt } from '../ai/chatSessionStore.js';
+import { excludedSafeUserContent, needsWithheldTurnNotice, scrubExcludedHistory, WITHHELD_TURN_NOTICE } from '../services/knowledge/historyScrub.js';
+import { getOrCreateSessionHistory, getModelHistory, appendTurn, toConversationMessages, setSessionTitleIfMissing, listSessions, deleteSession, rollUpSummaryIfNeeded, rollUpExcludedUserSummaryIfNeeded, getSessionPersona, setSessionPersona, getSessionProjectId, setSessionProjectId, getSessionIdForNote, linkSessionToNote, getSessionIdForItem, linkSessionToItem, ITEM_KEY_PATTERN, setGeneratedSessionTitle, renameSession, setSessionPinned, countUserTurns, searchSessions, setPendingTurn, getPendingTurn, setNextSteps, setNoteEditReceipt, parseNoteEditReceipt } from '../ai/chatSessionStore.js';
+import { pageHasExcludedSource } from '../services/knowledge/pageExclusions.js';
 import { proposeWriteAction, confirmWriteAction, cancelWriteAction, getPendingProposals } from '../ai/writeActionService.js';
 import { textToBlocks } from '../ai/chatTools.js';
 import { draftSpecFromSession } from '../ai/specDraft.js';
@@ -151,7 +153,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   }, 25_000);
   memoryHeartbeat.unref();
   try {
-  return await withTurnTrace(db, effectiveSessionId, { message, uiContext: reqBody['uiContext'], requestedPageContext, noteId, projectId, model,
+  return await withTurnTrace(db, effectiveSessionId, { message, uiContext: reqBody['uiContext'], modelPageContextSupplied: requestedPageContext !== undefined, noteId, projectId, model,
     persona: requestedPersona, outputsPanel, screenReview }, hooks.signal, async () => {
   const fullHistory = await withTurnSpan('chat.load_session', 'context', () => getOrCreateSessionHistory(db, effectiveSessionId));
   if ('skillId' in reqBody) {
@@ -174,7 +176,12 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     }
   }
   const isFirstMessage = fullHistory.length === 0;
-  let modelHistory = await getModelHistory(db, effectiveSessionId);
+  const initialExclusions = new Set((await getExcludedSources(db, effectiveSessionId)).map(source => source.id));
+  if (initialExclusions.size > 0) {
+    await rollUpExcludedUserSummaryIfNeeded(db, effectiveSessionId,
+      (prev, batch) => rollUpConversationSummary(prev, toConversationMessages(batch)));
+  }
+  let modelHistory = await getModelHistory(db, effectiveSessionId, initialExclusions.size > 0);
 
   // Remembers which Think note (if any) this chat belongs to, so the
   // embedded Athena panel can restore it when the user switches back to
@@ -200,6 +207,9 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     await setSessionPersona(db, effectiveSessionId, requestedPersona);
   }
   const persona = requestedPersona ?? (await getSessionPersona(db, effectiveSessionId));
+  const routingExclusions = new Set((await getExcludedSources(db, effectiveSessionId)).map(source => source.id));
+  modelHistory = await scrubExcludedHistory(db, modelHistory, routingExclusions);
+  const routingPageExcluded = await pageHasExcludedSource(db, pageContext, typeof noteId === 'string' ? noteId : undefined, routingExclusions);
   const routingWorkstream = (await db.query<{ id: string; name: string }>(
     `SELECT p.id::text, p.name FROM ai_chat_sessions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1`,
     [effectiveSessionId]).catch((error: unknown) => {
@@ -207,7 +217,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     return { rows: [] as Array<{ id: string; name: string }> };
   })).rows[0];
   const routingPrediction = startRoutingShadow({
-    userMessage: message, history: modelHistory, pageContext, persona, workstream: routingWorkstream, onLongTask: hooks.promoteToBackground,
+    userMessage: message, history: modelHistory, pageContext: routingPageExcluded ? undefined : pageContext, persona, workstream: routingWorkstream, onLongTask: hooks.promoteToBackground,
   });
 
   // Brainstorm, Blog Post and Demo Designer use the reasoning slot (its deployment
@@ -293,11 +303,13 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   hooks.signal?.throwIfAborted();
   modelHistory = activeTopicHistory(modelHistory, topicShift);
   hooks = { ...hooks, routing };
+  const referenceExclusions = new Set((await getExcludedSources(db, effectiveSessionId)).map(source => source.id));
   const referenced = await resolveChatReferences(db, [
     ...modelHistory.filter(item => item.role === 'user').map(item => item.content),
     message,
-  ], new Set((await getExcludedSources(db, effectiveSessionId)).map(source => source.id)));
+  ], referenceExclusions);
   hooks = { ...hooks, referencedSourceIds: referenced.sources.map(source => source.id),
+    referenceExclusionIds: [...referenceExclusions],
     hasExplicitReferenceContext: !!hooks.referenceBlock || !!referenced.block,
     referenceBlock: [hooks.referenceBlock, referenced.block, backgroundWorkContextBlock(reqBody['backgroundWork']),
     describeBackgroundJobs(effectiveSessionId, hooks.turnId)].filter(Boolean).join('\n\n') };
@@ -314,7 +326,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   // is shown is kept in the chat once; every other persona stores only a marker (see below). When the chat
   // already holds it, the copy in view is not sent a second time.
   const documentMarker = pageContext !== undefined ? `[Viewing ${pageContext.type}: "${pageContext.title}"]` : '';
-  const keepsDocument = persona === 'podcast_show_notes' && pageContext?.type === 'document'
+  const keepsDocument = !routingPageExcluded && persona === 'podcast_show_notes' && pageContext?.type === 'document'
     && typeof pageContext.detail === 'string' && pageContext.detail !== '';
   const alreadyHeld = keepsDocument
     && modelHistory.some((m) => m.role === 'user' && m.content.startsWith(documentMarker) && m.content.length > 5_000);
@@ -342,7 +354,10 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
       return modelReply;
     });
   // Demo intro/exit pages live in the reply itself (rendered by the chat), so Athena sees them in history.
-  const reply = demoBookends.length > 0 ? `${deliveredReply.trim()}\n\n${demoBookendsBlock(demoBookends[0]!)}` : deliveredReply;
+  let reply = demoBookends.length > 0 ? `${deliveredReply.trim()}\n\n${demoBookendsBlock(demoBookends[0]!)}` : deliveredReply;
+  const lastWithheld = needsWithheldTurnNotice(fullHistory)
+    ? [...fullHistory].reverse().find(item => item.role === 'user' && excludedSafeUserContent(item.content) === null)
+    : undefined;
   // Suggested next steps, made while the reply is saved (a few seconds at most).
   hooks.onActivity?.('Finishing up');
   void noteChatNextStepChoice(db, effectiveSessionId, message).catch(() => { /* the ledger is reporting only */ });
@@ -365,10 +380,15 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
       ? `${documentMarker}\n${message}`
       : message;
   hooks.signal?.throwIfAborted();
-  const { assistantMessageId } = await withTurnSpan('chat.persist', 'persistence', () =>
+  const { assistantMessageId, noticeAdded } = await withTurnSpan('chat.persist', 'persistence', () =>
     appendTurn(db, effectiveSessionId, historyMessage, reply, { persona, sources, contextUsed,
       topicChanged: topicShift !== '', confidentTopicChanged: routing.confidentTopicShift,
-      confidentTopicContinuity: routing.confidentTopicContinuity }));
+      confidentTopicContinuity: routing.confidentTopicContinuity,
+      ...(lastWithheld?.id ? { withheldNotice: { throughId: lastWithheld.id, text: WITHHELD_TURN_NOTICE } } : {}) }));
+  if (noticeAdded) {
+    reply = `${reply}\n\n${WITHHELD_TURN_NOTICE}`;
+    hooks.onDelta?.(`\n\n${WITHHELD_TURN_NOTICE}`);
+  }
   await linkTraceMessage(assistantMessageId);
   await linkChatHandoffs(db, effectiveSessionId, assistantMessageId)
     .catch((error: unknown) => { console.error('[agents] Could not link chat handoffs to their commissioning message:', error); });
@@ -391,11 +411,20 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   });
   // Fire-and-forget: fold older messages into the rolling summary once the
   // session grows past the trigger threshold. Never blocks the reply.
-  void rollUpSummaryIfNeeded(db, effectiveSessionId, (prev, batch) =>
-    rollUpConversationSummary(prev, toConversationMessages(batch)),
-  ).catch(() => {
-    // Summarisation is a cost/context optimisation, not correctness-critical — a failed
-    // roll-up just means this session keeps replaying full recent history a bit longer.
+  void (async () => {
+    if ((await getExcludedSources(db, effectiveSessionId)).length > 0) {
+      await rollUpExcludedUserSummaryIfNeeded(db, effectiveSessionId,
+        (prev, batch) => rollUpConversationSummary(prev, toConversationMessages(batch)));
+      return;
+    }
+    await rollUpSummaryIfNeeded(db, effectiveSessionId, async (prev, batch) => {
+      if ((await getExcludedSources(db, effectiveSessionId)).length > 0) {
+        throw new Error('Source exclusions changed before the rolling summary was generated.');
+      }
+      return rollUpConversationSummary(prev, toConversationMessages(batch));
+    });
+  })().catch((error: unknown) => {
+    console.error('[chat] Rolling summary was not updated:', error);
   });
 
   // Keep the chat's Decisions list up to date (specialist personas, or when turned on).

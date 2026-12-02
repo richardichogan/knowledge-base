@@ -136,8 +136,9 @@ export async function capturePrepHistory(db: Pool, noteId: string, input: Record
 export async function readPrepHistory(
   db: Pool, sessionId: string | null, snapshot: unknown,
 ): Promise<Array<{ role: 'user' | 'assistant'; content: string }>> {
-  if (snapshot === undefined) return sessionId ? getSessionHistory(db, sessionId) : [];
-  const captured = parsePrepHistorySnapshot(snapshot);
+  const captured = snapshot === undefined
+    ? { sessionId, messages: sessionId ? await getSessionHistory(db, sessionId) : [] }
+    : parsePrepHistorySnapshot(snapshot);
   if (captured.sessionId !== sessionId) throw conflict();
   const excluded = sessionId ? new Set((await getExcludedSources(db, sessionId)).map(source => source.id)) : new Set<string>();
   return scrubExcludedHistory(db, captured.messages, excluded);

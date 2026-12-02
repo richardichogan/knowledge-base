@@ -8,5 +8,6 @@ registerSpecialist({
   subjectType: 'diagram',
   resolveSubject: resolveDiagramSubject,
   parseInput: prepareDiagramInput,
+  requestIdentity: ({ conversationSnapshot: _snapshot, ...input }) => input,
   run: runDiagramDesigner,
 });

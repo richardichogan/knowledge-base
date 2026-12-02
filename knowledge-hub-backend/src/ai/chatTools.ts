@@ -2081,7 +2081,7 @@ export async function executeToolCall(
             const images = imageUrls.length ? await db.query<{ blob_url: string; caption: string; vision_analysis: string }>(
               'SELECT blob_url, caption, vision_analysis FROM kb_images WHERE blob_url = ANY($1::text[])', [imageUrls],
             ) : { rows: [] };
-            return { sectionId, blocks: await scriptVisualNarration(section), cueBlocks: visualSourceBlocks(section), scenes: visuals?.scenes ?? [], grammar: VISUAL_GRAMMAR,
+            return { sectionId, blocks: await scriptVisualNarration(section, db, turn.excludedIds), cueBlocks: visualSourceBlocks(section), scenes: visuals?.scenes ?? [], grammar: VISUAL_GRAMMAR,
               imageEvidence: imageUrls.map(url => {
                 const image = images.rows.find(image => image.blob_url === url);
                 return { url, caption: image?.caption ?? '', visualAnalysis: image?.vision_analysis ?? '',

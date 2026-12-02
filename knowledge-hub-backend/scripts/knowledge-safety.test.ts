@@ -6,7 +6,11 @@ import { executeToolCall } from '../src/ai/chatTools.js';
 import { FoundryClient, type LlmMessage } from '../src/ai/foundryClient.js';
 import { emptyContextUsed } from '../src/ai/contextUsage.js';
 import { readKnowledgeRecord, type ReadContext } from '../src/services/knowledge/reader.js';
-import { scrubExcludedHistory, EXCLUDED_REPLY_PLACEHOLDER } from '../src/services/knowledge/historyScrub.js';
+import { needsWithheldTurnNotice, scrubExcludedHistory, WITHHELD_TURN_NOTICE } from '../src/services/knowledge/historyScrub.js';
+import { pageHasExcludedSource } from '../src/services/knowledge/pageExclusions.js';
+import { hasExcludedLinkedSources } from '../src/services/knowledge/linkedNoteAccess.js';
+import { expandBlogExclusions } from '../src/services/knowledge/blogExclusions.js';
+import { commissionDocumentCompilation } from '../src/work/documentCompiler.js';
 import { detectStrictProjectScope } from '../src/services/knowledge/scope.js';
 import {
   ITEM_DOC, MIRROR_A, NODE_A, NODE_DANGLING, NOTE_A, NOTE_B, OTHER_SESSION, SESSION, addNote, asPool, excludeInSession, knowledgeFixture,
@@ -14,6 +18,15 @@ import {
 
 const ctx = (over: Partial<ReadContext> = {}): ReadContext => ({ sessionId: SESSION, loadExcluded: async () => new Set(), ...over });
 const SECRET_BODY = 'The confidential launch codename is BLUEHERON and the budget is forty thousand pounds.';
+
+test('blog exclusions resolve graph aliases through note mirrors', async () => {
+  const db = await seededNote();
+  try {
+    const excluded = await expandBlogExclusions(asPool(db), new Set([NODE_A]));
+    assert.ok(excluded.has(NOTE_A));
+    assert.ok(excluded.has(MIRROR_A));
+  } finally { await db.close(); }
+});
 
 async function seededNote() {
   const db = await knowledgeFixture();
@@ -36,6 +49,34 @@ test('SAFE-01 excluding any alias excludes the record through every alias, with 
   }
 });
 
+test('open pages and linked script mentions respect canonical exclusions', async () => {
+  const db = await seededNote();
+  const pool = asPool(db);
+  const page = { type: 'note', id: NOTE_A, title: 'Confidential launch plan', detail: SECRET_BODY };
+  const mention = [{ type: 'noteMention', props: { noteId: NOTE_A } }];
+  for (const alias of [NOTE_A, MIRROR_A, NODE_A]) {
+    assert.equal(await pageHasExcludedSource(pool, page, NOTE_A, new Set([alias])), true);
+    assert.equal(await hasExcludedLinkedSources(pool, mention, new Set([alias])), true);
+  }
+  assert.equal(await pageHasExcludedSource(pool, page, NOTE_A, new Set([NOTE_B])), false);
+  assert.equal(await hasExcludedLinkedSources(pool, mention, new Set([NOTE_B])), false);
+});
+
+test('document compilation excludes graph aliases from explicit and title-selected sources', async () => {
+  const db = await knowledgeFixture();
+  await db.query(`INSERT INTO content_items (id,source,title,body) VALUES ($1,'user-upload','Secret spec','Private details')`, [ITEM_DOC]);
+  await db.query(`INSERT INTO nodes (id,ref_id,ref_type) VALUES ($1,$2,'content_item')`, [NODE_A, ITEM_DOC]);
+  await excludeInSession(db, SESSION, NODE_A);
+  const turn = { userId: 'owner', sessionId: SESSION, userMessage: 'Compile the spec',
+    workforceRequestId: 'request', readOnly: false, exclusionsFailed: false, excludedIds: new Set([NODE_A]), strictProjectId: null };
+  await assert.rejects(commissionDocumentCompilation(asPool(db), { compileBrief: {
+    title: 'Result', instruction: 'Summarise', sources: [{ id: ITEM_DOC, title: 'Secret spec' }],
+  } }, turn), /excluded/);
+  await assert.rejects(commissionDocumentCompilation(asPool(db), { compileBrief: {
+    title: 'Result', instruction: 'Summarise', titlePattern: 'Secret spec',
+  } }, turn), /No Library documents match/);
+});
+
 test('SAFE-02 a stale graph node whose record was deleted is rejected, never read from cache', async () => {
   const db = await knowledgeFixture();
   await db.query(`INSERT INTO nodes (id, ref_id, ref_type, title) VALUES ($1,$2,'note','Deleted note title')`, [NODE_DANGLING, NOTE_B]);
@@ -43,19 +84,34 @@ test('SAFE-02 a stale graph node whose record was deleted is rejected, never rea
   assert.deepEqual(result, { status: 'not_found' });
 });
 
-test('SAFE-03 earlier assistant replies quoting a newly excluded source are scrubbed from history', async () => {
+test('SAFE-03 exclusions withhold prior assistant replies and summaries without changing user messages', async () => {
   const db = await seededNote();
   const history = [
+    { role: 'system', content: 'Earlier summary: the launch codename is BLUEHERON.' },
     { role: 'user', content: 'What is in the launch plan?' },
     { role: 'assistant', content: `The note says: "${SECRET_BODY}"` },
-    { role: 'assistant', content: 'An unrelated earlier answer that is long enough to matter but quotes nothing.' },
+    { role: 'assistant', content: 'The launch uses a bird name and a five-figure budget.' },
   ];
   const scrubbed = await scrubExcludedHistory(asPool(db), history, new Set([NODE_A]));
-  assert.equal(scrubbed[0]!.content, history[0]!.content);
-  assert.equal(scrubbed[1]!.content, EXCLUDED_REPLY_PLACEHOLDER);
-  assert.equal(scrubbed[2]!.content, history[2]!.content);
+  assert.deepEqual(scrubbed, [history[1]]);
   assert.ok(!JSON.stringify(scrubbed).includes('BLUEHERON'));
   assert.deepEqual(await scrubExcludedHistory(asPool(db), history, new Set()), history);
+  const userOnlySummary = { role: 'system', content: 'Summary of user messages only', summaryKind: 'user-only' as const };
+  assert.deepEqual(await scrubExcludedHistory(asPool(db), [userOnlySummary], new Set([NODE_A])), [userOnlySummary]);
+  const decorated = [
+    { role: 'user', content: '[Viewing document: "Source"]\nprivate document\n\n---\n\nMy question' },
+    { role: 'user', content: '[Viewing document: "Source"]\nprivate\n\n---\n\nambiguous\n\n---\n\nMy question' },
+    { role: 'user', content: '[Viewing note: "Source"]\nA follow-up' },
+    { role: 'user', content: '[Viewing document: "Source"]\nA regular question\n\n---\n\nwith a separator' },
+    { role: 'user', content: '[Viewing document: "Source"]\nA document or question without a separator' },
+  ];
+  assert.deepEqual(await scrubExcludedHistory(asPool(db), decorated, new Set([NODE_A])), [
+    { role: 'user', content: 'A follow-up' },
+  ]);
+  assert.deepEqual(await scrubExcludedHistory(asPool(db), decorated, new Set()), decorated);
+  assert.equal(needsWithheldTurnNotice(decorated), true);
+  assert.equal(needsWithheldTurnNotice([...decorated, { role: 'assistant', content: WITHHELD_TURN_NOTICE }]), false);
+  assert.equal(needsWithheldTurnNotice([...decorated, { role: 'assistant', content: WITHHELD_TURN_NOTICE }, decorated[1]!]), true);
 });
 
 test('SAFE-04 exclusions are revalidated after the read, so an in-flight exclusion blocks the result', async () => {

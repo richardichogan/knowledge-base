@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import type { Pool } from 'pg';
-import { appendTurn, getModelHistory, getSessionHistory, readPastChat, rollUpSummaryIfNeeded, searchPastChats, searchReferencedPastChats } from '../src/ai/chatSessionStore.js';
+import { appendTurn, getModelHistory, getSessionHistory, getTurnForAlternate, readPastChat, rollUpExcludedUserSummaryIfNeeded, rollUpSummaryIfNeeded, searchPastChats, searchReferencedPastChats } from '../src/ai/chatSessionStore.js';
 import { AI_ROLLING_SUMMARY_TRIGGER_MESSAGES } from '../src/config/constants.js';
 
 async function fixture(): Promise<PGlite> {
@@ -14,6 +14,10 @@ async function fixture(): Promise<PGlite> {
       updated_at timestamptz NOT NULL,
       summary text,
       summarized_through_id bigint NOT NULL DEFAULT 0,
+      excluded_user_summary text,
+      excluded_user_summary_through_id bigint NOT NULL DEFAULT 0,
+      excluded_notice_through_id bigint NOT NULL DEFAULT 0,
+      excluded_sources jsonb NOT NULL DEFAULT '[]',
       topic_start_message_id bigint,
       from_think boolean NOT NULL DEFAULT false
     );
@@ -24,7 +28,7 @@ async function fixture(): Promise<PGlite> {
       content text NOT NULL,
       created_at timestamptz NOT NULL DEFAULT NOW(),
       persona text,
-      sources jsonb,
+      sources text[],
       context_used jsonb,
       next_steps jsonb,
       note_edit_receipt jsonb
@@ -42,6 +46,53 @@ async function fixture(): Promise<PGlite> {
   `);
   return db;
 }
+
+test('alternative replies retain the original decorated message for exclusion checks', async () => {
+  const db = await fixture();
+  const sessionId = '00000000-0000-0000-0000-000000000003';
+  const pool = db as unknown as Pool;
+  const original = '[Viewing document: "Source"]\nDocument\n\n---\n\nQuestion';
+  try {
+    const { assistantMessageId } = await appendTurn(pool, sessionId, original, 'Answer');
+    const turn = await getTurnForAlternate(pool, sessionId, assistantMessageId);
+    assert.equal(turn?.originalUserMessage, original);
+    assert.equal(turn?.userMessage, 'Document\n\n---\n\nQuestion');
+  } finally { await db.close(); }
+});
+
+test('author-context chat reads withhold excluded messages and embedded documents', async () => {
+  const db = await fixture();
+  const sessionId = '00000000-0000-0000-0000-000000000003';
+  const pool = db as unknown as Pool;
+  try {
+    const secret = await db.query<{ id: number }>(`INSERT INTO ai_chat_messages (session_id,role,content)
+      VALUES ($1,'user','A directly excluded message') RETURNING id`, [sessionId]);
+    await db.query(`INSERT INTO ai_chat_messages (session_id,role,content) VALUES ($1,'user',$2)`,
+      [sessionId, '[Viewing document: "Source"]\nprivate document\n\n---\n\nQuestion']);
+    const read = await readPastChat(pool, sessionId, 20, undefined, new Set([String(secret.rows[0]!.id)]));
+    assert.ok(read);
+    assert.ok(!JSON.stringify(read).includes('directly excluded'));
+    assert.ok(!JSON.stringify(read).includes('private document'));
+    assert.equal(await readPastChat(pool, sessionId, 20, undefined, new Set([sessionId])), null);
+  } finally { await db.close(); }
+});
+
+test('withheld-message notice is saved once per affected history and only while exclusions are active', async () => {
+  const db = await fixture();
+  const sessionId = '00000000-0000-0000-0000-000000000003';
+  const pool = db as unknown as Pool;
+  try {
+    const saved = await db.query<{ id: number }>(`INSERT INTO ai_chat_messages (session_id,role,content)
+      VALUES ($1,'user',$2) RETURNING id`, [sessionId, '[Viewing document: "Source"]\nAmbiguous']);
+    const notice = { throughId: String(saved.rows[0]!.id), text: 'Messages were withheld.' };
+    assert.equal((await appendTurn(pool, sessionId, 'Question', 'Answer', { withheldNotice: notice })).noticeAdded, false);
+    await db.query(`UPDATE ai_chat_sessions SET excluded_sources='[{"id":"excluded"}]'::jsonb WHERE id=$1`, [sessionId]);
+    assert.equal((await appendTurn(pool, sessionId, 'Question', 'Answer', { withheldNotice: notice })).noticeAdded, true);
+    assert.equal((await appendTurn(pool, sessionId, 'Question', 'Answer', { withheldNotice: notice })).noticeAdded, false);
+    const history = await getSessionHistory(pool, sessionId);
+    assert.equal(history.filter(item => item.content.includes(notice.text)).length, 1);
+  } finally { await db.close(); }
+});
 
 test('a saved topic boundary excludes old messages and summary from follow-ups but preserves the transcript', async () => {
   const db = await fixture();
@@ -68,6 +119,78 @@ test('a saved topic boundary excludes old messages and summary from follow-ups b
   } finally {
     await db.close();
   }
+});
+
+test('excluded-source history uses a separate user-only summary and leaves the ordinary summary intact', async () => {
+  const db = await fixture();
+  const sessionId = '00000000-0000-0000-0000-000000000003';
+  const pool = db as unknown as Pool;
+  try {
+    await db.query('UPDATE ai_chat_sessions SET summary=$2 WHERE id=$1', [sessionId, 'Prior assistant summary']);
+    await db.query(`INSERT INTO ai_chat_messages (session_id,role,content)
+      SELECT $1,'user', CASE WHEN n=1 THEN '[Viewing document: "Private"]' || E'\\nsecret document\\n\\n---\\n\\nMy request'
+        WHEN n=2 THEN '[Viewing document: "Private"]' || E'\\nsecret\\n\\n---\\n\\nambiguous\\n\\n---\\n\\nMy request'
+        ELSE 'User request ' || n::text END FROM generate_series(1,$2::integer) n`,
+    [sessionId, AI_ROLLING_SUMMARY_TRIGGER_MESSAGES + 1]);
+    await db.query(`INSERT INTO ai_chat_messages (session_id,role,content) VALUES ($1,'assistant','Excluded paraphrase')`, [sessionId]);
+    await rollUpExcludedUserSummaryIfNeeded(pool, sessionId, async (previous, batch) => {
+      assert.equal(previous, null);
+      assert.ok(batch.every(message => message.role === 'user'));
+      assert.ok(!batch.some(message => message.content === 'My request'));
+      assert.ok(!JSON.stringify(batch).includes('secret'));
+      return 'Summary of earlier user requests';
+    });
+    const active = await getModelHistory(pool, sessionId, true);
+    assert.equal(active[0]?.summaryKind, 'user-only');
+    assert.match(active[0]!.content, /Summary of earlier user requests/);
+    assert.ok(active.slice(1).every(message => message.role === 'user'));
+    assert.ok(!JSON.stringify(active).includes('Excluded paraphrase'));
+    assert.match((await getModelHistory(pool, sessionId))[0]!.content, /Prior assistant summary/);
+    assert.ok((await getSessionHistory(pool, sessionId)).some(message => message.content === 'Excluded paraphrase'));
+  } finally { await db.close(); }
+});
+
+test('an in-flight user-only summary cannot restore an older topic', async () => {
+  const db = await fixture();
+  const sessionId = '00000000-0000-0000-0000-000000000003';
+  const pool = db as unknown as Pool;
+  try {
+    await db.query(`INSERT INTO ai_chat_messages (session_id,role,content)
+      SELECT $1,'user','Older topic' FROM generate_series(1,$2::integer)`,
+    [sessionId, AI_ROLLING_SUMMARY_TRIGGER_MESSAGES + 1]);
+    await rollUpExcludedUserSummaryIfNeeded(pool, sessionId, async () => {
+      await appendTurn(pool, sessionId, 'New topic', 'Fresh response', { topicChanged: true });
+      return 'Obsolete user summary';
+    });
+    assert.deepEqual((await getModelHistory(pool, sessionId, true)).map(message => message.content), ['New topic']);
+  } finally { await db.close(); }
+});
+
+test('concurrent user-only rollups do not overwrite a newer summary', async () => {
+  const db = await fixture();
+  const sessionId = '00000000-0000-0000-0000-000000000003';
+  const pool = db as unknown as Pool;
+  try {
+    await db.query(`INSERT INTO ai_chat_messages (session_id,role,content)
+      SELECT $1,'user','Request ' || n::text FROM generate_series(1,$2::integer) n`,
+    [sessionId, AI_ROLLING_SUMMARY_TRIGGER_MESSAGES]);
+    let arrivals = 0;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const summarise = async (): Promise<string> => {
+      arrivals++;
+      const version = arrivals;
+      if (arrivals === 2) release();
+      await gate;
+      return `Summary ${version}`;
+    };
+    await Promise.all([rollUpExcludedUserSummaryIfNeeded(pool, sessionId, summarise),
+      rollUpExcludedUserSummaryIfNeeded(pool, sessionId, summarise)]);
+    const history = await getModelHistory(pool, sessionId, true);
+    assert.match(history[0]!.content, /Summary [12]/);
+    assert.equal(arrivals, 2);
+    assert.equal(history.filter(message => message.summaryKind === 'user-only').length, 1);
+  } finally { await db.close(); }
 });
 
 test('an in-flight summary cannot restore the old topic after a new-topic turn is saved', async () => {

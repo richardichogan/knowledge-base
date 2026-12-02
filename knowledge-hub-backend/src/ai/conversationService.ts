@@ -35,10 +35,12 @@ import type { ToolImages } from './chatTools.js';
 import { buildAiContext, assembleMessages, assembleSmallTalkMessages } from './contextBuilder.js';
 import { getToolDefinitions, executeToolCall } from './chatTools.js';
 import { scrubExcludedHistory } from '../services/knowledge/historyScrub.js';
+import { pageHasExcludedSource } from '../services/knowledge/pageExclusions.js';
 import { AI_MAX_TOOL_ITERATIONS, AI_WRAP_UP_ROUND_MIN_MS, SHOW_NOTES_MAX_TOOL_ITERATIONS, AI_CHAT_MAX_TOKENS, AI_REASONING_MODEL_MAX_TOKENS, AI_CONVERSATION_TURN_BUDGET_MS, AI_MIN_TOOL_ROUND_BUDGET_MS } from '../config/constants.js';
 import { env } from '../config/env.js';
 import type { ConversationMessage } from '../types/aiContext.js';
 import type { AiModel, ChatPageContext } from '../types/aiContext.js';
+import { ConflictError } from '../types/errors.js';
 import { getSessionProjectId } from './chatSessionStore.js';
 import { ToolCatalog, LOAD_TOOLS } from './toolCatalog.js';
 import { getSessionSkill } from './chatSessionStore.js';
@@ -106,6 +108,7 @@ export interface TurnHooks {
   /** Already resolved by the chat route before historical references are loaded. */
   routing?: RoutingPrediction;
   referencedSourceIds?: readonly string[];
+  referenceExclusionIds?: readonly string[];
   hasExplicitReferenceContext?: boolean;
   onDelta?: (text: string) => void;
   /** The text streamed so far was a preamble to tool calls — clear it. */
@@ -219,10 +222,20 @@ function isStopped(hooks: TurnHooks): boolean {
  */
 export async function handleConversationTurn(...args: Parameters<typeof conversationTurn>): Promise<string> {
   const [db, history, userMessage, model, persona, sessionId, pageContext, , toolContext, hooks] = args;
-  return withTurnTrace(db, sessionId, { message: userMessage, model, persona, pageContext,
-    target: { noteId: toolContext?.noteId, designOwner: toolContext?.designOwner, podcastOwner: toolContext?.podcastOwner },
+  const excluded = new Set(sessionId ? (await getExcludedSources(db, sessionId)).map(source => source.id) : []);
+  if (hooks?.referenceExclusionIds && [...excluded].some(id => !hooks.referenceExclusionIds!.includes(id))) {
+    throw new ConflictError('Source exclusions changed while context was loading. Retry the request under the current restrictions.', 'CHAT_EXCLUSIONS_CHANGED');
+  }
+  const safeHistory = await scrubExcludedHistory(db, history, excluded);
+  const excludedPage = await pageHasExcludedSource(db, pageContext, toolContext?.noteId, excluded);
+  return withTurnTrace(db, sessionId, { message: userMessage, model, persona, pageContext: excludedPage ? undefined : pageContext,
+    target: excludedPage ? undefined : { noteId: toolContext?.noteId, designOwner: toolContext?.designOwner, podcastOwner: toolContext?.podcastOwner },
     readOnly: hooks?.readOnlyTools === true }, hooks?.signal,
-    async () => finalLinkCheck(await conversationTurn(...args), userMessage, history, hooks));
+    async () => {
+      const reply = await conversationTurn(...args);
+      const currentExcluded = new Set(sessionId ? (await getExcludedSources(db, sessionId)).map(source => source.id) : []);
+      return finalLinkCheck(reply, userMessage, await scrubExcludedHistory(db, safeHistory, currentExcluded), hooks);
+    });
 }
 
 function isLightSmallTalk(userMessage: string, hooks: TurnHooks): boolean {
@@ -239,15 +252,17 @@ async function smallTalkTurn(
   await recordTurnTrace('route.small_talk', { tools: 0, retrieval: false });
   const activeProjectId = sessionId !== undefined ? await getSessionProjectId(db, sessionId).catch(() => null) : null;
   const excluded = new Set(sessionId !== undefined
-    ? (await getExcludedSources(db, sessionId).catch(() => [])).map((s) => s.id)
+    ? (await getExcludedSources(db, sessionId)).map((s) => s.id)
     : []);
   const [standingBlock, safeHistory] = await Promise.all([
     buildStandingInstructionsBlock(db, { persona, projectId: activeProjectId, includeExamples: false }),
-    scrubExcludedHistory(db, history, excluded).catch(() => history.filter((m) => m.role !== 'assistant')),
+    scrubExcludedHistory(db, history, excluded),
   ]);
   const skills = await resolveSkillContext(db, persona, sessionId, false);
   hooks.signal?.throwIfAborted();
-  const messages: LlmMessage[] = assembleSmallTalkMessages(safeHistory, userMessage, persona, [standingBlock, skills].filter(Boolean).join('\n\n'), `Current UK date: ${ukClock().day}.`)
+  const excludedHistoryNotice = excluded.size > 0
+    ? 'Earlier assistant replies and the ordinary rolling summary were withheld because sources are excluded. Older user turns containing embedded documents may also be withheld when the message cannot be separated safely; do not assume you have seen them.' : '';
+  const messages: LlmMessage[] = assembleSmallTalkMessages(safeHistory, userMessage, persona, [standingBlock, skills, excludedHistoryNotice].filter(Boolean).join('\n\n'), `Current UK date: ${ukClock().day}.`)
     .map((m) => ({ role: m.role, content: m.content }) as LlmMessage);
   const client = getFoundryClient('chat').scoped({ persona, sessionId });
   const maxTokens = model === 'reasoning' ? AI_REASONING_MODEL_MAX_TOKENS : AI_CHAT_MAX_TOKENS;
@@ -305,19 +320,26 @@ async function conversationTurn(
   /** Live turn hooks (background turns): streamed text, activity lines, Stop, a longer time budget. */
   hooks: TurnHooks = {},
 ): Promise<string> {
-  await recordTurnTrace('context.resolved', { pageContext,
-    target: { noteId: toolContext.noteId, designOwner: toolContext.designOwner, podcastOwner: toolContext.podcastOwner },
-    model, persona, readOnly: hooks.readOnlyTools === true });
   const recordDeferred = deferredTurnTraceRecorder();
   if (recordDeferred) hooks.traceBackground?.(event => { void recordDeferred('turn.background', event); });
   hooks.signal?.throwIfAborted();
   if (isLightSmallTalk(userMessage, hooks)) return smallTalkTurn(db, history, userMessage, model, persona, sessionId, hooks);
-  const routing = hooks.routing ?? await startRoutingShadow({ userMessage, history, pageContext, persona, onLongTask: hooks.promoteToBackground });
+  const routingExcluded = new Set(sessionId !== undefined
+    ? (await getExcludedSources(db, sessionId)).map(source => source.id) : []);
+  if (hooks.referenceExclusionIds && [...routingExcluded].some(id => !hooks.referenceExclusionIds!.includes(id))) {
+    throw new ConflictError('Source exclusions changed while context was loading. Retry the request under the current restrictions.', 'CHAT_EXCLUSIONS_CHANGED');
+  }
+  history = await scrubExcludedHistory(db, history, routingExcluded);
+  let explicitlyExcludedPage = await pageHasExcludedSource(db, pageContext, toolContext.noteId, routingExcluded);
+  await recordTurnTrace('context.resolved', { pageContext: explicitlyExcludedPage ? undefined : pageContext,
+    target: explicitlyExcludedPage ? undefined : { noteId: toolContext.noteId, designOwner: toolContext.designOwner, podcastOwner: toolContext.podcastOwner },
+    model, persona, readOnly: hooks.readOnlyTools === true });
+  const routing = hooks.routing ?? await startRoutingShadow({ userMessage, history,
+    pageContext: explicitlyExcludedPage ? undefined : pageContext, persona, onLongTask: hooks.promoteToBackground });
   const topicShift = routing.topicShift;
-  const activePageId = pageContext?.id?.replace(/^(?:doc:|map:)/, '');
-  const explicitlyReferenced = !!activePageId && hooks.referencedSourceIds?.includes(activePageId) === true;
-  const pageWouldExclude = !explicitlyReferenced && excludeUnrelatedPage(true, routing, pageContext, userMessage, persona);
-  const pageExcluded = env.ATHENA_CONTEXT_SELECTION && pageWouldExclude;
+  const pageWouldExclude = excludeUnrelatedPage(true, routing, pageContext, userMessage, persona,
+    hooks.referencedSourceIds, toolContext.noteId);
+  let pageExcluded = explicitlyExcludedPage || env.ATHENA_CONTEXT_SELECTION && pageWouldExclude;
   history = activeTopicHistory(history, topicShift);
   const workforceRequestId = randomUUID();
   hooks.signal?.throwIfAborted();
@@ -331,8 +353,8 @@ async function conversationTurn(
   }) : null;
   const openMap = openCanvas !== null && openCanvas.canvasType === 'brainstorm' ? openCanvas : null;
   const openDiagram = openCanvas !== null && openCanvas.canvasType === 'diagram' ? openCanvas : null;
-  const mapOutlineResult = openMap !== null
-    ? await buildCanvasContext(db, openMap, userMessage, pageContext?.selectedId).catch((err: unknown) => {
+  const mapOutlineResult = openMap !== null && !pageExcluded
+    ? await buildCanvasContext(db, openMap, userMessage, pageContext?.selectedId, routingExcluded).catch((err: unknown) => {
       console.error('[canvas] context failed:', err);
       return null;
     })
@@ -340,12 +362,16 @@ async function conversationTurn(
   const context = await withTurnSpan('context.build', 'context', () => buildAiContext(db, userMessage, history, sessionId, persona, routing));
   hooks.signal?.throwIfAborted();
   // "Don't use this" items stay out of auto-retrieval and search results for this chat.
-  let exclusionsFailed = false;
+  const exclusionsFailed = false;
   const excluded = new Set(sessionId !== undefined
-    ? (await getExcludedSources(db, sessionId).catch(() => { exclusionsFailed = true; return []; })).map((s) => s.id)
+    ? (await getExcludedSources(db, sessionId)).map((s) => s.id)
     : []);
+  if ([...excluded].some(id => !routingExcluded.has(id))) {
+    throw new ConflictError('Source exclusions changed while context was loading. Retry the request under the current restrictions.', 'CHAT_EXCLUSIONS_CHANGED');
+  }
+  explicitlyExcludedPage ||= await pageHasExcludedSource(db, pageContext, toolContext.noteId, excluded);
+  pageExcluded ||= explicitlyExcludedPage;
   const used = hooks.contextUsed;
-  if (exclusionsFailed) context.ragItems = [];
   if (excluded.size > 0) context.ragItems = context.ragItems.filter((item) => !excluded.has(item.id));
   let strictProjectId: string | null = null;
   const activeProjectId = sessionId !== undefined ? await getSessionProjectId(db, sessionId) : null;
@@ -356,7 +382,7 @@ async function conversationTurn(
     workstreamExcluded: env.ATHENA_CONTEXT_SELECTION && workstreamWouldExclude });
   await setTraceProject(activeProjectId);
   let diagramBlock = '';
-  if (openDiagram !== null && pageContext !== undefined && !exclusionsFailed) {
+  if (openDiagram !== null && pageContext !== undefined && !exclusionsFailed && !pageExcluded) {
     try {
       const result = await findDiagramContext(db, {
         diagramId: openDiagram.id,
@@ -373,7 +399,10 @@ async function conversationTurn(
     }
   }
   // Learned standing instructions + liked examples for this persona/project.
-  const standingBlock = await buildStandingInstructionsBlock(db, { persona, projectId: activeProjectId, includeExamples: true });
+  const standingBlock = await buildStandingInstructionsBlock(db, {
+    persona, projectId: activeProjectId, includeExamples: true,
+    excludeProjectMemories: env.ATHENA_CONTEXT_SELECTION && workstreamWouldExclude,
+  });
   hooks.signal?.throwIfAborted();
   const clock = ukClock();
   const dateBlock = `Current UK date: ${clock.day}. Use get_today_schedule to read today's meetings when needed.`;
@@ -469,7 +498,9 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
     : '';
   hooks.signal?.throwIfAborted();
   const skillContext = await resolveSkillContext(db, persona, sessionId, hooks.allowedTools === undefined || hooks.allowedTools.includes('read_skills'));
-  const pageIdentity = pageExcluded && pageContext
+  const pageIdentity = explicitlyExcludedPage
+    ? '## Open item\nThe open item is excluded from this conversation. Its contents were not supplied; do not infer them or use it as a writing destination.'
+    : pageExcluded && pageContext
     ? `## Open item\n${JSON.stringify({ type: pageContext.type, title: pageContext.title, id: pageContext.id ?? toolContext.noteId ?? null,
       conversationId: pageContext.conversationId, designId: pageContext.designId, designTab: pageContext.designTab,
       podcastEpisodeId: pageContext.podcastEpisodeId, podcastTab: pageContext.podcastTab, workContentId: pageContext.workContentId,
@@ -477,8 +508,10 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
       selectedId: pageContext.selectedId, selectedIds: pageContext.selectedIds, saveState: pageContext.saveState })}.
 Its content was not supplied for this unrelated turn. Do not treat it as the subject or default writing destination. Its existing tools remain available when needed; retrieve actual content before making content-specific claims.`
     : '';
-  const systemExtras = [RETRIEVAL_DICTIONARY, topicShift, reviewBlock, pageExcluded ? '' : designBlock, pageExcluded ? '' : podcastBlock, pageExcluded ? '' : actionBlock, pageIdentity, hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? NO_OUTPUTS_PANEL_NOTE : '', hooks.referenceBlock ?? '', standingBlock, skillContext, peopleBlock, dateBlock, mapBlock, insightsBlock, decisionsBlock, outputsBlock, screensBlock, sheetsBlock, localFilesPrompt(localFolders)].filter((b) => b !== '').join('\n\n---\n\n');
-  const safeHistory = await scrubExcludedHistory(db, history, excluded).catch(() => history.filter((m) => m.role !== 'assistant'));
+  const excludedHistoryNotice = excluded.size > 0 || routingExcluded.size > 0
+    ? 'Earlier assistant replies and the ordinary rolling summary were withheld because sources are excluded. Older user turns containing embedded documents may also be withheld when the message cannot be separated safely; do not assume you have seen them.' : '';
+  const systemExtras = [RETRIEVAL_DICTIONARY, topicShift, reviewBlock, pageExcluded ? '' : designBlock, pageExcluded ? '' : podcastBlock, pageExcluded ? '' : actionBlock, pageIdentity, hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? NO_OUTPUTS_PANEL_NOTE : '', hooks.referenceBlock ?? '', standingBlock, skillContext, peopleBlock, dateBlock, mapBlock, insightsBlock, decisionsBlock, outputsBlock, screensBlock, sheetsBlock, localFilesPrompt(localFolders), excludedHistoryNotice].filter((b) => b !== '').join('\n\n---\n\n');
+  const safeHistory = await scrubExcludedHistory(db, history, excluded);
   const baseMessages = await assembleMessages(context, safeHistory, userMessage, persona, pageExcluded ? undefined : pageContext, systemExtras);
   hooks.signal?.throwIfAborted();
   const messages: LlmMessage[] = baseMessages.map((m) => ({ role: m.role, content: m.content }) as LlmMessage);
@@ -508,6 +541,12 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   const noteOpen = toolContext.noteId !== undefined && toolContext.noteId !== '' && !toolContext.noteId.startsWith('doc:') && mapId === undefined;
   const discussionOnly = !pageExcluded && noteOpen && isDiscussionOnlyTurn(safeHistory, userMessage);
   const permittedTools = (hooks.readOnlyTools === true ? allTools.filter((t) => !WRITE_TOOLS.has(t.function.name)) : allTools)
+    .filter(t => !explicitlyExcludedPage || ![
+      ...DESIGN_CHAT_TOOLS.map(tool => tool.function.name), ...PODCAST_CHAT_TOOLS.map(tool => tool.function.name),
+      ...BUILD_CHAT_TOOLS.map(tool => tool.function.name), ...USE_CASE_CHAT_TOOLS.map(tool => tool.function.name),
+      'propose_note_edit', 'read_note_layout', 'read_script_visuals', 'design_script_visuals', 'apply_script_visuals',
+      'propose_map_changes', 'read_open_watchlist_draft',
+    ].includes(t.function.name))
     .filter(t => hooks.allowedTools === undefined || hooks.allowedTools.includes(t.function.name))
     .filter(t => hooks.allowedWriteTools === undefined || !WRITE_TOOLS.has(t.function.name) || hooks.allowedWriteTools.includes(t.function.name))
     .filter(t => !design || !(pageExcluded ? ['propose_note_edit', 'read_note_layout'] : ['create_note_draft', 'propose_note_edit', 'read_note_layout', 'update_note', 'save_output', 'create_design']).includes(t.function.name))
@@ -1369,10 +1408,11 @@ export async function rollUpConversationSummary(
       role: 'system',
       content:
         'Fold the given older messages into a single short rolling summary of this ongoing conversation. ' +
-        'Write 2-4 tight sentences of plain prose (no headings, no bullet points) capturing what was ' +
-        'discussed, decided, or created, and anything the user will likely refer back to later. If a ' +
-        'previous summary is given, merge it with the new messages rather than replacing it — keep ' +
-        'everything still relevant, drop anything superseded.',
+        'Use concise plain prose to capture the relevant discussion, decisions, created work and open questions. ' +
+        'Preserve user corrections and constraints, explicit source identities and provenance, and unresolved uncertainty. ' +
+        'Distinguish proposals and assistant claims from confirmed decisions or verified facts. ' +
+        'If a previous summary is given, merge it with the new messages; retain important context and clarify what has been superseded. ' +
+        'Do not invent missing facts or imply that a summary is the complete original conversation.',
     },
     {
       role: 'user',

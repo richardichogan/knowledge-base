@@ -69,6 +69,7 @@ registerSpecialist({
       ? { prepHistorySnapshot: parsePrepHistorySnapshot(input['prepHistorySnapshot']) } : {}) };
   },
   captureInput: capturePrepHistory,
+  requestIdentity: input => ({ revision: input['revision'] }),
   overwrites: async (db, id) => {
     const episode = await getEpisode(db, id);
     return !!episode.scriptIntro || episode.scriptCards.length > 0;
@@ -103,6 +104,7 @@ registerSpecialist({
       ? { prepHistorySnapshot: parsePrepHistorySnapshot(input['prepHistorySnapshot']) } : {}) };
   },
   captureInput: capturePrepHistory,
+  requestIdentity: input => ({ revision: input['revision'] }),
   run: async context => {
     const episode = await createPodcastShowNotes(context.db, context.subjectId, Number(context.input['revision']), context,
       context.input['prepHistorySnapshot']);

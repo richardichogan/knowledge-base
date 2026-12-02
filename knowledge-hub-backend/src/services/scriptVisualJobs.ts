@@ -1,4 +1,4 @@
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { getAgentJob, handOff, type HandOffResult } from '../agents/engine.js';
 import type { SpecialistContext, SpecialistResult } from '../agents/registry.js';
 import { NotFoundError, ValidationError } from '../types/errors.js';
@@ -6,6 +6,8 @@ import { parseNoteContent } from '../utils/noteContent.js';
 import { SCRIPT_VISUAL_INSTRUCTION_LIMIT, type VisualScriptBlock } from '../utils/scriptVisuals.js';
 import { parseScriptVisualJobResult, SCRIPT_VISUAL_MAX_SECTIONS, SCRIPT_VISUAL_SPECIALIST, scriptVisualSnapshot, type ScriptVisualDraft, type ScriptVisualJobResult } from '../utils/scriptVisualJobs.js';
 import { designScriptVisuals, scriptVisualGraphContext, type ScriptVisualPriorForm } from './scriptVisualDesigner.js';
+import { resolveCanonical } from './knowledge/reader.js';
+import { isExcluded } from './knowledge/exclusions.js';
 
 interface ScriptVisualSubject { id: string; title: string; url: string; sections: VisualScriptBlock[] }
 
@@ -54,17 +56,44 @@ export async function readScriptVisualJob(db: Pool, jobId: string, noteId: strin
 }
 
 export async function runScriptVisualJob(context: SpecialistContext): Promise<SpecialistResult> {
+  const job = await context.db.query<{ requested_by: 'app' | 'chat'; conversation_id: string | null; session_exists: boolean }>(
+    `SELECT j.requested_by, j.conversation_id, s.id IS NOT NULL AS session_exists
+       FROM agent_jobs j LEFT JOIN ai_chat_sessions s ON s.id=j.conversation_id WHERE j.id=$1`, [context.jobId]);
+  const origin = job.rows[0];
+  if (!origin || origin.requested_by === 'chat' && (!origin.conversation_id || !origin.session_exists)) {
+    throw new ValidationError('The originating chat is unavailable; its source exclusions cannot be checked.');
+  }
+  const exclusions = async (client: Pool | PoolClient = context.db, lock = false): Promise<Set<string>> => {
+    if (origin.requested_by !== 'chat' || !origin.conversation_id) return new Set();
+    const result = await client.query<{ excluded_sources: Array<{ id: string }> | null }>(
+      `SELECT excluded_sources FROM ai_chat_sessions WHERE id=$1${lock ? ' FOR SHARE' : ''}`, [origin.conversation_id]);
+    if (!result.rows[0]) throw new ValidationError('The originating chat is unavailable; its source exclusions cannot be checked.');
+    return new Set((result.rows[0].excluded_sources ?? []).map(source => source.id));
+  };
+  const initialExcluded = await exclusions();
+  const script = initialExcluded.size ? await resolveCanonical(context.db, 'note', context.subjectId) : null;
+  if (isExcluded(script?.aliases ?? [context.subjectId], initialExcluded)) {
+    throw new ValidationError('The script is excluded from this conversation. Use it again before generating visuals.');
+  }
+  const assertUnchanged = async (client: Pool | PoolClient = context.db, lock = false): Promise<void> => {
+    const current = await exclusions(client, lock);
+    if ([...current].some(id => !initialExcluded.has(id))) {
+      throw new ValidationError('The conversation has a new source exclusion. Retry the visual job under the current restrictions.');
+    }
+  };
   const input = parseScriptVisualInput(context.input);
   const snapshots = (input['sections'] as unknown[]).map(scriptVisualSnapshot);
   const drafts: ScriptVisualDraft[] = [];
   context.progress('Reading the script\'s knowledge-graph relationships. The script remains unchanged.');
-  const graphNeighbours = await scriptVisualGraphContext(context.db, context.subjectId);
+  const graphNeighbours = await scriptVisualGraphContext(context.db, context.subjectId, initialExcluded);
   const priorDeckForms: ScriptVisualPriorForm[] = [];
   for (const [index, section] of snapshots.entries()) {
     context.signal.throwIfAborted();
     context.progress(`Designing section ${index + 1} of ${snapshots.length}. The script remains unchanged.`);
     const visuals = await designScriptVisuals(section, String(input['instruction']), context.signal,
-      section.id === input['openingSectionId'], graphNeighbours, section.id === input['closingSectionId'], priorDeckForms);
+      section.id === input['openingSectionId'], graphNeighbours, section.id === input['closingSectionId'], priorDeckForms,
+      context.db, initialExcluded);
+    await assertUnchanged();
     for (const scene of visuals.scenes) {
       const pattern = scene.composition?.pattern;
       if (pattern) {
@@ -82,9 +111,11 @@ export async function runScriptVisualJob(context: SpecialistContext): Promise<Sp
     drafts.push({ section, visuals, expectedVisuals: typeof section.props?.scriptVisuals === 'string' ? section.props.scriptVisuals : '' });
   }
   context.signal.throwIfAborted();
+  await assertUnchanged();
   let result: ReturnType<typeof parseScriptVisualJobResult>;
   try { result = parseScriptVisualJobResult({ noteId: context.subjectId, sections: drafts }, context.subjectId); }
   catch (error) { throw new ValidationError(error instanceof Error ? error.message : 'The pending visual result could not be validated.'); }
   return { data: { ...result, url: `/think?noteId=${encodeURIComponent(context.subjectId)}&visualJobId=${encodeURIComponent(context.jobId)}` },
-    summary: 'Visuals are saved as a pending result. Review and apply them from the script toolbar when ready; the script is unchanged.' };
+    summary: 'Visuals are saved as a pending result. Review and apply them from the script toolbar when ready; the script is unchanged.',
+    beforeCommit: client => assertUnchanged(client, true) };
 }

@@ -1,4 +1,4 @@
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { getFoundryClient } from '../../ai/foundryClient.js';
 import { blogEvidence, findBlogVoiceSamples, findEarlierPosts, generateBlogDraft, generateIdeasBlogDraft, readBlogSource, writeBlogCandidate, type BlogDraft, type BlogDraftWriter, type BlogVoiceSample, type BlogSource } from '../../ai/blogDraft.js';
 import { researchBlogEvidence } from '../../ai/blogResearch.js';
@@ -12,6 +12,7 @@ import { parseBlogReviewBody } from '../../services/blogPublisher.js';
 import { KnowledgeHubError, NotFoundError, ValidationError } from '../../types/errors.js';
 import { registerSpecialist } from '../registry.js';
 import { currentAgentAttempt } from '../attempt.js';
+import { expandBlogExclusions } from '../../services/knowledge/blogExclusions.js';
 
 const SUBJECT = /^(discover|spark-theme):([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i;
 const RELATED_CHARS = 10000;
@@ -25,6 +26,7 @@ interface BlogCheckpoint {
   remediationUsed?: boolean;
   voiceSamples?: BlogVoiceSample[];
   reviewBaseDraft?: BlogDraft;
+  sourceExclusionIds?: string[];
 }
 class StaleBlogWorkerError extends Error {}
 
@@ -89,11 +91,51 @@ registerSpecialist({
     return { length: input['length'] };
   },
   run: async ({ db, jobId, attempt, subjectId, input, progress, signal }) => {
+    const origin = (await db.query<{ requested_by: 'app' | 'chat'; conversation_id: string | null; session_exists: boolean }>(
+      `SELECT j.requested_by,j.conversation_id,s.id IS NOT NULL AS session_exists
+         FROM agent_jobs j LEFT JOIN ai_chat_sessions s ON s.id=j.conversation_id WHERE j.id=$1`, [jobId])).rows[0];
+    if (!origin || origin.requested_by === 'chat' && (!origin.conversation_id || !origin.session_exists)) {
+      throw new ValidationError('The originating chat is unavailable; its source exclusions cannot be checked.');
+    }
+    const exclusions = async (client: Pool | PoolClient = db, lock = false): Promise<Set<string>> => {
+      if (origin.requested_by !== 'chat' || !origin.conversation_id) return new Set();
+      const current = await client.query<{ excluded_sources: Array<{ id: string }> | null }>(
+        `SELECT excluded_sources FROM ai_chat_sessions WHERE id=$1${lock ? ' FOR SHARE' : ''}`, [origin.conversation_id]);
+      if (!current.rows[0]) throw new ValidationError('The originating chat is unavailable; its source exclusions cannot be checked.');
+      return new Set((current.rows[0].excluded_sources ?? []).map(source => source.id));
+    };
+    const initialExclusions = await exclusions();
+    const checkExclusions = async (client: Pool | PoolClient = db, lock = false): Promise<void> => {
+      const current = await exclusions(client, lock);
+      if ([...current].some(id => !initialExclusions.has(id))) {
+        throw new ValidationError('The conversation has a new source exclusion. The saved draft remains unchanged; retry under the current restrictions.');
+      }
+    };
     setAiWorkflowStage('source-research');
     const source = subject(subjectId);
     const checkpoint = input['blogCheckpoint'];
     const saved = checkpoint && typeof checkpoint === 'object' && !Array.isArray(checkpoint)
       ? checkpoint as BlogCheckpoint : undefined;
+    if (initialExclusions.size && (input['mode'] === 'recheck' && !saved
+      || saved && (!Array.isArray(saved.sourceExclusionIds)
+        || [...initialExclusions].some(id => !saved.sourceExclusionIds!.includes(id))))) {
+      return {
+        data: {}, summary: 'The saved draft is retained; a clean restart is queued separately.',
+        restartInput: { length: input['length'] },
+        beforeCommit: client => checkExclusions(client, true),
+      };
+    }
+    const excluded = await expandBlogExclusions(db, initialExclusions);
+    await checkExclusions();
+    if (excluded.has(source.id) || excluded.has(subjectId)) {
+      throw new ValidationError('The selected blog source is excluded from this conversation. Use it again before drafting.');
+    }
+    if (source.kind === 'discover' && excluded.size) {
+      const item = await db.query<{ source_id: string | null }>('SELECT source_id FROM content_items WHERE id=$1', [source.id]);
+      if (item.rows[0]?.source_id && excluded.has(item.rows[0].source_id)) {
+        throw new ValidationError('The selected blog source is excluded from this conversation. Use it again before drafting.');
+      }
+    }
     let draft = saved?.draft;
     let evidence = saved?.evidence;
     let originalDraft = saved?.originalDraft;
@@ -108,15 +150,23 @@ registerSpecialist({
         ...jobData(jobId, subjectId, candidate, { verified: false, issues: ['Verification is not complete.'] }),
         workflow: { originalAvailable: !!originalDraft, stages, remediationUsed },
       };
-      const updated = await db.query(
-        `UPDATE agent_jobs SET input = jsonb_set(input, '{blogCheckpoint}', $3::jsonb), result = $4::jsonb, updated_at = NOW()
-          WHERE id = $1 AND status = 'running' AND attempts = $2 AND lease_until>clock_timestamp()
-            AND ($5::uuid IS NULL OR lease_owner=$5) RETURNING id`,
-        [jobId, attempt, JSON.stringify({ draft: candidate, evidence: sourceEvidence, ...(originalDraft ? { originalDraft } : {}),
-          ...(reviewBaseDraft ? { reviewBaseDraft } : {}), voiceSamples, stages, remediationUsed }),
-          JSON.stringify({ data, summary: 'The draft is saved and awaiting verification.' }), currentAgentAttempt()?.owner ?? null],
-      );
-      if (!updated.rowCount) throw new StaleBlogWorkerError('This blog job was interrupted; the current worker cannot overwrite its saved draft.');
+      const tx = await db.connect();
+      try {
+        await tx.query('BEGIN');
+        await checkExclusions(tx, true);
+        const updated = await tx.query(
+          `UPDATE agent_jobs SET input = jsonb_set(input, '{blogCheckpoint}', $3::jsonb), result = $4::jsonb, updated_at = NOW()
+            WHERE id = $1 AND status = 'running' AND attempts = $2 AND lease_until>clock_timestamp()
+              AND ($5::uuid IS NULL OR lease_owner=$5) RETURNING id`,
+          [jobId, attempt, JSON.stringify({ draft: candidate, evidence: sourceEvidence, sourceExclusionIds: [...initialExclusions],
+            ...(originalDraft ? { originalDraft } : {}),
+            ...(reviewBaseDraft ? { reviewBaseDraft } : {}), voiceSamples, stages, remediationUsed }),
+            JSON.stringify({ data, summary: 'The draft is saved and awaiting verification.' }), currentAgentAttempt()?.owner ?? null],
+        );
+        if (!updated.rowCount) throw new StaleBlogWorkerError('This blog job was interrupted; the current worker cannot overwrite its saved draft.');
+        await tx.query('COMMIT');
+      } catch (error) { await tx.query('ROLLBACK'); throw error; }
+      finally { tx.release(); }
       draft = candidate;
       evidence = sourceEvidence;
     };
@@ -140,7 +190,7 @@ registerSpecialist({
       await save(candidate, sourceCheckpoint.evidence);
     } else if (!draft || !evidence) {
       progress('Checking source evidence and official product documentation');
-      voiceSamples = await findBlogVoiceSamples(db);
+      voiceSamples = await findBlogVoiceSamples(db, excluded);
       let capturedEvidence = '';
       const writer: BlogDraftWriter = async (client, system, user, quick, url) => {
         progress('Grounding your perspective and anonymising relevant experience');
@@ -148,7 +198,8 @@ registerSpecialist({
         const source = JSON.parse(user) as Record<string, unknown>;
         const topic = typeof source['title'] === 'string' ? source['title']
           : typeof source['theme'] === 'string' ? source['theme'] : subjectId;
-        const authorContext = await buildBlogAuthorContext(db, topic, client);
+        await checkExclusions();
+        const authorContext = await buildBlogAuthorContext(db, topic, client, excluded);
         capturedEvidence = blogEvidence(JSON.stringify({ ...source, authorContext }));
         const grounded = JSON.stringify({ ...source, authorContext: {
           insights: authorContext.insights.map(({ basis, text }) => ({ basis, text })), privacyChecked: true,
@@ -168,14 +219,21 @@ registerSpecialist({
       let candidate: BlogDraft;
       if (source.kind === 'discover') {
         const item = await discoverSource(db, source.id);
-        const earlier = length === 'short' ? await findEarlierPosts(db, `${item.title} ${item.body.slice(0, RELATED_CHARS)}`) : [];
+        const earlier = length === 'short' ? await findEarlierPosts(db, `${item.title} ${item.body.slice(0, RELATED_CHARS)}`, undefined, excluded) : [];
         const readable = await readBlogSource(item);
+        await checkExclusions();
         candidate = await generateBlogDraft(readable, sourceUrl(readable.url), length, earlier, client, writer);
       } else {
         const theme = await getTheme(db, source.id);
-        if (!theme.sparks.length) throw new ValidationError('This theme has no sparks to draft from.');
-        const earlier = length === 'short' ? await findEarlierPosts(db, [theme.theme, ...theme.sparks.map(s => s.body)].join(' ')) : [];
-        candidate = await generateIdeasBlogDraft(theme.theme, theme.sparks, length, earlier, client, writer);
+        const sparks = theme.sparks.filter(spark => !excluded.has(spark.id)
+          && (!spark.sourceId || !excluded.has(spark.sourceId)));
+        if (sparks.length !== theme.sparks.length) {
+          throw new ValidationError('This theme includes an excluded source. Use it again or choose a different source before drafting.');
+        }
+        if (!sparks.length) throw new ValidationError('This theme has no available sparks to draft from under the current source exclusions.');
+        const earlier = length === 'short' ? await findEarlierPosts(db, [theme.theme, ...sparks.map(s => s.body)].join(' '), undefined, excluded) : [];
+        await checkExclusions();
+        candidate = await generateIdeasBlogDraft(theme.theme, sparks, length, earlier, client, writer);
       }
       if (signal.aborted) throw new Error('The blog job is stopping.');
       originalDraft = candidate;
@@ -198,9 +256,10 @@ registerSpecialist({
     setAiWorkflowStage('editorial-review');
     try {
       if (input['mode'] === 'recheck') {
+        await checkExclusions();
         progress('Grounding your perspective and anonymising relevant experience');
         setAiWorkflowStage('author-context');
-        const authorContext = await buildBlogAuthorContext(db, draft.title, getFoundryClient('blog-research'));
+        const authorContext = await buildBlogAuthorContext(db, draft.title, getFoundryClient('blog-research'), excluded);
         progress('Checking official product documentation for the edited draft');
         setAiWorkflowStage('source-research');
         const researched = await researchBlogEvidence(evidence, getFoundryClient('blog-research'), undefined, draft);
@@ -258,6 +317,7 @@ registerSpecialist({
       await record('error', { message });
     }
     await record('publicationValidation', verification);
+    await checkExclusions();
     setAiWorkflowOutcome(verification.verified ? 'ready' : 'review-blocked');
     return {
       data: {
@@ -266,6 +326,7 @@ registerSpecialist({
         ...(verification.verified ? { verifiedSignature: verifiedPost(draft) } : {}),
       },
       summary: verification.verified ? 'The blog draft is ready to review.' : 'The saved blog draft needs attention before it can be sent.',
+      beforeCommit: client => checkExclusions(client, true),
     };
   },
 });

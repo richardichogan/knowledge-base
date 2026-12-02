@@ -5,10 +5,13 @@ import { VISUAL_PATTERN_GUIDE } from '../utils/visualPatterns.js';
 import { findModelChoice } from '../ai/modelChoices.js';
 import { generateScriptVisualImage } from './scriptVisualImages.js';
 import { getDb } from '../db/db.js';
-import { findLinkTargets, linkPreview, resolveNoteLinks, LINK_TYPES, type LinkType } from './noteLinks.js';
+import { findLinkTargets, linkPreview, resolveNoteLinks } from './noteLinks.js';
 import { readGraphAtlas } from './graphAtlas.js';
 import { blocksToTextWithImages, parseNoteContent } from '../utils/noteContent.js';
 import type { Pool } from 'pg';
+import { resolveCanonical } from './knowledge/reader.js';
+import { isExcluded } from './knowledge/exclusions.js';
+import { assertLinkedSourcesAllowed, linkedNoteReferences } from './knowledge/linkedNoteAccess.js';
 
 const DESIGN_TIMEOUT_MS = 420_000;
 const PLAN_TIMEOUT_MS = 180_000;
@@ -36,7 +39,7 @@ export interface ScriptVisualLinkedSubject { type: string; title: string; summar
 export interface ScriptVisualPriorForm { sectionTitle: string; sceneTitle: string; patternType?: string | undefined; kind?: string | undefined; focusLabel?: string | undefined; focusAsset?: string | undefined }
 
 /** Explicit knowledge-graph neighbours of the script, so Ariadne can name real parties and relationships. */
-export async function scriptVisualGraphContext(db: Pool, noteId: string): Promise<ScriptVisualNeighbour[]> {
+export async function scriptVisualGraphContext(db: Pool, noteId: string, excluded: ReadonlySet<string> = new Set()): Promise<ScriptVisualNeighbour[]> {
   const graph = await readGraphAtlas(db, { days: GRAPH_LOOKBACK_DAYS, depth: 1, seed: `note:${noteId}`, nodeTypes: [], edgeTypes: [], includeInferred: false });
   if (!graph.rootId) return [];
   const nodes = new Map(graph.nodes.map(node => [node.id, node]));
@@ -47,6 +50,10 @@ export async function scriptVisualGraphContext(db: Pool, noteId: string): Promis
     if (!outgoing && edge.target !== graph.rootId) continue;
     const other = nodes.get(outgoing ? edge.target : edge.source);
     if (!other?.title.trim() || other.id === graph.rootId) continue;
+    const kind = other.refType === 'note' ? 'note' : other.refType === 'task' ? 'task'
+      : other.refType === 'project' ? 'project' : 'content-item';
+    const canonical = excluded.size ? await resolveCanonical(db, kind, other.refId) : null;
+    if (isExcluded([other.id, other.refId, ...(canonical?.aliases ?? [])], excluded)) continue;
     const relationship = edge.meaning ?? edge.edgeType.replaceAll('_', ' ');
     const key = `${other.id}:${relationship}`;
     if (seen.has(key)) continue;
@@ -58,26 +65,14 @@ export async function scriptVisualGraphContext(db: Pool, noteId: string): Promis
 }
 
 /** Bounded summaries of the notes and entities linked inside one section's narration. */
-async function scriptVisualLinkedSubjects(db: Pool, section: VisualScriptBlock): Promise<ScriptVisualLinkedSubject[]> {
-  const refs = new Map<string, { type: LinkType; id: string }>();
-  const walk = (value: unknown): void => {
-    if (Array.isArray(value)) { value.forEach(walk); return; }
-    if (!value || typeof value !== 'object') return;
-    const item = value as Record<string, unknown>;
-    const props = item['props'] as Record<string, unknown> | undefined;
-    const type = item['type'] === 'noteMention' ? 'note' : item['type'] === 'entityMention' ? props?.['entityType'] : undefined;
-    const id = item['type'] === 'noteMention' ? props?.['noteId'] : props?.['entityId'];
-    if (typeof type === 'string' && typeof id === 'string' && LINK_TYPES.some(known => known === type)) refs.set(`${type}:${id}`, { type: type as LinkType, id });
-    Object.values(item).forEach(walk);
-  };
-  walk(section.children);
-  walk(section.content);
+async function scriptVisualLinkedSubjects(db: Pool, section: VisualScriptBlock, excluded: ReadonlySet<string>): Promise<ScriptVisualLinkedSubject[]> {
   const subjects: ScriptVisualLinkedSubject[] = [];
-  for (const { type, id } of [...refs.values()].slice(0, SUPPORT_SUBJECTS)) {
+  for (const { type, id } of linkedNoteReferences([section.children, section.content]).slice(0, SUPPORT_SUBJECTS)) {
     if (type === 'note') {
       const { rows } = await db.query<{ content: string }>("SELECT content FROM notes WHERE id::text=$1 AND status='active'", [id]);
       if (!rows[0]) continue;
       const note = parseNoteContent(rows[0].content);
+      await assertLinkedSourcesAllowed(db, note.blocks, excluded);
       subjects.push({ type, title: note.title ?? 'Untitled note', summary: blocksToTextWithImages(note.blocks, new Map()).trim().slice(0, SUPPORT_EXCERPT) });
       continue;
     }
@@ -93,16 +88,18 @@ async function scriptVisualLinkedSubjects(db: Pool, section: VisualScriptBlock):
   return subjects;
 }
 
-export async function scriptVisualNarration(section: VisualScriptBlock): Promise<ReturnType<typeof visualSourceBlocks>> {
+export async function scriptVisualNarration(section: VisualScriptBlock, db: Pool = getDb(), excluded: ReadonlySet<string> = new Set()): Promise<ReturnType<typeof visualSourceBlocks>> {
+  await assertLinkedSourcesAllowed(db, section, excluded);
   const raw = JSON.stringify([section]);
   if (!/"type"\s*:\s*"(?:noteMention|entityMention)"/.test(raw)) return visualSourceBlocks(section);
-  const resolved = await resolveNoteLinks(getDb(), raw) as VisualScriptBlock[];
+  const resolved = await resolveNoteLinks(db, raw) as VisualScriptBlock[];
   if (!resolved[0]) throw new ValidationError('The linked script content could not be retrieved.');
   return visualSourceBlocks(resolved[0]);
 }
 
 export async function designScriptVisuals(section: VisualScriptBlock, instruction: string, signal?: AbortSignal, opening = false,
-  graphNeighbours: ScriptVisualNeighbour[] = [], closing = false, priorDeckForms: ScriptVisualPriorForm[] = []): Promise<ScriptVisuals> {
+  graphNeighbours: ScriptVisualNeighbour[] = [], closing = false, priorDeckForms: ScriptVisualPriorForm[] = [],
+  db: Pool = getDb(), excluded: ReadonlySet<string> = new Set()): Promise<ScriptVisuals> {
   const budget = AbortSignal.timeout(DESIGN_TIMEOUT_MS);
   signal = signal ? AbortSignal.any([signal, budget]) : budget;
   const blocks = visualSourceBlocks(section);
@@ -111,8 +108,8 @@ export async function designScriptVisuals(section: VisualScriptBlock, instructio
   if (source.length > SCRIPT_VISUAL_SOURCE_BUDGET || JSON.stringify(section.children).length > SCRIPT_VISUAL_SOURCE_BUDGET || instruction.length > SCRIPT_VISUAL_INSTRUCTION_LIMIT) throw new ValidationError('This section exceeds the visual-design budget. Split it into smaller script sections.');
   const existing = readSectionVisuals(section);
   const targetedSceneEdit = Boolean(existing?.scenes.some(scene => instruction.includes(scene.id)) || /\bscene\s+[a-z0-9_-]+/i.test(instruction));
-  const spokenBlocks = await scriptVisualNarration(section);
-  const linkedSubjects = await scriptVisualLinkedSubjects(getDb(), section);
+  const spokenBlocks = await scriptVisualNarration(section, db, excluded);
+  const linkedSubjects = await scriptVisualLinkedSubjects(db, section, excluded);
   const messages: Parameters<FoundryClient['chat']>[1] = [
     { role: 'system', content: `You are Ariadne, Athena's visual design director. Compose audience-facing Carbon g100 presentation scenes accompanying the supplied spoken script.
 Return JSON only: {"scenes":[{"id":"stable-scene-id","template":"title|statistic|comparison|steps|concept|image|close","title":"short headline","subtitle":"","cue":{"blockId":"supplied spoken block id","quote":"unique exact phrase or empty for block start"},"items":[{"label":"short label","detail":"","cue":{"blockId":"supplied id","quote":""}}],"imageUrl":"","imageAlt":""}]}.

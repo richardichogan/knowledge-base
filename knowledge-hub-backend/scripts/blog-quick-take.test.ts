@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PGlite } from '@electric-sql/pglite';
 import type { Pool } from 'pg';
-import { blogEvidence, findEarlierPosts, generateBlogDraft, keepAllowedLinks, readBlogSource } from '../src/ai/blogDraft.js';
+import { blogEvidence, findBlogVoiceSamples, findEarlierPosts, generateBlogDraft, keepAllowedLinks, readBlogSource } from '../src/ai/blogDraft.js';
 import { findTropes, fixDashes } from '../src/ai/styleCheck.js';
 import { AiOutputLimitError } from '../src/types/errors.js';
 
@@ -159,12 +159,27 @@ test('manual article drafting reads source evidence and never silently falls bac
 
 test('earlier posts are ranked by overlap with the source and limited to blog posts', async () => {
   const db = new PGlite();
-  await db.exec(`CREATE TABLE content_items (source text, title text, summary text NOT NULL DEFAULT '', url text, tags text[] NOT NULL DEFAULT '{}');
-    INSERT INTO content_items VALUES
+  await db.exec(`CREATE TABLE content_items (id text, source_id text, body text, published_at timestamptz, source text, title text, summary text NOT NULL DEFAULT '', url text, tags text[] NOT NULL DEFAULT '{}');
+    INSERT INTO content_items (source,title,summary,url,tags) VALUES
       ('cms-blog', 'Copilot extensibility needs governance', 'plugins and admins', 'https://blog/a', '{Copilot,plugins}'),
       ('cms-blog', 'Azure landing zones', 'networking', 'https://blog/b', '{Azure}'),
       ('discovered-article', 'Copilot plugin registry news', '', 'https://news/c', '{Copilot}');`);
   const posts = await findEarlierPosts(db as unknown as Pool, 'Copilot plugin registry for admins');
   assert.deepEqual(posts, [{ title: 'Copilot extensibility needs governance', url: 'https://blog/a' }]);
   assert.deepEqual(await findEarlierPosts(db as unknown as Pool, '!!'), []);
+  await db.close();
+});
+
+test('blog voice and earlier posts filter excluded IDs and aliases before applying limits', async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`CREATE TABLE content_items (id text, source_id text, body text, published_at timestamptz,
+      source text, title text, summary text, url text, tags text[]);
+      INSERT INTO content_items VALUES
+      ('one','external-one',repeat('x', 250),now(),'cms-blog','Copilot excluded','Copilot','https://blog/one','{Copilot}'),
+      ('two','external-two',repeat('y', 250),now(),'cms-blog','Copilot retained','Copilot','https://blog/two','{Copilot}');`);
+    const pool = db as unknown as Pool;
+    assert.deepEqual((await findBlogVoiceSamples(pool, new Set(['external-one']))).map(item => item.title), ['Copilot retained']);
+    assert.deepEqual((await findEarlierPosts(pool, 'Copilot', 1, new Set(['earlier-post:one']))).map(item => item.title), ['Copilot retained']);
+  } finally { await db.close(); }
 });

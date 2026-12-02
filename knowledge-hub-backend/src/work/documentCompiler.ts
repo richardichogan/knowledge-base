@@ -1,4 +1,4 @@
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { currentAgentAttempt, lockAgentAttempt } from '../agents/attempt.js';
 import { handOff } from '../agents/engine.js';
 import type { SpecialistContext, SpecialistResult } from '../agents/registry.js';
@@ -125,6 +125,8 @@ function parseCheckpoint(value: unknown, input: CompileInput): CompileCheckpoint
 export async function commissionDocumentCompilation(db: Pool, args: Record<string, unknown>, turn: TrustedChatBlogAction): Promise<unknown> {
   const { ownerId, sessionId } = requireChatAction(turn);
   const parsed = parseCompileBrief(args['compileBrief']);
+  const excludedIds = await compilerExclusions(db, sessionId);
+  await assertCompilerSourcesAllowed(db, parsed.sources, excludedIds);
   const found = await db.query<{ id: string }>(
     `SELECT id::text FROM content_items WHERE id = ANY($1::uuid[])
       AND source IN ('github-doc','github-content-store','user-upload','onedrive-document')`, [parsed.sources.map(source => source.id)]);
@@ -137,10 +139,18 @@ export async function commissionDocumentCompilation(db: Pool, args: Record<strin
     let matched: { id: string; title: string }[];
     try {
       matched = (await db.query<{ id: string; title: string }>(
-        `SELECT id::text, title FROM content_items WHERE title ~* $1
-          AND source IN ('github-doc','github-content-store','user-upload','onedrive-document') ORDER BY title`,
-        [parsed.titlePattern])).rows;
-    } catch { throw new ValidationError('titlePattern is not a valid regular expression.'); }
+        `SELECT c.id::text, c.title FROM content_items c WHERE c.title ~* $1
+          AND c.source IN ('github-doc','github-content-store','user-upload','onedrive-document')
+          AND NOT (c.id::text = ANY($2::text[]))
+          AND NOT EXISTS (SELECT 1 FROM nodes n WHERE n.ref_id::text = c.id::text AND n.id::text = ANY($2::text[]))
+          ORDER BY c.title`,
+        [parsed.titlePattern, [...excludedIds]])).rows;
+    } catch (error) {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === '2201B') {
+        throw new ValidationError('titlePattern is not a valid regular expression.');
+      }
+      throw error;
+    }
     if (!matched.length && !sources.length && parsed.sourceDescription === undefined) throw new ValidationError('No Library documents match that titlePattern. Check it against search_library titles.');
     for (const row of matched) {
       if (!sources.some(source => source.id === row.id.toLowerCase())) {
@@ -152,6 +162,7 @@ export async function commissionDocumentCompilation(db: Pool, args: Record<strin
   }
   const brief: CompileBrief = { title: parsed.title, instruction: parsed.instruction, sources,
     ...(parsed.sourceDescription !== undefined && { sourceDescription: parsed.sourceDescription }) };
+  await assertCompilerSourcesAllowed(db, sources, await compilerExclusions(db, sessionId));
   const result = await handOff(db, { specialist: DOCUMENT_COMPILER_SPECIALIST, subjectId: sessionId,
     input: { ...brief, ownerId, requestId: contentSignature({ sessionId, brief }), request: turn.userMessage },
     requestedBy: 'chat', conversationId: sessionId });
@@ -162,11 +173,31 @@ export async function commissionDocumentCompilation(db: Pool, args: Record<strin
     note: 'Iris is reading each document in turn and saving a section per document, then assembling one new Think note. The result will be posted in this chat. Nothing existing is edited. Use check_specialist_jobs(jobId) for progress.' };
 }
 
-async function saveCheckpoint(context: SpecialistContext, checkpoint: CompileCheckpoint): Promise<void> {
+async function compilerExclusions(db: Pool | PoolClient, sessionId: string, lock = false): Promise<Set<string>> {
+  const { rows } = await db.query<{ excluded_sources: Array<{ id: string }> | null }>(
+    `SELECT excluded_sources FROM ai_chat_sessions WHERE id=$1${lock ? ' FOR SHARE' : ''}`, [sessionId]);
+  if (!rows[0]) throw new ForbiddenError('The originating chat is unavailable; its source exclusions cannot be verified.');
+  return new Set((rows[0].excluded_sources ?? []).map(source => source.id));
+}
+
+async function assertCompilerSourcesAllowed(
+  db: Pool | PoolClient, sources: readonly CompileSource[], excluded: ReadonlySet<string>,
+): Promise<void> {
+  if (!sources.length || !excluded.size) return;
+  const { rows } = await db.query<{ id: string }>(
+    `SELECT c.id::text FROM content_items c WHERE c.id::text = ANY($1::text[])
+       AND (c.id::text = ANY($2::text[]) OR EXISTS (
+         SELECT 1 FROM nodes n WHERE n.ref_id::text = c.id::text AND n.id::text = ANY($2::text[])))`,
+    [sources.map(source => source.id), [...excluded]]);
+  if (rows.length) throw new ForbiddenError('A selected document is excluded from this chat. The compilation was not continued.');
+}
+
+async function saveCheckpoint(context: SpecialistContext, checkpoint: CompileCheckpoint, sources: readonly CompileSource[]): Promise<void> {
   const client = await context.db.connect();
   try {
     await client.query('BEGIN');
     await lockAgentAttempt(client);
+    await assertCompilerSourcesAllowed(client, sources, await compilerExclusions(client, context.subjectId, true));
     const saved = await client.query(`UPDATE agent_jobs SET input=jsonb_set(input,'{compileCheckpoint}',$3::jsonb),updated_at=NOW()
       WHERE id=$1 AND attempts=$2 AND status='running' AND lease_owner=$4 AND lease_until>clock_timestamp() RETURNING id`,
     [context.jobId, context.attempt, JSON.stringify(checkpoint), currentAgentAttempt()?.owner]);
@@ -190,13 +221,26 @@ const SELECTION_SCHEMA: LlmJsonSchema = { name: 'document_selection', schema: {
 async function selectDescribedSources(context: SpecialistContext, input: CompileInput): Promise<CompileSource[]> {
   const description = input.sourceDescription ?? '';
   const client = getFoundryClient(DOCUMENT_COMPILER_SPECIALIST).scoped({ sessionId: context.subjectId });
+  const excluded = await compilerExclusions(context.db, context.subjectId);
+  await assertCompilerSourcesAllowed(context.db, input.sources, excluded);
   const catalogue = (await context.db.query<{ id: string; title: string }>(
-    `SELECT id::text, title FROM content_items
-      WHERE source IN ('github-doc','github-content-store','user-upload','onedrive-document') ORDER BY title`)).rows;
+    `SELECT c.id::text, c.title FROM content_items c
+      WHERE c.source IN ('github-doc','github-content-store','user-upload','onedrive-document')
+        AND NOT (c.id::text = ANY($1::text[]))
+        AND NOT EXISTS (SELECT 1 FROM nodes n WHERE n.ref_id::text = c.id::text AND n.id::text = ANY($1::text[]))
+      ORDER BY c.title`, [[...excluded]])).rows;
   const selected = new Map<string, string>(input.sources.map(source => [source.id, source.title]));
   for (let offset = 0; offset < catalogue.length; offset += SELECTION_BATCH) {
     context.signal.throwIfAborted();
-    const batch = catalogue.slice(offset, offset + SELECTION_BATCH);
+    const currentExcluded = await compilerExclusions(context.db, context.subjectId);
+    await assertCompilerSourcesAllowed(context.db, input.sources, currentExcluded);
+    const candidates = catalogue.slice(offset, offset + SELECTION_BATCH);
+    const batch = currentExcluded.size === 0 ? candidates : (await context.db.query<{ id: string; title: string }>(
+      `SELECT c.id::text, c.title FROM content_items c WHERE c.id::text = ANY($1::text[])
+        AND NOT (c.id::text = ANY($2::text[]))
+        AND NOT EXISTS (SELECT 1 FROM nodes n WHERE n.ref_id::text = c.id::text AND n.id::text = ANY($2::text[]))
+        ORDER BY c.title`, [candidates.map(candidate => candidate.id), [...currentExcluded]])).rows;
+    if (!batch.length) continue;
     context.progress(`Iris: choosing documents matching the description (${Math.min(offset + SELECTION_BATCH, catalogue.length)}/${catalogue.length} titles checked).`);
     const raw = await client.chatBulk([
       { role: 'system', content: 'He described a set of Library documents; this is one page of the Library title catalogue. '
@@ -214,7 +258,9 @@ async function selectDescribedSources(context: SpecialistContext, input: Compile
   }
   if (!selected.size) throw new ValidationError(`No Library documents matched the description "${description}". Hand off again with more specific wording, or name the documents.`);
   if (selected.size > MAX_SOURCES) throw new ValidationError(`The description matched ${selected.size} documents; the maximum for one note is ${MAX_SOURCES}. Hand off again with a narrower description.`);
-  return orderSources([...selected.entries()].map(([id, title]) => ({ id, title })));
+  const sources = orderSources([...selected.entries()].map(([id, title]) => ({ id, title })));
+  await assertCompilerSourcesAllowed(context.db, sources, await compilerExclusions(context.db, context.subjectId));
+  return sources;
 }
 
 /** Writes the resolved sources into the job input (attempt-locked) and drops the description so selection runs once. */
@@ -223,6 +269,7 @@ async function persistSelectedSources(context: SpecialistContext, sources: Compi
   try {
     await client.query('BEGIN');
     await lockAgentAttempt(client);
+    await assertCompilerSourcesAllowed(client, sources, await compilerExclusions(client, context.subjectId, true));
     const saved = await client.query(`UPDATE agent_jobs SET input=jsonb_set(input-'sourceDescription','{sources}',$3::jsonb),updated_at=NOW()
       WHERE id=$1 AND attempts=$2 AND status='running' AND lease_owner=$4 AND lease_until>clock_timestamp() RETURNING id`,
     [context.jobId, context.attempt, JSON.stringify(sources), currentAgentAttempt()?.owner]);
@@ -345,6 +392,7 @@ export async function runDocumentCompiler(context: SpecialistContext): Promise<S
     data: { noteId: context.jobId, url: `/think?noteId=${context.jobId}`, phase: 'complete', ...extra }, summary });
   const existing = await context.db.query('SELECT id FROM notes WHERE id=$1', [context.jobId]);
   if (existing.rowCount) return done('This note was already saved in Think. Nothing was repeated.');
+  await assertCompilerSourcesAllowed(context.db, input.sources, await compilerExclusions(context.db, context.subjectId));
   if (input.sourceDescription !== undefined) {
     const sources = await withTurnTrace(context.db, context.jobId, { phase: 'document-select', jobId: context.jobId },
       context.signal, () => selectDescribedSources(context, input));
@@ -370,7 +418,7 @@ export async function runDocumentCompiler(context: SpecialistContext): Promise<S
       if (checkpoint.retries < MAX_SOURCE_RETRIES) checkpoint.retries++;
       else { checkpoint.sections.push({ id: source.id, title: source.title, failure: reason }); checkpoint.retries = 0; }
     }
-    await saveCheckpoint(context, checkpoint);
+    await saveCheckpoint(context, checkpoint, input.sources);
     return { data: { phase: 'reading', completedDocuments: checkpoint.sections.length, totalDocuments: input.sources.length },
       summary: `Iris finished ${checkpoint.sections.length} of ${input.sources.length} documents. The note is not yet saved.`, continueAfterMs: 1_000 };
   }
@@ -397,7 +445,7 @@ export async function runDocumentCompiler(context: SpecialistContext): Promise<S
         checkpoint.retries = 0;
       }
     }
-    await saveCheckpoint(context, checkpoint);
+    await saveCheckpoint(context, checkpoint, input.sources);
     return { data: { phase: 'checking', checkedSections: checkpoint.checked, totalDocuments: input.sources.length },
       summary: `Iris has written every section and is checking them against your instruction (${label}). The note is not yet saved.`, continueAfterMs: 1_000 };
   }
@@ -409,6 +457,7 @@ export async function runDocumentCompiler(context: SpecialistContext): Promise<S
   try {
     await client.query('BEGIN');
     await lockAgentAttempt(client);
+    await assertCompilerSourcesAllowed(client, input.sources, await compilerExclusions(client, context.subjectId, true));
     context.signal.throwIfAborted();
     const saved = await client.query<{ created_at: Date; updated_at: Date; revision: number }>(
       'INSERT INTO notes(id,content,project_id) VALUES($1,$2,$3) ON CONFLICT(id) DO NOTHING RETURNING created_at,updated_at,revision',

@@ -1086,7 +1086,7 @@ export async function buildAiContext(
           ].filter(Boolean).join('; ');
           return `- ${project.name} (id: ${project.id})${links !== '' ? ` [${links}]` : ''}${flags !== '' ? ` — ${flags}` : ''}`;
         }),
-        'Workstreams overlap: something learned for one (a platform, a pattern, a client need) often bears on others. When an answer for one workstream has implications for another — especially a high-importance one — say so.',
+        'Workstreams can overlap, but do not assume a connection. Mention cross-workstream implications only when relevant to the request and supported by evidence.',
         'When discussing a named workstream, call get_project_details for its current saved goal, role, ownership, dates, expected outputs, background and source references. Do not substitute old profile text or memories for current workstream information. Workstreams are distinct contexts; mentioning several together does not merge them. Use the existing workstream record, not a second knowledge profile.',
       ].join('\n')
     : '';

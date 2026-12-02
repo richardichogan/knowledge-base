@@ -188,6 +188,9 @@ export async function handOff(db: Pool, request: HandOffRequest): Promise<HandOf
   const capturedInput = specialist.captureInput ? await specialist.captureInput(db, subject.id, parsedInput) : undefined;
   const input = capturedInput === undefined ? parsedInput
     : specialist.parseInput ? specialist.parseInput(capturedInput) : capturedInput;
+  const requestSignature = (value: Record<string, unknown>): string => contentSignature(
+    specialist.requestIdentity ? specialist.requestIdentity(value) : value,
+  );
   const prerequisites: Prerequisite[] = specialist.prerequisites ? await specialist.prerequisites(db, subject.id, input) : [];
   const overwrites = specialist.overwrites ? await specialist.overwrites(db, subject.id, input) : false;
   const plan: PlannedStep[] = [
@@ -224,7 +227,7 @@ export async function handOff(db: Pool, request: HandOffRequest): Promise<HandOf
       ?? active.find((row) => row.specialist === specialist.id);
     if (same) {
       const previousInput = specialist.parseInput ? specialist.parseInput(same.input) : same.input;
-      if (contentSignature(previousInput) !== contentSignature(input)) {
+      if (requestSignature(previousInput) !== requestSignature(input)) {
         throw new ConflictError('This specialist is already working on a different request for this subject.', 'AGENT_SUBJECT_BUSY');
       }
       await client.query('COMMIT');
@@ -236,7 +239,7 @@ export async function handOff(db: Pool, request: HandOffRequest): Promise<HandOf
           AND NOT (status='done' AND COALESCE(result->'data'->>'skipped','false')='true')`,
       [specialist.subjectType, subject.id, specialist.id]);
       if (prior.rows.some((row: { input: Record<string, unknown> }) =>
-        contentSignature(specialist.parseInput ? specialist.parseInput(row.input) : row.input) === contentSignature(input))) {
+        requestSignature(specialist.parseInput ? specialist.parseInput(row.input) : row.input) === requestSignature(input))) {
         throw new ConflictError('This automatic specialist request has already been attempted. Retry explicitly.', 'AGENT_ALREADY_REQUESTED');
       }
     }
@@ -437,12 +440,15 @@ async function saveTaskJobOutcome(db: Pool, row: JobRow): Promise<void> {
 }
 
 /** Writes a job's outcome, retrying briefly so a database blip doesn't lose finished work. */
-async function record(db: Pool, sql: string, params: unknown[]): Promise<JobRow | undefined> {
+async function record(db: Pool, sql: string, params: unknown[], beforeCommit?: (client: PoolClient) => Promise<void>): Promise<JobRow | undefined> {
   for (let attempt = 1; ; attempt += 1) {
     let client: PoolClient | undefined;
+    let guardFailed = false;
     try {
       client = await db.connect();
       await client.query('BEGIN');
+      try { await beforeCommit?.(client); }
+      catch (error) { guardFailed = true; throw error; }
       const { rows } = await client.query<JobRow>(sql, params);
       const row = rows[0];
       if (row) await taskJobOutcome(client, row);
@@ -453,10 +459,38 @@ async function record(db: Pool, sql: string, params: unknown[]): Promise<JobRow 
         try { await client.query('ROLLBACK'); }
         catch (rollbackError) { console.error('[agents] Outcome rollback failed:', rollbackError); }
       }
-      if (attempt >= RECORD_ATTEMPTS) throw error;
+      if (guardFailed || attempt >= RECORD_ATTEMPTS) throw error;
     } finally { client?.release(); }
     await new Promise(resolve => setTimeout(resolve, RECORD_BACKOFF_MS * attempt));
   }
+}
+
+export async function restartSavedJob(db: Pool, row: JobRow, owner: string, input: Record<string, unknown>,
+  guard?: (client: PoolClient) => Promise<void>): Promise<{ original: JobRow; restarted: JobRow }> {
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    await guard?.(client);
+    const updated = await client.query<JobRow>(
+      `UPDATE agent_jobs SET status='failed', error=$4, finished_at=NOW(), updated_at=NOW(), lease_until=NULL, lease_owner=NULL
+       WHERE id=$1 AND status='running' AND attempts=$2 AND lease_owner=$3 AND lease_until>clock_timestamp() RETURNING *`,
+      [row.id, row.attempts, owner, 'The saved draft is retained in this job. A clean restart was queued separately under the current source exclusions.'],
+    );
+    if (!updated.rows[0]) throw new ConflictError('The specialist attempt stopped before its restart was saved.', 'AGENT_ATTEMPT_CONFLICT');
+    const restarted = await insertJob(client, {
+      specialist: row.specialist, subjectType: row.subject_type,
+      subject: { id: row.subject_id, title: row.subject_title, url: row.subject_url },
+      input, dependsOn: null, isStep: row.is_step,
+      request: { specialist: row.specialist, subjectId: row.subject_id, requestedBy: row.requested_by, conversationId: row.conversation_id },
+      pool: workerPool(),
+    });
+    const linked = await client.query<JobRow>('UPDATE agent_jobs SET origin_message_id=$2 WHERE id=$1 RETURNING *', [restarted.id, row.origin_message_id]);
+    await client.query('COMMIT');
+    return { original: updated.rows[0], restarted: linked.rows[0]! };
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
 }
 
 async function runJob(db: Pool, row: JobRow, owner: string): Promise<void> {
@@ -510,6 +544,14 @@ async function runJob(db: Pool, row: JobRow, owner: string): Promise<void> {
       () => withAiWorkflow(db, { feature: row.specialist, jobId: row.id, attempt: row.attempts, signal }, async () => {
         signal.throwIfAborted();
         const outcome = await specialist.run({ db, jobId: row.id, attempt: row.attempts, subjectId: row.subject_id, input: row.input, progress, signal });
+        if (outcome.restartInput) {
+          await writes;
+          signal.throwIfAborted();
+          const restarted = await restartSavedJob(db, row, owner, outcome.restartInput, outcome.beforeCommit);
+          emit(restarted.restarted);
+          wakeWorker();
+          return restarted.original;
+        }
         const delay = outcome.continueAfterMs;
         if (delay !== undefined && (!Number.isSafeInteger(delay) || delay <= 0 || !Number.isFinite(new Date(Date.now() + delay).getTime()))) {
           throw new ValidationError('A specialist continuation requires a positive delay.');
@@ -524,7 +566,7 @@ async function runJob(db: Pool, row: JobRow, owner: string): Promise<void> {
             WHERE id = $1 AND status = 'running' AND attempts = $3 AND lease_owner=$4 AND lease_until>clock_timestamp() RETURNING *`,
           [row.id, JSON.stringify({ data: outcome.data, summary: outcome.summary,
             ...(resumeAt ? { resumeAt } : {}) }),
-            row.attempts, owner, resumeAt ? 'queued' : 'done'],
+            row.attempts, owner, resumeAt ? 'queued' : 'done'], outcome.beforeCommit,
         );
         if (!saved) throw new ConflictError('The specialist attempt stopped before its outcome was saved.', 'AGENT_ATTEMPT_CONFLICT');
         return saved;

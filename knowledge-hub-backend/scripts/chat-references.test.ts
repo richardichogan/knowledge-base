@@ -20,11 +20,13 @@ test('mention search and grounding use saved readable records, not client labels
     CREATE TABLE companies(id UUID PRIMARY KEY,name TEXT,updated_at TIMESTAMPTZ DEFAULT NOW());
     CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT,lifecycle_state TEXT DEFAULT 'active',updated_at TIMESTAMPTZ DEFAULT NOW());
     CREATE TABLE notes(id UUID PRIMARY KEY,content TEXT,status TEXT DEFAULT 'active',updated_at TIMESTAMPTZ DEFAULT NOW());
-    CREATE TABLE content_items(id UUID PRIMARY KEY,title TEXT,body TEXT,source TEXT,project_context TEXT,metadata JSONB DEFAULT '{}',updated_at TIMESTAMPTZ DEFAULT NOW());
+    CREATE TABLE content_items(id UUID PRIMARY KEY,title TEXT,body TEXT,source TEXT,source_id TEXT,project_context TEXT,metadata JSONB DEFAULT '{}',updated_at TIMESTAMPTZ DEFAULT NOW());
+    CREATE TABLE nodes(id UUID PRIMARY KEY, ref_id TEXT);
     CREATE TABLE note_github_publications(repo TEXT,path TEXT);
   `);
   await db.exec(await readFile(new URL('../src/db/migrations/064_note_list_metadata.sql', import.meta.url), 'utf8'));
   await db.query("INSERT INTO content_items(id,title,body,source) VALUES($1,'Authoritative spec','Grounded requirement','user-upload'),($2,'Not a document','Email contents','email')", [id(1), id(3)]);
+  await db.query('INSERT INTO nodes(id,ref_id) VALUES($1,$2)', [id(9), id(1)]);
   await db.query("INSERT INTO notes(id,content) VALUES($1,$2)", [id(2), JSON.stringify({
     title: 'Saved note', contentType: 'spec', contentJson: JSON.stringify([{ type: 'paragraph', content: [{ type: 'text', text: 'Actual note requirement', styles: {} }] }]),
   })]);
@@ -46,6 +48,7 @@ test('mention search and grounding use saved readable records, not client labels
     await assert.rejects(resolveChatReferences(pool, [mention(3)]), /unavailable/);
     assert.equal((await resolveChatReferences(pool, [mention(1), 'Follow-up'], new Set([id(1)]))).sources.length, 0);
     await assert.rejects(resolveChatReferences(pool, [mention(1)], new Set([id(1)])), /excluded/);
+    await assert.rejects(resolveChatReferences(pool, [mention(1)], new Set([id(9)])), /excluded/);
     await assert.rejects(resolveChatReferences(pool, [[1, 2, 3, 4, 5, 6].map(mention).join(' ')]), /up to five/);
     await db.query("UPDATE content_items SET body=$2 WHERE id=$1", [id(1), 'x'.repeat(50_000)]);
     assert.match((await resolveChatReferences(pool, [mention(1)])).block, /Source clipped/);

@@ -28,6 +28,31 @@ test('saved preferences govern relevant work, while liked long replies are optio
   } finally { query.mock.restore(); await db.end(); }
 });
 
+test('an unrelated workstream withholds only its saved facts, not user rules or instructions', async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`CREATE TABLE athena_memories (
+      id text, kind text, content text, scope_type text, scope_value text, status text,
+      created_at timestamptz DEFAULT now(), last_applied_at timestamptz,
+      updated_at timestamptz DEFAULT now(), origin text, source_session_id text,
+      source_excerpt text, revision integer DEFAULT 1
+    )`);
+    await db.query(`INSERT INTO athena_memories(id,kind,content,scope_type,scope_value,status) VALUES
+      ('fact','memory','Project background fact','project','project-a','active'),
+      ('rule','rule','Project rule','project','project-a','active'),
+      ('instruction','instruction','Project instruction','project','project-a','active'),
+      ('global','memory','Global fact','global',NULL,'active')`);
+    const pool = { query: (sql: string, values?: unknown[]) => db.query(sql, values) } as unknown as Pool;
+    const selected = await buildStandingInstructionsBlock(pool, { projectId: 'project-a', includeExamples: false, excludeProjectMemories: true });
+    assert.doesNotMatch(selected, /Project background fact/);
+    assert.match(selected, /Project rule/);
+    assert.match(selected, /Project instruction/);
+    assert.match(selected, /Global fact/);
+    const retained = await buildStandingInstructionsBlock(pool, { projectId: 'project-a', includeExamples: false });
+    assert.match(retained, /Project background fact/);
+  } finally { await db.close(); }
+});
+
 test('the profile migration replaces only the exact active legacy delivery preference and is idempotent', async () => {
   const db = new PGlite();
   const legacy = "On open-ended or creative asks, produce output first with assumptions briefly stated, then iterate — don't withhold output just to ask a clarifying question unless the task genuinely cannot proceed without one.";

@@ -20,6 +20,7 @@ import {
   AI_SESSION_TITLE_MAX_LENGTH,
 } from '../config/constants.js';
 import type { ConversationMessage } from '../types/aiContext.js';
+import { excludedSafeUserContent } from '../services/knowledge/historyScrub.js';
 
 export interface StoredChatMessage {
   /** Row id (as text) — lets the UI refer to a reply (e.g. "Ask another model"). */
@@ -145,31 +146,47 @@ export async function appendTurn(
   sessionId: string,
   userMessage: string,
   assistantReply: string,
-  replyMeta: { persona?: string; sources?: string[]; contextUsed?: unknown; topicChanged?: boolean; confidentTopicChanged?: boolean; confidentTopicContinuity?: boolean } = {},
-): Promise<{ assistantMessageId: string }> {
-  const { rows } = await db.query<{ id: string; role: string }>(
-    `WITH inserted AS (
+  replyMeta: { persona?: string; sources?: string[]; contextUsed?: unknown; topicChanged?: boolean; confidentTopicChanged?: boolean;
+    confidentTopicContinuity?: boolean; withheldNotice?: { throughId: string; text: string } } = {},
+): Promise<{ assistantMessageId: string; noticeAdded: boolean }> {
+  const { rows } = await db.query<{ id: string; role: string; content: string; notice_added: boolean }>(
+    `WITH locked AS MATERIALIZED (
+       SELECT excluded_notice_through_id, excluded_sources FROM ai_chat_sessions WHERE id=$1 FOR UPDATE
+     ), notice AS (
+       SELECT $10::bigint IS NOT NULL AND excluded_notice_through_id < $10::bigint
+         AND jsonb_array_length(COALESCE(excluded_sources, '[]'::jsonb)) > 0 AS add_notice FROM locked
+     ), inserted AS (
        INSERT INTO ai_chat_messages (session_id, role, content, persona, sources, context_used)
-       VALUES ($1, 'user', $2, NULL, NULL, NULL), ($1, 'assistant', $3, $4, $5, $6)
-       RETURNING id, role
+       SELECT $1::uuid, 'user'::text, $2::text, NULL::text, NULL::text[], NULL::jsonb FROM notice
+       UNION ALL
+       SELECT $1::uuid, 'assistant'::text, $3::text || CASE WHEN add_notice THEN E'\\n\\n' || $11::text ELSE '' END,
+         $4::text, $5::text[], $6::jsonb FROM notice
+       RETURNING id, role, content
      ), updated AS (
        UPDATE ai_chat_sessions SET updated_at = NOW(),
          summary = CASE WHEN $7 THEN NULL ELSE summary END,
          summarized_through_id = CASE WHEN $7
            THEN (SELECT id - 1 FROM inserted WHERE role = 'user')
            ELSE summarized_through_id END,
+         excluded_user_summary = CASE WHEN $7 THEN NULL ELSE excluded_user_summary END,
+         excluded_user_summary_through_id = CASE WHEN $7
+           THEN (SELECT id - 1 FROM inserted WHERE role = 'user')
+           ELSE excluded_user_summary_through_id END,
+         excluded_notice_through_id = CASE WHEN (SELECT add_notice FROM notice) THEN $10::bigint ELSE excluded_notice_through_id END,
          topic_start_message_id = CASE WHEN $7 AND $8
            THEN (SELECT id FROM inserted WHERE role = 'user')
            WHEN $7 OR NOT $9 THEN NULL
            ELSE topic_start_message_id END
        WHERE id = $1
      )
-     SELECT id::text, role FROM inserted`,
+     SELECT id::text, role, content, (SELECT add_notice FROM notice) AS notice_added FROM inserted`,
     [sessionId, userMessage, assistantReply, replyMeta.persona ?? null, replyMeta.sources ?? null,
       replyMeta.contextUsed !== undefined ? JSON.stringify(replyMeta.contextUsed) : null, replyMeta.topicChanged === true,
-      replyMeta.confidentTopicChanged === true, replyMeta.confidentTopicContinuity === true],
+      replyMeta.confidentTopicChanged === true, replyMeta.confidentTopicContinuity === true,
+      replyMeta.withheldNotice?.throughId ?? null, replyMeta.withheldNotice?.text ?? ''],
   );
-  return { assistantMessageId: rows.find((r) => r.role === 'assistant')?.id ?? '' };
+  const assistant = rows.find((r) => r.role === 'assistant');
+  return { assistantMessageId: assistant?.id ?? '', noticeAdded: assistant?.notice_added === true };
 }
 
 /** Adds a message from Athena on her own (e.g. a specialist finished) and bumps updated_at. */
@@ -189,7 +206,7 @@ export async function getTurnForAlternate(
   db: Pool,
   sessionId: string,
   assistantMessageId: string,
-): Promise<{ userMessage: string; history: ConversationMessage[]; persona: string } | null> {
+): Promise<{ userMessage: string; originalUserMessage: string; history: ConversationMessage[]; persona: string } | null> {
   const { rows } = await db.query<{ id: string; role: 'user' | 'assistant'; content: string; persona: string | null }>(
     `SELECT id::text, role, content, persona FROM ai_chat_messages
       WHERE session_id = $1 AND id <= $2 ORDER BY created_at ASC, id ASC`,
@@ -199,7 +216,8 @@ export async function getTurnForAlternate(
   const user = rows[rows.length - 2];
   if (last?.id !== assistantMessageId || last.role !== 'assistant' || user?.role !== 'user') return null;
   const history = rows.slice(Math.max(0, rows.length - 2 - 20), rows.length - 2).map((r) => ({ role: r.role, content: r.content }));
-  return { userMessage: user.content.replace(/^\[Viewing [^\]]*\]\n/, ''), history, persona: last.persona ?? 'general' };
+  return { userMessage: user.content.replace(/^\[Viewing [^\]]*\]\n/, ''), originalUserMessage: user.content,
+    history, persona: last.persona ?? 'general' };
 }
 
 /** Saves the suggested next steps shown under a reply. */
@@ -432,7 +450,8 @@ const PAST_CHAT_RECENT_CONTENT_CHARS = 2000;
  * Think-note chats, mobile and desktop alike), matched on title or message
  * text, with the best matching excerpt.
  */
-export async function searchPastChats(db: Pool, query: string, excludeSessionId: string | undefined, limit = PAST_CHAT_SEARCH_DEFAULT_LIMIT): Promise<PastChatMatch[]> {
+export async function searchPastChats(db: Pool, query: string, excludeSessionId: string | undefined,
+  limit = PAST_CHAT_SEARCH_DEFAULT_LIMIT, excluded: ReadonlySet<string> = new Set()): Promise<PastChatMatch[]> {
   const q = query.trim();
   if (q === '') return [];
   const terms = q.split(/\s+/).map((w) => w.replace(/[^\p{L}\p{N}-]/gu, '')).filter((w) => w.length > 1 && !SEARCH_STOPWORDS.has(w.toLowerCase()));
@@ -447,8 +466,10 @@ export async function searchPastChats(db: Pool, query: string, excludeSessionId:
               CASE WHEN $2 <> '' THEN ts_rank(to_tsvector('english', m.content), to_tsquery('english', $2)) ELSE 0 END +
               CASE WHEN m.role = 'user' THEN 6 ELSE 0 END AS rank
          FROM ai_chat_messages m
-        WHERE ($2 <> '' AND to_tsvector('english', m.content) @@ to_tsquery('english', $2))
-           OR m.content ILIKE '%' || $1 || '%'
+        WHERE (($2 <> '' AND to_tsvector('english', m.content) @@ to_tsquery('english', $2))
+           OR m.content ILIKE '%' || $1 || '%')
+          AND NOT (m.id::text=ANY($6::text[]) OR ('author-message:'||m.id::text)=ANY($6::text[]))
+          AND (NOT $7::boolean OR (m.role='user' AND m.content NOT LIKE '[Viewing document:%'))
      ), best AS (
        SELECT DISTINCT ON (session_id) session_id, content, role, rank
          FROM matches ORDER BY session_id, rank DESC, (role = 'user') DESC
@@ -458,14 +479,15 @@ export async function searchPastChats(db: Pool, query: string, excludeSessionId:
             b.content AS excerpt
        FROM ai_chat_sessions s
        LEFT JOIN best b ON b.session_id = s.id
-      WHERE (b.session_id IS NOT NULL OR s.title ILIKE '%' || $1 || '%')
+      WHERE (b.session_id IS NOT NULL OR (NOT $7::boolean AND s.title ILIKE '%' || $1 || '%'))
         AND ($3::text IS NULL OR s.id::text <> $3::text)
+        AND NOT (s.id::text=ANY($6::text[]) OR ('chat-scope:'||s.id::text)=ANY($6::text[]))
         AND EXISTS (SELECT 1 FROM ai_chat_messages e WHERE e.session_id = s.id)
       ORDER BY COALESCE(b.rank, 0)
-               + (SELECT count(*) FROM unnest($5::text[]) t WHERE COALESCE(s.title, '') ILIKE '%' || t || '%') * 10 DESC,
+               + CASE WHEN $7::boolean THEN 0 ELSE (SELECT count(*) FROM unnest($5::text[]) t WHERE COALESCE(s.title, '') ILIKE '%' || t || '%') * 10 END DESC,
                s.updated_at DESC
       LIMIT $4`,
-    [q, orQuery, excludeSessionId ?? null, limit, terms],
+    [q, orQuery, excludeSessionId ?? null, limit, terms, [...excluded], excluded.size > 0],
   );
   return rows.map((r) => ({
     sessionId: r.id,
@@ -499,7 +521,9 @@ export async function readPastChat(
   sessionId: string,
   maxMessages = PAST_CHAT_READ_DEFAULT_MESSAGES,
   query?: string,
+  excluded: ReadonlySet<string> = new Set(),
 ): Promise<{ title: string; fromThink: boolean; messages: { role: string; content: string; at: string }[] } | null> {
+  if (excluded.has(sessionId) || excluded.has(`chat-scope:${sessionId}`)) return null;
   const session = await db.query<{ title: string | null; from_think: boolean }>(
     `SELECT title, from_think FROM ai_chat_sessions WHERE id::text = $1`, [sessionId]);
   const head = session.rows[0];
@@ -514,7 +538,7 @@ export async function readPastChat(
                 (SELECT count(*) FROM unnest($3::text[]) t WHERE content ILIKE '%' || t || '%') * 10
                   + CASE WHEN role = 'user' THEN 6 ELSE 0 END AS rank
            FROM ai_chat_messages
-          WHERE session_id::text = $1
+          WHERE session_id::text = $1 AND NOT (id::text=ANY($4::text[]) OR ('author-message:'||id::text)=ANY($4::text[]))
             AND EXISTS (SELECT 1 FROM unnest($3::text[]) t WHERE content ILIKE '%' || t || '%')
        )
        SELECT role, content, created_at FROM (
@@ -522,23 +546,27 @@ export async function readPastChat(
           ORDER BY rank DESC, created_at DESC, id DESC LIMIT $2
        ) relevant
        ORDER BY created_at ASC, id ASC`,
-      [sessionId, Math.min(maxMessages, PAST_CHAT_SEARCH_DEFAULT_LIMIT), queryTerms],
+      [sessionId, Math.min(maxMessages, PAST_CHAT_SEARCH_DEFAULT_LIMIT), queryTerms, [...excluded]],
     )).rows
     : (await db.query<{ role: string; content: string; created_at: string }>(
       `SELECT role, content, created_at FROM (
          SELECT role, content, created_at, id FROM ai_chat_messages WHERE session_id::text = $1
+           AND NOT (id::text=ANY($3::text[]) OR ('author-message:'||id::text)=ANY($3::text[]))
           ORDER BY created_at DESC, id DESC LIMIT $2
        ) recent ORDER BY created_at ASC, id ASC`,
-      [sessionId, maxMessages],
+      [sessionId, maxMessages, [...excluded]],
     )).rows;
   return {
     title: head.title ?? 'Untitled chat',
     fromThink: head.from_think,
-    messages: rows.map((r) => ({
-      role: r.role,
-      content: r.content.slice(0, queryTerms.length > 0 ? PAST_CHAT_MATCHED_CONTENT_CHARS : PAST_CHAT_RECENT_CONTENT_CHARS),
-      at: new Date(r.created_at).toISOString(),
-    })),
+    messages: rows.flatMap(r => {
+      const content = excluded.size && r.role === 'user' ? excludedSafeUserContent(r.content) : r.content;
+      return content === null ? [] : [{
+        role: r.role,
+        content: content.slice(0, queryTerms.length > 0 ? PAST_CHAT_MATCHED_CONTENT_CHARS : PAST_CHAT_RECENT_CONTENT_CHARS),
+        at: new Date(r.created_at).toISOString(),
+      }];
+    }),
   };
 }
 
@@ -603,31 +631,73 @@ export async function linkSessionToItem(db: Pool, sessionId: string, itemKey: st
  * a long-running session from replaying its entire history — and cost — on
  * every single turn.
  */
-export async function getModelHistory(db: Pool, sessionId: string): Promise<ConversationMessage[]> {
-  const { rows: sessionRows } = await db.query<{ summary: string | null; summarized_through_id: number }>(
-    `SELECT summary, summarized_through_id FROM ai_chat_sessions WHERE id = $1`,
+export async function getModelHistory(db: Pool, sessionId: string, exclusionsActive = false): Promise<ConversationMessage[]> {
+  const { rows: sessionRows } = await db.query<{
+    summary: string | null; summarized_through_id: number;
+    excluded_user_summary: string | null; excluded_user_summary_through_id: number;
+  }>(
+    `SELECT summary, summarized_through_id, excluded_user_summary, excluded_user_summary_through_id FROM ai_chat_sessions WHERE id = $1`,
     [sessionId],
   );
   const session = sessionRows[0];
-  const summarizedThroughId = session?.summarized_through_id ?? 0;
+  const summarizedThroughId = exclusionsActive
+    ? session?.excluded_user_summary_through_id ?? 0 : session?.summarized_through_id ?? 0;
 
   const { rows: recentRows } = await db.query<{ role: 'user' | 'assistant'; content: string; note_edit_receipt: unknown }>(
-    `SELECT role, content, note_edit_receipt FROM ai_chat_messages WHERE session_id = $1 AND id > $2 ORDER BY created_at ASC, id ASC`,
-    [sessionId, summarizedThroughId],
+    `SELECT role, content, note_edit_receipt FROM ai_chat_messages
+      WHERE session_id = $1 AND id > $2 AND (NOT $3::boolean OR role = 'user')
+      ORDER BY created_at ASC, id ASC`,
+    [sessionId, summarizedThroughId, exclusionsActive],
   );
 
-  const recent: ConversationMessage[] = recentRows.map((r) => ({
-    role: r.role,
-    content: r.role === 'assistant' ? `${r.content}${noteEditReceiptText(r.note_edit_receipt)}` : r.content,
-  }));
+  const recent: ConversationMessage[] = recentRows.flatMap(r => {
+    const content = exclusionsActive && r.role === 'user' ? excludedSafeUserContent(r.content)
+      : r.role === 'assistant' ? `${r.content}${noteEditReceiptText(r.note_edit_receipt)}` : r.content;
+    return content === null ? [] : [{ role: r.role, content }];
+  });
 
-  if (session?.summary != null && session.summary.trim() !== '') {
+  if (exclusionsActive && session?.excluded_user_summary?.trim()) {
+    return [
+      { role: 'system', summaryKind: 'user-only',
+        content: `Earlier user messages (summarised for brevity; assistant replies and the ordinary summary are not included): ${session.excluded_user_summary}` },
+      ...recent,
+    ];
+  }
+  if (!exclusionsActive && session?.summary != null && session.summary.trim() !== '') {
     return [
       { role: 'system', content: `Earlier in this conversation (summarised for brevity): ${session.summary}` },
       ...recent,
     ];
   }
   return recent;
+}
+
+/** Keeps a separate summary made exclusively from user-authored messages while exclusions are active. */
+export async function rollUpExcludedUserSummaryIfNeeded(
+  db: Pool, sessionId: string, summarise: (previousSummary: string | null, batch: StoredChatMessage[]) => Promise<string>,
+): Promise<void> {
+  for (;;) {
+    const { rows } = await db.query<{ excluded_user_summary: string | null; excluded_user_summary_through_id: number }>(
+      `SELECT excluded_user_summary, excluded_user_summary_through_id FROM ai_chat_sessions WHERE id = $1`, [sessionId]);
+    const session = rows[0];
+    if (!session) return;
+    const { rows: users } = await db.query<StoredChatMessageRow & { created_at: string }>(
+      `SELECT id, role, content, created_at FROM ai_chat_messages
+        WHERE session_id = $1 AND role = 'user' AND id > $2 ORDER BY created_at ASC, id ASC LIMIT $3`,
+      [sessionId, session.excluded_user_summary_through_id, AI_ROLLING_SUMMARY_TRIGGER_MESSAGES + 1]);
+    if (users.length <= AI_ROLLING_SUMMARY_TRIGGER_MESSAGES) return;
+    const overflow = users.slice(0, users.length - AI_ROLLING_SUMMARY_KEEP_TAIL);
+    const safeBatch: StoredChatMessage[] = overflow.flatMap(message => {
+      const content = excludedSafeUserContent(message.content);
+      return content === null ? [] : [{ role: 'user' as const, content, timestamp: message.created_at }];
+    });
+    const summary = safeBatch.length ? await summarise(session.excluded_user_summary, safeBatch) : session.excluded_user_summary;
+    const throughId = overflow[overflow.length - 1]!.id;
+    await db.query(
+      `UPDATE ai_chat_sessions SET excluded_user_summary = $2, excluded_user_summary_through_id = $3
+        WHERE id = $1 AND excluded_user_summary_through_id = $4`,
+      [sessionId, summary, throughId, session.excluded_user_summary_through_id]);
+  }
 }
 
 /**

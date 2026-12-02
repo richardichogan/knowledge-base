@@ -258,7 +258,7 @@ export async function runDiagramDesigner(context: SpecialistContext): Promise<Sp
   const capturedHistory = hasSnapshot
     ? parseHistorySnapshot(input['conversationSnapshot'])
     : parseHistorySnapshot(await recentHistory(db, sessionId));
-  const history = hasSnapshot ? await scrubExcludedHistory(db, capturedHistory, excludedIds) : capturedHistory;
+  const history = await scrubExcludedHistory(db, capturedHistory, excludedIds);
   const parts: Extract<LlmMessage, { role: 'user' }>['content'] = [{
     type: 'text', text: JSON.stringify({
       instruction: input['instruction'], userRequest: input['userRequest'], conversation: history,

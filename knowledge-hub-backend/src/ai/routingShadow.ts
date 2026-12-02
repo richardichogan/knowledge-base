@@ -92,6 +92,7 @@ export function excludeUnrelatedWorkstream(
 
 export function excludeUnrelatedPage(
   enabled: boolean, prediction: RoutingPrediction, page: ChatPageContext | undefined, userMessage: string, persona?: string,
+  referencedSourceIds: readonly string[] = [], activeNoteId?: string,
 ): boolean {
   if (!enabled || !prediction.pageUnrelated || !page || persona === 'podcast_show_notes') return false;
   // Explicit attachments and selected diagram elements must remain available.
@@ -99,7 +100,11 @@ export function excludeUnrelatedPage(
     || (page.type === 'document' && !page.id?.startsWith('doc:'))
     || page.images || page.selectedId || page.selectedIds?.nodes.length || page.selectedIds?.edges.length) return false;
   const message = userMessage.toLocaleLowerCase();
-  if (page.id && message.includes(page.id.toLocaleLowerCase())) return false;
+  const normalizeId = (id: string): string => id.replace(/^(?:doc:|map:)/i, '').toLocaleLowerCase();
+  const references = new Set(referencedSourceIds.map(normalizeId));
+  const pageIds = [page.id, page.conversationId, page.designId, page.workContentId, page.podcastEpisodeId,
+    page.buildSpecId, page.useCaseId, activeNoteId].filter((id): id is string => !!id);
+  if (pageIds.some(id => message.includes(id.toLocaleLowerCase()) || references.has(normalizeId(id)))) return false;
   if (page.title.trim() && message.includes(page.title.trim().toLocaleLowerCase())) return false;
   if (/\b(this|that|these|those|it|its|they|them|their|we|our|here|current|open|selected|earlier|previous|above|again|note|document|diagram|canvas|page|draft|episode|script|design|spec|change|edit|revise|rewrite|modify|update|fix|correct|apply|save)\b/i.test(userMessage)
     || /^(?:yes|yep|ok|okay|do it|go ahead)(?:,?\s+please)?[.!\s]*$/i.test(userMessage.trim())) return false;

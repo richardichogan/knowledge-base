@@ -12,6 +12,11 @@ import type { Pool } from 'pg';
 import { renderNoteAsText } from './noteTextService.js';
 import { assertBrainstorm, mapOutline, type CanvasFull, type CanvasNode } from './canvasService.js';
 import { selectRelevantExcerpt } from '../ai/contextBuilder.js';
+import { parseNoteContent } from '../utils/noteContent.js';
+import { resolveCanonical } from './knowledge/reader.js';
+import { isExcluded } from './knowledge/exclusions.js';
+import { hasExcludedLinkedSources } from './knowledge/linkedNoteAccess.js';
+import { scrubExcludedHistory } from './knowledge/historyScrub.js';
 
 export interface CardContent {
   kind: string;
@@ -27,7 +32,7 @@ const SOURCE_KIND: Record<string, string> = {
 };
 const CHAT_MESSAGE_LIMIT = 200;
 
-export async function loadCardText(db: Pool, node: CanvasNode): Promise<CardContent> {
+export async function loadCardText(db: Pool, node: CanvasNode, excluded: ReadonlySet<string> = new Set()): Promise<CardContent> {
   const title = node.label ?? 'Untitled';
   const annotation = node.body !== null && node.body.trim() !== '' ? node.body : '';
   const idea: CardContent = { kind: node.refType === null ? 'Idea' : 'Item', title, text: annotation, url: node.url, date: null };
@@ -39,6 +44,9 @@ export async function loadCardText(db: Pool, node: CanvasNode): Promise<CardCont
         `SELECT content, updated_at FROM notes WHERE id::text = $1 AND status = 'active'`, [node.refId]);
       const row = r.rows[0];
       if (row === undefined) return { ...idea, kind: 'Think note', text: 'This note has been deleted or archived.' };
+      if (await hasExcludedLinkedSources(db, parseNoteContent(row.content).blocks, excluded)) {
+        return { ...idea, kind: 'Think note', text: 'This card was withheld because it refers to an excluded source.' };
+      }
       return { kind: 'Think note', title, text: await renderNoteAsText(db, row.content), url: null, date: row.updated_at };
     }
     case 'content_item':
@@ -54,7 +62,8 @@ export async function loadCardText(db: Pool, node: CanvasNode): Promise<CardCont
       const r = await db.query<{ role: string; content: string; created_at: string }>(
         `SELECT role, content, created_at FROM ai_chat_messages WHERE session_id::text = $1 ORDER BY created_at, id LIMIT $2`,
         [node.refId, CHAT_MESSAGE_LIMIT]);
-      const text = r.rows.map((m) => `${m.role === 'user' ? 'Richard' : 'Athena'}: ${m.content}`).join('\n\n');
+      const history = await scrubExcludedHistory(db, r.rows, excluded);
+      const text = history.map((m) => `${m.role === 'user' ? 'Richard' : 'Athena'}: ${m.content}`).join('\n\n');
       return { kind: 'Athena chat', title, text, url: null, date: r.rows[r.rows.length - 1]?.created_at ?? null };
     }
     case 'spark': {
@@ -85,13 +94,28 @@ export async function buildCanvasContext(
   map: CanvasFull,
   question: string,
   selectedId?: string,
+  excluded: ReadonlySet<string> = new Set(),
 ): Promise<{ text: string; aliases: Map<string, string> }> {
   assertBrainstorm(map);
-  const outline = mapOutline(map, selectedId);
-  const contents = await Promise.all(map.nodes.map(async (n) => {
-    try { return await loadCardText(db, n); } catch { return null; }
+  const allowed = await Promise.all(map.nodes.map(async node => {
+    if (!excluded.size) return true;
+    const kind = node.refType === 'note' ? 'note'
+      : node.refType === 'content_item' || node.refType === 'discover_item' ? 'content-item' : undefined;
+    const canonical = kind && node.refId ? await resolveCanonical(db, kind, node.refId) : null;
+    return !isExcluded([node.id, ...(node.refId ? [node.refId] : []), ...(canonical?.aliases ?? [])], excluded);
   }));
-  const withText = map.nodes
+  const visibleNodes = map.nodes.filter((_node, index) => allowed[index]);
+  const visibleIds = new Set(visibleNodes.map(node => node.id));
+  const visibleMap = { ...map, nodes: visibleNodes,
+    edges: map.edges.filter(edge => visibleIds.has(edge.sourceId) && visibleIds.has(edge.targetId)) };
+  const outline = mapOutline(visibleMap, selectedId);
+  const contents = await Promise.all(visibleNodes.map(async (n) => {
+    try { return await loadCardText(db, n, excluded); } catch (error) {
+      console.error('[canvas] card context unavailable:', error);
+      return null;
+    }
+  }));
+  const withText = visibleNodes
     .map((n, i) => ({ node: n, alias: `c${(i + 1).toString()}`, content: contents[i] ?? null }))
     .filter((c): c is { node: CanvasNode; alias: string; content: CardContent } => c.content !== null && c.content.text.trim() !== '');
   const total = withText.reduce((sum, c) => sum + c.content.text.length, 0);
@@ -110,6 +134,7 @@ export async function buildCanvasContext(
 
   const text = [
     outline.text,
+    ...(visibleNodes.length !== map.nodes.length ? ['Some canvas cards are excluded from this conversation.'] : []),
     ...(sections.length > 0 ? ['', '## Content of the cards', ...sections] : []),
   ].join('\n');
   return { text, aliases: outline.aliases };

@@ -53,11 +53,14 @@ export interface EarlierPost { title: string; url: string }
 export interface BlogVoiceSample { title: string; sample: string }
 
 /** Published writing is stylistic guidance, not evidence for the new article. */
-export async function findBlogVoiceSamples(db: Pool): Promise<BlogVoiceSample[]> {
+export async function findBlogVoiceSamples(db: Pool, excluded: ReadonlySet<string> = new Set()): Promise<BlogVoiceSample[]> {
   const { rows } = await db.query<BlogVoiceSample>(
     `SELECT title, left(body, 2500) AS sample FROM content_items
       WHERE source = 'cms-blog' AND body IS NOT NULL AND length(trim(body)) > 200
+        AND NOT (id::text=ANY($1::text[]) OR COALESCE(source_id,'')=ANY($1::text[])
+          OR ('blog-voice:'||id::text)=ANY($1::text[]) OR ('blog-context:'||id::text)=ANY($1::text[]))
       ORDER BY published_at DESC NULLS LAST LIMIT 3`,
+    [[...excluded]],
   );
   return rows;
 }
@@ -99,7 +102,7 @@ export function keepAllowedLinks(content: string, allowed: Array<string | null>)
 }
 
 /** Up to `limit` of the author's published blog posts most related to the text (title and tag overlap). */
-export async function findEarlierPosts(db: Pool, text: string, limit = DEFAULT_EARLIER_POSTS): Promise<EarlierPost[]> {
+export async function findEarlierPosts(db: Pool, text: string, limit = DEFAULT_EARLIER_POSTS, excluded: ReadonlySet<string> = new Set()): Promise<EarlierPost[]> {
   const words = [...new Set(text.toLowerCase().match(/[a-z0-9]{4,}/g) ?? [])].slice(0, MAX_SEARCH_WORDS);
   if (words.length === 0) return [];
   const { rows } = await db.query<EarlierPost>(
@@ -107,8 +110,10 @@ export async function findEarlierPosts(db: Pool, text: string, limit = DEFAULT_E
        SELECT title, url, ts_rank(to_tsvector('english', title || ' ' || coalesce(summary, '') || ' ' || array_to_string(coalesce(tags, '{}'), ' ')),
                                   to_tsquery('english', $1)) AS rank
          FROM content_items WHERE source = 'cms-blog' AND url IS NOT NULL
+           AND NOT (id::text=ANY($3::text[]) OR COALESCE(source_id,'')=ANY($3::text[])
+             OR ('earlier-post:'||id::text)=ANY($3::text[]) OR ('blog-context:'||id::text)=ANY($3::text[]))
      ) ranked WHERE rank > 0 ORDER BY rank DESC LIMIT $2`,
-    [words.join(' | '), limit],
+    [words.join(' | '), limit, [...excluded]],
   );
   return rows;
 }

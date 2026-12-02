@@ -76,6 +76,8 @@ export type MessageRole = 'system' | 'user' | 'assistant';
 export interface ConversationMessage {
   role: MessageRole;
   content: string;
+  /** Server-generated summary based only on user messages, safe with source exclusions. */
+  summaryKind?: 'user-only';
 }
 
 /**

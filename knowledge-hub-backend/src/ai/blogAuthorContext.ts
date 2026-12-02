@@ -49,7 +49,7 @@ const PRIVACY_SCHEMA: LlmJsonSchema = {
   },
 };
 
-async function authorRecords(db: Pool, topic: string): Promise<BlogAuthorRecord[]> {
+async function authorRecords(db: Pool, topic: string, excluded: ReadonlySet<string>): Promise<BlogAuthorRecord[]> {
   const query = queryTerms(topic).join(' ');
   const filter = { sources: ['cms-blog'] };
   const [memories, knowledge, chats] = await Promise.all([
@@ -58,9 +58,12 @@ async function authorRecords(db: Pool, topic: string): Promise<BlogAuthorRecord[
         WHERE status = 'active' AND (kind = 'profile' OR (kind = 'instruction'
           AND (scope_type = 'global' OR (scope_type = 'persona' AND scope_value = 'blog_post')
             OR (scope_type = 'output' AND scope_value IN ('blog', 'blog_post', 'article')))))
-        ORDER BY (kind = 'profile') DESC, created_at DESC LIMIT 12`),
-    searchKnowledge({ query, filter, limit: 3 }, createDbSearchBackends({ db, filter })),
-    searchPastChats(db, query, undefined, CHAT_LIMIT),
+          AND NOT (id::text=ANY($1::text[]) OR ('author-memory:'||id::text)=ANY($1::text[])
+            OR COALESCE(source_session_id::text,'')=ANY($1::text[])
+            OR ('chat-scope:'||COALESCE(source_session_id::text,''))=ANY($1::text[]))
+        ORDER BY (kind = 'profile') DESC, created_at DESC LIMIT 12`, [[...excluded]]),
+    searchKnowledge({ query, filter, limit: 3 }, createDbSearchBackends({ db, filter, excludedIds: excluded })),
+    searchPastChats(db, query, undefined, CHAT_LIMIT, excluded),
   ]);
   if (knowledge.status === 'unavailable') throw new AiError('Author-context retrieval is unavailable. The blog cannot be grounded in your writing yet.');
   const records: BlogAuthorRecord[] = memories.rows.map(row => ({
@@ -69,11 +72,14 @@ async function authorRecords(db: Pool, topic: string): Promise<BlogAuthorRecord[
   }));
   // A paused or dismissed profile must not be reintroduced through the static fallback.
   const profile = await db.query('SELECT id FROM athena_memories WHERE kind = $1 LIMIT 1', ['profile']);
-  if (!profile.rows.length) records.unshift({ id: '', kind: 'profile', ref: 'configured-professional-profile', text: USER_PROFESSIONAL_PROFILE });
-  records.push(...knowledge.hits.filter(hit => hit.extractionStatus !== 'failed' && hit.extractionStatus !== 'metadata_only').map(hit => ({
+  if (!profile.rows.length && !excluded.has('professional') && !excluded.has('configured-profile:professional')) {
+    records.unshift({ id: '', kind: 'profile', ref: 'configured-professional-profile', text: USER_PROFESSIONAL_PROFILE });
+  }
+  records.push(...knowledge.hits.filter(hit => hit.extractionStatus !== 'failed' && hit.extractionStatus !== 'metadata_only'
+    && !excluded.has(`blog-author-post:${hit.record.id}`) && !excluded.has(`blog-context:${hit.record.id}`)).map(hit => ({
     id: '', kind: 'published-post' as const, ref: `content_item:${hit.record.id}`, text: hit.record.body.slice(0, CONTEXT_CHARS),
   })));
-  const conversations = await Promise.all(chats.map(chat => readPastChat(db, chat.sessionId, MESSAGE_LIMIT, query)));
+  const conversations = await Promise.all(chats.map(chat => readPastChat(db, chat.sessionId, MESSAGE_LIMIT, query, excluded)));
   conversations.forEach((conversation, index) => {
     for (const message of conversation?.messages ?? []) {
       if (message.role !== 'user') continue;
@@ -85,9 +91,9 @@ async function authorRecords(db: Pool, topic: string): Promise<BlogAuthorRecord[
 
 /** Raw private context stays in this step; only checked, anonymised insights reach the writer. */
 export async function buildBlogAuthorContext(
-  db: Pool, topic: string, client: Pick<FoundryClient, 'chat'>,
+  db: Pool, topic: string, client: Pick<FoundryClient, 'chat'>, excluded: ReadonlySet<string> = new Set(),
 ): Promise<BlogAuthorContext> {
-  return anonymiseBlogAuthorContext(await authorRecords(db, topic), topic, client);
+  return anonymiseBlogAuthorContext(await authorRecords(db, topic, excluded), topic, client);
 }
 
 export async function anonymiseBlogAuthorContext(

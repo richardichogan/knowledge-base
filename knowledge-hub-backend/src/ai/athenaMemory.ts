@@ -253,7 +253,7 @@ export async function getProfileText(db: Pool, loadLegacyBlob: () => Promise<str
  */
 export async function buildStandingInstructionsBlock(
   db: Pool,
-  opts: { persona?: string | undefined; projectId?: string | null | undefined; includeExamples?: boolean },
+  opts: { persona?: string | undefined; projectId?: string | null | undefined; includeExamples?: boolean; excludeProjectMemories?: boolean },
 ): Promise<string> {
   const persona = opts.persona ?? 'general';
   const projectId = opts.projectId ?? '';
@@ -279,7 +279,8 @@ export async function buildStandingInstructionsBlock(
         AND (scope_type IN ('global', 'output')
              OR (scope_type = 'persona' AND scope_value = $1)
              OR (scope_type = 'project' AND scope_value = $2))
-      ORDER BY created_at DESC`, [persona, projectId],
+        AND NOT ($3::boolean AND scope_type = 'project' AND kind = 'memory')
+      ORDER BY created_at DESC`, [persona, projectId, opts.excludeProjectMemories === true],
   );
   if (rows.length === 0 && examples.rows.length === 0 && additional.rows.length === 0) return '';
 
