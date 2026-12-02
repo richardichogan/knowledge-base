@@ -184,7 +184,10 @@ export async function handOff(db: Pool, request: HandOffRequest): Promise<HandOf
   const specialist = getSpecialist(request.specialist);
   if (!specialist) throw new ValidationError(`There is no specialist called ${request.specialist}.`);
   const subject = await specialist.resolveSubject(db, request.subjectId);
-  const input = specialist.parseInput ? specialist.parseInput(request.input ?? {}) : request.input ?? {};
+  const parsedInput = specialist.parseInput ? specialist.parseInput(request.input ?? {}) : request.input ?? {};
+  const capturedInput = specialist.captureInput ? await specialist.captureInput(db, subject.id, parsedInput) : undefined;
+  const input = capturedInput === undefined ? parsedInput
+    : specialist.parseInput ? specialist.parseInput(capturedInput) : capturedInput;
   const prerequisites: Prerequisite[] = specialist.prerequisites ? await specialist.prerequisites(db, subject.id, input) : [];
   const overwrites = specialist.overwrites ? await specialist.overwrites(db, subject.id, input) : false;
   const plan: PlannedStep[] = [

@@ -200,8 +200,14 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     await setSessionPersona(db, effectiveSessionId, requestedPersona);
   }
   const persona = requestedPersona ?? (await getSessionPersona(db, effectiveSessionId));
+  const routingWorkstream = (await db.query<{ id: string; name: string }>(
+    `SELECT p.id::text, p.name FROM ai_chat_sessions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1`,
+    [effectiveSessionId]).catch((error: unknown) => {
+    console.error('[routing] Could not load workstream identity:', error);
+    return { rows: [] as Array<{ id: string; name: string }> };
+  })).rows[0];
   const routingPrediction = startRoutingShadow({
-    userMessage: message, history: modelHistory, pageContext, persona, onLongTask: hooks.promoteToBackground,
+    userMessage: message, history: modelHistory, pageContext, persona, workstream: routingWorkstream, onLongTask: hooks.promoteToBackground,
   });
 
   // Brainstorm, Blog Post and Demo Designer use the reasoning slot (its deployment
@@ -282,15 +288,18 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   }
   const contextUsed = emptyContextUsed();
   const audit: { row?: TurnAuditRow } = {};
-  const topicShift = await routingPrediction;
+  const routing = await routingPrediction;
+  const topicShift = routing.topicShift;
   hooks.signal?.throwIfAborted();
   modelHistory = activeTopicHistory(modelHistory, topicShift);
-  hooks = { ...hooks, topicShift };
+  hooks = { ...hooks, routing };
   const referenced = await resolveChatReferences(db, [
     ...modelHistory.filter(item => item.role === 'user').map(item => item.content),
     message,
   ], new Set((await getExcludedSources(db, effectiveSessionId)).map(source => source.id)));
-  hooks = { ...hooks, referenceBlock: [hooks.referenceBlock, referenced.block, backgroundWorkContextBlock(reqBody['backgroundWork']),
+  hooks = { ...hooks, referencedSourceIds: referenced.sources.map(source => source.id),
+    hasExplicitReferenceContext: !!hooks.referenceBlock || !!referenced.block,
+    referenceBlock: [hooks.referenceBlock, referenced.block, backgroundWorkContextBlock(reqBody['backgroundWork']),
     describeBackgroundJobs(effectiveSessionId, hooks.turnId)].filter(Boolean).join('\n\n') };
   const editTarget = openNoteId !== undefined && /^[0-9a-f-]{36}$/i.test(openNoteId) ? openNoteId : undefined;
   const beforeNoteEdit = async (): Promise<boolean> => {
@@ -357,7 +366,9 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
       : message;
   hooks.signal?.throwIfAborted();
   const { assistantMessageId } = await withTurnSpan('chat.persist', 'persistence', () =>
-    appendTurn(db, effectiveSessionId, historyMessage, reply, { persona, sources, contextUsed, topicChanged: topicShift !== '' }));
+    appendTurn(db, effectiveSessionId, historyMessage, reply, { persona, sources, contextUsed,
+      topicChanged: topicShift !== '', confidentTopicChanged: routing.confidentTopicShift,
+      confidentTopicContinuity: routing.confidentTopicContinuity }));
   await linkTraceMessage(assistantMessageId);
   await linkChatHandoffs(db, effectiveSessionId, assistantMessageId)
     .catch((error: unknown) => { console.error('[agents] Could not link chat handoffs to their commissioning message:', error); });

@@ -145,7 +145,7 @@ export async function appendTurn(
   sessionId: string,
   userMessage: string,
   assistantReply: string,
-  replyMeta: { persona?: string; sources?: string[]; contextUsed?: unknown; topicChanged?: boolean } = {},
+  replyMeta: { persona?: string; sources?: string[]; contextUsed?: unknown; topicChanged?: boolean; confidentTopicChanged?: boolean; confidentTopicContinuity?: boolean } = {},
 ): Promise<{ assistantMessageId: string }> {
   const { rows } = await db.query<{ id: string; role: string }>(
     `WITH inserted AS (
@@ -157,12 +157,17 @@ export async function appendTurn(
          summary = CASE WHEN $7 THEN NULL ELSE summary END,
          summarized_through_id = CASE WHEN $7
            THEN (SELECT id - 1 FROM inserted WHERE role = 'user')
-           ELSE summarized_through_id END
+           ELSE summarized_through_id END,
+         topic_start_message_id = CASE WHEN $7 AND $8
+           THEN (SELECT id FROM inserted WHERE role = 'user')
+           WHEN $7 OR NOT $9 THEN NULL
+           ELSE topic_start_message_id END
        WHERE id = $1
      )
      SELECT id::text, role FROM inserted`,
     [sessionId, userMessage, assistantReply, replyMeta.persona ?? null, replyMeta.sources ?? null,
-      replyMeta.contextUsed !== undefined ? JSON.stringify(replyMeta.contextUsed) : null, replyMeta.topicChanged === true],
+      replyMeta.contextUsed !== undefined ? JSON.stringify(replyMeta.contextUsed) : null, replyMeta.topicChanged === true,
+      replyMeta.confidentTopicChanged === true, replyMeta.confidentTopicContinuity === true],
   );
   return { assistantMessageId: rows.find((r) => r.role === 'assistant')?.id ?? '' };
 }

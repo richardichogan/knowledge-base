@@ -36,6 +36,7 @@ import { buildAiContext, assembleMessages, assembleSmallTalkMessages } from './c
 import { getToolDefinitions, executeToolCall } from './chatTools.js';
 import { scrubExcludedHistory } from '../services/knowledge/historyScrub.js';
 import { AI_MAX_TOOL_ITERATIONS, AI_WRAP_UP_ROUND_MIN_MS, SHOW_NOTES_MAX_TOOL_ITERATIONS, AI_CHAT_MAX_TOKENS, AI_REASONING_MODEL_MAX_TOKENS, AI_CONVERSATION_TURN_BUDGET_MS, AI_MIN_TOOL_ROUND_BUDGET_MS } from '../config/constants.js';
+import { env } from '../config/env.js';
 import type { ConversationMessage } from '../types/aiContext.js';
 import type { AiModel, ChatPageContext } from '../types/aiContext.js';
 import { getSessionProjectId } from './chatSessionStore.js';
@@ -60,7 +61,7 @@ import type { DemoBookends } from '../utils/demoBookends.js';
 import { ukClock } from '../sync/ukClock.js';
 import { deferredTurnTraceRecorder, recordTurnTrace, setTraceProject, withTurnTrace, withTurnSpan } from './turnTrace.js';
 import { guardArgumentLinks, guardLinks, linkBlockedMessage, linkFixNote, linkRepairInstruction, toolEvidence, type LinkFix } from './linkFinder.js';
-import { activeTopicHistory, startRoutingShadow } from './routingShadow.js';
+import { activeTopicHistory, excludeUnrelatedPage, excludeUnrelatedWorkstream, startRoutingShadow, type RoutingPrediction } from './routingShadow.js';
 import { readStructuredResult } from './knowledge/structuredReading.js';
 import { chatDraftNoteAction, executionFollowThroughRepair, isConversationalTurn, isDiscussionOnlyTurn, requestsOpenNoteEdit, requestsWholePieceRewrite, requestsWrittenContent, unconfirmedNoteEditClaim, workingDraftNoteId } from './dialoguePolicy.js';
 
@@ -103,7 +104,9 @@ export const NOTE_EDITS_ON_THEIR_WAY = 'Changes are on their way into the note. 
 
 export interface TurnHooks {
   /** Already resolved by the chat route before historical references are loaded. */
-  topicShift?: string;
+  routing?: RoutingPrediction;
+  referencedSourceIds?: readonly string[];
+  hasExplicitReferenceContext?: boolean;
   onDelta?: (text: string) => void;
   /** The text streamed so far was a preamble to tool calls — clear it. */
   onReset?: () => void;
@@ -309,7 +312,12 @@ async function conversationTurn(
   if (recordDeferred) hooks.traceBackground?.(event => { void recordDeferred('turn.background', event); });
   hooks.signal?.throwIfAborted();
   if (isLightSmallTalk(userMessage, hooks)) return smallTalkTurn(db, history, userMessage, model, persona, sessionId, hooks);
-  const topicShift = hooks.topicShift ?? await startRoutingShadow({ userMessage, history, pageContext, persona, onLongTask: hooks.promoteToBackground });
+  const routing = hooks.routing ?? await startRoutingShadow({ userMessage, history, pageContext, persona, onLongTask: hooks.promoteToBackground });
+  const topicShift = routing.topicShift;
+  const activePageId = pageContext?.id?.replace(/^(?:doc:|map:)/, '');
+  const explicitlyReferenced = !!activePageId && hooks.referencedSourceIds?.includes(activePageId) === true;
+  const pageWouldExclude = !explicitlyReferenced && excludeUnrelatedPage(true, routing, pageContext, userMessage, persona);
+  const pageExcluded = env.ATHENA_CONTEXT_SELECTION && pageWouldExclude;
   history = activeTopicHistory(history, topicShift);
   const workforceRequestId = randomUUID();
   hooks.signal?.throwIfAborted();
@@ -329,7 +337,7 @@ async function conversationTurn(
       return null;
     })
     : null;
-  const context = await withTurnSpan('context.build', 'context', () => buildAiContext(db, userMessage, history, sessionId, persona));
+  const context = await withTurnSpan('context.build', 'context', () => buildAiContext(db, userMessage, history, sessionId, persona, routing));
   hooks.signal?.throwIfAborted();
   // "Don't use this" items stay out of auto-retrieval and search results for this chat.
   let exclusionsFailed = false;
@@ -341,6 +349,11 @@ async function conversationTurn(
   if (excluded.size > 0) context.ragItems = context.ragItems.filter((item) => !excluded.has(item.id));
   let strictProjectId: string | null = null;
   const activeProjectId = sessionId !== undefined ? await getSessionProjectId(db, sessionId) : null;
+  const workstreamWouldExclude = excludeUnrelatedWorkstream(true, routing,
+    activeProjectId && context.activeProjectName ? { id: activeProjectId, name: context.activeProjectName } : undefined, userMessage);
+  await recordTurnTrace('context.selection', { enabled: env.ATHENA_CONTEXT_SELECTION, pageUnrelated: routing.pageUnrelated,
+    pageWouldExclude, pageExcluded, workstreamUnrelated: routing.workstreamUnrelated, workstreamWouldExclude,
+    workstreamExcluded: env.ATHENA_CONTEXT_SELECTION && workstreamWouldExclude });
   await setTraceProject(activeProjectId);
   let diagramBlock = '';
   if (openDiagram !== null && pageContext !== undefined && !exclusionsFailed) {
@@ -364,7 +377,7 @@ async function conversationTurn(
   hooks.signal?.throwIfAborted();
   const clock = ukClock();
   const dateBlock = `Current UK date: ${clock.day}. Use get_today_schedule to read today's meetings when needed.`;
-  const mapBlock = mapId !== undefined && openCanvas === null && pageContext?.type === 'canvas'
+  const mapBlock = pageExcluded ? '' : mapId !== undefined && openCanvas === null && pageContext?.type === 'canvas'
     ? `The open canvas (ID ${mapId}) could not be loaded. Tell the user and do not infer contents from its title. For a diagram, read_diagram can retry.`
     : openDiagram !== null && pageContext !== undefined ? [
     `## Diagram in view: "${openDiagram.title}"`,
@@ -393,7 +406,7 @@ It proves persistence of that revision, not visual correctness or that the open 
   if (used !== undefined) {
     used.project = context.activeProjectName;
     used.instructions = (standingBlock.match(/^- /gm) ?? []).length;
-    used.inView = pageContext?.title ?? null;
+    used.inView = pageExcluded ? null : pageContext?.title ?? null;
     used.auto = context.ragItems.slice(0, RAG_USED_LIMIT).map((item) => ({ id: item.id, kind: item.source === 'note' ? 'note' : 'item', title: item.title, url: item.url ?? null }));
     used.outputs = (outputsBlock.match(/^### /gm) ?? []).length;
     used.decisions = (decisionsBlock.match(/^- /gm) ?? []).length;
@@ -451,14 +464,22 @@ For explicitly requested teaser-copy changes, read its current revision then use
 Generated image specifications, exact text, presenter attribution, dimensions and image identifiers are included in read_podcast_campaign. For a requested artwork-text correction use update_podcast_campaign_image; it renders only that image from saved source and refreshes Campaign without altering other posts or scheduling.
 The Monday launch and weekday quote posts over two weeks are authored in Show Notes; scheduling must not rewrite them or let other bookings, spacing or daily caps displace them.
 For newly prepared campaigns the publication order is Teaser, Launch, Blog Post, then Quotes and fuller/generic posts. Stages may span different days. A campaign requires the user's approval once; after approval it must not require another. Flag conflicting authored dates before approval instead of silently shifting them. Existing scheduled campaigns retain their schedule.` : '';
-  const insightsBlock = toolContext.noteId !== undefined && (pageContext?.type === 'note' || pageContext?.type === 'document')
+  const insightsBlock = !pageExcluded && toolContext.noteId !== undefined && (pageContext?.type === 'note' || pageContext?.type === 'document')
     ? await noteInsightsContextBlock(db, toolContext.noteId).catch((err: unknown) => { console.error('[note-insights] context failed:', err); return ''; })
     : '';
   hooks.signal?.throwIfAborted();
   const skillContext = await resolveSkillContext(db, persona, sessionId, hooks.allowedTools === undefined || hooks.allowedTools.includes('read_skills'));
-  const systemExtras = [RETRIEVAL_DICTIONARY, topicShift, reviewBlock, designBlock, podcastBlock, actionBlock, hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? NO_OUTPUTS_PANEL_NOTE : '', hooks.referenceBlock ?? '', standingBlock, skillContext, peopleBlock, dateBlock, mapBlock, insightsBlock, decisionsBlock, outputsBlock, screensBlock, sheetsBlock, localFilesPrompt(localFolders)].filter((b) => b !== '').join('\n\n---\n\n');
+  const pageIdentity = pageExcluded && pageContext
+    ? `## Open item\n${JSON.stringify({ type: pageContext.type, title: pageContext.title, id: pageContext.id ?? toolContext.noteId ?? null,
+      conversationId: pageContext.conversationId, designId: pageContext.designId, designTab: pageContext.designTab,
+      podcastEpisodeId: pageContext.podcastEpisodeId, podcastTab: pageContext.podcastTab, workContentId: pageContext.workContentId,
+      buildSpecId: pageContext.buildSpecId, useCaseId: pageContext.useCaseId, revision: pageContext.revision,
+      selectedId: pageContext.selectedId, selectedIds: pageContext.selectedIds, saveState: pageContext.saveState })}.
+Its content was not supplied for this unrelated turn. Do not treat it as the subject or default writing destination. Its existing tools remain available when needed; retrieve actual content before making content-specific claims.`
+    : '';
+  const systemExtras = [RETRIEVAL_DICTIONARY, topicShift, reviewBlock, pageExcluded ? '' : designBlock, pageExcluded ? '' : podcastBlock, pageExcluded ? '' : actionBlock, pageIdentity, hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? NO_OUTPUTS_PANEL_NOTE : '', hooks.referenceBlock ?? '', standingBlock, skillContext, peopleBlock, dateBlock, mapBlock, insightsBlock, decisionsBlock, outputsBlock, screensBlock, sheetsBlock, localFilesPrompt(localFolders)].filter((b) => b !== '').join('\n\n---\n\n');
   const safeHistory = await scrubExcludedHistory(db, history, excluded).catch(() => history.filter((m) => m.role !== 'assistant'));
-  const baseMessages = await assembleMessages(context, safeHistory, userMessage, persona, pageContext, systemExtras);
+  const baseMessages = await assembleMessages(context, safeHistory, userMessage, persona, pageExcluded ? undefined : pageContext, systemExtras);
   hooks.signal?.throwIfAborted();
   const messages: LlmMessage[] = baseMessages.map((m) => ({ role: m.role, content: m.content }) as LlmMessage);
   const images = hooks.screenImages ?? [];
@@ -485,12 +506,12 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
     ...(toolContext.podcastOwner ? PODCAST_CHAT_TOOLS : []), ...(localFolders.length > 0 ? LOCAL_FILE_TOOLS : [])];
   hooks.signal?.throwIfAborted();
   const noteOpen = toolContext.noteId !== undefined && toolContext.noteId !== '' && !toolContext.noteId.startsWith('doc:') && mapId === undefined;
-  const discussionOnly = noteOpen && isDiscussionOnlyTurn(safeHistory, userMessage);
+  const discussionOnly = !pageExcluded && noteOpen && isDiscussionOnlyTurn(safeHistory, userMessage);
   const permittedTools = (hooks.readOnlyTools === true ? allTools.filter((t) => !WRITE_TOOLS.has(t.function.name)) : allTools)
     .filter(t => hooks.allowedTools === undefined || hooks.allowedTools.includes(t.function.name))
     .filter(t => hooks.allowedWriteTools === undefined || !WRITE_TOOLS.has(t.function.name) || hooks.allowedWriteTools.includes(t.function.name))
-    .filter(t => !design || !['create_note_draft', 'propose_note_edit', 'read_note_layout', 'update_note', 'save_output', 'create_design'].includes(t.function.name))
-    .filter(t => !toolContext.podcastOwner || !['create_note_draft', 'update_note', 'save_output'].includes(t.function.name))
+    .filter(t => !design || !(pageExcluded ? ['propose_note_edit', 'read_note_layout'] : ['create_note_draft', 'propose_note_edit', 'read_note_layout', 'update_note', 'save_output', 'create_design']).includes(t.function.name))
+    .filter(t => !toolContext.podcastOwner || pageExcluded || !['create_note_draft', 'update_note', 'save_output'].includes(t.function.name))
     .filter((t) => hooks.noOutputsPanel !== true || t.function.name !== 'save_output')
     .filter((t) => !['propose_note_edit', 'read_note_layout'].includes(t.function.name) || noteOpen)
     .filter((t) => t.function.name !== 'read_open_watchlist_draft' || pageContext?.type === 'watchlist' && !!pageContext.watchlistDraft)
@@ -527,13 +548,14 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
     ...(toolContext.useCaseId ? ['read_use_case', ...USE_CASE_WRITE_TOOLS] : []),
   ]);
   // No note open: long-form writing goes into a Think note (create first, then update that note).
-  const chatDraftCandidate = !noteOpen && !toolContext.noteId && mapId === undefined && !design && !toolContext.podcastOwner
+  const chatDraftCandidate = (!noteOpen || pageExcluded) && (!toolContext.noteId || pageExcluded)
+    && (mapId === undefined || pageExcluded) && (!design || pageExcluded) && (!toolContext.podcastOwner || pageExcluded)
     ? chatDraftNoteAction(safeHistory, userMessage) : null;
   const chatDraft = chatDraftCandidate && permittedTools.some(tool => tool.function.name === chatDraftCandidate.tool) ? chatDraftCandidate : null;
   const explicitNewDraft = /\b(?:new|another|separate|second)\s+(?:note|document|draft|newsletter|blog|article|post|script)\b/i.test(userMessage);
   const requestsDraftUpdate = requestsWrittenContent(userMessage) || requestsOpenNoteEdit(safeHistory, userMessage);
   let researchDraftId = !discussionOnly && requestsDraftUpdate && !explicitNewDraft
-    ? noteOpen ? toolContext.noteId : chatDraft?.tool === 'update_note' ? chatDraft.noteId
+    ? noteOpen && !pageExcluded ? toolContext.noteId : chatDraft?.tool === 'update_note' ? chatDraft.noteId
       : requestsOpenNoteEdit(safeHistory, userMessage) ? workingDraftNoteId(safeHistory) ?? undefined : undefined : undefined;
   const researchDraftInstructions = JSON.stringify({ history: safeHistory.slice(-12), request: userMessage });
   if (chatDraft) catalog.load([chatDraft.tool]);
@@ -554,7 +576,7 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
     `Canvas change preview: ${permittedTools.some(tool => tool.function.name === 'propose_map_changes') ? 'available; requires user application' : 'unavailable in this turn'}.`,
     discussionOnly
       ? 'Writing destination: none this turn. He asked to discuss or critique, not to change anything. Reply conversationally in chat; do not edit the note or create documents. Note editing resumes the moment he asks for a change.'
-      : noteOpen && permittedTools.some(tool => tool.function.name === 'propose_note_edit')
+      : !pageExcluded && noteOpen && permittedTools.some(tool => tool.function.name === 'propose_note_edit')
       ? 'Writing destination: the open note. Any request to draft, write, add, include, incorporate or change content goes into that note with propose_note_edit, integrated into the full piece — never a standalone fragment in chat. Only an explicit "in chat" or "don\'t change the note" keeps writing out of the note. Questions and opinions are answered in chat.'
         + (requestsWholePieceRewrite(userMessage) ? ' This request targets the piece as a whole (positioning, angle or tone): rewrite the complete body in one propose_note_edit so every section reflects the new direction; do not patch only the opening paragraph.' : '')
       : chatDraft?.tool === 'update_note'
@@ -562,7 +584,7 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
         : 'Writing destination: with no note open, a requested blog post, article, LinkedIn post, script or similar long-form piece goes into a new Think note with create_note_draft (the complete piece; not save_output), then give the Link line. Later revisions in this conversation update that note with update_note (mode "replace", complete revised piece).',
     `Diagram design: ${permittedTools.some(tool => tool.function.name === 'hand_off_to_specialist') ? 'Ariadne is available through hand_off_to_specialist (load the schema if needed). For creating/redrawing diagrams, matching reference images or substantial layout work, hand off to Ariadne (specialist id "daedalus") with the full instruction, source revision and selected screen/reference IDs. It creates a separate editable candidate and reports back here. A queued handoff is not a completed drawing. Only apply_diagram_candidate after explicit user approval of that candidate. Minor shape edits may use update_diagram.' : 'specialist handoff unavailable in this turn'}`,
     'A permitted capability may need load_tools; not being loaded is not being unavailable. Never claim editing is unavailable just because the schema has not been loaded. Report diagram changes only from successful save results, not proposed specifications or earlier conversation claims.',
-    `Outputs panel: ${design ? 'Design documents belong in their Design tabs, using save_design_documents' : hooks.noOutputsPanel === true ? 'not visible here; deliver content in the reply' : 'use supplied output tools if available'}.`,
+    `Outputs panel: ${design && !pageExcluded ? 'Design documents belong in their Design tabs, using save_design_documents' : hooks.noOutputsPanel === true ? 'not visible here; deliver content in the reply' : 'use supplied output tools if available'}.`,
     `Connected local folders: ${localFolders.length > 0 ? 'user-selected folders only, through supplied local-file tools' : 'none supplied; no local filesystem access'}.`,
     catalog.describe(),
     'The loaded function schemas describe exact inputs. No external search is needed to explain this runtime context.',
@@ -578,11 +600,11 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
     toolSchemaChars: JSON.stringify(catalog.schemas()).length,
     outputsIndexChars: outputsBlock.length,
   };
-  const requiredFirstTool = design && permittedTools.some(tool => tool.function.name === 'read_design_package')
+  const requiredFirstTool = !pageExcluded && design && permittedTools.some(tool => tool.function.name === 'read_design_package')
     ? { type: 'function' as const, function: { name: 'read_design_package' } }
-    : toolContext.podcastOwner && pageContext?.podcastTab === 'campaign' && permittedTools.some(tool => tool.function.name === 'read_podcast_campaign')
+    : !pageExcluded && toolContext.podcastOwner && pageContext?.podcastTab === 'campaign' && permittedTools.some(tool => tool.function.name === 'read_podcast_campaign')
       ? { type: 'function' as const, function: { name: 'read_podcast_campaign' } }
-    : toolContext.podcastOwner && permittedTools.some(tool => tool.function.name === 'read_podcast_script')
+    : !pageExcluded && toolContext.podcastOwner && permittedTools.some(tool => tool.function.name === 'read_podcast_script')
       ? { type: 'function' as const, function: { name: 'read_podcast_script' } }
     : undefined;
   let nextRoundTool: LlmToolChoice | undefined;
@@ -809,7 +831,7 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
           : priorDiagramSave ? `An earlier diagram save is verified at revision ${priorDiagramSave.revision}. No new diagram save was confirmed in this turn; this does not establish that the earlier layout met your request.`
           : 'No diagram changes were confirmed in this turn. The requested edit has not been completed.';
       }
-      if (design && !(toolContext.designState?.changedNoteIds.length)
+      if (design && !pageExcluded && !(toolContext.designState?.changedNoteIds.length)
         && /\b(?:I(?:'ve| have)?\s+(?:saved|updated|created|rewritten|revised)|(?:saved|updated)\s+(?:in|to)\s+(?:the|your)\s+(?:Spec|Design|Use case))\b/i.test(response.content ?? '')) {
         console.warn('[Design chat] Rejected an unconfirmed document-save claim.');
         return 'No Design documents were saved in this turn. No successful Design save was recorded, so I cannot claim that the tabs were updated. Your existing originals are unchanged.';
@@ -1022,7 +1044,7 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
               retrievalScope, strictProjectId, excludedIds: [...excluded] });
             hooks.validateToolCall?.(call.function.name, parseToolArgs(argumentsJson));
             return filterExcluded(
-              await executeToolCall(db, call.function.name, argumentsJson, activeProjectId ?? undefined, { sessionId, userMessage, ...toolContext, workforceRequestId, retrievalScope, retrievalAudit, excludedIds: excluded, exclusionsFailed, strictProjectId, signal: hooks.signal, mapAliases: mapOutlineResult?.aliases, mapCanvas: openMap ?? undefined, readOnly: hooks.readOnlyTools === true,
+              await executeToolCall(db, call.function.name, argumentsJson, activeProjectId ?? undefined, { sessionId, userMessage, ...toolContext, routing, hasReferenceContext: hooks.hasExplicitReferenceContext, workforceRequestId, retrievalScope, retrievalAudit, excludedIds: excluded, exclusionsFailed, strictProjectId, signal: hooks.signal, mapAliases: mapOutlineResult?.aliases, mapCanvas: openMap ?? undefined, readOnly: hooks.readOnlyTools === true,
                 ...(pageContext?.type === 'watchlist' ? { watchlistDraft: pageContext.watchlistDraft, openWatchlistId: pageContext.id } : {}),
                 ...(researchDraftId ? { researchDraft: { noteId: researchDraftId, instructions: researchDraftInstructions } } : {}) }),
               excluded);

@@ -17,6 +17,7 @@ import { formatDefinitionsContext } from './definitions.js';
 import { isIcaEnabled } from './icaClient.js';
 import { getSessionProjectId } from './chatSessionStore.js';
 import { loadCurrentProjectContext, formatCurrentProjectContext, WORKSTREAM_CONTEXT_GUIDANCE, type CurrentProjectContext } from './projectContext.js';
+import { excludeUnrelatedWorkstream, type RoutingPrediction } from './routingShadow.js';
 import { embedBatch, cosineSimilarity, isEmbeddingConfigured } from './embeddings.js';
 import type { AiContext, ConversationMessage, ChatPageContext } from '../types/aiContext.js';
 
@@ -1003,6 +1004,7 @@ export async function buildAiContext(
   currentSessionId?: string,
   /** Show Notes works only from its transcript: no background retrieval to blend in or dilute it. */
   persona?: string,
+  routing?: RoutingPrediction,
 ): Promise<AiContext> {
   const noBackground = persona === 'podcast_show_notes';
   const activeProject = currentSessionId !== undefined
@@ -1015,9 +1017,13 @@ export async function buildAiContext(
     .catch(async () => [USER_PROFILE_BLURB, await loadBlobText(STATIC_CONTEXT_BLOB)].join('\n\n'));
 
   // A project's links should be a list, but older rows stored an empty object — never trust the shape.
-  const projectReferences = Array.isArray(activeProject?.links) ? activeProject.links : [];
+  const workstreamExcluded = routing !== undefined && excludeUnrelatedWorkstream(
+    env.ATHENA_CONTEXT_SELECTION, routing, activeProject ?? undefined, userQuery);
+  const projectReferences = !workstreamExcluded && Array.isArray(activeProject?.links) ? activeProject.links : [];
   const activeProjectContext = activeProject === null
     ? ''
+    : workstreamExcluded
+    ? `## Active conversation workstream\nThe conversation is assigned to "${activeProject.name}" (id: ${activeProject.id}). Its background was not supplied for this unrelated turn. Task and filing defaults still use this workstream. Use get_project_details if its background is needed.`
     : [
         '## Active conversation workstream — focus, not a knowledge boundary',
         `The user has assigned this Athena conversation to workstream "${activeProject.name}" (id: ${activeProject.id}).`,
@@ -1068,6 +1074,7 @@ export async function buildAiContext(
     ? [
         '## Saved workstreams',
         ...projectCatalog.rows.map((project) => {
+          if (workstreamExcluded && project.id === activeProject?.id) return `- ${project.name} (id: ${project.id})`;
           const flags = [
             project.importance !== null && project.importance !== 'normal' ? `${project.importance} importance` : '',
             project.lifecycle_state !== null && project.lifecycle_state !== 'active' ? project.lifecycle_state : '',

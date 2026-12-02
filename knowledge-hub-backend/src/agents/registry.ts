@@ -49,6 +49,8 @@ export interface Specialist {
   resolveSubject: (db: Pool, subjectId: string) => Promise<{ id: string; title: string; url: string }>;
   /** Normalises the job's input; throws ValidationError for bad input. */
   parseInput?: (input: Record<string, unknown>) => Record<string, unknown>;
+  /** Captures server-owned source context at handoff rather than at worker execution. */
+  captureInput?: (db: Pool, subjectId: string, input: Record<string, unknown>) => Promise<Record<string, unknown>>;
   /** Jobs that must run first. Evaluated at handoff time. */
   prerequisites?: (db: Pool, subjectId: string, input: Record<string, unknown>) => Promise<Prerequisite[]>;
   /** Rewrites existing work, so the user must confirm before it starts. */

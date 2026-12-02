@@ -2,6 +2,10 @@ import type { Pool, PoolClient } from 'pg';
 import { getFoundryClient, type LlmMessage } from '../ai/foundryClient.js';
 import { getScreenImage, listScreens } from '../ai/chatScreens.js';
 import { getExcludedSources } from '../ai/contextUsage.js';
+import { scrubExcludedHistory } from './knowledge/historyScrub.js';
+import { env } from '../config/env.js';
+import type { RoutingPrediction } from '../ai/routingShadow.js';
+import { recordTurnTrace } from '../ai/turnTrace.js';
 import { lockAgentAttempt } from '../agents/attempt.js';
 import { contentSignature } from '../agents/workforce/contracts.js';
 import type { SpecialistContext, SpecialistResult } from '../agents/registry.js';
@@ -24,6 +28,7 @@ const MAX_HISTORY = 6;
 const MAX_HISTORY_CHARS = 32_000;
 const GRID_TOLERANCE = 2;
 
+interface DiagramHistoryMessage { role: 'user' | 'assistant'; content: string }
 interface DiagramSource { id: string; title: string; project: string | null; revision: number; document: DiagramDocument }
 interface CandidateData {
   candidateId: string;
@@ -80,11 +85,38 @@ function instruction(value: unknown): string {
   if (typeof value !== 'string' || !value.trim() || value.length > MAX_INSTRUCTION) throw new ValidationError('Give Ariadne the requested diagram changes, including any constraints.');
   return value.trim();
 }
-function permitted(access: DiagramAccess): void {
+function permitted(access: DiagramAccess): asserts access is DiagramAccess & { sessionId: string; excludedIds: ReadonlySet<string> } {
   if (!access.userId || !access.sessionId || access.readOnly !== false || access.exclusionsFailed !== false || access.excludedIds === undefined
     || access.strictProjectId === undefined || access.scopeFiltered) {
     throw new ValidationError('Diagram generation is unavailable in this read-only or filtered context. No work was started.');
   }
+}
+function parseHistorySnapshot(value: unknown): DiagramHistoryMessage[] {
+  if (!Array.isArray(value) || value.length > MAX_HISTORY) throw new ValidationError('The diagram conversation snapshot is invalid.');
+  const history: DiagramHistoryMessage[] = value.map((message: unknown) => {
+    if (!message || typeof message !== 'object' || Array.isArray(message)) {
+      throw new ValidationError('The diagram conversation snapshot is invalid.');
+    }
+    const item = message as Record<string, unknown>;
+    if ((item['role'] !== 'user' && item['role'] !== 'assistant') || typeof item['content'] !== 'string') {
+      throw new ValidationError('The diagram conversation snapshot is invalid.');
+    }
+    return { role: item['role'], content: item['content'] };
+  });
+  if (JSON.stringify(history).length > MAX_HISTORY_CHARS) throw new ValidationError('The recent diagram discussion is too long. Give Ariadne a focused instruction with the selected references.');
+  return history;
+}
+
+async function recentHistory(db: Pool, sessionId: string, currentTopicOnly = false): Promise<DiagramHistoryMessage[]> {
+  return (await db.query<DiagramHistoryMessage>(
+    `SELECT role,content FROM ai_chat_messages WHERE session_id=$1
+       AND (NOT $3::boolean OR id >= COALESCE((SELECT topic_start_message_id FROM ai_chat_sessions WHERE id=$1), 0))
+     ORDER BY created_at DESC,id DESC LIMIT $2`, [sessionId, MAX_HISTORY, currentTopicOnly])).rows.reverse();
+}
+
+function needsEarlierHistory(userRequest: string, instructionText: string): boolean {
+  return /\b(this|that|these|those|it|its|here|we|our|us|you|your|same|earlier|previous|prior|before|above|again|discussed|agreed|conversation|history|references?|sources?|original|existing|update|change|edit|revise|fix|add|continue|follow|use|based|like|such)\b/i
+    .test(`${userRequest}\n${instructionText}`);
 }
 async function source(db: Pool, id: string, access: DiagramAccess): Promise<DiagramSource> {
   if (access.excludedIds?.has(id)) throw new ValidationError('This diagram is excluded from the conversation.');
@@ -112,12 +144,20 @@ export function prepareDiagramInput(input: Record<string, unknown>): Record<stri
     sourceRevision: input['sourceRevision'] === null ? null : validateRevision(input['sourceRevision']),
     referenceIds: ids(input['referenceIds'], MAX_EXAMPLES), screenIds: ids(input['screenIds'], MAX_SCREENS),
     projectId: input['projectId'] === null ? null : String(input['projectId']),
+    ...(input['conversationSnapshot'] !== undefined ? { conversationSnapshot: parseHistorySnapshot(input['conversationSnapshot']) } : {}),
   };
+}
+
+function mayReferToHistory(userRequest: string, instructionText: string, history: DiagramHistoryMessage[]): boolean {
+  const terms = `${userRequest} ${instructionText}`.toLocaleLowerCase().match(/[a-z0-9][a-z0-9-]{4,}/g) ?? [];
+  const previous = history.map(message => message.content.toLocaleLowerCase()).join('\n');
+  return terms.some(term => previous.includes(term));
 }
 
 /** Capture trusted chat identity and exact source revision; model arguments cannot widen access. */
 export async function captureDiagramRequest(
-  db: Pool, subjectId: string, args: Record<string, unknown>, access: DiagramAccess, userRequest: string,
+  db: Pool, subjectId: string, args: Record<string, unknown>, access: DiagramAccess, userRequest: string, routing?: RoutingPrediction,
+  hasReferenceContext = false,
 ): Promise<Record<string, unknown>> {
   permitted(access);
   const sessionId = uuid(access.sessionId);
@@ -130,9 +170,32 @@ export async function captureDiagramRequest(
   const screenIds = ids(args['screenIds'] ?? [], MAX_SCREENS);
   const available = await listScreens(db, sessionId);
   if (screenIds.some(id => !available.some(screen => screen.id === id))) throw new ValidationError('A reference screenshot is not in this conversation.');
+  const canNarrow = routing !== undefined
+    && !hasReferenceContext && original === null && referenceIds.length === 0 && screenIds.length === 0
+    && !needsEarlierHistory(userRequest, instruction(args['instruction']));
+  let conversationSnapshot: DiagramHistoryMessage[] | undefined;
+  if (env.ATHENA_CONTEXT_SELECTION || canNarrow) {
+    try {
+      const fullHistory = await recentHistory(db, sessionId);
+      const safeToNarrow = canNarrow && !mayReferToHistory(userRequest, instruction(args['instruction']), fullHistory);
+      const selected = safeToNarrow && routing?.confidentTopicShift ? []
+        : safeToNarrow && routing?.confidentTopicContinuity
+          ? await recentHistory(db, sessionId, true) : fullHistory;
+      await recordTurnTrace('context.specialist_selection', { specialist: 'daedalus', enabled: env.ATHENA_CONTEXT_SELECTION,
+        historyMessages: fullHistory.length, selectedMessages: selected.length, narrowed: selected.length < fullHistory.length });
+      if (env.ATHENA_CONTEXT_SELECTION) conversationSnapshot = await scrubExcludedHistory(db, selected, access.excludedIds);
+    } catch (error) {
+      if (env.ATHENA_CONTEXT_SELECTION) throw error;
+      console.error('[diagram] Shadow context selection failed:', error);
+    }
+  } else {
+    await recordTurnTrace('context.specialist_selection', { specialist: 'daedalus', enabled: env.ATHENA_CONTEXT_SELECTION,
+      narrowed: false, reason: 'References or uncertain topic require the full recent history.' });
+  }
   return prepareDiagramInput({
     instruction: args['instruction'], userRequest, sessionId, sourceRevision: original?.revision ?? null,
     referenceIds, screenIds, projectId: access.strictProjectId ?? original?.project ?? null,
+    ...(conversationSnapshot !== undefined ? { conversationSnapshot } : {}),
   });
 }
 
@@ -191,9 +254,11 @@ export async function runDiagramDesigner(context: SpecialistContext): Promise<Sp
   const original = subjectId.startsWith('new:') ? null : await source(db, subjectId, access);
   if (original && original.revision !== input['sourceRevision']) throw new ConflictError('The source changed before Ariadne started. Its existing work was not changed; hand off the latest revision.', 'DIAGRAM_REVISION_CONFLICT');
   const examples = await references(db, input, access, original);
-  const history = (await db.query<{ role: string; content: string }>(
-    'SELECT role,content FROM ai_chat_messages WHERE session_id=$1 ORDER BY created_at DESC,id DESC LIMIT $2', [sessionId, MAX_HISTORY])).rows.reverse();
-  if (JSON.stringify(history).length > MAX_HISTORY_CHARS) throw new ValidationError('The recent diagram discussion is too long. Give Ariadne a focused instruction with the selected references.');
+  const hasSnapshot = input['conversationSnapshot'] !== undefined;
+  const capturedHistory = hasSnapshot
+    ? parseHistorySnapshot(input['conversationSnapshot'])
+    : parseHistorySnapshot(await recentHistory(db, sessionId));
+  const history = hasSnapshot ? await scrubExcludedHistory(db, capturedHistory, excludedIds) : capturedHistory;
   const parts: Extract<LlmMessage, { role: 'user' }>['content'] = [{
     type: 'text', text: JSON.stringify({
       instruction: input['instruction'], userRequest: input['userRequest'], conversation: history,

@@ -16,12 +16,15 @@ import { applyDiagramCandidate, captureDiagramRequest, type DiagramAccess } from
 import type { RetrievalScope } from './knowledge/retrievalScope.js';
 import { CHAT_RESEARCH_SPECIALIST, commissionChatResearch } from '../work/chatResearch.js';
 import { DOCUMENT_COMPILER_SPECIALIST, commissionDocumentCompilation } from '../work/documentCompiler.js';
+import type { RoutingPrediction } from './routingShadow.js';
 
 export interface AgentToolContext extends TrustedChatBlogAction {
   designOwner?: string | undefined;
   noteId?: string | undefined;
   retrievalScope?: RetrievalScope | undefined;
   researchDraft?: { noteId: string; instructions: string } | undefined;
+  routing?: RoutingPrediction | undefined;
+  hasReferenceContext?: boolean | undefined;
 }
 
 export const AGENT_TOOL_NAMES = new Set(['hand_off_to_specialist', 'check_specialist_jobs', 'check_workforce_assignments', 'apply_diagram_candidate']);
@@ -230,7 +233,7 @@ export async function executeAgentTool(
     if (!subjectId) return { error: `Say which ${specialist.subjectType} ${specialist.name} should work on.` };
     const instruction = typeof args['instruction'] === 'string' && args['instruction'].trim() ? args['instruction'].trim() : undefined;
     const diagramInput = specialist.id === 'daedalus'
-      ? await captureDiagramRequest(db, subjectId, args, diagramAccess, turn.userMessage ?? '') : undefined;
+      ? await captureDiagramRequest(db, subjectId, args, diagramAccess, turn.userMessage ?? '', turn.routing, turn.hasReferenceContext) : undefined;
     if (specialist.id === 'blog-writer' && hasManualBlogExecutor()) {
       const commissioned = await startChatManualBlogCommission(db, workerPool(), { subjectId, length: args['length'], instruction }, turn);
       return {

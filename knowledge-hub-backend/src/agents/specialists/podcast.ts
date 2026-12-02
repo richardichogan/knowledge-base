@@ -1,4 +1,4 @@
-import { draftScript, getEpisode } from '../../podcasts/podcastEpisodeStore.js';
+import { capturePrepHistory, draftScript, getEpisode, parsePrepHistorySnapshot } from '../../podcasts/podcastEpisodeStore.js';
 import { ValidationError } from '../../types/errors.js';
 import { registerSpecialist } from '../registry.js';
 import { createPodcastShowNotes } from '../../ai/podcastShowNotes.js';
@@ -65,8 +65,10 @@ registerSpecialist({
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
       throw new ValidationError('The current episode revision is required to draft its script.');
     }
-    return { revision };
+    return { revision, ...(input['prepHistorySnapshot'] !== undefined
+      ? { prepHistorySnapshot: parsePrepHistorySnapshot(input['prepHistorySnapshot']) } : {}) };
   },
+  captureInput: capturePrepHistory,
   overwrites: async (db, id) => {
     const episode = await getEpisode(db, id);
     return !!episode.scriptIntro || episode.scriptCards.length > 0;
@@ -97,10 +99,13 @@ registerSpecialist({
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
       throw new ValidationError('The current episode revision is required to create show notes.');
     }
-    return { revision };
+    return { revision, ...(input['prepHistorySnapshot'] !== undefined
+      ? { prepHistorySnapshot: parsePrepHistorySnapshot(input['prepHistorySnapshot']) } : {}) };
   },
+  captureInput: capturePrepHistory,
   run: async context => {
-    const episode = await createPodcastShowNotes(context.db, context.subjectId, Number(context.input['revision']), context);
+    const episode = await createPodcastShowNotes(context.db, context.subjectId, Number(context.input['revision']), context,
+      context.input['prepHistorySnapshot']);
     return { data: { noteId: episode.noteId, showNotesNoteId: episode.showNotesNoteId,
       url: `/think?episode=${encodeURIComponent(episode.noteId)}&tab=show_notes`, revision: episode.revision },
     summary: 'The show-notes package is saved in the episode, including copyable Spotify HTML and reference links or explicit verification limitations.' };

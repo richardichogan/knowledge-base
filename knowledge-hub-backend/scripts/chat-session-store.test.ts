@@ -14,6 +14,7 @@ async function fixture(): Promise<PGlite> {
       updated_at timestamptz NOT NULL,
       summary text,
       summarized_through_id bigint NOT NULL DEFAULT 0,
+      topic_start_message_id bigint,
       from_think boolean NOT NULL DEFAULT false
     );
     CREATE TABLE ai_chat_messages (
@@ -48,14 +49,22 @@ test('a saved topic boundary excludes old messages and summary from follow-ups b
   const pool = db as unknown as Pool;
   try {
     await db.query('UPDATE ai_chat_sessions SET summary=$2 WHERE id=$1', [sessionId, 'Earlier newsletter work']);
-    await appendTurn(pool, sessionId, 'What have we learned this week?', 'The findings from this week.', { topicChanged: true });
-    await appendTurn(pool, sessionId, 'Try again', 'The revised findings.');
+    await appendTurn(pool, sessionId, 'What have we learned this week?', 'The findings from this week.', { topicChanged: true, confidentTopicChanged: true });
+    await appendTurn(pool, sessionId, 'Try again', 'The revised findings.', { confidentTopicContinuity: true });
     assert.deepEqual((await getModelHistory(pool, sessionId)).map(message => message.content), [
       'What have we learned this week?', 'The findings from this week.', 'Try again', 'The revised findings.',
     ]);
     const saved = await getSessionHistory(pool, sessionId);
     assert.equal(saved.length, 5);
     assert.match(saved[0]!.content, /decision gates/);
+    const marker = await db.query<{ topic_start_message_id: number }>(
+      'SELECT topic_start_message_id FROM ai_chat_sessions WHERE id=$1', [sessionId]);
+    assert.equal(String(marker.rows[0]!.topic_start_message_id),
+      saved.find(message => message.content === 'What have we learned this week?')?.id);
+    await appendTurn(pool, sessionId, 'Perhaps another topic', 'A response.', { topicChanged: true });
+    const uncertain = await db.query<{ topic_start_message_id: number | null }>(
+      'SELECT topic_start_message_id FROM ai_chat_sessions WHERE id=$1', [sessionId]);
+    assert.equal(uncertain.rows[0]!.topic_start_message_id, null);
   } finally {
     await db.close();
   }

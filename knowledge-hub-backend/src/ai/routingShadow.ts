@@ -12,6 +12,7 @@ const PREDICT_THRESHOLD = 0.5;
 /** Confidence above which a turn is moved to the background straight away. */
 const LONG_TASK_THRESHOLD = 0.7;
 const TOPIC_SHIFT_THRESHOLD = 0.5;
+const UNRELATED_PAGE_THRESHOLD = 0.9;
 const MESSAGE_CHARS = 1_500;
 const HISTORY_CHARS = 500;
 
@@ -63,8 +64,46 @@ interface ShadowInput {
   history: ConversationMessage[];
   pageContext?: ChatPageContext | undefined;
   persona?: string | undefined;
+  workstream?: { id: string; name: string } | undefined;
   /** Called when the turn looks like a long job, so it can run in the background at once. */
   onLongTask?: (() => void) | undefined;
+}
+
+export interface RoutingPrediction {
+  topicShift: string;
+  confidentTopicShift: boolean;
+  confidentTopicContinuity: boolean;
+  pageUnrelated: boolean;
+  workstreamUnrelated: boolean;
+  workstreamId?: string | undefined;
+  workstreamName?: string | undefined;
+}
+
+export function excludeUnrelatedWorkstream(
+  enabled: boolean, prediction: RoutingPrediction, workstream: { id: string; name: string } | undefined, userMessage: string,
+): boolean {
+  if (!enabled || !prediction.workstreamUnrelated || !workstream || prediction.workstreamId !== workstream.id
+    || prediction.workstreamName !== workstream.name) return false;
+  const message = userMessage.toLocaleLowerCase();
+  if (message.includes(workstream.id.toLocaleLowerCase())) return false;
+  if (workstream.name.trim() && message.includes(workstream.name.trim().toLocaleLowerCase())) return false;
+  return !/\b(this|that|these|those|it|its|they|them|their|we|our|here|current|open|selected|earlier|previous|above|again|project|workstream|workstreams|projects)\b/i.test(userMessage);
+}
+
+export function excludeUnrelatedPage(
+  enabled: boolean, prediction: RoutingPrediction, page: ChatPageContext | undefined, userMessage: string, persona?: string,
+): boolean {
+  if (!enabled || !prediction.pageUnrelated || !page || persona === 'podcast_show_notes') return false;
+  // Explicit attachments and selected diagram elements must remain available.
+  if (page.type === 'screens' || page.type === 'comparison'
+    || (page.type === 'document' && !page.id?.startsWith('doc:'))
+    || page.images || page.selectedId || page.selectedIds?.nodes.length || page.selectedIds?.edges.length) return false;
+  const message = userMessage.toLocaleLowerCase();
+  if (page.id && message.includes(page.id.toLocaleLowerCase())) return false;
+  if (page.title.trim() && message.includes(page.title.trim().toLocaleLowerCase())) return false;
+  if (/\b(this|that|these|those|it|its|they|them|their|we|our|here|current|open|selected|earlier|previous|above|again|note|document|diagram|canvas|page|draft|episode|script|design|spec|change|edit|revise|rewrite|modify|update|fix|correct|apply|save)\b/i.test(userMessage)
+    || /^(?:yes|yep|ok|okay|do it|go ahead)(?:,?\s+please)?[.!\s]*$/i.test(userMessage.trim())) return false;
+  return true;
 }
 
 function clip(text: string, max: number): string {
@@ -77,6 +116,7 @@ function shadowState(input: ShadowInput): string {
     latestUserMessage: clip(input.userMessage, MESSAGE_CHARS),
     recentConversation: recent,
     openItem: input.pageContext ? { type: input.pageContext.type, title: input.pageContext.title ?? null } : null,
+    workstream: input.workstream ? { name: input.workstream.name } : null,
     persona: input.persona ?? 'general',
   });
 }
@@ -121,6 +161,22 @@ function shadowQuestions(): Record<string, unknown> {
       false: 'A follow-up, correction, clarification, explicit reference back, or an uncertain change of subject',
     },
   };
+  questions['page_unrelated'] = {
+    type: 'noul',
+    instructions: 'Is the open item clearly unrelated to the latest request and its recent conversation, so its contents are not needed for this turn?',
+    criteria: {
+      true: 'The current request clearly concerns something else, and neither the request nor its follow-up refers to the open item.',
+      false: 'The open item is relevant, might be a referent such as "this" or "it", or relevance is uncertain.',
+    },
+  };
+  questions['workstream_unrelated'] = {
+    type: 'noul',
+    instructions: 'Is the assigned workstream clearly unrelated to the latest request and its recent conversation, so its background is not needed for this turn?',
+    criteria: {
+      true: 'The current request clearly concerns something else, and neither the request nor its follow-up refers to the workstream.',
+      false: 'The workstream is relevant, might be a referent such as "this" or "it", or relevance is uncertain.',
+    },
+  };
   return questions;
 }
 
@@ -140,10 +196,10 @@ export function activeTopicHistory(history: ConversationMessage[], topicShift: s
  * Starts the prediction alongside context preparation. The result is recorded in the turn trace;
  * a topic-change decision starts a fresh active context without deleting saved messages.
  */
-export async function startRoutingShadow(input: ShadowInput): Promise<string> {
+export async function startRoutingShadow(input: ShadowInput): Promise<RoutingPrediction> {
   const endpoint = env.DECISION1_ENDPOINT;
   const apiKey = env.DECISION1_API_KEY;
-  if (!endpoint || !apiKey) return '';
+  if (!endpoint || !apiKey) return { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false, workstreamUnrelated: false };
   const record = deferredTurnTraceRecorder();
   const startedAt = Date.now();
   try {
@@ -158,7 +214,7 @@ export async function startRoutingShadow(input: ShadowInput): Promise<string> {
       await record?.('routing.shadow', { version: SHADOW_VERSION, status: 'error', latencyMs: Date.now() - startedAt,
         reason: body?.error?.message ?? `HTTP ${response.status}` });
       console.error('[routing] Decision-1 prediction failed:', body?.error?.message ?? `HTTP ${response.status}`);
-      return '';
+      return { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false, workstreamUnrelated: false };
     }
     const families = Object.fromEntries(Object.keys(ROUTING_FAMILIES)
       .map(family => [family, Number(body.answers?.[`needs_${family}`]?.noul ?? 0)]));
@@ -166,18 +222,30 @@ export async function startRoutingShadow(input: ShadowInput): Promise<string> {
     if (longTask >= LONG_TASK_THRESHOLD) input.onLongTask?.();
     const mode = body.answers['turn_mode'];
     const topicShift = body.answers['topic_shift']?.noul;
+    const pageScore = body.answers['page_unrelated']?.noul;
+    const pageUnrelated = input.pageContext !== undefined && typeof pageScore === 'number'
+      && Number.isFinite(pageScore) && pageScore >= UNRELATED_PAGE_THRESHOLD && pageScore <= 1;
+    const workstreamScore = body.answers['workstream_unrelated']?.noul;
+    const workstreamUnrelated = input.workstream !== undefined && typeof workstreamScore === 'number'
+      && Number.isFinite(workstreamScore) && workstreamScore >= UNRELATED_PAGE_THRESHOLD && workstreamScore <= 1;
     await record?.('routing.shadow', {
       version: SHADOW_VERSION, status: 'ok', latencyMs: Date.now() - startedAt, threshold: PREDICT_THRESHOLD,
       topicShiftThreshold: TOPIC_SHIFT_THRESHOLD,
-      families, authorisesEdit: Number(body.answers['authorises_edit']?.noul ?? 0), topicShift,
+      families, authorisesEdit: Number(body.answers['authorises_edit']?.noul ?? 0), topicShift, pageUnrelated, pageScore, workstreamUnrelated, workstreamScore,
       longTask, turnMode: mode?.choice ?? null, turnModeConfidence: mode?.confidence ?? null, usage: body.usage ?? null,
     });
-    return input.history.length ? topicShiftInstruction(topicShift) : '';
+    return { topicShift: input.history.length ? topicShiftInstruction(topicShift) : '',
+      confidentTopicShift: input.history.length > 0 && typeof topicShift === 'number' && Number.isFinite(topicShift)
+        && topicShift >= UNRELATED_PAGE_THRESHOLD && topicShift <= 1,
+      confidentTopicContinuity: input.history.length > 0 && typeof topicShift === 'number' && Number.isFinite(topicShift)
+        && topicShift >= 0 && topicShift <= 1 && 1 - topicShift >= UNRELATED_PAGE_THRESHOLD,
+      pageUnrelated, workstreamUnrelated,
+      ...(input.workstream ? { workstreamId: input.workstream.id, workstreamName: input.workstream.name } : {}) };
   } catch (error) {
     if (record) await record('routing.shadow', { version: SHADOW_VERSION, status: 'error', latencyMs: Date.now() - startedAt,
       reason: error instanceof Error ? error.message : String(error) }).catch(() => undefined);
     console.error('[routing] Decision-1 prediction failed:', error);
-    return '';
+    return { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false, workstreamUnrelated: false };
   }
 }
 

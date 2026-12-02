@@ -14,6 +14,9 @@ import { writeNoteInTransaction } from '../services/noteVersionService.js';
 import { renderNoteAsText } from '../services/noteTextService.js';
 import { ConflictError, NotFoundError, ValidationError } from '../types/errors.js';
 import { scriptAnnotationRuns } from './scriptAnnotations.js';
+import { env } from '../config/env.js';
+import { getExcludedSources } from '../ai/contextUsage.js';
+import { scrubExcludedHistory } from '../services/knowledge/historyScrub.js';
 
 export const SHOW_NAME = 'Cloudy with a Chance of Insights';
 const MAX_CARDS = 30;
@@ -92,6 +95,53 @@ async function row(db: Pool, noteId: string): Promise<Row> {
 }
 
 export async function getEpisode(db: Pool, noteId: string): Promise<PodcastEpisode> { return view(await row(db, noteId)); }
+
+interface PrepHistorySnapshot {
+  sessionId: string | null;
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+}
+
+export function parsePrepHistorySnapshot(value: unknown): PrepHistorySnapshot {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ValidationError('The podcast Prep snapshot is invalid.');
+  const snapshot = value as Record<string, unknown>;
+  if ((snapshot['sessionId'] !== null && typeof snapshot['sessionId'] !== 'string') || !Array.isArray(snapshot['messages'])) {
+    throw new ValidationError('The podcast Prep snapshot is invalid.');
+  }
+  const messages = snapshot['messages'].map((value: unknown): PrepHistorySnapshot['messages'][number] => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ValidationError('The podcast Prep snapshot is invalid.');
+    const message = value as Record<string, unknown>;
+    if ((message['role'] !== 'user' && message['role'] !== 'assistant') || typeof message['content'] !== 'string') {
+      throw new ValidationError('The podcast Prep snapshot is invalid.');
+    }
+    return { role: message['role'], content: message['content'] };
+  });
+  return { sessionId: snapshot['sessionId'], messages };
+}
+
+export async function capturePrepHistory(db: Pool, noteId: string, input: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const revision = input['revision'];
+  if (!env.ATHENA_CONTEXT_SELECTION) return { revision };
+  const episode = await getEpisode(db, noteId);
+  if (revision !== episode.revision) throw conflict();
+  const history = episode.prepSessionId ? await getSessionHistory(db, episode.prepSessionId) : [];
+  const excluded = episode.prepSessionId
+    ? new Set((await getExcludedSources(db, episode.prepSessionId)).map(source => source.id)) : new Set<string>();
+  const selected = await scrubExcludedHistory(db, history, excluded);
+  return { revision, prepHistorySnapshot: {
+    sessionId: episode.prepSessionId,
+    messages: selected.map(({ role, content }) => ({ role, content })),
+  } };
+}
+
+export async function readPrepHistory(
+  db: Pool, sessionId: string | null, snapshot: unknown,
+): Promise<Array<{ role: 'user' | 'assistant'; content: string }>> {
+  if (snapshot === undefined) return sessionId ? getSessionHistory(db, sessionId) : [];
+  const captured = parsePrepHistorySnapshot(snapshot);
+  if (captured.sessionId !== sessionId) throw conflict();
+  const excluded = sessionId ? new Set((await getExcludedSources(db, sessionId)).map(source => source.id)) : new Set<string>();
+  return scrubExcludedHistory(db, captured.messages, excluded);
+}
 
 /** Seeds the episode's own note body once; never replaces an existing Prep document. */
 export async function ensurePrepDocument(db: Pool, noteId: string): Promise<void> {
@@ -352,7 +402,7 @@ export async function draftScript(db: Pool, noteId: string, input: Record<string
   const hasPrepDocument = prep.blocks.some(block => block.type !== 'paragraph'
     || (Array.isArray(block.content) && block.content.length > 0) || !!block.children?.length);
   if (!current.prep_session_id && !hasPrepDocument) throw new ValidationError('This episode has no prep document to draft from.');
-  const history = current.prep_session_id ? await getSessionHistory(db, current.prep_session_id) : [];
+  const history = await readPrepHistory(db, current.prep_session_id, input['prepHistorySnapshot']);
   const conversation = history.map(m => `${m.role}: ${m.content}`).join('\n\n').slice(-MAX_PREP_CHARS);
   const prepDocument = hasPrepDocument ? (await renderNoteAsText(db, current.content)).slice(0, MAX_PREP_CHARS) : '';
   if (!prepDocument.trim() && (current.prep_document_initialized || !conversation.trim())) {

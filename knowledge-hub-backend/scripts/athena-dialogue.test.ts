@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { assembleMessages, assembleSmallTalkMessages } from '../src/ai/contextBuilder.js';
-import { activeTopicHistory, startRoutingShadow, topicShiftInstruction } from '../src/ai/routingShadow.js';
+import { activeTopicHistory, excludeUnrelatedPage, excludeUnrelatedWorkstream, startRoutingShadow, topicShiftInstruction } from '../src/ai/routingShadow.js';
 import { env } from '../src/config/env.js';
 import { DIALOGUE_POLICY_PROMPT, buildDialogueTurnPrompt, dialogueRepairInstruction, dialogueTurnMode, executionFollowThroughRepair, inViewReviewScope, isDialogueOnlyTurn, requestsOpenNoteEdit, unconfirmedNoteEditClaim } from '../src/ai/dialoguePolicy.js';
 import { DIALOGUE_SCENARIOS, SYNTHETIC_DIALOGUE_CONTEXT, dialogueFindings } from './athena-dialogue-fixtures.js';
@@ -9,6 +9,7 @@ import { blogSkill } from './skill-test-fixture.js';
 import { skillInstructions } from '../src/ai/skillConfig.js';
 import type { AthenaPersona, ConversationMessage } from '../src/types/aiContext.js';
 
+const mutableEnv: { -readonly [K in keyof typeof env]: (typeof env)[K] } = env;
 const personas: AthenaPersona[] = [
   'general', 'brainstorming', 'copilot_coach', 'blog_post', 'demo_designer',
   'web_designer', 'podcast_prep', 'podcast_show_notes',
@@ -37,10 +38,10 @@ test('Decision-1 removes the old topic and summary from active context without c
 test('Decision-1 topic prediction uses the latest turn and preserves long-task promotion', async () => {
   const previousEndpoint = env.DECISION1_ENDPOINT;
   const previousKey = env.DECISION1_API_KEY;
-  env.DECISION1_ENDPOINT = 'https://decision.example.invalid';
-  env.DECISION1_API_KEY = 'test-key';
+  mutableEnv.DECISION1_ENDPOINT = 'https://decision.example.invalid';
+  mutableEnv.DECISION1_API_KEY = 'test-key';
   let promoted = false;
-  const fetch = mock.method(globalThis, 'fetch', async (_url, init) => {
+  const fetch = mock.method(globalThis, 'fetch', async (_url: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1]) => {
     const body = JSON.parse(String(init?.body));
     assert.ok(body.questions.topic_shift);
     assert.equal(body.state.includes('A different topic'), true);
@@ -52,12 +53,89 @@ test('Decision-1 topic prediction uses the latest turn and preserves long-task p
       history: [{ role: 'user', content: 'Earlier design work' }],
       onLongTask: () => { promoted = true; },
     });
-    assert.match(result, /Decision-1 identified a new topic/);
+    assert.match(result.topicShift, /Decision-1 identified a new topic/);
     assert.equal(promoted, true);
   } finally {
     fetch.mock.restore();
-    env.DECISION1_ENDPOINT = previousEndpoint;
-    env.DECISION1_API_KEY = previousKey;
+    mutableEnv.DECISION1_ENDPOINT = previousEndpoint;
+    mutableEnv.DECISION1_API_KEY = previousKey;
+  }
+});
+
+test('page selection keeps explicit, ambiguous and attached sources', () => {
+  const prediction = { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: true, workstreamUnrelated: false };
+  const page = { type: 'note', id: 'note-123', title: 'Release notes', detail: 'Actual content' };
+  assert.equal(excludeUnrelatedPage(false, prediction, page, 'What is the weather?'), false);
+  assert.equal(excludeUnrelatedPage(true, prediction, page, 'What is the weather?'), true);
+  assert.equal(excludeUnrelatedPage(true, prediction, page, 'What do you think about this?'), false);
+  assert.equal(excludeUnrelatedPage(true, prediction, page, 'Summarise Release notes'), false);
+  assert.equal(excludeUnrelatedPage(true, prediction, page, 'Read note-123'), false);
+  assert.equal(excludeUnrelatedPage(true, prediction, { ...page, type: 'document' }, 'What is the weather?'), false);
+  assert.equal(excludeUnrelatedPage(true, prediction, { ...page, workContentId: 'work-123' }, 'What is the weather?'), true);
+  assert.equal(excludeUnrelatedPage(true, prediction, { ...page, images: 'An attached image' }, 'What is the weather?'), false);
+  assert.equal(excludeUnrelatedPage(true, prediction, { ...page, type: 'canvas' }, 'What is the weather?'), true);
+  assert.equal(excludeUnrelatedPage(true, prediction, { ...page, designId: 'design-123' }, 'What is the weather?'), true);
+  assert.equal(excludeUnrelatedPage(true, prediction, { ...page, type: 'document', id: 'doc:123' }, 'What is the weather?'), true);
+  assert.equal(excludeUnrelatedPage(true, prediction, { ...page, selectedIds: { nodes: ['node'], edges: [] } }, 'What is the weather?'), false);
+  assert.equal(excludeUnrelatedPage(true, prediction, { ...page, type: 'comparison' }, 'What is the weather?'), false);
+  assert.equal(excludeUnrelatedPage(true, prediction, page, 'Fix the mistakes'), false);
+  assert.equal(excludeUnrelatedPage(true, prediction, page, 'Do it'), false);
+  assert.equal(excludeUnrelatedPage(true, prediction, page, 'Write a LinkedIn post about Azure'), true);
+  assert.equal(excludeUnrelatedPage(true, { ...prediction, pageUnrelated: false }, page, 'What is the weather?'), false);
+});
+
+test('workstream selection preserves explicit and uncertain references and identity changes', () => {
+  const workstream = { id: 'workstream-123', name: 'Cloud project' };
+  const prediction = { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false, workstreamUnrelated: true, workstreamId: workstream.id, workstreamName: workstream.name };
+  assert.equal(excludeUnrelatedWorkstream(true, prediction, workstream, 'What is the weather?'), true);
+  assert.equal(excludeUnrelatedWorkstream(false, prediction, workstream, 'What is the weather?'), false);
+  assert.equal(excludeUnrelatedWorkstream(true, prediction, workstream, 'What about this?'), false);
+  assert.equal(excludeUnrelatedWorkstream(true, prediction, workstream, 'Discuss Cloud project'), false);
+  assert.equal(excludeUnrelatedWorkstream(true, prediction, { ...workstream, id: 'changed' }, 'What is the weather?'), false);
+  assert.equal(excludeUnrelatedWorkstream(true, prediction, { ...workstream, name: 'Renamed' }, 'What is the weather?'), false);
+});
+
+test('Decision-1 page selection requires a valid score of at least 0.9', async () => {
+  const previousEndpoint = env.DECISION1_ENDPOINT;
+  const previousKey = env.DECISION1_API_KEY;
+  mutableEnv.DECISION1_ENDPOINT = 'https://decision.example.invalid';
+  mutableEnv.DECISION1_API_KEY = 'test-key';
+  let score: unknown;
+  const fetch = mock.method(globalThis, 'fetch', async () =>
+    new Response(JSON.stringify({ answers: { page_unrelated: { noul: score }, workstream_unrelated: { noul: score } } }), { status: 200 }));
+  try {
+    const page = { type: 'note', id: 'note-123', title: 'Release notes', detail: 'Actual content' };
+    const workstream = { id: 'workstream-123', name: 'Cloud project' };
+    for (const [value, expected] of [[undefined, false], [null, false], [-1, false], [0.899, false],
+      [0.9, true], [1, true], [1.01, false], ['0.9', false]] as const) {
+      score = value;
+      const prediction = await startRoutingShadow({ userMessage: 'What is the weather?', history: [], pageContext: page, workstream });
+      assert.equal(prediction.pageUnrelated, expected, `score ${String(value)}`);
+      assert.equal(prediction.workstreamUnrelated, expected, `workstream score ${String(value)}`);
+    }
+  } finally {
+    fetch.mock.restore();
+    mutableEnv.DECISION1_ENDPOINT = previousEndpoint;
+    mutableEnv.DECISION1_API_KEY = previousKey;
+  }
+});
+
+test('a failed relevance prediction preserves the page and workstream', async () => {
+  const previousEndpoint = env.DECISION1_ENDPOINT;
+  const previousKey = env.DECISION1_API_KEY;
+  mutableEnv.DECISION1_ENDPOINT = 'https://decision.example.invalid';
+  mutableEnv.DECISION1_API_KEY = 'test-key';
+  const fetch = mock.method(globalThis, 'fetch', async () => { throw new Error('Decision-1 unavailable'); });
+  try {
+    const prediction = await startRoutingShadow({ userMessage: 'What is the weather?', history: [],
+      pageContext: { type: 'canvas', title: 'Current canvas' }, workstream: { id: 'work', name: 'Work' } });
+    assert.equal(prediction.pageUnrelated, false);
+    assert.equal(prediction.workstreamUnrelated, false);
+    assert.equal(prediction.confidentTopicContinuity, false);
+  } finally {
+    fetch.mock.restore();
+    mutableEnv.DECISION1_ENDPOINT = previousEndpoint;
+    mutableEnv.DECISION1_API_KEY = previousKey;
   }
 });
 
