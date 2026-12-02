@@ -2,7 +2,33 @@
 
 **Status:** Validated
 
-## Current release — central Bluesky hashtag words
+## Current release — Athena context selection
+
+- Deploy commit `6778b5f7` to the existing production targets, excluding unrelated
+  workspace changes. `ATHENA_CONTEXT_SELECTION` remains off.
+- Recipe: AZCLI application release; migration 187 adds a nullable topic
+  boundary. Infrastructure, identities, roles and deployment targets are unchanged.
+
+**Release validation checklist (AZCLI):**
+- [x] Azure CLI authentication and existing target verified.
+- [x] Bicep compilation, template validation and what-if preview.
+- [x] Backend container build, Azure policy and static role review.
+- [x] Release suites, TypeScript checks and application builds.
+
+**Section 7: Validation proof — Athena context selection:**
+- `git fetch origin` and `git merge --no-edit origin/main` confirmed the release
+  base matched production main. Migration 187 is included in the release image.
+- Azure CLI authentication, `az bicep build`, template validation, what-if
+  preview and resource-group policy check completed. What-if used non-production
+  placeholder parameters and was not applied. Infrastructure and roles are
+  unchanged. ACR no-push container build `cabw` passed.
+- On the isolated release snapshot, both `npx tsc --noEmit` checks and
+  `npm run build` passed. The backend isolated suite reported 1,147 passes and
+  no failures, including all 18 dialogue and five chat-session cases. The
+  frontend isolated suite passed. The additional specialist handoff tests
+  passed 3/3 without forced exit.
+
+## Previous release — central Bluesky hashtag words
 
 - Deploy the Bluesky scheduled-post hashtag word list and Athena management to
   the established production targets. Exclude unrelated workspace changes.
