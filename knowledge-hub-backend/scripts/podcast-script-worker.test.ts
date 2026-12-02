@@ -53,6 +53,7 @@ for (const mode of ['save', 'changed-before-run', 'changed-during-run', 'changed
         id: '1', role: 'user', content: 'Discuss Azure deployment.', created_at: '2026-10-30T00:00:00Z',
         persona: null, sources: null, context_used: null, next_steps: null,
       }], rowCount: 1 };
+      if (sql.includes('SELECT excluded_sources FROM ai_chat_sessions')) return { rows: [{ excluded_sources: [] }], rowCount: 1 };
       if (sql.startsWith('UPDATE podcast_episodes')) {
         assert.match(sql, /revision=\$2/);
         assert.match(sql, /agent_jobs WHERE id=\$5 AND status='running' AND attempts=\$6/);
