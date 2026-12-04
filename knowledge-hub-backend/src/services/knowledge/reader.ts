@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { CANONICAL_UUID_PARAM_SQL } from '../../db/uuidSql.js';
 import { KNOWLEDGE_FAMILIES } from '../../ai/knowledge/manifest.js';
 import { parseNoteContent } from '../../utils/noteContent.js';
 import { renderNoteAsText } from '../noteTextService.js';
@@ -111,7 +112,7 @@ export async function resolveCanonical(db: Pool, kind: ReadableKnowledgeKind, id
     }
     case 'content-item': {
       const { rows } = await db.query<{ id: string; source: string; source_id: string | null }>(
-        `SELECT id::text AS id, source, source_id FROM content_items WHERE id::text = $1`, [id]);
+        `SELECT id::text AS id, source, source_id FROM content_items WHERE id = ${CANONICAL_UUID_PARAM_SQL}`, [id]);
       const row = rows[0];
       if (!row) return null;
       if (row.source === 'note') return row.source_id ? resolveNote(db, row.source_id) : null;
@@ -164,7 +165,7 @@ async function load(db: Pool, c: Canonical, args: ReadArgs, sessionId: string): 
     }
     case 'content-item': {
       const { rows } = await db.query<ItemRow>(
-        `SELECT title, summary, body, url, source, project_context, metadata, published_at, updated_at FROM content_items WHERE id::text = $1`, [c.id]);
+        `SELECT title, summary, body, url, source, project_context, metadata, published_at, updated_at FROM content_items WHERE id = ${CANONICAL_UUID_PARAM_SQL}`, [c.id]);
       const row = rows[0];
       if (!row) return null;
       const body = typeof row.body === 'string' && row.body.trim() ? row.body : '';

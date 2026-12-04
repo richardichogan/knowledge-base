@@ -1,13 +1,35 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Pool } from 'pg';
+import { PGlite } from '@electric-sql/pglite';
+import { asPool } from './semantic-fixture.js';
 
 process.env['DATABASE_URL'] ??= 'postgresql://isolated.invalid/offline';
-const { isDesignDoc, policyFor, taggingText, tagContent, TAGGABLE_SOURCES } = await import('../src/services/taxonomyService.js');
+const { isDesignDoc, listPendingTagSuggestions, policyFor, taggingText, tagContent, TAGGABLE_SOURCES } = await import('../src/services/taxonomyService.js');
 const { diagramTagText, autoTagNow } = await import('../src/services/autoTagging.js');
 const { emptyDiagram } = await import('../src/types/diagram.js');
 
 const repo = 'https://github.com/IBM-Project-Imagine/imagine-claims/blob/main';
+
+test('pending suggestions deduplicate examples and exclude existing or dismissed tags', async () => {
+  const raw = new PGlite();
+  try {
+    await raw.exec(`
+      CREATE TABLE content_items(id text PRIMARY KEY, source text, title text, tags text[]);
+      CREATE TABLE tags(slug text);
+      CREATE TABLE tag_suggestion_dismissals(suggestion text);
+      INSERT INTO content_items VALUES
+        ('b', 'discovered-article', 'Second', ARRAY['New topic','Known tag','Dismissed']),
+        ('a', 'discovered-article', 'First', ARRAY['New topic']),
+        ('c', 'email', 'Excluded', ARRAY['Email only']);
+      INSERT INTO tags VALUES ('known-tag');
+      INSERT INTO tag_suggestion_dismissals VALUES ('Dismissed');
+    `);
+    assert.deepEqual(await listPendingTagSuggestions(asPool(raw)), [
+      { suggestion: 'New topic', item_id: 'a', item_title: 'First' },
+    ]);
+  } finally { await raw.close(); }
+});
 
 test('diagrams use the note tagging policy but never enter the Discover tagging sweep', () => {
   assert.deepEqual(policyFor('diagram'), policyFor('note'));

@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { CANONICAL_UUID_PARAM_SQL } from '../db/uuidSql.js';
 import { fetchPageDescription, toPlainSummary } from '../integrations/discovery/feedReader.js';
 import { NotFoundError } from '../types/errors.js';
 
@@ -42,7 +43,7 @@ export async function getPublisherSummary(db: Pool, id: string): Promise<Publish
 
 async function loadPublisherSummary(db: Pool, id: string): Promise<PublisherSummary> {
   const row = (await db.query<{ body: string | null; url: string | null; metadata: Record<string, unknown> }>(
-    "SELECT body,url,metadata FROM content_items WHERE id::text=$1 AND source='discovered-article'", [id],
+    `SELECT body,url,metadata FROM content_items WHERE id = ${CANONICAL_UUID_PARAM_SQL} AND source='discovered-article'`, [id],
   )).rows[0];
   if (!row) throw new NotFoundError('Discover article');
   const saved = storedPublisherSummary(row.body, row.metadata);

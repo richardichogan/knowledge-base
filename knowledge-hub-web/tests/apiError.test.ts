@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { describeApiError, requireApiData, requireApiSuccess } from '../src/services/apiError';
+import { describeApiError, isApiTimeout, requireApiData, requireApiSuccess } from '../src/services/apiError';
+
+test('only Axios timeout errors are identified as API timeouts', () => {
+  assert.equal(isApiTimeout({ isAxiosError: true, code: 'ECONNABORTED' }), true);
+  assert.equal(isApiTimeout({ isAxiosError: true, code: 'ETIMEDOUT' }), true);
+  assert.equal(isApiTimeout({ isAxiosError: true, code: 'ERR_NETWORK' }), false);
+  assert.equal(isApiTimeout(new Error('timeout')), false);
+});
 
 test('project saves show server validation details rather than the generic HTTP status', () => {
   assert.equal(describeApiError({

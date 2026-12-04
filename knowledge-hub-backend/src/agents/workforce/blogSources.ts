@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { CANONICAL_UUID_PARAM_SQL } from '../../db/uuidSql.js';
 import type { ScopedBlogResearch } from './blogTeam.js';
 import type { BlogDomainCapabilities } from './blogDomain.js';
 import { contentSignature, record, type AssignmentBrief, type AssignmentScope, type SourceVersion } from './contracts.js';
@@ -98,7 +99,7 @@ async function readSource(client: PoolClient, selected: BlogSourceSelection, bri
       } else spark['workforceSourceTitle'] = null;
       if (brief.scope.projectId !== null) {
         if (!sourceId) changed('A Spark has no verifiable workstream association.');
-        const articles = await client.query<{ project_id: string | null }>('SELECT project_context AS project_id FROM content_items WHERE id::text=$1 FOR SHARE', [sourceId]);
+        const articles = await client.query<{ project_id: string | null }>(`SELECT project_context AS project_id FROM content_items WHERE id = ${CANONICAL_UUID_PARAM_SQL} FOR SHARE`, [sourceId]);
         const notes = await client.query<{ project_id: string | null }>('SELECT project_id FROM notes WHERE id::text=$1 FOR SHARE', [sourceId]);
         const projects = [...articles.rows, ...notes.rows];
         if (!projects.length || projects.some(row => row.project_id !== brief.scope.projectId)) changed('A Spark is outside the commissioned workstream.');

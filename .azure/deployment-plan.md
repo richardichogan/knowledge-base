@@ -2,7 +2,42 @@
 
 **Status:** Validated
 
-## Current release — Athena context safeguards
+## Current release — database and graph query optimizations
+
+- Release the approved indexed exact-ID reads, publishing-source topic index,
+  batched node synchronization, graph/taxonomy load reductions and graph timeout
+  handling to the existing production targets. Exclude unrelated workspace edits.
+- Recipe: AZCLI application release; migration 189 adds
+  `publishing_sources_topic_discovered`. Infrastructure, identities, roles,
+  permissions and production targets are unchanged.
+
+**Release validation checklist (AZCLI):**
+- [x] Azure authentication and existing production targets verified.
+- [x] Unchanged infrastructure/template/policy validation reused from the
+  previous release; live identity roles verified unchanged.
+- [x] Backend container build completed without pushing an image.
+- [x] Release suites, both TypeScript checks and both application builds.
+
+**Section 7: Validation proof — query optimizations (2026-12-04T01:33Z):**
+- `git fetch origin` and `git merge --no-edit origin/main` confirmed the
+  validated release base at `280c970d`. A staged-index snapshot excluded
+  unrelated workspace edits and local application credentials.
+- Both `npx tsc --noEmit` checks and `npm run build` passed in that snapshot.
+  The frontend isolated release suite passed all 404 reported tests.
+- `node scripts/run-isolated-tests.mjs` reported 1,136 backend passes and
+  one calendar assertion failure during the long concurrent run. The failed
+  file passed all five cases when rerun alone through the isolated runner.
+  Separate isolated connection and weekly-evidence checks passed all 13 cases.
+- ACR no-push container build `cac2` succeeded. Live Container App and Static
+  Web App queries confirmed the documented existing targets; live identity
+  role assignments remain empty. No infrastructure or RBAC changes are needed.
+- Backend image at preflight is `kh-prod-api:v372`; migration 189 will be
+  applied by the normal startup migration runner, not manually.
+- Query Store capture was enabled separately for production profiling.
+  These checks do not establish that every database query is optimized or
+  that graph responses remain below eight seconds under contention.
+
+## Previous release — Athena context safeguards
 
 - Deploy the committed Athena context safeguards to the existing production
   targets, excluding unrelated workspace changes. `ATHENA_CONTEXT_SELECTION`

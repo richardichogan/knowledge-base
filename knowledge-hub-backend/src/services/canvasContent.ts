@@ -9,6 +9,7 @@
  *   idea              → its label and annotation
  */
 import type { Pool } from 'pg';
+import { CANONICAL_UUID_PARAM_SQL } from '../db/uuidSql.js';
 import { renderNoteAsText } from './noteTextService.js';
 import { assertBrainstorm, mapOutline, type CanvasFull, type CanvasNode } from './canvasService.js';
 import { selectRelevantExcerpt } from '../ai/contextBuilder.js';
@@ -52,7 +53,7 @@ export async function loadCardText(db: Pool, node: CanvasNode, excluded: Readonl
     case 'content_item':
     case 'discover_item': {
       const r = await db.query<{ source: string; title: string | null; summary: string | null; body: string | null; url: string | null; published_at: string | null }>(
-        `SELECT source, title, summary, body, url, published_at FROM content_items WHERE id::text = $1`, [node.refId]);
+        `SELECT source, title, summary, body, url, published_at FROM content_items WHERE id = ${CANONICAL_UUID_PARAM_SQL}`, [node.refId]);
       const row = r.rows[0];
       if (row === undefined) return { ...idea, text: annotation || 'This item is no longer in the library.' };
       const text = [row.source === 'graph-calendar' ? row.summary : null, row.body ?? row.summary].filter((t): t is string => t !== null && t.trim() !== '').join('\n\n');

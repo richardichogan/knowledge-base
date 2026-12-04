@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { CANONICAL_UUID_PARAM_SQL } from '../db/uuidSql.js';
 import { FoundryClient } from '../ai/foundryClient.js';
 import { readPublicPage, readingExcerpt } from '../utils/articleReading.js';
 import { IntegrationError, NotFoundError } from '../types/errors.js';
@@ -40,7 +41,7 @@ async function argumentFromText(title: string, prose: string): Promise<{ argumen
 
 export async function readDiscoverArgument(db: Pool, id: string): Promise<{ title: string; argument: string }> {
   const result = await db.query<ArticleRow>(
-    `SELECT id, title, url, metadata FROM content_items WHERE id::text = $1 AND source = 'discovered-article'`, [id]);
+    `SELECT id, title, url, metadata FROM content_items WHERE id = ${CANONICAL_UUID_PARAM_SQL} AND source = 'discovered-article'`, [id]);
   const row = result.rows[0];
   if (!row) throw new NotFoundError('Discover article');
   const cached = row.metadata['sparkArticleReading'];

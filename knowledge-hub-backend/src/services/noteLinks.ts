@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { CANONICAL_UUID_PARAM_SQL } from '../db/uuidSql.js';
 import { NotFoundError, ValidationError } from '../types/errors.js';
 import { parseNoteContent } from '../utils/noteContent.js';
 
@@ -235,7 +236,7 @@ const PREVIEW_QUERIES: Record<Exclude<LinkType, 'note'>, string> = {
   project: "SELECT concat_ws(E'\\n\\n', description, 'Goal: ' || NULLIF(goal,'')) AS summary, lifecycle_state AS d1, category AS d2, priority::text AS d3 FROM projects WHERE id=$1",
   task: "SELECT body AS summary, status AS d1, priority::text AS d2, due_date::text AS d3 FROM tasks WHERE id::text=$1",
   usecase: "SELECT summary, stage AS d1, product_kind AS d2 FROM use_cases WHERE id::text=$1",
-  article: "SELECT COALESCE(NULLIF(summary,''), LEFT(body, 1200)) AS summary, to_char(published_at,'YYYY-MM-DD') AS d1, url AS d2 FROM content_items WHERE id::text=$1",
+  article: `SELECT COALESCE(NULLIF(summary,''), LEFT(body, 1200)) AS summary, to_char(published_at,'YYYY-MM-DD') AS d1, url AS d2 FROM content_items WHERE id = ${CANONICAL_UUID_PARAM_SQL}`,
   person: "SELECT concat_ws(E'\\n\\n',NULLIF(threads,''),NULLIF(notes,'')) AS summary, organisation AS d1,role AS d2,array_to_string(emails,', ') AS d3 FROM people WHERE id::text=$1",
   company: "SELECT description AS summary,website AS d1 FROM companies WHERE id::text=$1",
 };

@@ -11,6 +11,7 @@
  * The morning briefing shows the pick; chat tools read and update it.
  */
 import type { Pool } from 'pg';
+import { CANONICAL_UUID_PARAM_SQL } from '../db/uuidSql.js';
 import { getFoundryClient } from './foundryClient.js';
 import { fetchWebPage } from './chatTools.js';
 import { isTavilyEnabled, getTavilyMcpTools, callTavilyMcpTool } from './tavilyMcpClient.js';
@@ -307,7 +308,7 @@ export async function chooseDailyPick(db: Pool): Promise<PipelineSummary> {
     if (kept === null && c !== undefined && fresh) {
       kept = toPick(row.id, c, Date.now() - row.created_at.getTime() > 12 * 3_600_000);
     } else {
-      const state = await db.query<{ workflow_state: string }>(`SELECT workflow_state FROM content_items WHERE id::text = $1`, [row.article_id]);
+      const state = await db.query<{ workflow_state: string }>(`SELECT workflow_state FROM content_items WHERE id = ${CANONICAL_UUID_PARAM_SQL}`, [row.article_id]);
       const s = state.rows[0]?.workflow_state;
       const status = s === 'blog' || s === 'published' ? 'done' : s === 'archived' || s === 'shelved' ? 'dropped' : 'replaced';
       await db.query(`UPDATE content_picks SET status = $2, updated_at = NOW() WHERE id::text = $1`, [row.id, status]);

@@ -4,6 +4,7 @@
  * Faithful to the sources: it records what they say and marks gaps; it invents nothing.
  */
 import type { Pool } from 'pg';
+import { CANONICAL_UUID_PARAM_SQL } from '../db/uuidSql.js';
 import { ConflictError } from '../types/errors.js';
 import { renderNoteAsText } from '../services/noteTextService.js';
 import { diagramEvidence } from '../services/diagramContext.js';
@@ -128,7 +129,7 @@ export async function gatherSources(db: Pool, useCase: UseCaseDetail): Promise<G
     let text = '';
     let title = s.title;
     if (s.sourceType === 'discover') {
-      const r = (await db.query('SELECT title, summary, url FROM content_items WHERE id::text = $1', [s.sourceId])).rows[0] as Row | undefined;
+      const r = (await db.query(`SELECT title, summary, url FROM content_items WHERE id = ${CANONICAL_UUID_PARAM_SQL}`, [s.sourceId])).rows[0] as Row | undefined;
       text = r === undefined ? '(this item is no longer available)' : String(r['summary'] ?? '');
     } else if (s.sourceType === 'spark') {
       const r = (await db.query('SELECT body FROM sparks WHERE id::text = $1', [s.sourceId])).rows[0] as Row | undefined;

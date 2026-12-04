@@ -10,6 +10,7 @@ import { JOB_DB_CONCURRENCY, MS_PER_MINUTE } from '../config/constants.js';
 import { renderNoteAsText } from '../services/noteTextService.js';
 import { beginConnectionCheck, endConnectionCheck } from '../sync/connectionWork.js';
 import { isSyncInProgress } from '../sync/syncOrchestrator.js';
+import { CANONICAL_UUID_PARAM_SQL } from '../db/uuidSql.js';
 
 const CANDIDATE_LOOKBACK_DAYS = 90;
 const MAX_SOURCES_PER_RUN = 25;
@@ -25,6 +26,9 @@ const MS_PER_DAY = 86_400_000;
 export const INFERENCE_SOURCE_TYPES = ['note', 'task', 'spark', 'canvas', 'document'] as const;
 /** Feed articles can still be suggested as related to a note or document. */
 export const INFERENCE_CANDIDATE_TYPES = [...INFERENCE_SOURCE_TYPES, 'discover_item'] as const;
+
+export const connectionContentSummarySql = `SELECT COALESCE(NULLIF(body, ''), summary, title) AS body
+  FROM content_items WHERE id = ${CANONICAL_UUID_PARAM_SQL}`;
 
 interface NodeRow {
   id: string;
@@ -219,7 +223,7 @@ async function getNodeSummary(db: Pool, node: NodeRow): Promise<string> {
       // Compare documents on their content, not just the title — title-only
       // matching is why Library documents almost never got connections.
       const r = await db.query<{ body: string | null }>(
-        `SELECT COALESCE(NULLIF(body, ''), summary, title) AS body FROM content_items WHERE id::text = $1`, [node.ref_id],
+        connectionContentSummarySql, [node.ref_id],
       );
       return (r.rows[0]?.body ?? node.title).slice(0, SUMMARY_MAX_CHARS);
     }

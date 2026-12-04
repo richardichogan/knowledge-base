@@ -934,6 +934,9 @@ remains substantial; these are build-byte measurements, not claimed production
 transfer timings or Core Web Vitals.
 
 Knowledge graph read failures offer **Retry**, including failed API envelopes.
+Timed-out graph requests are not automatically retried while the original
+database query may still be running. Note titles and tags are loaded for the
+selected graph records rather than every note.
 **Relationships** presents the loaded graph as keyboard-accessible, paginated
 text (50 rows at a time), using the same type/confidence filters. Inferred
 relationships retain their confidence label. Coverage distinguishes indexed
@@ -1263,7 +1266,8 @@ failed assessments retry and edits made during a check remain pending. Existing
 content is baselined on migration, not bulk reassessed. This job only reads stored
 content and updates graph metadata/relationships: it never starts source sync,
 search re-indexing or embeddings. The existing source-sync and Foundry backfill
-schedules are unchanged. GitHub issues, PRs, reviews, actions, releases
+schedules are unchanged. Source sync updates graph nodes in bounded batches
+and leaves unchanged node metadata untouched. GitHub issues, PRs, reviews, actions, releases
 and deployments join the existing commit index on the next regular sync. Notes
 and tasks open their specific item; Discover and GitHub connections open the
 original source when available. Existing saved relationships are retained.

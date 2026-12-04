@@ -14,7 +14,7 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import { getDb } from '../db/db.js';
 import { HTTP_STATUS } from '../config/constants.js';
 import { ValidationError, NotFoundError } from '../types/errors.js';
-import { tagContent, invalidateConceptTagCache } from '../services/taxonomyService.js';
+import { tagContent, invalidateConceptTagCache, listPendingTagSuggestions } from '../services/taxonomyService.js';
 import { selectTaggingCandidates, tagCandidate, type TaggingCandidate } from '../jobs/taggingSweepJob.js';
 import type { ApiSuccess } from '../types/apiResponse.js';
 
@@ -105,25 +105,8 @@ router.get('/', (_req: Request, res: Response, next: NextFunction): void => {
 router.get('/pending', (_req: Request, res: Response, next: NextFunction): void => {
   void (async (): Promise<void> => {
     try {
-      const db = getDb();
-      const rows = await db.query<{ suggestion: string; item_id: string; item_title: string }>(
-        `SELECT DISTINCT ON (t.suggestion) t.suggestion, ci.id AS item_id, ci.title AS item_title
-         FROM content_items ci
-         CROSS JOIN LATERAL unnest(ci.tags) AS t(suggestion)
-         WHERE ci.source = 'discovered-article'
-           AND array_length(ci.tags, 1) > 0
-           AND NOT EXISTS (
-             SELECT 1 FROM tags
-             WHERE slug = lower(regexp_replace(t.suggestion, '\\s+', '-', 'g'))
-           )
-           AND NOT EXISTS (
-             SELECT 1 FROM tag_suggestion_dismissals
-             WHERE suggestion = t.suggestion
-           )
-         ORDER BY t.suggestion
-         LIMIT 50`,
-      );
-      const body: ApiSuccess<typeof rows.rows> = { success: true, data: rows.rows };
+      const rows = await listPendingTagSuggestions(getDb());
+      const body: ApiSuccess<typeof rows> = { success: true, data: rows };
       res.status(HTTP_STATUS.OK).json(body);
     } catch (err) { next(err); }
   })();

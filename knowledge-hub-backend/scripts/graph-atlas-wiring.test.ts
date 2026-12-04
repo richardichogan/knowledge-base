@@ -203,6 +203,7 @@ test('atlas projects authoritative entities, every saved relationship family and
       assert.equal(g.nodes.find(n => n.id === `chat_output:${id(62)}`)?.url, `/chat?session=${id(60)}`);
       assert.equal(g.nodes.find(n => n.id === `document:${id(11)}`)?.url, 'https://example.test/doc');
       assert.equal(g.nodes.find(n => n.id === `note:${id(1)}`)?.url, null);
+      assert.equal(g.nodes.find(n => n.id === `note:${id(1)}`)?.title, 'Root');
       assert.deepEqual(g.nodes.find(n => n.id === `note:${id(1)}`)?.tags, ['Agentic']);
       assert.equal(g.nodes.find(n => n.id === `note:${id(1)}`)?.conceptParent, 'AI');
       assert.equal((await graph(`diagram:${id(50)}`, '1')).rootId, `canvas:${id(50)}`);

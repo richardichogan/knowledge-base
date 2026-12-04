@@ -96,9 +96,8 @@ live AS (
       UNION SELECT project_id FROM person_project_roles WHERE company_id=c.id) FROM companies c
   UNION ALL SELECT 'person:'||id, id::text, 'person', name, '{}', created_at, updated_at,
     ARRAY(SELECT project_id FROM person_project_roles WHERE person_id=p.id) FROM people p
-  UNION ALL SELECT 'note:'||id, id::text, 'note', COALESCE(NULLIF(note_list_metadata(content)->>'title',''),'Untitled note'),
-    ARRAY(SELECT DISTINCT t.name FROM note_tags nt JOIN tags t ON t.id=nt.tag_id WHERE nt.note_id=n.id ORDER BY t.name),
-    created_at, updated_at, array_remove(ARRAY[project_id],NULL) FROM notes n WHERE status='active'
+  UNION ALL SELECT 'note:'||id, id::text, 'note', NULL::text,
+    ARRAY[]::text[], created_at, updated_at, array_remove(ARRAY[project_id],NULL) FROM notes n WHERE status='active'
   UNION ALL SELECT 'tag:'||t.id, t.id::text, 'tag', t.name, ARRAY[t.name], t.created_at,t.updated_at,'{}'::text[] FROM tags t
   UNION ALL SELECT 'category:'||slug, slug, 'category', MIN(name), ARRAY[MIN(name)], MIN(published_at), MAX(updated_at), '{}'::text[]
     FROM post_categories WHERE tag_id IS NULL GROUP BY slug
@@ -210,7 +209,7 @@ raw_edges AS (
     WHERE e.edge_type NOT IN ('on_map','has_spark','produced_in_window','tag_overlap')
   UNION ALL SELECT 'project-link:'||n.id||':'||p, n.id, 'project:'||p, 'belongs_to', 1,
     jsonb_build_object('evidence','Saved project assignment'), NULL::timestamptz, 'explicit'
-    FROM live n CROSS JOIN LATERAL unnest(n.project_ids) p WHERE n.ref_type NOT IN ('project','person','company')
+    FROM all_nodes n CROSS JOIN LATERAL unnest(n.project_ids) p WHERE n.ref_type NOT IN ('project','person','company')
   UNION ALL SELECT 'company-project:'||company_id||':'||project_id, 'company:'||company_id, 'project:'||project_id,
     CASE WHEN role='client' THEN 'client_of' ELSE 'partner_on' END,1,
     jsonb_build_object('evidence',CASE WHEN role='client' THEN 'Saved workstream client' ELSE 'Saved workstream partner' END,'role',role),
@@ -405,9 +404,11 @@ chosen_tag_metadata AS (
     FROM chosen_taxonomy t LEFT JOIN tags p ON p.id=t.parent_id GROUP BY t.source
 ),
 enriched_nodes AS (
-  SELECT n.*,m.names AS taxonomy_names,m.concept_parent,
+  SELECT n.*,CASE WHEN n.ref_type='note' THEN COALESCE(NULLIF(note_list_metadata(source_note.content)->>'title',''),'Untitled note')
+    ELSE n.title END AS display_title,m.names AS taxonomy_names,m.concept_parent,
     COALESCE(c.url,'/chat?session='||COALESCE(o.session_id,d.session_id)) AS url
-    FROM chosen n LEFT JOIN chosen_tag_metadata m ON m.source=n.id
+    FROM chosen n LEFT JOIN notes source_note ON source_note.id=CASE WHEN n.ref_type='note' THEN n.ref_id::uuid ELSE NULL END
+    LEFT JOIN chosen_tag_metadata m ON m.source=n.id
     LEFT JOIN content_records c ON c.id::text=n.ref_id AND c.ref_type=n.ref_type
     LEFT JOIN chat_outputs o ON n.ref_type='chat_output' AND o.id::text=n.ref_id
     LEFT JOIN chat_decisions d ON n.ref_type='decision' AND d.id::text=n.ref_id
@@ -427,7 +428,7 @@ export async function readGraphAtlas(db: Pick<Pool, 'query'>, query: AtlasQuery,
   const result = await db.query<{ nodes: AtlasNode[]; edges: Omit<AtlasEdge, 'meaning' | 'registration'>[]; root_id: string | null; total_nodes: number; total_edges: number; matched_nodes: number; matched_edges: number }>(
     `${PROJECTION}
     SELECT (SELECT id FROM root ORDER BY id LIMIT 1) AS root_id,
-      COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'refId',ref_id,'refType',ref_type,'title',LEFT(title,240),
+      COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'refId',ref_id,'refType',ref_type,'title',LEFT(display_title,240),
         'tags',ARRAY(SELECT DISTINCT name FROM unnest(tags||COALESCE(taxonomy_names,'{}'::text[])) name ORDER BY name),
         'createdAt',created_at,'updatedAt',updated_at,'projectIds',project_ids,
         'url',url,'timestampBasis',timestamp_basis,'conceptParent',concept_parent)) FROM enriched_nodes),'[]') AS nodes,

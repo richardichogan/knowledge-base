@@ -10,6 +10,10 @@ export function requireApiData<T>(response: ApiResponse<T>): T {
   return requireApiSuccess(response).data;
 }
 
+export function isApiTimeout(error: unknown): boolean {
+  return isAxiosError(error) && (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT');
+}
+
 export function describeApiError(error: unknown): string {
   if (isAxiosError(error)) {
     const body: unknown = error.response?.data;

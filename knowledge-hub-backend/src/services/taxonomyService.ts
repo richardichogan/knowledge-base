@@ -28,6 +28,29 @@ import { FoundryClient } from '../ai/foundryClient.js';
 
 export interface ConceptTag { id: string; name: string; parentName: string }
 
+export async function listPendingTagSuggestions(db: Pick<Pool, 'query'>): Promise<Array<{
+  suggestion: string; item_id: string; item_title: string;
+}>> {
+  const { rows } = await db.query<{ suggestion: string; item_id: string; item_title: string }>(
+    `WITH candidates AS MATERIALIZED (
+       SELECT DISTINCT ON (t.suggestion) t.suggestion, ci.id AS item_id, ci.title AS item_title
+       FROM content_items ci
+       CROSS JOIN LATERAL unnest(ci.tags) AS t(suggestion)
+       WHERE ci.source = 'discovered-article' AND array_length(ci.tags, 1) > 0
+       ORDER BY t.suggestion, ci.id
+     )
+     SELECT c.suggestion, c.item_id, c.item_title FROM candidates c
+     WHERE NOT EXISTS (
+       SELECT 1 FROM tags WHERE slug = lower(regexp_replace(c.suggestion, '\\s+', '-', 'g'))
+     )
+     AND NOT EXISTS (
+       SELECT 1 FROM tag_suggestion_dismissals WHERE suggestion = c.suggestion
+     )
+     ORDER BY c.suggestion LIMIT 50`,
+  );
+  return rows;
+}
+
 export interface TaggingResult {
   appliedTagIds: string[];
   suggestedNewTags: string[];

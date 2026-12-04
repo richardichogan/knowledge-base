@@ -4,6 +4,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
+import { CANONICAL_UUID_PARAM_SQL } from '../../db/uuidSql.js';
 import { parseNoteContent } from '../../utils/noteContent.js';
 import { renderNoteAsText } from '../noteTextService.js';
 import { normaliseTaskStatus } from '../taskStatus.js';
@@ -147,7 +148,7 @@ async function readSource(db: Pool, rawId: string, ctx: SemanticContext): Promis
   }
   if (parsed.type === 'content_item') {
     const { rows } = await db.query<Row>(
-      `SELECT id::text AS id, source, title, summary, body, published_at, updated_at, project_context FROM content_items WHERE id::text = $1`, [parsed.id]);
+      `SELECT id::text AS id, source, title, summary, body, published_at, updated_at, project_context FROM content_items WHERE id = ${CANONICAL_UUID_PARAM_SQL}`, [parsed.id]);
     const row = rows[0];
     if (row === undefined) return { status: 'not_found' };
     const text = str(row['summary']) !== '' ? str(row['summary']) : str(row['body']);

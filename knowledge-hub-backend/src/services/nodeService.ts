@@ -29,6 +29,35 @@ export interface GraphNode {
   updatedAt: string;
 }
 
+interface NodeSyncRecord {
+  refId: string;
+  refType: RefType;
+  title: string;
+  tags: string[];
+}
+
+const NODE_SYNC_BATCH_SIZE = 500;
+
+export async function syncNodeBatch(db: Pick<Pool, 'query'>, records: NodeSyncRecord[]): Promise<void> {
+  if (records.length === 0) return;
+  await db.query(
+    `INSERT INTO nodes (ref_id, ref_type, title, tags)
+     SELECT r."refId", r."refType", r.title, r.tags
+     FROM jsonb_to_recordset($1::jsonb) AS r("refId" text, "refType" text, title text, tags text[])
+     WHERE true
+     ON CONFLICT (ref_id, ref_type) DO UPDATE
+       SET title = EXCLUDED.title, tags = EXCLUDED.tags, updated_at = now()
+       WHERE nodes.title IS DISTINCT FROM EXCLUDED.title OR nodes.tags IS DISTINCT FROM EXCLUDED.tags`,
+    [JSON.stringify(records)],
+  );
+}
+
+async function syncNodes(db: Pool, records: NodeSyncRecord[]): Promise<void> {
+  for (let i = 0; i < records.length; i += NODE_SYNC_BATCH_SIZE) {
+    await syncNodeBatch(db, records.slice(i, i + NODE_SYNC_BATCH_SIZE));
+  }
+}
+
 /**
  * Upserts a single node keyed on (ref_id, ref_type).
  * Returns the node's UUID.
@@ -87,14 +116,14 @@ async function syncDiscoverItems(db: Pool): Promise<void> {
     `SELECT id::text, COALESCE(title, url, 'Untitled') AS title
      FROM content_items WHERE source = 'discovered-article'`,
   );
-  for (const r of rows.rows) await upsertNode(db, r.id, 'discover_item', r.title, []);
+  await syncNodes(db, rows.rows.map(r => ({ refId: r.id, refType: 'discover_item', title: r.title, tags: [] })));
 }
 
 async function syncCfpItems(db: Pool): Promise<void> {
   const rows = await db.query<{ id: string; conference_name: string }>(
     `SELECT id::text, COALESCE(conference_name, 'Untitled CFP') AS conference_name FROM cfp_items`,
   );
-  for (const r of rows.rows) await upsertNode(db, r.id, 'cfp_item', r.conference_name, []);
+  await syncNodes(db, rows.rows.map(r => ({ refId: r.id, refType: 'cfp_item', title: r.conference_name, tags: [] })));
 }
 
 async function syncSparks(db: Pool): Promise<void> {
@@ -103,21 +132,21 @@ async function syncSparks(db: Pool): Promise<void> {
   const rows = await db.query<{ id: string; body: string; tags: string[] }>(
     `SELECT id::text, body, tags FROM sparks`,
   );
-  for (const r of rows.rows) {
+  await syncNodes(db, rows.rows.map(r => {
     const title = r.body.length > MAX_TITLE_LEN ? r.body.slice(0, TRUNCATE_AT) + '…' : r.body;
-    await upsertNode(db, r.id, 'spark', title, r.tags);
-  }
+    return { refId: r.id, refType: 'spark', title, tags: r.tags };
+  }));
 }
 
 async function syncNotes(db: Pool): Promise<void> {
   const rows = await db.query<{ id: string; content: string }>(
     `SELECT id::text, content FROM notes`,
   );
-  for (const r of rows.rows) {
+  await syncNodes(db, rows.rows.map(r => {
     let title = 'Untitled Note';
     try { const p = JSON.parse(r.content) as { title?: string }; title = p.title ?? title; } catch { /* ignore */ }
-    await upsertNode(db, r.id, 'note', title, []);
-  }
+    return { refId: r.id, refType: 'note', title, tags: [] };
+  }));
 }
 
 async function syncDocuments(db: Pool): Promise<void> {
@@ -128,14 +157,14 @@ async function syncDocuments(db: Pool): Promise<void> {
      FROM content_items WHERE source IN ('github-doc', 'github-content-store', 'user-upload', 'onedrive-document')
      AND ${canonicalContentSql()}`,
   );
-  for (const r of rows.rows) await upsertNode(db, r.id, 'document', r.title, []);
+  await syncNodes(db, rows.rows.map(r => ({ refId: r.id, refType: 'document', title: r.title, tags: [] })));
 }
 
 async function syncTasks(db: Pool): Promise<void> {
   const rows = await db.query<{ id: string; title: string }>(
     `SELECT id::text, COALESCE(title, 'Untitled Task') AS title FROM tasks`,
   );
-  for (const r of rows.rows) await upsertNode(db, r.id, 'task', r.title, []);
+  await syncNodes(db, rows.rows.map(r => ({ refId: r.id, refType: 'task', title: r.title, tags: [] })));
 }
 
 async function syncCommits(db: Pool): Promise<void> {
@@ -143,7 +172,7 @@ async function syncCommits(db: Pool): Promise<void> {
     `SELECT id::text, COALESCE(title, source_id, 'Commit') AS title
      FROM content_items WHERE source IN ('github-commit', 'gitlab-commit')`,
   );
-  for (const r of rows.rows) await upsertNode(db, r.id, 'commit', r.title, []);
+  await syncNodes(db, rows.rows.map(r => ({ refId: r.id, refType: 'commit', title: r.title, tags: [] })));
 }
 
 async function syncGitHubItems(db: Pool): Promise<void> {
@@ -156,5 +185,5 @@ async function syncGitHubItems(db: Pool): Promise<void> {
      WHERE source IN ('github-pr', 'gitlab-mr', 'github-issue', 'gitlab-issue',
                       'github-action', 'github-release', 'github-deployment', 'github-pr-review')`,
   );
-  for (const r of rows.rows) await upsertNode(db, r.id, r.ref_type, r.title, r.tags ?? []);
+  await syncNodes(db, rows.rows.map(r => ({ refId: r.id, refType: r.ref_type, title: r.title, tags: r.tags ?? [] })));
 }

@@ -15,8 +15,12 @@ import { handOff } from '../agents/engine.js';
 import { resumeJob } from '../jobs/store.js';
 
 export async function proactiveOverview(db: Pool) {
-  const [deals, prep, cfps, ledger, paused] = await Promise.all([
-    dealDeskStatus(db), getMeetingPrep(db), cfpShortlist(db), proposalReport(db), loopPauses(db)]);
+  // Today can request this overview from multiple endpoints at once; avoid multiplying pool demand.
+  const deals = await dealDeskStatus(db);
+  const prep = await getMeetingPrep(db);
+  const cfps = await cfpShortlist(db);
+  const ledger = await proposalReport(db);
+  const paused = await loopPauses(db);
   // Peak timing: open proposals surface Mon–Fri 9–11 and 16–18 (UK), three at a time. Held items stay readable by Athena.
   const candidates = [
     ...prep.promises.filter(x => x.status === 'proposed').map(x => `promise:${x.id}`),

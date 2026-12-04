@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { CANONICAL_UUID_PARAM_SQL } from '../db/uuidSql.js';
 import { getFoundryClient, type LlmJsonSchema } from './foundryClient.js';
 import type { DigestArticle } from './weeklyMicrosoftDigest.js';
 import { readPublicPage, readingExcerpt } from '../utils/articleReading.js';
@@ -70,7 +71,7 @@ export async function prepareWeeklyEvidence(
       try {
         let body: string;
         if (article.source === 'Microsoft 365 Message Center') {
-          const result = await db.query<{ body: string }>('SELECT body FROM content_items WHERE id::text=$1', [article.id]);
+          const result = await db.query<{ body: string }>(`SELECT body FROM content_items WHERE id = ${CANONICAL_UUID_PARAM_SQL}`, [article.id]);
           body = result.rows[0]?.body ?? '';
         } else {
           if (!article.url) throw new ValidationError('Source has no readable URL.');

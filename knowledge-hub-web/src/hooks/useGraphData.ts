@@ -6,7 +6,7 @@ import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../services/api';
 import type { GraphResponse } from '../services/api';
-import { requireApiData } from '../services/apiError';
+import { isApiTimeout, requireApiData } from '../services/apiError';
 
 export interface GraphQueryParams {
   days: number;
@@ -50,6 +50,7 @@ export function useGraphData(params: GraphQueryParams): {
       if (nodeTypes !== undefined) p.nodeTypes = nodeTypes;
       return requireApiData(await api.getGraph(p));
     },
+    retry: (failureCount, error) => failureCount < 1 && !isApiTimeout(error),
     staleTime: 0,
     refetchOnWindowFocus: true,
   });

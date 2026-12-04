@@ -5,6 +5,7 @@
  * routes stay thin and the rules are unit-testable.
  */
 import type { Pool } from 'pg';
+import { CANONICAL_UUID_PARAM_SQL } from '../db/uuidSql.js';
 import { ValidationError, NotFoundError, ConflictError } from '../types/errors.js';
 import { renderNoteAsText } from '../services/noteTextService.js';
 import { parseNoteContent } from '../utils/noteContent.js';
@@ -254,7 +255,7 @@ export async function resolveSource(db: Pool, ref: SourceRef): Promise<{ title: 
   const missing = (): never => { throw new NotFoundError(`Source ${ref.sourceType} ${ref.sourceId}`); };
   switch (ref.sourceType) {
     case 'discover': {
-      const { rows } = await db.query('SELECT title, url FROM content_items WHERE id::text = $1', [ref.sourceId]);
+      const { rows } = await db.query(`SELECT title, url FROM content_items WHERE id = ${CANONICAL_UUID_PARAM_SQL}`, [ref.sourceId]);
       const r = (rows as Row[])[0] ?? missing();
       return { title: clip(String(r['title'] ?? 'Discover item'), SOURCE_TITLE_CHARS), url: strOrNull(r['url']) };
     }
