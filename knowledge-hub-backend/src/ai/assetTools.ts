@@ -27,16 +27,17 @@ import { resolveCompanyRefs, saveProjectRelations, reconcileOfferingLinks, type 
 import { syncProjectTag } from '../routes/projects.js';
 import { workflowStateSql } from '../services/discoverWorkflow.js';
 import { readNoteFiling, setNoteTags } from '../services/noteTagService.js';
+import { listSparks, updateSpark as saveSpark } from '../services/sparkService.js';
 
 export const ASSET_WRITE_TOOLS = [
   'add_discover_source', 'update_discover_source', 'set_discover_item_state', 'update_spark',
   'create_project', 'update_project', 'update_note', 'set_note_tags', 'create_diagram', 'update_diagram', 'set_diagram_projects', 'create_mind_map',
   'create_weekly_microsoft_digest',
 ] as const;
-type AssetToolName = typeof ASSET_WRITE_TOOLS[number] | 'read_note_tags';
+type AssetToolName = typeof ASSET_WRITE_TOOLS[number] | 'read_note_tags' | 'read_sparks';
 
 export function isAssetTool(name: string): name is AssetToolName {
-  return name === 'read_note_tags' || (ASSET_WRITE_TOOLS as readonly string[]).includes(name);
+  return name === 'read_note_tags' || name === 'read_sparks' || (ASSET_WRITE_TOOLS as readonly string[]).includes(name);
 }
 
 const DISCOVER_STATES = ['to-review', 'saved', 'blog', 'archived', 'published', 'shelved'] as const;
@@ -243,8 +244,10 @@ export function getAssetToolDefinitions(): LlmToolDefinition[] {
         itemId: { type: 'string', description: 'Discover item id, or the article URL.' },
         state: { type: 'string', enum: [...DISCOVER_STATES] },
       }, ['itemId', 'state']),
-    fn('update_spark', 'Edits an existing Spark\'s text and/or tags.',
-      { sparkId: { type: 'string' }, body: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } } }, ['sparkId']),
+    fn('read_sparks', 'Read a saved Spark by id, or search for up to six Sparks. Returns text, source and theme. For a long Spark, read the same id at nextOffset. Questions are not evidence or settled beliefs.',
+      { sparkId: { type: 'string' }, search: { type: 'string' }, offset: { type: 'integer', minimum: 0 } }),
+    fn('update_spark', 'Edits an existing Spark when requested. For a text edit, read_sparks first and pass its unchanged body as expectedBody.',
+      { sparkId: { type: 'string' }, expectedBody: { type: 'string' }, body: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } } }, ['sparkId']),
     fn('create_project', 'Creates a new workstream (stored as a project). Only when the user asks for a workstream; check the workstream catalogue first so you don\'t duplicate one.',
       {
         name: { type: 'string' }, id: { type: 'string', description: 'Optional short kebab-case id.' },
@@ -373,13 +376,24 @@ export function getAssetToolDefinitions(): LlmToolDefinition[] {
   ];
 }
 
-export async function executeAssetTool(db: Pool, name: AssetToolName, args: Record<string, unknown>, openNoteId?: string): Promise<unknown> {
+export async function executeAssetTool(db: Pool, name: AssetToolName, args: Record<string, unknown>, openNoteId?: string, sessionId?: string): Promise<unknown> {
   try {
     switch (name) {
       case 'add_discover_source': return await addDiscoverSource(db, args);
       case 'update_discover_source': return await updateDiscoverSource(db, args);
       case 'set_discover_item_state': return await setDiscoverItemState(db, args);
-      case 'update_spark': return await updateSpark(db, args);
+      case 'read_sparks': {
+        if (!sessionId) return { error: 'A chat session is required to check Spark visibility.' };
+        const id = str(args['sparkId']);
+        const search = str(args['search']);
+        const offset = args['offset'] ?? 0;
+        if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset && !id) return { error: 'Provide a nonnegative text offset for one Spark ID.' };
+        const pageChars = 3200;
+        return { sparks: (await listSparks(db, { limit: 6, ...(id && { id }), ...(search && { search }) }, { sessionId }))
+          .map(s => ({ ...s, body: s.body.slice(offset, offset + pageChars), totalChars: s.body.length,
+            nextOffset: s.body.length > offset + pageChars ? offset + pageChars : null })) };
+      }
+      case 'update_spark': return await updateSpark(db, args, sessionId);
       case 'create_project': return await createProject(db, args);
       case 'update_project': return await updateProject(db, args);
       case 'update_note': return await updateNote(db, args, openNoteId);
@@ -467,17 +481,16 @@ async function setDiscoverItemState(db: Pool, args: Record<string, unknown>): Pr
 
 // ── Sparks ───────────────────────────────────────────────────────────────────
 
-async function updateSpark(db: Pool, args: Record<string, unknown>): Promise<unknown> {
+async function updateSpark(db: Pool, args: Record<string, unknown>, sessionId?: string): Promise<unknown> {
   const id = str(args['sparkId']);
   const body = str(args['body']);
   const tags = Array.isArray(args['tags']) ? (args['tags'] as unknown[]).filter((t): t is string => typeof t === 'string' && t.trim() !== '').map((t) => t.trim()) : null;
   if (id === undefined || (body === undefined && tags === null)) return { error: 'sparkId and a new body or tags are needed.' };
-  const { rows } = await db.query<{ id: string; body: string; tags: string[] }>(
-    `UPDATE sparks SET body = COALESCE($2, body), tags = COALESCE($3, tags) WHERE id::text = $1 RETURNING id::text, body, tags`,
-    [id, body ?? null, tags],
-  );
-  if (rows.length === 0) return { error: 'Spark not found.' };
-  return { success: true, spark: rows[0] };
+  if (body !== undefined && typeof args['expectedBody'] !== 'string') return { error: 'Read the Spark and provide its current expectedBody before editing.' };
+  if (sessionId && !(await listSparks(db, { id }, { sessionId })).length) return { error: 'Spark not found in the available context.' };
+  const saved = await saveSpark(db, id, { ...(body !== undefined && { body }), ...(tags && { tags }),
+    ...(typeof args['expectedBody'] === 'string' && { expectedBody: args['expectedBody'] }) });
+  return { success: true, spark: { id: saved.id, body: saved.body, tags: saved.tags } };
 }
 
 // ── Projects ─────────────────────────────────────────────────────────────────

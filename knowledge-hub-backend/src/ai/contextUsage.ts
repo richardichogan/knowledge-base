@@ -67,6 +67,14 @@ function push(list: UsedSource[], s: UsedSource): void {
 /** Records the items a search tool returned. */
 export function recordToolSources(used: ContextUsed, toolName: string, result: unknown): void {
   if (typeof result !== 'object' || result === null) return;
+  if (toolName === 'read_sparks' && 'sparks' in result && Array.isArray(result.sparks)) {
+    for (const spark of result.sparks) {
+      if (typeof spark?.id === 'string' && typeof spark.body === 'string') {
+        push(used.found, { id: spark.id, kind: 'spark', title: spark.body.slice(0, 100), url: `/think?view=sparks&sparkId=${encodeURIComponent(spark.id)}` });
+      }
+    }
+    return;
+  }
   const r = result as { results?: unknown; documents?: unknown };
   if (toolName === 'read_diagram' && 'review' in result) {
     const review = (result as KnowledgeReadResult).review;

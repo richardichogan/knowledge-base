@@ -35,6 +35,7 @@ import { deferredView } from './utils/deferredView';
 import { SettingsDialog } from './components/SettingsDialog';
 import { settingsBackground, settingsView } from './navigation/settings';
 import { BlogJobHost } from './components/discover/BlogJobHost';
+import { DesktopAnnouncements } from './services/DesktopAnnouncements';
 
 const DiscoverPage = deferredView('Discover', async () => ({ default: (await import('./pages/DiscoverPage')).DiscoverPage }));
 const PlanPage = deferredView('Plan', async () => ({ default: (await import('./pages/PlanPage')).PlanPage }));
@@ -111,6 +112,7 @@ const App: React.FC = () => {
             <ChatLinkReceiver />
             <DesktopCommandReceiver />
             <DocumentTitleSync />
+            <DesktopAnnouncements />
             <AgentJobFeed />
             <BlogJobHost />
             <GlobalContextMenuProvider>

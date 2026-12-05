@@ -1015,6 +1015,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
             retrievalAudit.temporal = scope?.filter.within !== undefined;
           }
           result = { ...catalog.load(names), ...(retrievalScope !== undefined && { enforcedScope: retrievalScope, projectId: strictProjectId }) };
+          hooks.onToolResult?.(LOAD_TOOLS, result);
           await recordTurnTrace('tool.result', { callId: call.id, name: call.function.name, content: JSON.stringify(result) });
           messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
           continue;

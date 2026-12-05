@@ -276,7 +276,7 @@ for (const persona of personas) {
 }
 
 test('policy makes curiosity consequential and turn-sized, not a mandatory question on every reply', () => {
-  assert.match(DIALOGUE_POLICY_PROMPT, /ask the single question whose answer would most change your advice/);
+  assert.match(DIALOGUE_POLICY_PROMPT, /ask the single question whose answer would most change your advice/i);
   assert.match(DIALOGUE_POLICY_PROMPT, /100 words.*follow-up turns/);
   assert.match(DIALOGUE_POLICY_PROMPT, /question bolted onto an essay is a failure/);
   assert.match(DIALOGUE_POLICY_PROMPT, /use his answer explicitly to narrow or change the reasoning/);

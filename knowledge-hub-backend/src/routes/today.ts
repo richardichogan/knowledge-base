@@ -18,8 +18,13 @@ import { acceptGoalMove, dismissGoalMove } from '../goals/brief.js';
 import { applyTidyBatch, decideDateProposal, undoTidyBatch } from '../goals/scorecard.js';
 import { proactiveAction, proactiveOverview } from '../goals/proactive.js';
 import { decideAction, decideQueue, suggestWaitingOn } from '../goals/decide.js';
+import { getDailyReflectionStatus } from '../services/dailyReflection.js';
 
 export const todayRouter = Router();
+
+todayRouter.get('/evening-reflection/status', (_req, res, next) => {
+  void getDailyReflectionStatus(getDb()).then(data => { res.json({ success: true, data }); }).catch(next);
+});
 
 todayRouter.get('/podcast-prep', (_req, res, next) => {
   void getPodcastPrepStatus(getDb()).then((data) => { res.json({ success: true, data }); }).catch(next);

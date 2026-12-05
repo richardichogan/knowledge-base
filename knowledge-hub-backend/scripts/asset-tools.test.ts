@@ -19,14 +19,16 @@ async function database(): Promise<Pool> {
   assert.ok(projects);
   await pg.exec(projects);
   await pg.exec(await readFile(new URL('../src/db/migrations/051_discovery_sources.sql', import.meta.url), 'utf8'));
-  await pg.exec(`CREATE TABLE sparks (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), body text NOT NULL, tags text[] NOT NULL DEFAULT '{}');
+  await pg.exec(`CREATE TABLE sparks (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), body text NOT NULL, tags text[] NOT NULL DEFAULT '{}',
+      source_id text, source_type text, editorial_message_id bigint, cluster_id uuid, created_at timestamptz DEFAULT now(), used_at timestamptz, used_type text, used_title text, used_ref text);
+    CREATE TABLE nodes (ref_id text, ref_type text, title text, tags text[], updated_at timestamptz);
     CREATE TABLE content_items (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), source text, title text, url text, workflow_state text, metadata jsonb NOT NULL DEFAULT '{}');`);
   return pg as unknown as Pool;
 }
 
-test('every asset tool has a definition and is treated as a write tool', () => {
+test('asset tool definitions distinguish readers from writers', () => {
   const names = getAssetToolDefinitions().map((t) => t.function.name).sort();
-  assert.deepEqual(names, [...ASSET_WRITE_TOOLS].sort());
+  assert.deepEqual(names, [...ASSET_WRITE_TOOLS, 'read_note_tags', 'read_sparks'].sort());
   assert.ok(isAssetTool('create_diagram'));
   assert.ok(!isAssetTool('create_note_draft'));
 });

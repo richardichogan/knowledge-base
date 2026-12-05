@@ -63,6 +63,9 @@ if (process.isMainFrame && athenaOrigin !== '' && window.location.origin === ath
       revoke: () => ipcRenderer.invoke('elgato:revoke'),
     },
     voiceState: (value: unknown) => ipcRenderer.invoke('desktop:voice-state', value),
+    idleSeconds: () => ipcRenderer.invoke('desktop:idle-seconds'),
+    claimNotice: (key: string) => ipcRenderer.invoke('desktop:claim-notice', key),
+    notify: (value: { title: string; body: string; path: string }) => ipcRenderer.invoke('desktop:notify', value),
     onCommand: (listener: (request: CommandRequest) => Promise<void>) => {
       const handler = (_event: IpcRendererEvent, request: CommandRequest): void => {
         Promise.resolve().then(() => listener(request)).then(

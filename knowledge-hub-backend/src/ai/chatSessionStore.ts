@@ -148,7 +148,7 @@ export async function appendTurn(
   assistantReply: string,
   replyMeta: { persona?: string; sources?: string[]; contextUsed?: unknown; topicChanged?: boolean; confidentTopicChanged?: boolean;
     confidentTopicContinuity?: boolean; withheldNotice?: { throughId: string; text: string } } = {},
-): Promise<{ assistantMessageId: string; noticeAdded: boolean }> {
+): Promise<{ assistantMessageId: string; userMessageId: string; noticeAdded: boolean }> {
   const { rows } = await db.query<{ id: string; role: string; content: string; notice_added: boolean }>(
     `WITH locked AS MATERIALIZED (
        SELECT excluded_notice_through_id, excluded_sources FROM ai_chat_sessions WHERE id=$1 FOR UPDATE
@@ -186,7 +186,7 @@ export async function appendTurn(
       replyMeta.withheldNotice?.throughId ?? null, replyMeta.withheldNotice?.text ?? ''],
   );
   const assistant = rows.find((r) => r.role === 'assistant');
-  return { assistantMessageId: assistant?.id ?? '', noticeAdded: assistant?.notice_added === true };
+  return { assistantMessageId: assistant?.id ?? '', userMessageId: rows.find(r => r.role === 'user')?.id ?? '', noticeAdded: assistant?.notice_added === true };
 }
 
 /** Adds a message from Athena on her own (e.g. a specialist finished) and bumps updated_at. */

@@ -11,7 +11,7 @@
  *   relatedSparks() — sparks captured from, or connected to, a note / article
  */
 import type { Pool } from 'pg';
-import { NotFoundError, ValidationError } from '../types/errors.js';
+import { ConflictError, NotFoundError, ValidationError } from '../types/errors.js';
 import { runClusteringJob, recountThemes, createThemeForSparks } from '../jobs/clusteringJob.js';
 import { upsertNode } from './nodeService.js';
 import { upsertEdge } from './edgeService.js';
@@ -24,6 +24,7 @@ export interface Spark {
   id: string;
   sourceId: string | null;
   sourceType: string | null;
+  sourceMessageId?: string;
   body: string;
   tags: string[];
   clusterId: string | null;
@@ -100,6 +101,16 @@ const TITLE_TRUNCATE_AT = 77;
  * The clustering job does not block the HTTP response.
  */
 export async function createSpark(db: Pool, input: CreateSparkInput): Promise<Spark> {
+  const saved = await insertSpark(db, input);
+  if (!saved) throw new Error('Spark was not inserted.');
+  return saved;
+}
+
+export function captureEditorialSpark(db: Pool, sessionId: string, messageId: string, projectId: string | null, quote: string): Promise<Spark | null> {
+  return insertSpark(db, { sourceType: 'chat', sourceId: sessionId, body: quote }, { messageId, projectId });
+}
+
+async function insertSpark(db: Pool, input: CreateSparkInput, editorial?: { messageId: string; projectId: string | null }): Promise<Spark | null> {
   const { sourceId = null, sourceType = null, body, tags = [] } = input;
 
   const client = await db.connect();
@@ -110,12 +121,25 @@ export async function createSpark(db: Pool, input: CreateSparkInput): Promise<Sp
       id: string; source_id: string | null; source_type: string | null;
       body: string; tags: string[]; cluster_id: string | null; created_at: string;
     }>(
-      `INSERT INTO sparks (source_id, source_type, body, tags)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id, source_id, source_type, body, tags, cluster_id, created_at`,
-      [sourceId, sourceType, body, tags],
+      editorial ? `INSERT INTO sparks (source_id, source_type, body, tags, editorial_message_id, editorial_project_id)
+       SELECT $1::text, $2, $3, $4, $5::bigint, $6::text
+       WHERE EXISTS (
+         SELECT 1 FROM ai_chat_messages m JOIN ai_chat_sessions c ON c.id=m.session_id
+         WHERE m.id=$5 AND m.role='user' AND c.id::text=$1 AND strpos(m.content, $3)>0
+           AND c.editorial_sparks AND COALESCE(c.excluded_sources,'[]')='[]'::jsonb
+           AND c.project_id IS NOT DISTINCT FROM $6)
+       AND NOT EXISTS (SELECT 1 FROM sparks WHERE source_type='chat' AND source_id=$1 AND lower(body)=lower($3))
+       ON CONFLICT (editorial_message_id) WHERE editorial_message_id IS NOT NULL DO NOTHING
+       RETURNING id, source_id, source_type, body, tags, cluster_id, created_at`
+        : `INSERT INTO sparks (source_id, source_type, body, tags) VALUES ($1,$2,$3,$4)
+           RETURNING id, source_id, source_type, body, tags, cluster_id, created_at`,
+      editorial ? [sourceId, sourceType, body, tags, editorial.messageId, editorial.projectId] : [sourceId, sourceType, body, tags],
     );
-    spark = mapRow({ ...row.rows[0]!, source_title: null, used_at: null, used_type: null, used_ref: null, used_title: null });
+    if (!row.rows[0]) {
+      await client.query('COMMIT');
+      return null;
+    }
+    spark = mapRow({ ...row.rows[0]!, editorial_message_id: editorial?.messageId ?? null, source_title: null, used_at: null, used_type: null, used_ref: null, used_title: null });
     const title = body.length > TITLE_MAX_LENGTH ? body.slice(0, TITLE_TRUNCATE_AT) + '…' : body;
     const nodeId = await upsertNode(client, spark.id, 'spark', title, tags);
     if (sourceId !== null && sourceType !== null) {
@@ -147,17 +171,26 @@ export async function createSpark(db: Pool, input: CreateSparkInput): Promise<Sp
 }
 
 const SPARK_SELECT = `
-  SELECT s.id, s.source_id, s.source_type, s.body, s.tags, s.cluster_id, s.created_at,
+  SELECT s.id, s.source_id, s.source_type, s.editorial_message_id::text, s.body, s.tags, s.cluster_id, s.created_at,
          n.title AS source_title, s.used_at, s.used_type, s.used_ref, s.used_title
   FROM sparks s
   LEFT JOIN nodes n ON n.ref_id = s.source_id AND n.ref_type = s.source_type`;
 
 /** Returns a paginated list of sparks matching the given filters. */
-export async function listSparks(db: Pool, params: ListSparksParams): Promise<Spark[]> {
+export async function listSparks(db: Pool, params: ListSparksParams, chat?: { sessionId: string }): Promise<Spark[]> {
   const { id, sourceId, sourceType, clusterId, attached, clustered, search, limit = DEFAULT_LIMIT, offset = 0 } = params;
   const conditions: string[] = [];
   const values: unknown[] = [];
   let idx = 1;
+  if (chat) {
+    conditions.push(`EXISTS (SELECT 1 FROM ai_chat_sessions dest WHERE dest.id=$${idx++}
+      AND COALESCE(dest.excluded_sources,'[]')='[]'::jsonb
+      AND (s.source_type IS DISTINCT FROM 'chat' OR EXISTS (
+        SELECT 1 FROM ai_chat_sessions origin WHERE origin.id::text=s.source_id AND COALESCE(origin.excluded_sources,'[]')='[]'::jsonb
+          AND origin.project_id IS NOT DISTINCT FROM dest.project_id
+          AND (s.editorial_message_id IS NULL OR s.editorial_project_id IS NOT DISTINCT FROM dest.project_id))))`);
+    values.push(chat.sessionId);
+  }
 
   if (id !== undefined) { conditions.push(`s.id = $${idx++}`); values.push(id); }
   if (sourceId !== undefined)  { conditions.push(`s.source_id = $${idx++}`);   values.push(sourceId); }
@@ -188,6 +221,8 @@ export async function listSparks(db: Pool, params: ListSparksParams): Promise<Sp
 /** Input for updateSpark. `clusterId: null` makes the spark loose; `used: null` clears the used mark. */
 export interface UpdateSparkInput {
   body?: string;
+  expectedBody?: string;
+  tags?: string[];
   clusterId?: string | null;
   used?: SparkOutput | null;
 }
@@ -202,6 +237,10 @@ export async function updateSpark(db: Pool, id: string, input: UpdateSparkInput)
   if (input.body !== undefined) {
     if (input.body.trim() === '') throw new ValidationError('body cannot be empty');
     sets.push(`body = $${idx++}`); values.push(input.body.trim());
+  }
+  if (input.tags !== undefined) {
+    sets.push(`tags = $${idx++}`);
+    values.push(input.tags);
   }
   if (input.clusterId !== undefined) {
     if (input.clusterId !== null) {
@@ -220,12 +259,18 @@ export async function updateSpark(db: Pool, id: string, input: UpdateSparkInput)
   }
   if (sets.length === 0) throw new ValidationError('No fields to update');
   values.push(id);
-  await db.query(`UPDATE sparks SET ${sets.join(', ')} WHERE id = $${idx}`, values);
+  let where = `id = $${idx++}`;
+  if (input.expectedBody !== undefined) {
+    where += ` AND body = $${idx}`;
+    values.push(input.expectedBody);
+  }
+  const saved = await db.query(`UPDATE sparks SET ${sets.join(', ')} WHERE ${where} RETURNING id`, values);
+  if (!saved.rows.length) throw new ConflictError('The Spark changed. Read the current text before saving; your edit was not applied.', 'SPARK_CHANGED');
 
-  if (input.body !== undefined) {
-    const body = input.body.trim();
-    const title = body.length > TITLE_MAX_LENGTH ? body.slice(0, TITLE_TRUNCATE_AT) + '…' : body;
-    await db.query(`UPDATE nodes SET title = $1, updated_at = now() WHERE ref_id = $2 AND ref_type = 'spark'`, [title, id]);
+  if (input.body !== undefined || input.tags !== undefined) {
+    const body = input.body?.trim();
+    const title = body && body.length > TITLE_MAX_LENGTH ? body.slice(0, TITLE_TRUNCATE_AT) + '…' : body;
+    await db.query(`UPDATE nodes SET title = COALESCE($1,title), tags=COALESCE($3,tags), updated_at = now() WHERE ref_id = $2 AND ref_type = 'spark'`, [title ?? null, id, input.tags ?? null]);
   }
   if (input.clusterId !== undefined) {
     const touched = [before.rows[0]!.cluster_id, input.clusterId].filter((v): v is string => v !== null);
@@ -418,6 +463,7 @@ export async function deleteSpark(db: Pool, id: string): Promise<void> {
 }
 
 interface SparkRow {
+  editorial_message_id: string | null;
   id: string; source_id: string | null; source_type: string | null;
   body: string; tags: string[]; cluster_id: string | null; created_at: string;
   source_title: string | null; used_at: string | null; used_type: string | null;
@@ -428,6 +474,7 @@ function mapRow(r: SparkRow): Spark {
   return {
     id: r.id, sourceId: r.source_id, sourceType: r.source_type,
     body: r.body, tags: r.tags, clusterId: r.cluster_id, createdAt: r.created_at,
+    ...(r.editorial_message_id && { sourceMessageId: r.editorial_message_id }),
     sourceTitle: r.source_title, usedAt: r.used_at, usedType: r.used_type,
     usedRef: r.used_ref, usedTitle: r.used_title,
   };

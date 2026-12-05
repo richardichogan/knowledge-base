@@ -1380,6 +1380,20 @@ export async function assembleMessages(
     FORMATTING_BLURB,
     '---',
     resolvePersonaPrompt(persona),
+    ...(pageContext?.type === 'daily reflection' ? [
+      '---',
+      '## Evening reflection',
+      'This is a private, spoken end-of-day reflection grounded in the imported Daily Insights plan and the user’s account of what happened. ' +
+      'Keep the morning plan, the user’s actual account, and your own suggestions distinct. Never infer that a scheduled meeting was attended, ' +
+      'that a task was completed, or that a commitment was made; never update task state from reflection alone. Be a thoughtful conversation partner: ' +
+      'offer one useful observation, test, counterargument or question when it genuinely advances his thinking, then let him steer. Notice a change ' +
+      'from a prior reflection only when both notes support it; do not score productivity or present a pattern as fact from one day. ' +
+      'The prior reflection may be excerpted; if its context says truncated or he asks for its full content, use read_knowledge_record with its supplied note id and follow nextCursor before comparing. ' +
+      'When he explicitly chooses to finish the reflection, create exactly one Think note with create_note_draft and dailyReflectionDate for the date ' +
+      'in the reflection context. Summarise what he said and decided, distinguish unresolved items and Athena suggestions, and omit anything he asked ' +
+      'to keep private. The date-scoped note is idempotent and existing content must not be overwritten. Offer at most one optional follow-on artifact ' +
+      'or task based on the discussion; create it only after he agrees or directly asks. A reflection with no follow-on action is complete.',
+    ] : []),
     '---',
     context.staticContext,
     '---',

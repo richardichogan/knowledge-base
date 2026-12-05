@@ -20,6 +20,8 @@ import { outputsChangedSince, moveDeliverableToOutputs, removeSavedCopiesFromRep
 import { emptyContextUsed, getExcludedSources, type ContextUsed } from '../ai/contextUsage.js';
 import { suggestNextSteps } from '../ai/nextSteps.js';
 import { isConversationalTurn } from '../ai/dialoguePolicy.js';
+import { considerEditorialExchange, editorialInput, saveEditorialExchange } from '../ai/editorialSparks.js';
+import { resolveRetrievalScope } from '../ai/knowledge/retrievalScope.js';
 import { noteChatNextStepChoice, proposalEnabled, recordChatNextSteps } from '../goals/proposals.js';
 import { recordTurnAudit, type TurnAuditRow } from '../ai/knowledge/turnAudit.js';
 import { findModelChoice, PERSONA_MODELS } from '../ai/modelChoices.js';
@@ -118,7 +120,7 @@ export interface ChatTurnResult {
 }
 
 /** Runs one chat turn from a /chat request body: saves it to the session and returns the reply payload. */
-export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnHooks = {}, userId?: string, browserOrigin?: string): Promise<ChatTurnResult> {
+export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnHooks = {}, userId?: string, browserOrigin?: string, interactive = false): Promise<ChatTurnResult> {
   hooks.signal?.throwIfAborted();
   const { sessionId: providedSessionId, message, model, persona: requestedPersona, projectId, pageContext: requestedPageContext, noteId, itemKey, screenReview, outputsPanel, localFolders: requestedLocalFolders, skillId } = reqBody as {
     sessionId?: string;
@@ -210,12 +212,13 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   const routingExclusions = new Set((await getExcludedSources(db, effectiveSessionId)).map(source => source.id));
   modelHistory = await scrubExcludedHistory(db, modelHistory, routingExclusions);
   const routingPageExcluded = await pageHasExcludedSource(db, pageContext, typeof noteId === 'string' ? noteId : undefined, routingExclusions);
-  const routingWorkstream = (await db.query<{ id: string; name: string }>(
-    `SELECT p.id::text, p.name FROM ai_chat_sessions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1`,
+  const sessionScope = (await db.query<{ id: string | null; name: string | null; editorial_sparks: boolean }>(
+    `SELECT s.project_id AS id, p.name, s.editorial_sparks FROM ai_chat_sessions s LEFT JOIN projects p ON p.id=s.project_id WHERE s.id=$1`,
     [effectiveSessionId]).catch((error: unknown) => {
     console.error('[routing] Could not load workstream identity:', error);
-    return { rows: [] as Array<{ id: string; name: string }> };
+    return { rows: [] };
   })).rows[0];
+  const routingWorkstream = sessionScope?.id && sessionScope.name ? { id: sessionScope.id, name: sessionScope.name } : undefined;
   const routingPrediction = startRoutingShadow({
     userMessage: message, history: modelHistory, pageContext: routingPageExcluded ? undefined : pageContext, persona, workstream: routingWorkstream, onLongTask: hooks.promoteToBackground,
   });
@@ -330,12 +333,16 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     && typeof pageContext.detail === 'string' && pageContext.detail !== '';
   const alreadyHeld = keepsDocument
     && modelHistory.some((m) => m.role === 'user' && m.content.startsWith(documentMarker) && m.content.length > 5_000);
+  let scopedLookup = false;
   const modelReply = await handleConversationTurn(
     db, modelHistory, message, effectiveModel, persona, effectiveSessionId, alreadyHeld ? undefined : pageContext,
     (toolName) => { toolsUsed.add(toolName); },
     { userId, browserOrigin, noteId: openNoteId, designOwner, designState, podcastOwner, podcastState, workState,
       buildSpecId, buildState, useCaseId, useCaseState, taskStatusChanges, noteEdits, mapChanges, localFolders, localFileWrites, demoBookends, beforeNoteEdit, memoryTurn },
-    { ...hooks, contextUsed, onAudit: (row) => { audit.row = row; } },
+    { ...hooks, contextUsed, onAudit: (row) => { audit.row = row; }, onToolResult: (name, result) => {
+      if (name === 'load_tools' && result && typeof result === 'object' && 'enforcedScope' in result) scopedLookup = true;
+      hooks.onToolResult?.(name, result);
+    } },
   );
   hooks.signal?.throwIfAborted();
   // He asked for a deliverable and the model wrote it into the reply instead of saving it:
@@ -368,6 +375,20 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     : proposalEnabled(db, 'chat-next-step').catch(() => true)
       .then(enabled => (enabled ? suggestNextSteps(persona, message, modelReply, hooks.signal) : []));
   const sources = [...toolsUsed];
+  const editorialText = interactive && sessionScope?.editorial_sparks && routing.editorialExchange !== false
+    && !hooks.readOnlyTools && !hooks.allowedTools && !hooks.allowedWriteTools && !hooks.hasExplicitReferenceContext
+    && !initialExclusions.size && !routingExclusions.size && !referenceExclusions.size && !routingPageExcluded
+    && !toolsUsed.has('create_spark') ? editorialInput(message) : null;
+  const allowRecall = !!editorialText && !scopedLookup && !noteEdits.length && !toolsUsed.has('save_output') && !toolsUsed.has('hand_off_to_specialist')
+    && !toolsUsed.has('create_note_draft') && !toolsUsed.has('update_note') && !routing.workstreamUnrelated
+    && !resolveRetrievalScope(message, modelHistory);
+  const editorialPromise = editorialText ? considerEditorialExchange(db, {
+    sessionId: effectiveSessionId, projectId: sessionScope?.id ?? null, message: editorialText, reply,
+    history: modelHistory, pageTitle: routing.pageUnrelated ? undefined : pageContext?.title, allowRecall, signal: hooks.signal,
+  }).catch((error: unknown) => {
+    console.error('[editorial-sparks] Could not assess this exchange:', error);
+    return null;
+  }) : null;
 
   // Store only a compact marker for the viewed document in history — not its
   // full body — so a later turn's RAG query (which folds in recent prior user
@@ -380,7 +401,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
       ? `${documentMarker}\n${message}`
       : message;
   hooks.signal?.throwIfAborted();
-  const { assistantMessageId, noticeAdded } = await withTurnSpan('chat.persist', 'persistence', () =>
+  const { assistantMessageId, userMessageId, noticeAdded } = await withTurnSpan('chat.persist', 'persistence', () =>
     appendTurn(db, effectiveSessionId, historyMessage, reply, { persona, sources, contextUsed,
       topicChanged: topicShift !== '', confidentTopicChanged: routing.confidentTopicShift,
       confidentTopicContinuity: routing.confidentTopicContinuity,
@@ -388,6 +409,19 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   if (noticeAdded) {
     reply = `${reply}\n\n${WITHHELD_TURN_NOTICE}`;
     hooks.onDelta?.(`\n\n${WITHHELD_TURN_NOTICE}`);
+  }
+  const editorial = await editorialPromise;
+  if (editorial && !hooks.signal?.aborted && assistantMessageId && userMessageId && (editorial.quote || editorial.advance)) {
+    const addition = await saveEditorialExchange(db, editorial, { sessionId: effectiveSessionId, projectId: sessionScope?.id ?? null,
+      userMessageId, replyId: assistantMessageId, allowRecall }).catch((error: unknown) => {
+      console.error('[editorial-sparks] Could not persist editorial context:', error);
+      return null;
+    });
+    if (addition?.suffix) {
+      reply += addition.suffix;
+      contextUsed.auto.push(...addition.used);
+      hooks.onDelta?.(addition.suffix);
+    }
   }
   await linkTraceMessage(assistantMessageId);
   await linkChatHandoffs(db, effectiveSessionId, assistantMessageId)
@@ -516,7 +550,7 @@ router.post('/chat', (req: Request, res: Response, next: NextFunction): void => 
     try {
       const input: unknown = req.body;
       if (!input || typeof input !== 'object' || Array.isArray(input)) throw new ValidationError('The chat request must be an object.');
-      const data = await runChatTurn(input as Record<string, unknown>, {}, 'userId' in req && typeof req.userId === 'string' ? req.userId : undefined, req.get('origin'));
+      const data = await runChatTurn(input as Record<string, unknown>, {}, 'userId' in req && typeof req.userId === 'string' ? req.userId : undefined, req.get('origin'), true);
       const body: ApiSuccess<ChatTurnResult> = { success: true, data };
       res.status(HTTP_STATUS.OK).json(body);
     } catch (err) {
@@ -547,7 +581,7 @@ router.post('/chat/turns', (req: Request, res: Response, next: NextFunction): vo
         turnId, sessionId, shown,
         async (hooks) => {
           const result = await runChatTurn({ ...reqBody, sessionId }, { ...hooks, budgetMs: AI_BACKGROUND_TURN_BUDGET_MS },
-            'userId' in req && typeof req.userId === 'string' ? req.userId : undefined, req.get('origin'));
+            'userId' in req && typeof req.userId === 'string' ? req.userId : undefined, req.get('origin'), true);
           if (claimDelivery(turnId) === 'foreground') return result;
           const noteId = result.noteEditsFor;
           // A background task saves its own edits: the chat that asked may have moved on or closed.

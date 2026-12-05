@@ -80,6 +80,7 @@ import { EXTERNAL_ANALYTICS_TOOLS, readClarityAnalytics, searchBlueskyPosts } fr
 import { resolveMapChanges, type MapChangeProposal } from './mapEdits.js';
 import type { CanvasFull } from '../services/canvasService.js';
 import { findDiagramContext, readDiagramPage } from '../services/diagramContext.js';
+import { dailyReflectionNoteId } from '../services/dailyReflection.js';
 import { getVersion as getDiagramVersion, listVersions as listDiagramVersions } from '../services/diagramService.js';
 import { createSpark } from '../services/sparkService.js';
 import { loadCurrentProjectContext } from './projectContext.js';
@@ -1198,6 +1199,10 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
                 'lines starting with #, ## or ### become headings.',
             },
             contentType: { type: 'string', enum: [...NOTE_CONTENT_TYPES], description: 'Defaults to "note".' },
+            dailyReflectionDate: {
+              type: 'string',
+              description: 'For the explicitly requested end-of-day summary only: YYYY-MM-DD. Creates one stable daily summary note without duplicating or overwriting an existing note.',
+            },
             projectId: {
               type: 'string',
               description:
@@ -1499,7 +1504,12 @@ export async function executeToolCall(
     const access = await executeReadKnowledgeRecord(db, { kind: 'note', id: args['noteId'], maxChars: 1 }, turn);
     if (!access || typeof access !== 'object' || !('record' in access)) return access;
   }
-  if (isAssetTool(name)) return executeAssetTool(db, name, contextualArgs, turn.noteId);
+  if (name === 'read_sparks' || name === 'update_spark') {
+    if (!turn.sessionId || turn.strictProjectId || turn.retrievalScope || turn.exclusionsFailed || turn.excludedIds?.size) {
+      return { error: 'Sparks are unavailable under this conversation’s source restrictions.' };
+    }
+  }
+  if (isAssetTool(name)) return executeAssetTool(db, name, contextualArgs, turn.noteId, turn.sessionId);
   if (LOCAL_FILE_TOOL_NAMES.has(name)) return executeLocalFileTool(db, name, args, turn.localFolders ?? [], turn.localFileWrites);
 
   switch (name) {
@@ -3327,14 +3337,32 @@ function inferAthenaDraftContentType(title: string, content: string): typeof NOT
 }
 
 async function createNoteDraft(db: Pool, args: Record<string, unknown>): Promise<unknown> {
-  const title = typeof args['title'] === 'string' && args['title'].trim() !== '' ? args['title'].trim() : 'Untitled';
+  const reflectionDate = args['dailyReflectionDate'];
+  if (reflectionDate !== undefined) {
+    if (typeof reflectionDate !== 'string') return { error: 'dailyReflectionDate must be a valid YYYY-MM-DD date.' };
+    try { dailyReflectionNoteId(reflectionDate); }
+    catch { return { error: 'dailyReflectionDate must be a valid YYYY-MM-DD date.' }; }
+  }
+  const dailyReflection = typeof reflectionDate === 'string';
+  const title = dailyReflection ? `Daily summary - ${reflectionDate}`
+    : typeof args['title'] === 'string' && args['title'].trim() !== '' ? args['title'].trim() : 'Untitled';
   const content = typeof args['content'] === 'string' ? args['content'] : '';
   if (content.trim() === '') return { error: 'content is required' };
-  const contentType = NOTE_CONTENT_TYPES.includes(args['contentType'] as typeof NOTE_CONTENT_TYPES[number])
-    ? args['contentType'] as string
-    : inferAthenaDraftContentType(title, content) ?? 'note';
+  const contentType = dailyReflection ? 'note'
+    : NOTE_CONTENT_TYPES.includes(args['contentType'] as typeof NOTE_CONTENT_TYPES[number])
+      ? args['contentType'] as string
+      : inferAthenaDraftContentType(title, content) ?? 'note';
+  const stableId = dailyReflection ? dailyReflectionNoteId(reflectionDate as string) : undefined;
+  if (stableId && (await db.query('SELECT 1 FROM notes WHERE id=$1', [stableId])).rows.length > 0) {
+    return {
+      success: true,
+      alreadyExists: true,
+      note: { id: stableId, title, contentType: 'note', url: `${env.FRONTEND_BASE_URL}/think?noteId=${stableId}` },
+      message: 'A daily summary already exists for this date. It was not overwritten.',
+    };
+  }
   const requested = typeof args['projectId'] === 'string' && args['projectId'].trim() !== '' ? args['projectId'].trim() : null;
-  const projectId = await resolveNoteProject(db, requested, title, content, contentType);
+  const projectId = dailyReflection ? null : await resolveNoteProject(db, requested, title, content, contentType);
 
   let blocks: unknown[] = textToBlocks(content);
   if (contentType === 'script') {
@@ -3343,8 +3371,13 @@ async function createNoteDraft(db: Pool, args: Record<string, unknown>): Promise
   }
   const wrapper = { title, contentType, contentJson: JSON.stringify(blocks) };
 
-  const note = await createNoteRecord(db, { content: JSON.stringify(wrapper), projectId });
-  const linkedArticles = await linkNoteToDiscoveredArticles(db, note.id, projectId, content).catch(() => 0);
+  const note = await createNoteRecord(db, {
+    content: JSON.stringify(wrapper),
+    ...(projectId !== null ? { projectId } : {}),
+  }, stableId);
+  const linkedArticles = projectId === null
+    ? 0
+    : await linkNoteToDiscoveredArticles(db, note.id, projectId, content).catch(() => 0);
   return {
     success: true,
     note: {

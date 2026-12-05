@@ -2,39 +2,40 @@
 
 **Status:** Validated
 
-## Current release — Imagine deal trail and chat-decision dismissal
+## Current release — Editorial Sparks and evening voice reflection
 
-- Deploy all pending changes together, including the Deal desk trail, Today
-  and chat decision dismissal, their documentation, release runner, regression
-  coverage and design artifacts. Use the existing AZCLI application-release
-  recipe. Migration 190 runs at backend startup; no infrastructure, targets,
-  identities or permissions are changing.
+- Deploy all pending working changes, including Editorial Sparks and the
+  voice-first evening reflection, their documentation and migration 191, using
+  the existing AZCLI application-release recipe. Migration 191 runs at backend
+  startup; no infrastructure, targets, identities or permissions are changing.
 
 **Release validation checklist (AZCLI):**
 - [x] Sync with `origin/main` and confirm the existing Azure targets.
 - [x] Reuse previous template, what-if, policy and static role validation for
-  unchanged infrastructure; check the production identity's role assignments.
-- [x] Build the exact staged backend Docker inputs without pushing an image.
-- [x] Both application type-checks, production builds and isolated release suites,
-  with only the failed file rerun.
+  unchanged infrastructure; confirm the production subscription and targets.
+- [x] Backend, frontend and Desktop builds/type-checks pass.
+- [x] Frontend and Desktop suites pass. Backend full suite failures were fixed
+  narrowly and both affected files passed isolated reruns.
+- [x] ACR no-push build of the exact pending backend source passes.
 
-**Section 7: Validation proof — complete working release (2026-12-05T16:50Z):**
-- `git fetch origin` and `git merge --no-edit origin/main` confirmed release base
-  `e2677d39`. Both packages passed `npx --no-install tsc --noEmit` and
-  `npm run build`; the production web build transformed 2,931 modules.
-- `node scripts/run-isolated-tests.mjs --frontend` reported 403 passes, no
-  failures or cancellations. `node scripts/run-isolated-tests.mjs` reported
-  1,161 passes, one failed parent and three cancelled children in the
-  chat-decision test file. The three independent cases were registered inside
-  another test; after moving them to file scope, `node scripts/run-isolated-tests.mjs
-  --test-file=chat-decisions.test.ts` ran all six cases with six passes and no
-  cancellations. No application code was changed by this correction.
-- Migration `190_deal_outcome_trail.sql` applied twice to an isolated PostgreSQL
-  fixture with an existing deal: one baseline, original stage, unknown date.
-  Production applies the migration through the normal startup runner.
-- ACR no-push Docker build `cac4` succeeded with the staged backend sources.
-  Existing ACA/SWA targets and unchanged identity roles were confirmed via the
-  Azure CLI. The pre-release backend was `v373`, revision `0000373`.
+**Section 7: Validation proof — Editorial Sparks and evening voice reflection
+(2026-12-05T18:18Z):**
+- `git fetch origin` and `git merge --no-edit origin/main` confirmed current
+  release base `a8558274`. Backend and frontend `tsc --noEmit` passed; backend
+  production build passed; frontend production build transformed 2,932 modules.
+- `node ../scripts/run-isolated-tests.mjs --frontend` passed all 399 reported
+  cases. Athena Desktop build and its desktop/Daily Insights tests passed
+  (12 passed, 1 platform-specific skip).
+- The first backend full-suite run reported 1,178 passes and two failures:
+  the dialogue-policy prompt wording assertion and a Spark test constant that
+  shadowed the global `URL` constructor. The policy wording and case-insensitive
+  assertion were corrected; `athena-dialogue.test.ts` passed all 26 cases and
+  `spark-grounding.test.ts` passed all 11 cases on isolated reruns. The full
+  backend suite was not rerun.
+- ACR no-push Docker build `cac6` succeeded with the pending backend sources.
+  Azure CLI confirmed the Alliance Tenant Reporting subscription, existing
+  ACA/SWA targets, and pre-release backend image `v374`. No infrastructure or
+  role assignment changed.
 
 ## Previous release — database and graph query optimizations
 

@@ -1,5 +1,5 @@
 /** Athena Desktop: the Athena site in its own window, plus access to folders the user chooses on this PC. */
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, powerMonitor, shell, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import { watch, type FSWatcher } from 'node:fs';
 import { hostname } from 'node:os';
@@ -21,6 +21,7 @@ const pendingLaunches = new Set<LaunchMode>([launchMode(process.argv)]);
 let registry: FolderRegistry;
 const scanner = new Scanner();
 const watchers = new Map<string, FSWatcher>();
+const desktopNoticeClaims = new Set<string>();
 let changeTimer: NodeJS.Timeout | null = null;
 
 if (!app.requestSingleInstanceLock()) {
@@ -95,6 +96,7 @@ function athenaPreferences(): Electron.WebPreferences {
     contextIsolation: true,
     sandbox: true,
     nodeIntegration: false,
+    autoplayPolicy: 'no-user-gesture-required',
     additionalArguments: [`--athena-origin=${ATHENA_ORIGIN}`, `--athena-version=${app.getVersion()}`],
   };
 }
@@ -154,6 +156,29 @@ function handle<A extends unknown[], R>(channel: string, fn: (...args: A) => Pro
 
 function registerIpc(): void {
   const readClipboardSource = createClipboardSourceReader();
+  handle('desktop:idle-seconds', async () => powerMonitor.getSystemIdleTime());
+  handle('desktop:claim-notice', async (key: string) => {
+    if (typeof key !== 'string' || key.trim() === '' || key.length > 256) throw new Error('A valid notification key is required.');
+    if (desktopNoticeClaims.has(key)) return false;
+    desktopNoticeClaims.add(key);
+    return true;
+  });
+  handle('desktop:notify', async (value: { title: string; body: string; path: string }) => {
+    if (!value || typeof value.title !== 'string' || typeof value.body !== 'string' || typeof value.path !== 'string') {
+      throw new Error('A notification title, body and Athena chat path are required.');
+    }
+    const path = chatLinkPath(new URL(value.path, ATHENA_ORIGIN).href, ATHENA_ORIGIN);
+    if (path === null) throw new Error('Notifications can only open Athena chat.');
+    if (!Notification.isSupported()) return false;
+    const notification = new Notification({
+      title: value.title.slice(0, 100),
+      body: value.body.slice(0, 240),
+      silent: true,
+    });
+    notification.on('click', () => { openExperience('chat', path); });
+    notification.show();
+    return true;
+  });
   handle('athena:clipboard-source', async (text: string) => {
     if (typeof text !== 'string') throw new Error('Clipboard text must be a string.');
     return readClipboardSource(text);

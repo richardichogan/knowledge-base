@@ -77,6 +77,7 @@ export interface RoutingPrediction {
   workstreamUnrelated: boolean;
   workstreamId?: string | undefined;
   workstreamName?: string | undefined;
+  editorialExchange?: boolean;
 }
 
 export function excludeUnrelatedWorkstream(
@@ -166,6 +167,10 @@ function shadowQuestions(): Record<string, unknown> {
       false: 'A follow-up, correction, clarification, explicit reference back, or an uncertain change of subject',
     },
   };
+  questions['editorial_exchange'] = {
+    type: 'noul',
+    instructions: 'Is the user developing, challenging or revisiting an argument for a public audience, including an implicit editorial follow-up? Judge the exchange, not the persona. Exclude ordinary lookups, operations and formatting.',
+  };
   questions['page_unrelated'] = {
     type: 'noul',
     instructions: 'Is the open item clearly unrelated to the latest request and its recent conversation, so its contents are not needed for this turn?',
@@ -226,6 +231,7 @@ export async function startRoutingShadow(input: ShadowInput): Promise<RoutingPre
     const longTask = Number(body.answers['long_task']?.noul ?? 0);
     if (longTask >= LONG_TASK_THRESHOLD) input.onLongTask?.();
     const mode = body.answers['turn_mode'];
+    const editorial = body.answers['editorial_exchange']?.noul;
     const topicShift = body.answers['topic_shift']?.noul;
     const pageScore = body.answers['page_unrelated']?.noul;
     const pageUnrelated = input.pageContext !== undefined && typeof pageScore === 'number'
@@ -245,6 +251,7 @@ export async function startRoutingShadow(input: ShadowInput): Promise<RoutingPre
       confidentTopicContinuity: input.history.length > 0 && typeof topicShift === 'number' && Number.isFinite(topicShift)
         && topicShift >= 0 && topicShift <= 1 && 1 - topicShift >= UNRELATED_PAGE_THRESHOLD,
       pageUnrelated, workstreamUnrelated,
+      ...(typeof editorial === 'number' && Number.isFinite(editorial) && { editorialExchange: editorial >= PREDICT_THRESHOLD }),
       ...(input.workstream ? { workstreamId: input.workstream.id, workstreamName: input.workstream.name } : {}) };
   } catch (error) {
     if (record) await record('routing.shadow', { version: SHADOW_VERSION, status: 'error', latencyMs: Date.now() - startedAt,

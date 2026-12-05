@@ -8,6 +8,8 @@ export async function pageHasExcludedSource(
   db: Pool, page: ChatPageContext | undefined, noteId: string | undefined, excluded: ReadonlySet<string>,
 ): Promise<boolean> {
   if (!excluded.size) return false;
+  // The Sparks panel summarises multiple records from different origins in one unlabelled text block.
+  if (page?.type === 'spark') return true;
   const rawIds = [page?.id, page?.designId, page?.workContentId, page?.podcastEpisodeId,
     page?.buildSpecId, page?.useCaseId, noteId].filter((id): id is string => !!id);
   const ids = rawIds.flatMap(id => [id, id.replace(/^(?:doc:|map:)/i, '')]);

@@ -140,9 +140,13 @@ sparkRouter.get('/related', (req: Request, res: Response, next: NextFunction): v
 sparkRouter.patch('/:id', (req: Request, res: Response, next: NextFunction): void => {
   void (async (): Promise<void> => {
     try {
-      const b = req.body as { body?: string; cluster_id?: string | null; used?: unknown };
+      const b = req.body as { body?: string; expected_body?: unknown; cluster_id?: string | null; used?: unknown };
       const input: UpdateSparkInput = {};
       if (b.body !== undefined) input.body = b.body;
+      if (b.expected_body !== undefined) {
+        if (typeof b.expected_body !== 'string') throw new ValidationError('expected_body must be text');
+        input.expectedBody = b.expected_body;
+      }
       if (b.cluster_id !== undefined) input.clusterId = b.cluster_id;
       const used = parseOutput(b.used);
       if (used !== undefined) input.used = used;

@@ -29,6 +29,7 @@ export const SparkItem: React.FC<{
   const { openMenu } = useGlobalContextMenu();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(spark.body);
+  const [editBase, setEditBase] = useState(spark.body);
   const [moving, setMoving] = useState(false);
   const [newTheme, setNewTheme] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -42,7 +43,7 @@ export const SparkItem: React.FC<{
   };
   const mutation = useMutation({
     mutationFn: async (action: { kind: 'edit' | 'move' | 'new-theme' | 'clear-used' | 'delete'; value?: string | null }) => {
-      if (action.kind === 'edit') requireApiSuccess(await api.updateSpark(spark.id, { body: action.value ?? '' }));
+      if (action.kind === 'edit') requireApiSuccess(await api.updateSpark(spark.id, { body: action.value ?? '', expected_body: editBase }));
       else if (action.kind === 'move') requireApiSuccess(await api.updateSpark(spark.id, { cluster_id: action.value ?? null }));
       else if (action.kind === 'new-theme') requireApiSuccess(await api.createSparkTheme(action.value ?? '', [spark.id]));
       else if (action.kind === 'clear-used') requireApiSuccess(await api.updateSpark(spark.id, { used: null }));
@@ -50,7 +51,7 @@ export const SparkItem: React.FC<{
     },
     onMutate: () => { setError(null); },
     onSuccess: () => { setEditing(false); setMoving(false); setNewTheme(null); refresh(); },
-    onError: (e) => { setError(describeApiError(e)); },
+    onError: (e) => { setError(describeApiError(e)); refresh(); },
   });
 
   const source = sparkSourceHref(spark);
@@ -158,7 +159,7 @@ export const SparkItem: React.FC<{
           <Diagram size={16} />
         </button>
         <SparkMenu ariaLabel="Spark actions" buttonClassName="spark-icon-btn" label={<OverflowMenuHorizontal size={16} />} items={[
-          { label: 'Edit', onSelect: () => { setDraft(spark.body); setEditing(true); } },
+          { label: 'Edit', onSelect: () => { setDraft(spark.body); setEditBase(spark.body); setEditing(true); } },
           { label: spark.clusterId === null ? 'Add to theme…' : 'Move to…', onSelect: () => { setMoving(true); } },
           { label: 'Make a use case…', onSelect: () => { setUseCaseOpen(true); } },
           ...(spark.usedAt ? [{ label: 'Mark as not used', onSelect: () => { mutation.mutate({ kind: 'clear-used' }); } }] : []),

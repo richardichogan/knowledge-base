@@ -900,6 +900,27 @@ Successful imports remove their staging record and checkpoints; terminal failure
 retain them for recovery.
 Markdown output files use `athena-<run-id>.md` and never overwrite user edits.
 
+The evening reflection closes the Daily Insights diary: on weekdays after 17:00
+London time, Athena offers it once when the current day's import confirms that no
+meeting is in progress and the desktop reports recent keyboard or mouse activity
+(within two minutes). Missing or uncertain diary/meeting status means no prompt.
+The clickable desktop notification opens `/chat` for that date; it never opens
+the microphone. The user explicitly starts the voice brain dump, which Athena
+does not answer until the user chooses **I'm done — let's talk**. That handoff
+sends the opening transcript into the same chat, where Athena can speak, ask
+questions and contribute relevant observations. The user explicitly finishes
+the conversation before Athena creates one dated Think summary; an existing
+summary is never overwritten. The summary distinguishes the imported plan, the
+user's account, unresolved items and Athena's suggestions. Meeting attendance,
+task completion and commitments are never inferred or changed from reflection.
+The user may exclude material from the summary; this does not delete the
+transcript from its linked Athena chat. Optional follow-on notes, posts, podcast
+topics or tasks require explicit agreement or a direct request.
+
+Spoken background-work alerts use the same active-PC and confirmed no-meeting
+gates and do not mark the underlying chat replies or job results as read. They
+remain available through the existing Updates and chat history controls.
+
 Run history records per-step outcomes, source evidence, artifacts, publishing
 links and errors; the audit log records configuration changes, actors, approvals,
 retries and missed occurrences. Successful delivery steps are retained on retry.
@@ -1494,6 +1515,10 @@ does not claim unsaved local writing is already in the saved diagram.
   not an assumption that another project's decisions or integrations were adopted.
 - **Note:** a rich document in Think. It can be versioned, tagged, published to GitHub, or turned into a Build spec.
 - **Spark:** a captured idea with its source. Sparks cluster into **themes**, which can become a note, canvas, project or blog post.
+
+**Editorial Sparks in conversation.** In chats started after editorial capture was introduced, any persona can save one unfinished editorial question, distinction or challenge from the current user message. It stays in the user's words and links back to that message. Older chats are not scanned or enrolled; ordinary requests, quoted material and Athena's ideas are not the user's Sparks. The normal Think controls and Athena's `read_sparks` and `update_spark` tools work on the same records. Text edits check the text that was originally opened.
+
+In a later editorial discussion, one Spark can be useful without belonging to a theme. Athena compares relevant, unused Sparks in the same workstream context with newer, already-stored Discover publisher summaries. She quotes a passage only when it confirms, contradicts or partly answers the earlier thought, says what remains open and proposes a concrete next move. A headline, topic overlap or a re-report of the same development is not enough. The cited Spark and article appear under the reply's sources. Exclusions, restricted lookups, archived articles and retired Sparks are not routes for resurfacing content. These are private conversational suggestions, not reminders, research commissions, draft edits or publishing instructions. Even without new evidence Athena can contribute a clearly attributed idea or test instead of only asking another question.
 - **Canvas:** a diagram, which can link to notes and drill down into other diagrams.
 - **Content item:** a Discover article, YouTube video or other indexed source. Videos distinguish public captions from description-only evidence; secondary background sources are not transcripts.
 - **Watchlist:** a monitored competitor question with a versioned baseline and dated findings.

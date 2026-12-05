@@ -1342,6 +1342,99 @@ p, h1, h2, h3, h4, h5, h6, dl, dt, dd, blockquote {
   background: var(--cds-layer-01); color: var(--cds-text-primary); font-size: var(--kh-text-body);
 }
 
+.ai-reflection {
+  flex: 0 0 auto;
+  width: min(100%, 56rem);
+  margin: 0.75rem auto;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--kh-accent-border);
+  border-radius: var(--kh-radius-md);
+  background: var(--cds-layer-01);
+  color: var(--cds-text-primary);
+}
+
+.ai-reflection__title {
+  margin: 0 0 0.375rem;
+  color: var(--cds-text-primary);
+  font-size: var(--kh-panel-title);
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.ai-reflection__description,
+.ai-reflection__status {
+  margin: 0.25rem 0 0.5rem;
+  color: var(--cds-text-secondary);
+  font-size: var(--kh-text-body);
+  line-height: 1.5;
+}
+
+.ai-reflection__error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--cds-text-primary);
+  font-size: var(--kh-text-body);
+}
+
+.ai-reflection__transcript {
+  max-height: 10rem;
+  overflow: auto;
+  margin: 0.5rem 0;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--cds-border-subtle-01);
+  border-radius: var(--kh-radius-md);
+  background: var(--cds-layer-02);
+  color: var(--cds-text-primary);
+  font-size: var(--kh-text-body);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ai-reflection__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.625rem;
+}
+
+.ai-reflection__actions .ai-reflection__primary.cds--btn--primary {
+  border-color: var(--kh-accent);
+  background: var(--kh-accent);
+  color: #161616;
+}
+
+.ai-reflection__actions .ai-reflection__primary.cds--btn--primary:hover:not(:disabled) {
+  border-color: #57e5e3;
+  background: #57e5e3;
+  color: #161616;
+}
+
+.ai-reflection__actions .ai-reflection__primary.cds--btn--primary:active:not(:disabled) {
+  border-color: #2fb8b6;
+  background: #2fb8b6;
+  color: #161616;
+}
+
+.ai-reflection__actions .ai-reflection__primary.cds--btn--primary:focus-visible {
+  outline: 2px solid var(--cds-focus);
+  outline-offset: 2px;
+}
+
+.ai-reflection__actions .ai-reflection__primary.cds--btn--primary:disabled {
+  border-color: var(--cds-button-disabled);
+  background: var(--cds-button-disabled);
+  color: var(--cds-text-disabled);
+}
+
+@media (max-width: 600px) {
+  .ai-reflection { padding: 0.625rem 0.75rem; }
+  .ai-reflection__actions .cds--btn { max-width: 100%; white-space: normal; }
+}
+
 // Code block copy button — shared by AIChatPage (.ai-bubble-text--md) and
 // DocumentsPage (.docs-viewer__content), both of which render output from
 // utils/markdown.ts's renderMarkdown(), which wraps fenced code in this div.

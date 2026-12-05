@@ -4,7 +4,7 @@
  * the floating chat widget (FloatingAIChat.tsx) — same logic, lighter chrome.
  */
 
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { notifyPromptCompleted, requestCompletionNotifications } from '../chat/completionNotification';
 import { usePageTitle } from '../navigation/PageTitle';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
@@ -15,7 +15,7 @@ import {
   Tile,
 } from '@carbon/react';
 import { Send, Checkmark, Close, Renew, Microphone, StopFilled, VoiceActivate, VolumeUp, VolumeMute, Attachment, Menu, Idea, Notebook, Copy, View, Document as DocumentIcon, Compare, OverflowMenuVertical } from '@carbon/icons-react';
-import { api } from '../services/api';
+import { api, type EveningReflectionStatus } from '../services/api';
 import { getActiveNoteId, runNoteAction, reloadOpenNote, prepareBuildChat, prepareDesignChat, prepareDiagramChat, preparePodcastChat, prepareTaskChat, prepareUseCaseChat, prepareWorkChat } from '../utils/activeBlockNoteEditor';
 import { deliverNoteEdits } from '../utils/noteEditDelivery';
 import { authSession } from '../services/authSession';
@@ -304,6 +304,18 @@ function useIsMobile(): boolean {
 
 /** The Outputs / Decisions panel beside the standalone chat. */
 const CHAT_PANEL_WIDTH: PaneWidthOptions = { compact: 380, wide: 460, min: 300, max: (viewport) => Math.round(viewport * 0.45) };
+type ReflectionPhase = 'ready' | 'dump' | 'conversation' | 'finishing' | 'complete';
+const REFLECTION_PHASE_PREFIX = 'athena-evening-reflection-phase-';
+
+function readReflectionPhase(date: string): ReflectionPhase {
+  try {
+    const saved = window.localStorage.getItem(`${REFLECTION_PHASE_PREFIX}${date}`);
+    return saved === 'conversation' || saved === 'complete' ? saved : 'ready';
+  } catch {
+    return 'ready';
+  }
+}
+
 let desktopVoiceOwner: symbol | null = null;
 export const AIChatPage: React.FC<AIChatPageProps> = ({
   compact = false,
@@ -319,10 +331,71 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   hideToolbar = false,
 }) => {
   const { backgroundWork } = useAthenaContext();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const reflectionDateValue = standalone ? searchParams.get('reflectionDate') : null;
+  const reflectionDate = reflectionDateValue !== null && /^\d{4}-\d{2}-\d{2}$/.test(reflectionDateValue) ? reflectionDateValue : null;
+  const [reflectionStatus, setReflectionStatus] = useState<EveningReflectionStatus | null>(null);
+  const [reflectionStatusError, setReflectionStatusError] = useState<string | null>(null);
+  const [reflectionPhase, setReflectionPhase] = useState<ReflectionPhase>(() =>
+    reflectionDate === null ? 'ready' : readReflectionPhase(reflectionDate));
+  const reflectionPhaseRef = useRef(reflectionPhase);
+  reflectionPhaseRef.current = reflectionPhase;
+  const reflectionTranscriptRef = useRef('');
+  const [reflectionTranscript, setReflectionTranscript] = useState('');
+  const reflectionHandoffSubmittedRef = useRef(false);
+  const [reflectionStatusRefresh, setReflectionStatusRefresh] = useState(0);
+  const setReflectionStage = useCallback((phase: ReflectionPhase): void => {
+    reflectionPhaseRef.current = phase;
+    setReflectionPhase(phase);
+    if (reflectionDate !== null) {
+      try { window.localStorage.setItem(`${REFLECTION_PHASE_PREFIX}${reflectionDate}`, phase); }
+      catch { /* The active chat still retains the current reflection stage. */ }
+    }
+  }, [reflectionDate]);
+  const [reflectionStatusLoading, setReflectionStatusLoading] = useState(false);
+  useEffect(() => {
+    reflectionTranscriptRef.current = '';
+    setReflectionTranscript('');
+    reflectionHandoffSubmittedRef.current = false;
+    setReflectionStage(reflectionDate === null ? 'ready' : readReflectionPhase(reflectionDate));
+  }, [reflectionDate, setReflectionStage]);
+  useEffect(() => {
+    setReflectionStatus(null);
+    setReflectionStatusError(null);
+    if (reflectionDate === null) {
+      setReflectionStatusLoading(false);
+      return;
+    }
+    setReflectionStatusLoading(true);
+    let active = true;
+    void api.getEveningReflectionStatus().then(response => {
+      if (!response.success) throw new Error('Daily Insights status could not be loaded.');
+      if (response.data.date !== reflectionDate) throw new Error('This reflection link is no longer for today.');
+      if (active) setReflectionStatus(response.data);
+    }).catch((error: unknown) => {
+      if (active) setReflectionStatusError(describeApiError(error));
+    }).finally(() => {
+      if (active) setReflectionStatusLoading(false);
+    });
+    return () => { active = false; };
+  }, [reflectionDate, reflectionStatusRefresh]);
   // Mobile chat app: a Tasks tab beside Chat. Ask Athena on a task attaches it as this chat's context.
   const [mobileView, setMobileView] = useState<'chat' | 'tasks'>('chat');
   const [mobileTaskContext, setMobileTaskContext] = useState<AthenaPageContext | undefined>(undefined);
-  const pageContext = pageContextProp ?? mobileTaskContext;
+  const reflectionContext: AthenaPageContext | undefined = reflectionDate === null ? undefined : {
+    type: 'daily reflection',
+    id: reflectionDate,
+    title: `Evening reflection — ${reflectionDate}`,
+    detail: reflectionStatus?.date === reflectionDate ? JSON.stringify({
+      date: reflectionStatus.date,
+      importedAt: reflectionStatus.importedAt,
+      dailyInsightsImported: reflectionStatus.dailyInsightsImported,
+      meetingInProgress: reflectionStatus.meetingInProgress,
+      morningPlan: reflectionStatus.plan,
+      previousReflection: reflectionStatus.previousReflection,
+    }) : `Daily Insights status for ${reflectionDate} is still loading or unavailable.`,
+  };
+  const pageContext = reflectionContext ?? pageContextProp ?? mobileTaskContext;
   // The Think-embedded panel manages its own per-note session (see the
   // note-linking effect below) instead of sharing localStorage-persisted
   // session state with the floating widget / full-page chat.
@@ -347,7 +420,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   const isContextDismissed = pageContextKey !== null && dismissedContextKey === pageContextKey;
   const SESSION_STORAGE_KEY = fixedSessionId !== undefined ? ''
     : standalone
-    ? SESSION_STORAGE_KEY_STANDALONE
+    ? reflectionDate === null ? SESSION_STORAGE_KEY_STANDALONE : `${SESSION_STORAGE_KEY_STANDALONE}-reflection-${reflectionDate}`
     : isNoteLinkedPanel || isItemLinked
       ? '' // no shared localStorage session for the Think-embedded panel — its session is driven entirely by the note-linking effect below.
       : compact
@@ -620,7 +693,6 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   const lastInjectedContextKeyRef = useRef<string | null>(null);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
   const firstLocationKeyRef = useRef(location.key);
 
@@ -916,6 +988,18 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     if (output) openOutput(output);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.key]);
+
+  const lastSparkJump = useRef('');
+  useEffect(() => {
+    const id = searchParams.get('message');
+    if (!standalone || !id || !/^\d+$/.test(id) || searchParams.get('session') !== sessionId) return;
+    const key = `${location.key}:${id}`;
+    const target = messagesRef.current?.querySelector<HTMLElement>(`[data-user-message-id="${id}"]`);
+    if (target && lastSparkJump.current !== key) {
+      lastSparkJump.current = key;
+      scrollMessagesTo(target);
+    }
+  }, [standalone, searchParams, sessionId, location.key, messages]);
 
   // Opening a chat reads any answer that finished there while no chat was showing it.
   useEffect(() => {
@@ -1363,6 +1447,10 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     },
     onSuccess: (result, { text }) => {
       setLiveTurn(null);
+      if (reflectionPhaseRef.current === 'finishing') {
+        setReflectionStage(result !== 'background' && result.success ? 'complete'
+          : result === 'background' ? 'finishing' : 'conversation');
+      }
       if (result === 'background') {
         // Still running as a task card; the chat is free for the next message.
         setReplyArrival(null);
@@ -1375,6 +1463,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     },
     onError: (err: unknown) => {
       cancelStreamedSpeech();
+      if (reflectionPhaseRef.current === 'finishing') setReflectionStage('conversation');
       // This view let go of the turn (switched chats) — it finishes in its own chat.
       if (err instanceof TurnDetachedError) return;
       setLiveTurn(null);
@@ -1865,6 +1954,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   }
 
   async function submitMessage(inputOverride?: string): Promise<void> {
+    if (reflectionDate !== null && reflectionPhaseRef.current === 'dump') return;
     if (chatMutation.isPending || isRestoringHistory || historyError !== null || uploadProgress !== null || skillBusy) return;
     const composerDraft = inputOverride ?? input;
     const skillCommand = /^\/skill(?:\s+(.+?))?\s*$/i.exec(composerDraft.trim());
@@ -2266,6 +2356,12 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
       setInput(current => appendVoiceTranscript(current, text));
       return;
     }
+    if (reflectionDate !== null && reflectionPhaseRef.current === 'dump') {
+      const transcript = [reflectionTranscriptRef.current, text].filter(Boolean).join(' ').trim();
+      reflectionTranscriptRef.current = transcript;
+      setReflectionTranscript(transcript);
+      return;
+    }
     setVoiceError(null);
     // Speaking over Athena interrupts her: stop the reply in progress, then send once the turn has ended.
     if (chatMutation.isPending) {
@@ -2360,6 +2456,60 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
 
   function stopVoice(): void {
     voiceSessionRef.current?.close();
+  }
+
+  function reflectionIsReady(): boolean {
+    return reflectionDate !== null && reflectionStatus?.date === reflectionDate
+      && reflectionStatus.dailyInsightsImported && reflectionStatus.plan !== null && reflectionStatus.meetingInProgress === false;
+  }
+
+  function startReflectionDump(): void {
+    if (!reflectionIsReady() || reflectionPhaseRef.current !== 'ready') return;
+    reflectionTranscriptRef.current = '';
+    setReflectionTranscript('');
+    setVoiceError(null);
+    setReflectionStage('dump');
+    void startVoice('conversation').then(started => {
+      if (!started && reflectionPhaseRef.current === 'dump') setReflectionStage('ready');
+    });
+  }
+
+  function resumeReflectionConversation(): void {
+    if (!reflectionIsReady() || reflectionPhaseRef.current !== 'conversation') return;
+    setVoiceError(null);
+    void startVoice('conversation');
+  }
+
+  function handoffReflectionDump(): void {
+    if (reflectionDate === null || reflectionPhaseRef.current !== 'dump' || reflectionHandoffSubmittedRef.current
+      || chatMutation.isPending || isRestoringHistory || historyError !== null) return;
+    const transcript = reflectionTranscriptRef.current.trim();
+    if (transcript === '') {
+      setVoiceError('I haven’t captured any words yet. Keep speaking, then choose “I’m done — let’s talk”.');
+      return;
+    }
+    reflectionHandoffSubmittedRef.current = true;
+    setReflectionStage('conversation');
+    setVoiceError(null);
+    void submitMessage(`Opening brain dump for ${reflectionDate}:\n\n${transcript}`).catch((error: unknown) => {
+      reflectionHandoffSubmittedRef.current = false;
+      setVoiceError(describeApiError(error));
+    });
+  }
+
+  function finishReflection(): void {
+    if (reflectionDate === null || !reflectionIsReady() || reflectionPhaseRef.current !== 'conversation'
+      || chatMutation.isPending || isRestoringHistory || historyError !== null
+      || !messages.some(message => message.role === 'user')) return;
+    setVoiceError(null);
+    stopVoice();
+    setReflectionStage('finishing');
+    void submitMessage(
+      `I’m finished with my evening reflection for ${reflectionDate}. Please create one dated Think daily summary from this conversation using dailyReflectionDate="${reflectionDate}". Keep my account, the imported morning plan, unresolved items and Athena’s suggestions distinct. Do not create any optional follow-on artifact or task unless I explicitly agreed to it.`,
+    ).catch((error: unknown) => {
+      setReflectionStage('conversation');
+      setVoiceError(describeApiError(error));
+    });
   }
 
   function handleMicClick(): void {
@@ -2472,14 +2622,16 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
           <span className="kh-composer-chip__value" title={pageContext.title}>
             Viewing: {pageContext.title}
           </span>
-          <button
-            type="button"
-            className="kh-composer-chip__remove"
-            aria-label="Stop using this page as context"
-            onClick={() => { setDismissedContextKey(pageContextKey); }}
-          >
-            <Close size={12} />
-          </button>
+          {pageContext.type !== 'daily reflection' && (
+            <button
+              type="button"
+              className="kh-composer-chip__remove"
+              aria-label="Stop using this page as context"
+              onClick={() => { setDismissedContextKey(pageContextKey); }}
+            >
+              <Close size={12} />
+            </button>
+          )}
         </div>
         </ComposerControl>
       )}
@@ -2784,6 +2936,92 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
           dock={presenceDock} thinker={presenceThinker} voiceLevel={voiceLevelRef} />
         <JobChatConfirmations sessionId={sessionId} />
         {voiceError !== null && <div className="ai-voice-error" role="alert">{voiceError}</div>}
+        {reflectionDate !== null && (
+          <section className={`ai-reflection ai-reflection--${reflectionPhase}`} aria-label="Evening reflection">
+            <div className="ai-reflection__copy">
+              <h2 className="ai-reflection__title">Evening reflection</h2>
+              <p className="ai-reflection__description">
+                Athena won’t respond during your opening brain dump. Choose “I’m done — let’s talk” when you’re ready.
+                Tell her anything you want left out of the Think summary before you finish.
+              </p>
+            </div>
+            {reflectionStatusLoading && <p className="ai-reflection__status" role="status">Checking today’s Daily Insights and meeting status…</p>}
+            {reflectionStatusError !== null && (
+              <div className="ai-reflection__error" role="alert">
+                <span>Could not confirm today’s reflection details: {reflectionStatusError}</span>
+                <Button kind="ghost" size="sm" onClick={() => setReflectionStatusRefresh(value => value + 1)}>Retry</Button>
+              </div>
+            )}
+            {!reflectionStatusLoading && reflectionStatus !== null && !reflectionStatus.dailyInsightsImported && (
+              <p className="ai-reflection__status" role="status">No Daily Insights import is available for today, so Athena won’t start the reflection yet.</p>
+            )}
+            {!reflectionStatusLoading && reflectionStatus !== null && reflectionStatus.meetingInProgress === null && (
+              <div className="ai-reflection__error" role="alert">
+                <span>Meeting status could not be confirmed. Retry when the Daily Insights diary is available.</span>
+                <Button kind="ghost" size="sm" onClick={() => setReflectionStatusRefresh(value => value + 1)}>Retry</Button>
+              </div>
+            )}
+            {!reflectionStatusLoading && reflectionStatus?.dailyInsightsImported && reflectionStatus.plan === null && (
+              <div className="ai-reflection__error" role="alert">
+                <span>The imported plan could not be read. Retry before starting the reflection.</span>
+                <Button kind="ghost" size="sm" onClick={() => setReflectionStatusRefresh(value => value + 1)}>Retry</Button>
+              </div>
+            )}
+            {!reflectionStatusLoading && reflectionStatus?.meetingInProgress === true && (
+              <p className="ai-reflection__status" role="status">A meeting is in progress. The voice reflection will be available when it ends.</p>
+            )}
+            {!reflectionStatusLoading && reflectionStatus?.dailyInsightsImported && reflectionStatus.plan !== null && reflectionStatus.meetingInProgress === false && (
+              <>
+                {reflectionPhase === 'ready' && (
+                  <div className="ai-reflection__actions">
+                    <Button kind="primary" size="sm" className="ai-reflection__primary" onClick={startReflectionDump}>
+                      Start voice brain dump
+                    </Button>
+                  </div>
+                )}
+                {reflectionPhase === 'dump' && (
+                  <>
+                    <p className="ai-reflection__status" role="status">Listening. Your transcript stays on this screen and won’t enter the chat or get a response until you hand it over.</p>
+                    <div className="ai-reflection__transcript" aria-live="polite">
+                      {reflectionTranscript || 'Your transcript will appear here as you speak.'}
+                    </div>
+                    <div className="ai-reflection__actions">
+                      {voiceMode === 'off' && <Button kind="ghost" size="sm" onClick={() => { void startVoice('conversation'); }}>Resume recording</Button>}
+                      <Button kind="primary" size="sm" className="ai-reflection__primary" onClick={handoffReflectionDump}
+                        disabled={chatMutation.isPending || isRestoringHistory || historyError !== null}>
+                        I’m done — let’s talk
+                      </Button>
+                    </div>
+                  </>
+                )}
+                {reflectionPhase === 'conversation' && (
+                  <>
+                    <p className="ai-reflection__status" role="status">
+                      {voiceMode === 'conversation' ? 'Voice conversation is open. Athena will listen and reply aloud.' : 'Your reflection is saved in this chat. Resume voice when you’re ready.'}
+                    </p>
+                    <div className="ai-reflection__actions">
+                      {voiceMode !== 'conversation' && (
+                        <Button kind="primary" size="sm" className="ai-reflection__primary" onClick={resumeReflectionConversation}>
+                          Resume voice conversation
+                        </Button>
+                      )}
+                      <Button kind="ghost" size="sm" onClick={finishReflection}
+                        disabled={chatMutation.isPending || isRestoringHistory || historyError !== null || !messages.some(message => message.role === 'user')}>
+                        Finish reflection and create summary
+                      </Button>
+                    </div>
+                  </>
+                )}
+                {reflectionPhase === 'finishing' && (
+                  <p className="ai-reflection__status" role="status">Athena is preparing your dated summary. Her reply will confirm whether it was saved.</p>
+                )}
+                {reflectionPhase === 'complete' && (
+                  <p className="ai-reflection__status" role="status">The reflection conversation is finished. Review Athena’s reply below for the Think summary link or any reported saving issue.</p>
+                )}
+              </>
+            )}
+          </section>
+        )}
         {pendingActions.map((action) => (
           <Tile key={action.id} className="ai-action-banner">
             <p className="ai-action-desc">{action.description}</p>
@@ -2883,7 +3121,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
                 </div>
               )}
               {msg.role === 'user' ? (
-                <div className="ai-bubble-text"><PeopleMessageText text={msg.content} /></div>
+                <div className="ai-bubble-text" data-user-message-id={msg.id}><PeopleMessageText text={msg.content} /></div>
               ) : (() => {
                 const { text, bookends } = splitDemoBookends(msg.content);
                 const userMessage = messages.slice(0, i).reverse().find(message => message.role === 'user')?.content ?? '';
@@ -3107,10 +3345,12 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
           <div className="ai-mobile-context">
             <View size={16} aria-hidden="true" className="ai-mobile-context__icon" />
             <span className="ai-mobile-context__text"><span className="ai-mobile-context__label">Viewing</span> {pageContext.title}</span>
-            <button type="button" className="ai-mobile-context__remove" aria-label={`Stop using ${pageContext.title} as context`}
-              onClick={() => { setDismissedContextKey(pageContextKey); }}>
-              <Close size={16} />
-            </button>
+            {pageContext.type !== 'daily reflection' && (
+              <button type="button" className="ai-mobile-context__remove" aria-label={`Stop using ${pageContext.title} as context`}
+                onClick={() => { setDismissedContextKey(pageContextKey); }}>
+                <Close size={16} />
+              </button>
+            )}
           </div>
         )}
         {skillPickerOpen && <div className="ai-skill-picker" role="group" aria-label="Choose a skill">
@@ -3139,7 +3379,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
               tooltipPosition="top"
               className="ai-attach-button ai-attach-button--inline"
               onClick={handleAttachClick}
-              disabled={chatMutation.isPending}
+              disabled={chatMutation.isPending || reflectionPhase === 'dump'}
             />
             {messages.some((m) => m.role === 'assistant') && (
               <Button
@@ -3152,7 +3392,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
                 tooltipPosition="top"
                 className="ai-attach-button ai-attach-button--inline"
                 onClick={() => { setCompareOpen((o) => !o); }}
-                disabled={chatMutation.isPending}
+                disabled={chatMutation.isPending || reflectionPhase === 'dump'}
               />
             )}
             <textarea
@@ -3160,7 +3400,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
               id="ai-chat-input"
               className="ai-input-textarea"
               rows={1}
-              placeholder={voiceMode === 'dictation' ? 'Dictating…' : voiceMode === 'conversation' ? 'In voice conversation — or type here' : isTranscribing ? 'Connecting voice…' : pendingFile !== null ? 'Ask a question about the attached file…' : 'Ask Athena…'}
+              placeholder={reflectionPhase === 'dump' ? 'Listening — choose “I’m done — let’s talk” when ready' : voiceMode === 'dictation' ? 'Dictating…' : voiceMode === 'conversation' ? 'In voice conversation — or type here' : isTranscribing ? 'Connecting voice…' : pendingFile !== null ? 'Ask a question about the attached file…' : 'Ask Athena…'}
               value={input}
               onChange={(e) => { hasUserWorkRef.current = true; setInput(e.target.value); noteTyping(); }}
               onFocus={() => { setInputFocused(true); }}
@@ -3168,36 +3408,40 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
               onKeyDown={handleInputKeyDown}
               onPaste={handleInputPaste}
               // On a phone, disabling the box while Athena replies would drop the keyboard after every send.
-              disabled={chatMutation.isPending && !hasMobileTasks}
-              readOnly={chatMutation.isPending}
+              disabled={(chatMutation.isPending && !hasMobileTasks) || reflectionPhase === 'dump'}
+              readOnly={chatMutation.isPending || reflectionPhase === 'dump'}
               autoFocus
             />
-            <Button
-              type="button"
-              kind={voiceMode === 'dictation' ? 'danger' : 'ghost'}
-              hasIconOnly
-              size="sm"
-              renderIcon={voiceMode === 'dictation' ? StopFilled : Microphone}
-              iconDescription={voiceMode === 'dictation' ? 'Stop dictating' : 'Dictate into the message'}
-              tooltipPosition="top"
-              className="ai-mic-button ai-mic-button--inline"
-              aria-pressed={voiceMode === 'dictation'}
-              onClick={handleMicClick}
-              disabled={isTranscribing || voiceMode === 'conversation'}
-            />
-            <Button
-              type="button"
-              kind="ghost"
-              hasIconOnly
-              size="sm"
-              renderIcon={voiceMode === 'conversation' ? StopFilled : VoiceActivate}
-              iconDescription={voiceMode === 'conversation' ? 'End voice conversation' : 'Talk with Athena hands-free'}
-              tooltipPosition="top"
-              className={`ai-voice-chat-button${voiceMode === 'conversation' ? ' ai-voice-chat-button--active' : ''}${athenaSpeaking && voiceMode === 'conversation' ? ' ai-voice-chat-button--speaking' : ''}`}
-              aria-pressed={voiceMode === 'conversation'}
-              onClick={handleConversationClick}
-              disabled={isTranscribing || voiceMode === 'dictation'}
-            />
+            {reflectionDate === null && (
+              <>
+                <Button
+                  type="button"
+                  kind={voiceMode === 'dictation' ? 'danger' : 'ghost'}
+                  hasIconOnly
+                  size="sm"
+                  renderIcon={voiceMode === 'dictation' ? StopFilled : Microphone}
+                  iconDescription={voiceMode === 'dictation' ? 'Stop dictating' : 'Dictate into the message'}
+                  tooltipPosition="top"
+                  className="ai-mic-button ai-mic-button--inline"
+                  aria-pressed={voiceMode === 'dictation'}
+                  onClick={handleMicClick}
+                  disabled={isTranscribing || voiceMode === 'conversation'}
+                />
+                <Button
+                  type="button"
+                  kind="ghost"
+                  hasIconOnly
+                  size="sm"
+                  renderIcon={voiceMode === 'conversation' ? StopFilled : VoiceActivate}
+                  iconDescription={voiceMode === 'conversation' ? 'End voice conversation' : 'Talk with Athena hands-free'}
+                  tooltipPosition="top"
+                  className={`ai-voice-chat-button${voiceMode === 'conversation' ? ' ai-voice-chat-button--active' : ''}${athenaSpeaking && voiceMode === 'conversation' ? ' ai-voice-chat-button--speaking' : ''}`}
+                  aria-pressed={voiceMode === 'conversation'}
+                  onClick={handleConversationClick}
+                  disabled={isTranscribing || voiceMode === 'dictation'}
+                />
+              </>
+            )}
           </div>
           {athenaStoppable ? (
             <Button
@@ -3218,7 +3462,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
               iconDescription="Send"
               tooltipPosition="top"
               className="ai-send-button"
-              disabled={isRestoringHistory || historyError !== null || uploadProgress !== null || (input.trim() === '' && pendingFile === null)}
+              disabled={isRestoringHistory || historyError !== null || uploadProgress !== null || reflectionPhase === 'dump' || (input.trim() === '' && pendingFile === null)}
             />
           )}
         </form>

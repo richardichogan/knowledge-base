@@ -70,6 +70,9 @@ export interface DesktopSkippedFile {
 
 export interface AthenaDesktopBridge {
   version: string;
+  idleSeconds?(): Promise<number>;
+  claimNotice?(key: string): Promise<boolean>;
+  notify?(value: { title: string; body: string; path: string }): Promise<boolean>;
   clipboardSource?(text: string): Promise<{ app: string | null; document: string | null; url: string | null } | null>;
   presentation?: DesktopPresentation;
   onCommand?(listener: (request: CommandRequest) => Promise<void>): () => void;

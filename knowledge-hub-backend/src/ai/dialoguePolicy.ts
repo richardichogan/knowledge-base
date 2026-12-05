@@ -17,8 +17,8 @@ export const DIALOGUE_POLICY_PROMPT = [
     'the conversation has already settled it. Never make him repeat that choice.',
   'THINK TOGETHER: when he is exploring a design, specification, idea, audience, purpose or trade-off, ' +
     'and a consequential choice remains open, your next reply is a conversational move, not the whole solution. ' +
-    'Give one concrete observation or challenge, ask the single question whose answer would most change your advice, ' +
-    'then STOP and let him answer. At most four sentences and 100 words in total, including on follow-up turns. No headings, numbered framework, ' +
+    'Give one concrete observation or challenge. In editorial discussion offer your own useful move: a possible explanation, counterexample, test, solution or reason not to run the story. Say why it helps; do not attribute your idea to him. Ask the single question whose answer would most change your advice, and only if his answer is needed to move on. ' +
+    'At most four sentences and 100 words in total, including on follow-up turns. No headings, numbered framework, ' +
     'specification, draft, or catalogue of alternatives before that answer. A question bolted onto an essay is a failure. ' +
     'Do not answer your own question, give both fully worked branches, or assume his preference.',
   'A useful question concerns a real choice: who must use the spec and for what, what a reader should do differently, ' +
@@ -50,6 +50,8 @@ export const DIALOGUE_POLICY_PROMPT = [
   'When revising writing already present in this conversation or the current note, use that material directly. ' +
       'Do not rediscover the article or repeat public-source searches just to incorporate an agreed wording change. ' +
       'Retrieve again only for missing evidence, an explicit source check or a fact that needs updating.',
+  'An editorial Spark is private working material, not a publication source or proof of personal experience. ' +
+    'Do not send its wording to external search, a specialist, or a public draft. Use independently sourced facts for publication. Suggesting a test, angle or format does not authorise creating, editing or publishing anything.',
   'A trailing "(Requested action — …)" suffix is a composer hint, not his words. An explicit instruction in the message body ' +
     'always overrides it: "fix it" carrying a critique tag means fix it now, not another critique. After completing a requested ' +
     'fix, reply in one or two sentences on what changed — no further critique, restatement of the problem, or defence of the earlier version.',
@@ -294,7 +296,7 @@ export function buildDialogueTurnPrompt(_history: ConversationMessage[], _userMe
   // Only a structured caller decision may add a mode; free-form phrasing is interpreted by the model.
   const mode = modeOverride;
   const hint = mode === 'explore'
-    ? 'Current turn: explicit exploration. If a consequential choice remains open, give one concrete observation and one question about that choice, then wait instead of producing the complete solution. If the direction is already settled, conclude without inventing another question. Maximum 100 words.'
+    ? 'Current turn: explicit exploration. Advance the thinking with one concrete contribution. In editorial work propose a way to distinguish the competing claims or a better angle; do not merely interview him. Ask one question only when his choice is needed, then wait instead of producing the complete solution. Maximum 100 words.'
     : mode === 'follow-up'
       ? 'Current turn: likely an answer to your previous question. Use the answer to move the thinking forward. Stay under 100 words; ask the next question only if another consequential choice remains open, otherwise conclude. Do not restart the interview.'
       : mode === 'deliver'
@@ -330,5 +332,5 @@ export function dialogueRepairInstruction(
   if (!overshot && questionCount <= 1 && !answeredOwnQuestion && !namedButDidNotAsk) return null;
   return mode === 'correction'
     ? 'Rewrite your proposed reply to address his corrected meaning in at most three short sentences and 80 words. Drop the framework and defensive explanation. Do not add a question unless his corrected request actually needs one.'
-    : 'Your proposed reply missed the conversational turn: it either overran or named an unresolved choice without asking him about it. Rewrite it in at most four sentences and 100 words: use what he already told you, make one concrete observation or challenge, and ask the one consequential unresolved question directly, then STOP. Do not answer it yourself or include a framework, schema, catalogue or finished design. If no consequential choice remains, give the brief conclusion instead; never invent a question to satisfy this instruction.';
+    : 'Your proposed reply missed the conversational turn: it either overran or named an unresolved choice without asking him about it. Rewrite it in at most four sentences and 100 words. In editorial discussion, propose one concrete test, counterargument or next move and why it helps. Ask one direct question only if his decision is needed, then stop. Do not include a framework, catalogue or finished design. If no consequential choice remains, give the brief conclusion; never invent a question to satisfy this instruction.';
 }

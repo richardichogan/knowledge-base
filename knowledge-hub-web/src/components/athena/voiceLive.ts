@@ -230,6 +230,28 @@ export class VoiceLiveSession {
     this.pump();
   }
 
+  async speakAndWait(text: string, timeoutMs = 60_000): Promise<void> {
+    const clean = text.trim();
+    if (clean === '') return;
+    if (this.mode === 'dictation' || !this.isOpen) throw new Error('Voice Live is not ready to speak.');
+    this.speak(clean);
+    const deadline = Date.now() + timeoutMs;
+    await new Promise<void>((resolve, reject) => {
+      const check = (): void => {
+        if (this.closed) {
+          reject(new Error('Voice Live closed before the announcement finished.'));
+        } else if (this.active === null && this.queue.length === 0 && this.sources.size === 0) {
+          resolve();
+        } else if (Date.now() >= deadline) {
+          reject(new Error('Athena’s spoken announcement timed out.'));
+        } else {
+          window.setTimeout(check, 50);
+        }
+      };
+      check();
+    });
+  }
+
   private pump(): void {
     if (this.active !== null || this.socket?.readyState !== WebSocket.OPEN) return;
     const next = this.queue.shift();

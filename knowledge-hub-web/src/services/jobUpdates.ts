@@ -1,6 +1,8 @@
 /**
  * Job updates — finished or failed background work and explicitly informational events are surfaced through the Updates
- * toolbar: a persistent unread pill and a list in its panel. No popup, chime or desktop notification. Shared across tabs.
+ * toolbar: a persistent unread pill and a list in its panel. DesktopAnnouncements
+ * may separately speak unread results when the PC and meeting gates allow it.
+ * Read state remains shared across tabs.
  */
 import { useSyncExternalStore } from 'react';
 import { LONG_PROMPT_MS } from '../chat/completionNotification';

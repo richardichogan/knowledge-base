@@ -58,6 +58,19 @@ import type { DraftSummary, TaskReviewSummary, WorkContent, WorkContentPatch } f
 import type { LearningOverview, LearningQuestionView, LearningSession, LearningMessage, LearningTopicHistory } from '../types/learning';
 import type { DiscoverFormat, DiscoverParking, ParkingSelection } from '../types/discover';
 import type { WatchlistInput, Watchlist, WatchRun, WatchBaselineVersion, InterestWeight, WatchCompanyKnowledge } from '../types/watchlists';
+
+export interface EveningReflectionStatus {
+  date: string;
+  dailyInsightsImported: boolean;
+  meetingInProgress: boolean | null;
+  importedAt: string | null;
+  plan: {
+    tasks: Array<{ title: string; status: string; dueDate: string | null }>;
+    meetings: Array<{ title: string; start: string; end: string }>;
+    learning: string | null;
+  } | null;
+  previousReflection: { date: string; noteId: string; summary: string; truncated: boolean } | null;
+}
 import type { BacklinkPage, EntityLinkTarget, EntityLinkType } from '../notes/entityLinks';
 import type { Person, PersonInput } from '../types/people';
 import type { Company, CompanyInput, CompanyPerson, PersonRelationships } from '../types/companies';
@@ -582,6 +595,7 @@ export interface PendingSuggestion {
 }
 
 export interface Spark {
+  sourceMessageId?: string;
   id: string;
   sourceId: string | null;
   sourceType: string | null;
@@ -2596,7 +2610,7 @@ export class KnowledgeHubApi {
   }
 
   /** Edits a spark: body text, theme (null = loose), or what it was used in (null = clear). */
-  async updateSpark(id: string, patch: { body?: string; cluster_id?: string | null; used?: SparkOutput | null }): Promise<ApiResponse<Spark>> {
+  async updateSpark(id: string, patch: { body?: string; expected_body?: string; cluster_id?: string | null; used?: SparkOutput | null }): Promise<ApiResponse<Spark>> {
     return (await this.client.patch<ApiResponse<Spark>>(`/api/sparks/${id}`, patch)).data;
   }
 
@@ -2786,6 +2800,10 @@ export class KnowledgeHubApi {
 
   async getPodcastPrep(): Promise<ApiResponse<PodcastPrepStatus>> {
     return (await this.client.get<ApiResponse<PodcastPrepStatus>>('/api/today/podcast-prep')).data;
+  }
+
+  async getEveningReflectionStatus(): Promise<ApiResponse<EveningReflectionStatus>> {
+    return (await this.client.get<ApiResponse<EveningReflectionStatus>>('/api/today/evening-reflection/status')).data;
   }
 
   async generatePodcastPrep(): Promise<ApiResponse<PodcastPrepStatus>> {

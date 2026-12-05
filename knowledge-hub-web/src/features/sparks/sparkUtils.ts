@@ -16,6 +16,11 @@ export function formatSparkDate(iso: string): string {
 export function sparkSourceHref(spark: Spark): string | null {
   if (spark.sourceId === null) return null;
   if (spark.sourceType === 'note') return `/think?noteId=${encodeURIComponent(spark.sourceId)}`;
+  if (spark.sourceType === 'chat') {
+    const query = new URLSearchParams({ session: spark.sourceId });
+    if (spark.sourceMessageId) query.set('message', spark.sourceMessageId);
+    return `/chat?${query}`;
+  }
   if (spark.sourceType === 'discover_item') return '/discover';
   return null;
 }
@@ -60,7 +65,7 @@ export function sparksContextDetail(themes: SparkCluster[], loose: Spark[]): str
   if (active.length > 0) {
     lines.push('', 'Growing themes:');
     for (const t of active.slice(0, 8)) {
-      lines.push(`* ${t.theme} (${t.sparks.length} sparks)`, ...t.sparks.slice(0, 6).map((s) => `  ${ideaLine(s)}`));
+      lines.push(`* ${t.theme} (${t.sparks.length} sparks)`, ...t.sparks.slice(0, 6).map((s) => `  [${s.id}] ${ideaLine(s)}`));
     }
   }
   if (developed.length > 0) {
@@ -70,7 +75,7 @@ export function sparksContextDetail(themes: SparkCluster[], loose: Spark[]): str
     }
   }
   if (loose.length > 0) {
-    lines.push('', 'Recent loose sparks (not in a theme yet):', ...loose.slice(0, 10).map(ideaLine));
+    lines.push('', 'Recent loose sparks (not in a theme yet):', ...loose.slice(0, 10).map(s => `[${s.id}] ${ideaLine(s)}`));
   }
   return lines.join('\n');
 }
