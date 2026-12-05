@@ -2,6 +2,50 @@
 
 **Status:** Validated
 
+## Current release — Memory consolidation controls
+
+- Deploy the Memory consolidation controls as a frontend-only release to the
+  existing production Static Web App. The feature adds a read-only Athena
+  consolidation review and individual reviewable Build drafts for active
+  instructions and rules; it does not edit saved memories or dispatch work.
+- No backend, migration, infrastructure, role, secret, or authentication
+  changes. The existing backend remains at `kh-prod-api:v375`.
+
+**Release validation checklist (AZCLI, existing-resource frontend release):**
+- [x] Fetch `origin` and merge `origin/main`; already current at `3fe9fa72`.
+- [x] Azure CLI identity and existing `kh-prod-web` target verified in
+  `Alliance Tenant Reporting` / `rg-knowledge-hub-prod`.
+- [x] Frontend and backend `tsc --noEmit` and production builds passed.
+- [x] Focused Memory implementation-spec regression test passed (1/1);
+  `git diff --check` passed.
+- [x] No infrastructure or role changes; existing IaC, policy and role
+  validation remains applicable and no backend image build is needed.
+- [x] Production Static Web App deployment succeeded; the custom-domain root
+  and matching built JavaScript asset are available.
+
+**Section 7: Validation proof — Memory consolidation controls
+(2026-12-05T22:50Z):**
+- `git fetch origin` and `git merge --no-edit origin/main` succeeded; main was
+  already integrated. Feature commit `069293a7` is based on `3fe9fa72`.
+- `az account show --query "{name:name,id:id}" -o json` confirmed Alliance
+  Tenant Reporting (`c1547b0a-dbbe-4dfe-a9ff-26c6eb9f7a28`).
+  `az staticwebapp show --name kh-prod-web --resource-group
+  rg-knowledge-hub-prod --query "{name:name,location:location,defaultHostname:defaultHostname}"
+  -o json` confirmed the existing West Europe target and
+  `nice-mud-0f780fb03.7.azurestaticapps.net`.
+- Frontend and backend `npx tsc --noEmit`, and `npm run build` in both
+  projects, passed. `node ../scripts/run-isolated-tests.mjs --frontend
+  --test-file=memoryBuildSpec.test.ts` passed 1 test, 0 failures.
+- The production backend image is still `kh-prod-api:v375`. No backend,
+  database, infrastructure or role changes are included, so backend image,
+  Bicep/template, what-if, Docker and static-role checks are not applicable.
+- At `2026-12-05T22:51Z`, `npx --yes @azure/static-web-apps-cli deploy ./dist
+  --deployment-token [REDACTED] --env production` completed successfully for
+  `kh-prod-web`. The production root
+  `https://athena.themicrosoftcloudblog.com/` returned the Athena app shell
+  referencing `index-BujCOTgK.js`; that asset also returned JavaScript from
+  the Static Web App hostname.
+
 ## Current release — Editorial Sparks and evening voice reflection
 
 - Deploy all pending working changes, including Editorial Sparks and the
