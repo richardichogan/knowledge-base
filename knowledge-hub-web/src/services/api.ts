@@ -51,7 +51,7 @@ import type {
 } from '../types/useCases';
 import type { PodcastPrepStatus } from '../types/podcastPrep';
 import type { DiscoverPicksResponse } from '../types/discoverPicks';
-import type { GoalsOverview, GoalMove, DateProposal, ProgressEntry, ProactiveAction, ProactiveOverview, DecisionAction, DecideItem, DecideAction } from '../types/goals';
+import type { GoalsOverview, GoalMove, DateProposal, ProgressEntry, ProactiveAction, ProactiveOverview, DealDeskRow, DecisionAction, DecideItem, DecideAction } from '../types/goals';
 import { requestCompletionNotifications } from '../chat/completionNotification';
 import type { PodcastEpisode, ScriptCard } from '../types/podcastEpisodes';
 import type { DraftSummary, TaskReviewSummary, WorkContent, WorkContentPatch } from '../types/workContent';
@@ -2726,12 +2726,12 @@ export class KnowledgeHubApi {
   async proactiveAction(action: ProactiveAction, args: Record<string, unknown> = {}): Promise<ApiResponse<{ result: unknown; overview: ProactiveOverview }>> {
     return (await this.client.post<ApiResponse<{ result: unknown; overview: ProactiveOverview }>>(`/api/today/proactive/${action}`, args)).data;
   }
-  async getDealStages(): Promise<ApiResponse<Record<string, string>>> {
-    return (await this.client.get<ApiResponse<Record<string, string>>>('/api/notes/deal-stages')).data;
+  async getDealStages(): Promise<ApiResponse<Record<string, DealDeskRow>>> {
+    return (await this.client.get<ApiResponse<Record<string, DealDeskRow>>>('/api/notes/deal-stages')).data;
   }
-  async setDealStage(noteId: string, stage: string): Promise<ApiResponse<{ noteId: string; stage: string; previous: string | null }>> {
+  async setDealStage(noteId: string, stage: string, details: Record<string, unknown> = {}): Promise<ApiResponse<{ noteId: string; stage: string; previous: string | null }>> {
     return (await this.client.put<ApiResponse<{ noteId: string; stage: string; previous: string | null }>>(
-      `/api/notes/${encodeURIComponent(noteId)}/deal-stage`, { stage })).data;
+      `/api/notes/${encodeURIComponent(noteId)}/deal-stage`, { stage, ...details })).data;
   }
   async getDecideQueue(): Promise<ApiResponse<DecideItem[]>> {
     return (await this.client.get<ApiResponse<DecideItem[]>>('/api/today/decide')).data;

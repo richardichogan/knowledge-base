@@ -32,6 +32,7 @@ export const CADENCE_PEOPLE = [
 export interface PrepCard {
   id: string; time: string; meeting: string; attendees: string[]; lastExchange: string;
   ourPromises: string[]; theirPromises: string[]; talkingPoints: string[]; projectId: string | null; dealNoteId: string | null;
+  dealStage: string | null; dealStageAgeDays: number | null;
 }
 export interface DraftText { channel: 'email' | 'slack' | 'teams'; to: string; subject: string; body: string }
 export interface PromiseProposal {
@@ -39,9 +40,10 @@ export interface PromiseProposal {
   draft: DraftText | null; status: 'proposed' | 'accepted' | 'dismissed'; taskId: string | null; draftId: string | null; decidedAt: string | null;
 }
 export interface ChaseProposal {
-  id: string; taskId: string; taskTitle: string; waitingOn: string; workingDays: number;
+  id: string; taskId: string | null; taskTitle: string; waitingOn: string; workingDays: number;
   /** Suggested wording; the draft is created only when Richard accepts. Older chases already carry a draftId. */
   draft?: DraftText; draftId: string | null; at: string; status: 'proposed' | 'accepted' | 'dismissed'; decidedAt?: string | null;
+  dealProjectId?: string; dealNoteId?: string; dealCycle?: string; dealStalledDays?: number; dealStage?: string;
 }
 export interface CadenceNudge {
   id: string; person: string; workingDays: number; lastSeen: string | null; reason: string; draft: DraftText;
@@ -135,7 +137,9 @@ async function buildCards(db: Pool, state: MeetingPrepState): Promise<{ reportDa
     const attendees = list(c['attendees'], 12);
     return [{ id: randomUUID(), time: clip(c['time'], 5), meeting, attendees, lastExchange: clip(c['lastExchange']),
       ourPromises: list(c['ourPromises']), theirPromises: list(c['theirPromises']), talkingPoints: list(c['talkingPoints'], 3), projectId,
-      dealNoteId: dealNote(projectId, `${meeting} ${attendees.join(' ')}`) }];
+      dealNoteId: dealNote(projectId, `${meeting} ${attendees.join(' ')}`),
+      dealStage: desk.find(d => d.projectId === projectId)?.stage ?? null,
+      dealStageAgeDays: desk.find(d => d.projectId === projectId)?.stageAgeDays ?? null }];
   });
   const known = new Set(state.promises.map(p => p.id));
   const promises: PromiseProposal[] = (parsed.promises ?? []).flatMap(p => {
@@ -177,6 +181,32 @@ async function buildChases(db: Pool, state: MeetingPrepState, now: Date): Promis
     const chase: ChaseProposal = { id: randomUUID(), taskId: task.id, taskTitle: task.title, waitingOn: task.waiting_on || d.to || '', workingDays: workingDaysBetween(task.updated_at, now),
       draft: { ...d, to: d.to || task.waiting_on || '' }, draftId: null, at: now.toISOString(), status: 'proposed', decidedAt: null };
     await recordProposal(db, 'chase', `chase:${chase.id}`, `Chase: ${task.title}`).catch(() => { /* reporting only */ });
+    out.push(chase);
+  }
+  return out;
+}
+
+/** A stalled deal enters the existing approval-based chase queue once per unchanged progress cycle. */
+async function buildDealChases(db: Pool, state: MeetingPrepState, now: Date): Promise<ChaseProposal[]> {
+  if (!await proposalEnabled(db, 'chase')) return [];
+  const deals = await dealDeskStatus(db, now);
+  const out: ChaseProposal[] = [];
+  for (const deal of deals) {
+    if (!deal.stalled || !deal.noteId || !deal.lastActivityAt || !deal.stageSince) continue;
+    const dealCycle = `${deal.stageSince}|${deal.lastActivityAt}`;
+    if (state.chases.some(c => c.dealProjectId === deal.projectId && c.dealCycle === dealCycle)) continue;
+    const opp = OPPORTUNITIES.find(o => o.projectId === deal.projectId);
+    if (!opp) continue;
+    const age = Math.max(0, workingDaysBetween(new Date(deal.lastActivityAt), now));
+    const id = createHash('sha256').update(`deal-chase|${deal.projectId}|${dealCycle}`).digest('hex').slice(0, 24);
+    const draft: DraftText = { channel: 'email', to: deal.nextStepOwner ?? '', subject: `Follow-up: ${opp.name}`,
+      body: `Hi [name],\n\nI wanted to follow up on [next step] for ${opp.name}. Could you let me know where this stands and whether anything would help move it forward?\n\nThanks,\nRichard` };
+    const chase: ChaseProposal = { id, taskId: null, taskTitle: `Follow up: ${opp.name}`, waitingOn: deal.nextStepOwner ?? '',
+      workingDays: age, draft, draftId: null, at: now.toISOString(), status: 'proposed',
+      dealProjectId: deal.projectId, dealNoteId: deal.noteId, dealCycle,
+      dealStalledDays: Math.max(0, Math.floor((now.getTime() - new Date(deal.lastActivityAt).getTime()) / 86_400_000)),
+      ...(deal.stage ? { dealStage: deal.stage } : {}) };
+    await recordProposal(db, 'chase', `chase:${chase.id}`, `Stalled deal: ${opp.name}`).catch(() => { /* reporting only */ });
     out.push(chase);
   }
   return out;
@@ -234,7 +264,8 @@ export function refreshMeetingPrep(db: Pool, trigger: 'job' | 'briefing' | 'manu
     }
     const promisesOn = await proposalEnabled(db, 'promise');
     let chases: ChaseProposal[] = []; let cadence: CadenceNudge[] = [];
-    try { chases = await buildChases(db, state, now); } catch (e) { errors.push(`Chases: ${e instanceof Error ? e.message : String(e)}`); }
+    try { chases = [...await buildChases(db, state, now), ...await buildDealChases(db, state, now)]; }
+    catch (e) { errors.push(`Chases: ${e instanceof Error ? e.message : String(e)}`); }
     try { cadence = await buildCadence(db, state, now); } catch (e) { errors.push(`Cadence: ${e instanceof Error ? e.message : String(e)}`); }
     const result = await mutateState<MeetingPrepState, MeetingPrepState>(db, STATE_KEY, { ...EMPTY }, async s => {
       Object.assign(s, { ...EMPTY, ...s });
@@ -244,8 +275,17 @@ export function refreshMeetingPrep(db: Pool, trigger: 'job' | 'briefing' | 'manu
         s.promises = [...s.promises.filter(p => p.status !== 'proposed' || p.reportDate >= dayKey(new Date(now.getTime() - 14 * 86_400_000))), ...fresh].slice(-120);
         for (const p of fresh) await recordProposal(db, 'promise', `promise:${p.id}`, `${p.owner === 'richard' ? 'You promised' : `${p.who} promised`}: ${p.text}`.slice(0, 200)).catch(() => { /* reporting only */ });
       }
-      for (const c of chases) s.chasedAt[c.taskId] = c.at;
-      s.chases = [...s.chases.filter(c => c.status === 'proposed' && workingDaysBetween(new Date(c.at), now) < CHASE_DAYS), ...chases];
+      const currentCycles = new Map((await dealDeskStatus(db, now)).filter(d => d.stalled && d.stageSince && d.lastActivityAt)
+        .map(d => [d.projectId, `${d.stageSince}|${d.lastActivityAt}`]));
+      for (const c of s.chases.filter(x => x.dealProjectId && x.status === 'proposed')) {
+        if (currentCycles.get(c.dealProjectId!) !== c.dealCycle) {
+          c.status = 'dismissed'; c.decidedAt = now.toISOString();
+          await decideProposal(db, `chase:${c.id}`, 'dismissed').catch(() => { /* reporting only */ });
+        }
+      }
+      for (const c of chases) if (c.taskId) s.chasedAt[c.taskId] = c.at;
+      s.chases = [...s.chases.filter(c => c.dealProjectId
+        || (c.status === 'proposed' && workingDaysBetween(new Date(c.at), now) < CHASE_DAYS)), ...chases].slice(-120);
       s.cadence = [...s.cadence.filter(c => workingDaysBetween(new Date(c.at), now) < CADENCE_DAYS * 2), ...cadence];
       s.generatedAt = now.toISOString(); s.trigger = trigger;
       return { ...s };
@@ -315,14 +355,26 @@ export async function decideCadence(db: Pool, id: unknown, accept: boolean, acto
 }
 
 /** Accepting a chase creates its draft in Plan › Drafts, linked to the waiting task; nothing is sent. */
-export async function acceptChase(db: Pool, id: unknown): Promise<ChaseProposal> {
+export async function acceptChase(db: Pool, id: unknown, actor: TaskActivityActor = 'richard'): Promise<ChaseProposal> {
   if (typeof id !== 'string' || !id) throw new ValidationError('Choose a chase.');
   const c = await mutateState<MeetingPrepState, ChaseProposal>(db, STATE_KEY, { ...EMPTY }, async s => {
     const c = (s.chases ?? []).find(x => x.id === id);
     if (!c) throw new NotFoundError('Chase');
     if (c.status !== 'proposed') throw new ConflictError(`This chase was already ${c.status}.`, 'CHASE_DECIDED');
-    if (!c.draftId) {
-      if (!c.draft) throw new ValidationError('This chase has no suggested wording. Refresh meeting prep.');
+    if (c.dealProjectId) {
+      const current = (await dealDeskStatus(db)).find(d => d.projectId === c.dealProjectId);
+      if (!current?.stalled || `${current.stageSince}|${current.lastActivityAt}` !== c.dealCycle) {
+        throw new ConflictError('The deal has moved on since this chase was proposed. Refresh meeting prep.', 'DEAL_CHASE_STALE');
+      }
+      const taskId = (await db.query<{ id: string }>(
+        `INSERT INTO tasks(title, body, status, project_id, tags, priority)
+         VALUES($1,$2,'backlog',$3,'{}','normal') RETURNING id::text`,
+        [c.taskTitle, `Owner-approved chase for stalled ${c.dealProjectId} deal. Review its Deal desk brief before sending.`, c.dealProjectId])).rows[0]!.id;
+      await recordTaskCreated(db, taskId, actor);
+      c.taskId = taskId;
+      if (c.draft && !c.draftId) c.draftId = await makeDraft(db, taskId, `Chase: ${c.taskTitle}`, c.draft);
+    } else if (!c.draftId) {
+      if (!c.draft || !c.taskId) throw new ValidationError('This chase has no suggested wording. Refresh meeting prep.');
       const task = (await db.query<{ archived: boolean }>('SELECT archived FROM tasks WHERE id::text=$1', [c.taskId])).rows[0];
       if (!task || task.archived) throw new ConflictError('That task has been archived or deleted.', 'CHASE_TASK_GONE');
       c.draftId = await makeDraft(db, c.taskId, `Chase: ${c.taskTitle}`, c.draft);

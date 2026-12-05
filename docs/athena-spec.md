@@ -709,6 +709,14 @@ of inventing a brief.
 
 ## 3. Areas
 
+Removing a chat decision in its Decisions panel or dropping it from Today
+retains a permanent dismissal in that chat rather than deleting its history.
+Both views hide the dismissed question and automatic duplicates. Athena receives
+the dismissed questions as context and must not ask or regenerate paraphrases.
+An automatic update based on a log predating a new dismissal cannot recreate
+an open question; stale editor updates cannot reopen a dismissed record.
+Explicitly adding a new decision remains a user action, not automatic recurrence.
+
 | Area | Role |
 |---|---|
 | **Today** (`/`) | What needs attention now: overdue, blocked or due tasks; failed connections; open Athena decisions; continue-working items; recent changes; and suggestions worth exploring (Discover picks with a reason, growing Spark themes). Also shows the Thursday podcast prep. |
@@ -727,6 +735,12 @@ of inventing a brief.
 
 The selected article's main reading pane shows **Why Athena picked it** immediately beneath the publisher summary, using the saved relevance explanation rather than generating another assessment. Neither section appears in the left article list. Unassessed items say so explicitly; existing controls are unchanged.
 | **Management** | Tag Manager, repo-to-tag and repo-to-project mappings, Knowledge health (AI usage, sync runs, index freshness), practice-exam score history, and voice transcription and speech. |
+
+### Imagine proposal and outcome trail
+
+Each Imagine opportunity has a Deal desk note with a separately stored, event-backed stage and outcome history. Moving a deal to **Propose** requires confirmation of the proposal date, evidence source and reference, and whether it is a new proposal or a revision. A confirmed new proposal increments the Imagine proposals goal; revisions are recorded without counting again. Won and Lost outcomes capture their date and reason, with optional lesson and value, without rewriting the Deal desk note body. Note properties and Today expose the stage age, latest outcome and latest event, with an undo action for the latest event; Athena can retrieve the bounded event timeline and records changes through the same validated service.
+
+A deal is stalled after 14 days without a stage move or new evidence and with no open next step. It enters the existing approval-based chase flow; only acceptance creates a linked Plan task and unsent draft. Monday moves and Friday scorecards include a concise pipeline summary. Historical stages without a known date remain explicitly undated rather than being assigned the migration date.
 
 Old routes (`/tasks`, `/calendar`, `/notes`, `/documents`, `/timeline`, `/search`, `/ai`, `/blog-post`) redirect to the areas above.
 

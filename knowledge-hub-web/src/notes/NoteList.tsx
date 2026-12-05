@@ -448,7 +448,7 @@ const NoteCard: React.FC<{
           <TypeIcon size={12} aria-hidden="true" />
           {note.contentType.replace(/-/g, ' ')}
         </span>
-        {note.contentType === 'deal-desk' && <DealStageBadge stage={dealStages?.[note.id]} />}
+        {note.contentType === 'deal-desk' && <DealStageBadge stage={dealStages?.[note.id]?.stage ?? undefined} />}
       </div>
     </div>
   );

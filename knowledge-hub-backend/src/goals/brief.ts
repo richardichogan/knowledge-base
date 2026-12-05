@@ -13,6 +13,7 @@ import { queueTaskAssistanceAssessment } from '../work/taskAssistanceQueue.js';
 import { recordTaskCreated, type TaskActivityActor } from '../work/taskEditActivity.js';
 import { ConflictError, NotFoundError, ValidationError } from '../types/errors.js';
 import { decideProposal, recordProposal } from './proposals.js';
+import { dealDeskStatus } from './dealDesk.js';
 import { GOALS, assistanceOwner, loadGoals, goal, goalsStatus, mutateState, readState, weekOf, writeState, type GoalHealth, type GoalId } from './goals.js';
 
 const BRIEF_KEY = 'goals-brief';
@@ -35,12 +36,14 @@ export interface GoalMove {
 export interface GoalBrief {
   week: string; generatedAt: string; trigger: 'job' | 'manual' | 'athena';
   health: Array<{ goalId: GoalId; health: GoalHealth }>; moves: GoalMove[];
+  dealPipeline?: Array<{ projectId: string; name: string; stage: string | null; stageAgeDays: number | null; stalled: boolean }>;
 }
 
 function prompt(guidance: string): string {
   return [
   'You are Athena, chief of staff to Richard Hogan, an IBM consultant leading Microsoft, Azure, Copilot and AI adoption work.',
   'Each Monday you choose exactly one move per goal for this week: the single action that most advances that goal\'s measures.',
+  'For Imagine, consider the supplied deal pipeline and prioritise a specific stalled deal when it is a better move than unrelated Imagine work; never claim an outcome or proposal was confirmed from a stage label alone.',
   'Prefer an existing open task (return its id exactly). Only propose a new task (taskId "") when no open task fits; then give a short imperative title.',
   `Editorial guidance: ${guidance}`,
   'prep "message" whenever the move is chiefly writing, sending, drafting, chasing or replying to a message or email to a person AND taskId is an existing task (for example "Draft the email for Chris" or "Chase Alfred"). Use [square brackets] for any fact you do not have; never invent names, dates or figures. Choose draftChannel email, slack or teams.',
@@ -84,10 +87,14 @@ async function priorDrafts(db: Pool, week: string): Promise<Map<string, string>>
 async function generate(db: Pool, trigger: GoalBrief['trigger']): Promise<GoalBrief> {
   const week = weekOf();
   const status = await goalsStatus(db);
+  const deals = await dealDeskStatus(db);
+  const dealPipeline = deals.map(d => ({ projectId: d.projectId, name: d.name, stage: d.stage, stageAgeDays: d.stageAgeDays, stalled: d.stalled }));
   const facts = await Promise.all((await loadGoals(db)).map(async g => {
     const s = status.find(x => x.id === g.id)!;
     return { goalId: g.id, name: g.name, why: g.why, health: s.health, measures: s.measures.map(m => `${m.label}: ${m.summary} (${m.health})`),
-      openTasks: g.id === 'attention' ? [] : await openTasks(db, g.projects), ...(g.id === 'attention' ? { attention: await attentionFacts(db) } : {}) };
+      openTasks: g.id === 'attention' ? [] : await openTasks(db, g.projects),
+      ...(g.id === 'imagine' ? { dealPipeline } : {}),
+      ...(g.id === 'attention' ? { attention: await attentionFacts(db) } : {}) };
   }));
   const raw = await getFoundryClient('goals-brief').chat('standard',
     [{ role: 'system', content: prompt(await effectiveOperationalGuidance(db, 'goals-brief')) }, { role: 'user', content: JSON.stringify({ today: new Date().toISOString().slice(0, 10), goals: facts }) }],
@@ -146,7 +153,7 @@ async function generate(db: Pool, trigger: GoalBrief['trigger']): Promise<GoalBr
   if (moves.length === 0) throw new Error('Athena did not return any valid moves for this week.');
   const order = new Map(GOALS.map((g, i) => [g.id, i]));
   moves.sort((a, b) => order.get(a.goalId)! - order.get(b.goalId)!);
-  const brief: GoalBrief = { week, generatedAt: new Date().toISOString(), trigger, health: status.map(s => ({ goalId: s.id, health: s.health })), moves };
+  const brief: GoalBrief = { week, generatedAt: new Date().toISOString(), trigger, health: status.map(s => ({ goalId: s.id, health: s.health })), moves, dealPipeline };
   await writeState(db, BRIEF_KEY, brief, moves.length);
   for (const m of moves) await recordProposal(db, 'goal-move', `move:${m.id}`, `${m.goalName}: ${m.title}`).catch(() => { /* reporting only */ });
   return brief;

@@ -2,7 +2,41 @@
 
 **Status:** Validated
 
-## Current release — database and graph query optimizations
+## Current release — Imagine deal trail and chat-decision dismissal
+
+- Deploy all pending changes together, including the Deal desk trail, Today
+  and chat decision dismissal, their documentation, release runner, regression
+  coverage and design artifacts. Use the existing AZCLI application-release
+  recipe. Migration 190 runs at backend startup; no infrastructure, targets,
+  identities or permissions are changing.
+
+**Release validation checklist (AZCLI):**
+- [x] Sync with `origin/main` and confirm the existing Azure targets.
+- [x] Reuse previous template, what-if, policy and static role validation for
+  unchanged infrastructure; check the production identity's role assignments.
+- [x] Build the exact staged backend Docker inputs without pushing an image.
+- [x] Both application type-checks, production builds and isolated release suites,
+  with only the failed file rerun.
+
+**Section 7: Validation proof — complete working release (2026-12-05T16:50Z):**
+- `git fetch origin` and `git merge --no-edit origin/main` confirmed release base
+  `e2677d39`. Both packages passed `npx --no-install tsc --noEmit` and
+  `npm run build`; the production web build transformed 2,931 modules.
+- `node scripts/run-isolated-tests.mjs --frontend` reported 403 passes, no
+  failures or cancellations. `node scripts/run-isolated-tests.mjs` reported
+  1,161 passes, one failed parent and three cancelled children in the
+  chat-decision test file. The three independent cases were registered inside
+  another test; after moving them to file scope, `node scripts/run-isolated-tests.mjs
+  --test-file=chat-decisions.test.ts` ran all six cases with six passes and no
+  cancellations. No application code was changed by this correction.
+- Migration `190_deal_outcome_trail.sql` applied twice to an isolated PostgreSQL
+  fixture with an existing deal: one baseline, original stage, unknown date.
+  Production applies the migration through the normal startup runner.
+- ACR no-push Docker build `cac4` succeeded with the staged backend sources.
+  Existing ACA/SWA targets and unchanged identity roles were confirmed via the
+  Azure CLI. The pre-release backend was `v373`, revision `0000373`.
+
+## Previous release — database and graph query optimizations
 
 - Release the approved indexed exact-ID reads, publishing-source topic index,
   batched node synchronization, graph/taxonomy load reductions and graph timeout

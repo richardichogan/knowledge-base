@@ -11,7 +11,7 @@ import { NotFoundError, ValidationError } from '../types/errors.js';
 const DAY_MS = 86_400_000;
 const PROGRESS_KEY = 'athena-goals-progress';
 const NOTE_LIMIT = 500;
-const MAX_ENTRIES = 500;
+export const MAX_ENTRIES = 500;
 const MAX_COUNT_STEP = 20;
 
 export type GoalId = 'imagine' | 'practice' | 'voice' | 'attention';
@@ -239,6 +239,7 @@ export async function recordGoalProgress(db: Pool, input: { measureId?: unknown;
   actor: ProgressEntry['actor']): Promise<ProgressEntry> {
   const m = measure(input.measureId);
   if (m.kind === 'auto') throw new ValidationError(`${m.label} is measured automatically from Athena's data and cannot be recorded by hand.`);
+  if (m.id === 'imagine-proposals') throw new ValidationError('Record Imagine proposals through the Deal desk so the date and evidence are captured; use undo-deal-event to correct a record.');
   const note = typeof input.note === 'string' ? input.note.trim().slice(0, NOTE_LIMIT) : '';
   const at = typeof input.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? new Date(`${input.date}T12:00:00Z`) : new Date();
   if (Number.isNaN(at.getTime()) || at.getTime() > Date.now() + DAY_MS) throw new ValidationError('Use a valid date that is not in the future.');

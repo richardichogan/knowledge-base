@@ -41,7 +41,7 @@ import { queueScriptVisuals } from '../services/scriptVisualJobs.js';
 import { ensureNoteInsights, dismissNoteInsight } from '../ai/noteInsights.js';
 import { assertBlogNote, assertNoteBlogNotPublished, getNoteBlogPublication, loadNoteBlogPackage } from '../services/noteBlogPackage.js';
 import { parsePublishBody, sendToBlog } from '../services/blogPublisher.js';
-import { dealStages, setDealStage } from '../goals/dealDesk.js';
+import { dealDeskStatus, setDealStage } from '../goals/dealDesk.js';
 import { setNoteEditorPresence } from '../services/noteEditorPresence.js';
 
 const router = Router();
@@ -147,15 +147,18 @@ router.post('/:id/insights/dismiss', (req, res, next) => {
 
 router.get('/deal-stages', (_req, res, next) => {
   void (async (): Promise<void> => {
-    try { res.json({ success: true, data: await dealStages(getDb()) }); } catch (error) { next(error); }
+    try {
+      const rows = await dealDeskStatus(getDb());
+      res.json({ success: true, data: Object.fromEntries(rows.filter(row => row.noteId).map(row => [row.noteId!, row])) });
+    } catch (error) { next(error); }
   })();
 });
 
 router.put('/:id/deal-stage', (req, res, next) => {
   void (async (): Promise<void> => {
     try {
-      const body = (req.body ?? {}) as { stage?: unknown };
-      res.json({ success: true, data: await setDealStage(getDb(), req.params['id'], body.stage) });
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      res.json({ success: true, data: await setDealStage(getDb(), req.params['id'], body['stage'], body, 'richard') });
     } catch (error) { next(error); }
   })();
 });

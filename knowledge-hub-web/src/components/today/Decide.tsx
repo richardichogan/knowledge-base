@@ -50,7 +50,9 @@ function useDecideAction(item: DecideItem) {
       : requireApiData(await api.proactiveAction(run.action, { id: item.refId })),
     onSuccess: async () => {
       await Promise.all([qc.invalidateQueries({ queryKey: DECIDE_KEY }), qc.invalidateQueries({ queryKey: PROACTIVE_KEY }),
-        qc.invalidateQueries({ queryKey: ['tasks'] }), qc.invalidateQueries({ queryKey: ['work-drafts'] }), qc.invalidateQueries({ queryKey: ['today'] })]);
+        qc.invalidateQueries({ queryKey: ['tasks'] }), qc.invalidateQueries({ queryKey: ['work-drafts'] }), qc.invalidateQueries({ queryKey: ['today'] }),
+        ...(item.kind === 'decision' && typeof item.meta.sessionId === 'string'
+          ? [qc.invalidateQueries({ queryKey: ['chat-decisions', item.meta.sessionId] })] : [])]);
     },
   });
 }

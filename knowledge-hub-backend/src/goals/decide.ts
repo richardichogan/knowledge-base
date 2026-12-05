@@ -11,6 +11,7 @@ import { getFoundryClient } from '../ai/foundryClient.js';
 import { convertOpenDecision } from './scorecard.js';
 import { recordTaskEdit } from '../work/taskEditActivity.js';
 import { ValidationError } from '../types/errors.js';
+import { dropDecision } from '../ai/chatDecisions.js';
 
 export type DecideKind = 'publishing' | 'decision' | 'promise' | 'chase' | 'cadence' | 'cfp' | 'paused' | 'email' | 'waiting';
 export interface DecideItem {
@@ -20,6 +21,14 @@ export interface DecideItem {
 }
 
 const DETAIL_LIMIT = 600;
+export const openChatDecisionsSql = `SELECT d.id::text, d.text, d.created_at, d.session_id::text, s.title FROM chat_decisions d
+  JOIN ai_chat_sessions s ON s.id=d.session_id WHERE d.status='open'
+  AND NOT EXISTS (
+    SELECT 1 FROM chat_decisions dismissed
+     WHERE dismissed.session_id=d.session_id AND dismissed.status='dropped'
+       AND regexp_replace(lower(dismissed.text), '[^[:alnum:]]+', '', 'g') = regexp_replace(lower(d.text), '[^[:alnum:]]+', '', 'g')
+       AND (d.source='auto' OR d.created_at <= dismissed.updated_at)
+  ) ORDER BY d.created_at LIMIT 100`;
 const clip = (s: string, n = DETAIL_LIMIT): string => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 const iso = (v: string | Date | null | undefined, fallback = new Date(0)): string => {
   const d = v instanceof Date ? v : v ? new Date(v.length === 10 ? `${v}T09:00:00Z` : v) : fallback;
@@ -70,8 +79,7 @@ export async function decideQueue(db: Pool): Promise<DecideItem[]> {
   const [picks, proactive, drafts, decisions, waiting] = await Promise.all([
     getPublishingPicks(db), proactiveOverview(db), listDrafts(db),
     db.query<{ id: string; text: string; created_at: Date; session_id: string; title: string | null }>(
-      `SELECT d.id::text, d.text, d.created_at, d.session_id::text, s.title FROM chat_decisions d
-        JOIN ai_chat_sessions s ON s.id=d.session_id WHERE d.status='open' ORDER BY d.created_at LIMIT 100`),
+      openChatDecisionsSql),
     waitingTasks(db),
   ]);
   const items: DecideItem[] = [];
@@ -138,8 +146,10 @@ export async function decideAction(db: Pool, action: string, args: Record<string
   if (!id) throw new ValidationError('id is required', { id: 'required' });
   if (action === 'decision-decided' || action === 'decision-drop') {
     const status = action === 'decision-decided' ? 'decided' : 'dropped';
-    const r = await db.query(`UPDATE chat_decisions SET status=$2, updated_at=NOW() WHERE id::text=$1 AND status='open'`, [id, status]);
-    if (!r.rowCount) throw new ValidationError('That decision is no longer open.', { id: 'stale' });
+    const changed = status === 'dropped'
+      ? await dropDecision(db, id, true)
+      : Boolean((await db.query(`UPDATE chat_decisions SET status=$2, updated_at=NOW() WHERE id::text=$1 AND status='open'`, [id, status])).rowCount);
+    if (!changed) throw new ValidationError('That decision is no longer open.', { id: 'stale' });
     return { status };
   }
   if (action === 'decision-task' || action === 'decision-note' || action === 'decision-spark') {

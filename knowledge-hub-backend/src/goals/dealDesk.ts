@@ -5,13 +5,14 @@
  * Every change is logged with the previous writing so it can be undone, and a follow-up is suggested when a next step is due;
  * the draft is created only when Richard asks for it, and nothing is ever sent.
  */
-import type { Pool } from 'pg';
+import { randomUUID } from 'node:crypto';
+import type { Pool, PoolClient } from 'pg';
 import { getFoundryClient } from '../ai/foundryClient.js';
 import { createNoteRecord } from '../routes/notes.js';
 import { parseWriting, writeNote, type Writing } from '../services/noteVersionService.js';
 import { createWorkContent } from '../work/workContent.js';
 import { ConflictError, NotFoundError, ValidationError } from '../types/errors.js';
-import { mutateState, readState } from './goals.js';
+import { MAX_ENTRIES, mutateState, readState } from './goals.js';
 import { decideProposal, proposalEnabled, recordProposal } from './proposals.js';
 import {
   addBullets, addTableRows, convertBlocks, dealTemplate, DEAL_STAGES, NEXT_STEP_COLUMNS, NEXT_STEP_HEADING, normalise, PEOPLE_COLUMNS, PEOPLE_HEADING,
@@ -52,7 +53,32 @@ export interface DealUpdate {
   id: string; projectId: string; noteId: string; trigger: string; summary: string; changes: DealChange[];
   followUp: DealFollowUp | null; draftId: string | null; createdAt: string; undoneAt: string | null; canUndo: boolean;
 }
-export interface DealDeskRow { projectId: string; name: string; noteId: string | null; stage: DealStage | null; latest: DealUpdate | null }
+export interface DealEvent {
+  id: string; projectId: string; noteId: string; type: 'stage' | 'proposal-sent' | 'outcome';
+  fromStage: DealStage | null; toStage: DealStage | null; createdAt: string; stageSinceAt: string | null;
+  proposalDate: string | null; proposalKind: 'new' | 'revision' | null; evidenceType: 'draft' | 'note' | 'word' | null; evidence: string | null;
+  outcomeDate: string | null; outcomeReason: string | null; lesson: string | null; valueText: string | null;
+  undoneAt: string | null; canUndo: boolean;
+}
+export interface DealDeskRow {
+  projectId: string; name: string; noteId: string | null; stage: DealStage | null; stageSince: string | null; stageAgeDays: number | null;
+  lastActivityAt: string | null; stalled: boolean; nextStep: string | null; nextStepOwner: string | null;
+  outcome: DealEvent | null; latestEvent: DealEvent | null; latest: DealUpdate | null;
+}
+export interface DealPipelineSummary {
+  summary: string; byStage: Partial<Record<DealStage, number>>; stalled: string[]; won: number; lost: number;
+}
+
+export function summariseDealPipeline(rows: DealDeskRow[]): DealPipelineSummary {
+  const byStage: Partial<Record<DealStage, number>> = {};
+  for (const row of rows) if (row.stage) byStage[row.stage] = (byStage[row.stage] ?? 0) + 1;
+  const active = DEAL_STAGES.slice(0, 4).flatMap(stage => byStage[stage] ? [`${stage}: ${String(byStage[stage])}`] : []);
+  const stalled = rows.filter(row => row.stalled).map(row => row.name);
+  const won = byStage.Won ?? 0;
+  const lost = byStage.Lost ?? 0;
+  const summary = `Imagine pipeline: ${active.join(', ') || 'no active stages recorded'}; ${String(won)} won, ${String(lost)} lost; stalled: ${stalled.join(', ') || 'none'}.`;
+  return { summary, byStage, stalled, won, lost };
+}
 export interface DealRunResult { updated: number; unchanged: number; skipped: number; followUps: number; errors: string[] }
 
 const PROMPT = [
@@ -60,6 +86,7 @@ const PROMPT = [
   'You receive the current brief (stage, next steps, people, objections, proof points, competitor moves), new evidence (Daily Briefing extracts, watchlist findings, calendar items, pasted notes) and the open Plan tasks for the opportunity.',
   'You only ADD. Never repeat, reword or remove anything already in the brief; Richard edits the brief by hand and your additions go beneath his. Return empty arrays when the evidence adds nothing new.',
   `stage: one of ${DEAL_STAGES.join(', ')}. Return the current stage unless the evidence clearly shows the deal has moved (Qualify: confirming need, sponsor, budget; Shape: co-designing the solution; Propose: proposal or pricing submitted; Negotiate: terms and contract; Won; Lost).`,
+  'Do not advance to Propose, Won or Lost automatically: those transitions require Richard to confirm the proposal evidence or record an outcome in the Deal desk.',
   'nextSteps: new actions only, each with action (short, imperative), owner (a name, or "" if unknown) and due (YYYY-MM-DD only when the evidence gives a date, else "").',
   `people: new people who matter, each with name, role (their job or part in the deal) and stance, one of ${STANCES.join(', ')} (use Neutral when the evidence does not say).`,
   'objections, proofPoints, competitorMoves: new short factual bullets, UK English. Attribute objections to who raised them only when the evidence says so. Competitor moves come only from watchlist findings.',
@@ -90,24 +117,215 @@ export async function dealStages(db: Pool): Promise<Record<string, DealStage>> {
   return (await readState<DeskState>(db, STATE_KEY))?.stages ?? {};
 }
 
-export async function setDealStage(db: Pool, noteId: unknown, stage: unknown): Promise<{ noteId: string; stage: DealStage; previous: DealStage | null }> {
+interface DealEventInput {
+  noteId: unknown; stage: DealStage; eventType: 'stage' | 'proposal-sent' | 'outcome'; actor: 'richard' | 'athena';
+  proposalDate?: string; proposalKind?: 'new' | 'revision'; evidenceType?: 'draft' | 'note' | 'word'; evidence?: string;
+  outcomeDate?: string; outcomeReason?: string; lesson?: string; valueText?: string;
+}
+
+const validDate = (value: unknown, label: string): string => {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00Z`))
+      || new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) !== value) {
+    throw new ValidationError(`Provide ${label} as a valid YYYY-MM-DD date.`);
+  }
+  if (value > new Date().toISOString().slice(0, 10)) throw new ValidationError(`${label} cannot be in the future.`);
+  return value;
+};
+
+function parseCursor<T>(raw: string | null, fallback: T): T {
+  if (!raw) return fallback;
+  try { return JSON.parse(raw) as T; } catch { return fallback; }
+}
+
+async function ensureCursorRow(client: PoolClient, key: string): Promise<void> {
+  await client.query(`INSERT INTO sync_state(source, item_count, updated_at) VALUES ($1, 0, NOW()) ON CONFLICT (source) DO NOTHING`, [key]);
+}
+
+/** Stage, event and (for a new proposal) goal progress are committed together under row locks. */
+async function createDealEvent(db: Pool, input: DealEventInput): Promise<{ event: DealEvent; previous: DealStage }> {
+  if (typeof input.noteId !== 'string' || !input.noteId) throw new ValidationError('Provide the note id.');
+  const noteId = input.noteId;
+  const note = (await db.query<{ content: string; project_id: string | null }>(
+    `SELECT content, project_id FROM notes WHERE id::text=$1 AND status='active'`, [noteId])).rows[0];
+  if (!note) throw new NotFoundError('Note');
+  if (parseWriting(note.content).contentType !== 'deal-desk') throw new ValidationError('Only a Deal desk note has a stage.');
+  const opp = OPPORTUNITIES.find(o => o.projectId === note.project_id);
+  if (!opp) throw new ValidationError('This Deal desk note is not linked to a known opportunity.');
+  const now = new Date();
+  const proposalDate = input.eventType === 'proposal-sent' ? validDate(input.proposalDate, 'the proposal date') : null;
+  const outcomeDate = input.eventType === 'outcome' ? validDate(input.outcomeDate, 'the outcome date') : null;
+  const evidence = input.evidence?.trim().slice(0, 1000) ?? '';
+  const outcomeReason = input.outcomeReason?.trim().slice(0, 1000) ?? '';
+  const lesson = input.lesson?.trim().slice(0, 1500) ?? '';
+  const valueText = input.valueText?.trim().slice(0, 100) ?? '';
+  if (input.eventType === 'proposal-sent' && (!input.proposalKind || !input.evidenceType || !evidence)) {
+    throw new ValidationError('Confirm whether this is a new proposal or revision, its evidence source, and the evidence/reference.');
+  }
+  if (input.eventType === 'outcome' && !outcomeReason) throw new ValidationError('Provide the reason for the Won or Lost outcome.');
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    await ensureCursorRow(client, STATE_KEY);
+    const rawState = (await client.query<{ last_cursor: string | null }>(
+      'SELECT last_cursor FROM sync_state WHERE source=$1 FOR UPDATE', [STATE_KEY])).rows[0]?.last_cursor ?? null;
+    const state = parseCursor<DeskState>(rawState, { ...EMPTY_STATE });
+    state.stages ??= {};
+    const previous = state.stages[noteId] ?? 'Qualify';
+    const next = input.stage;
+    const moved = previous !== next;
+    if (input.eventType === 'stage' && !moved) {
+      await client.query('COMMIT');
+      return { event: null as unknown as DealEvent, previous };
+    }
+
+    await ensureCursorRow(client, 'athena-goals-progress');
+    const datedStage = input.eventType === 'proposal-sent' ? proposalDate : input.eventType === 'outcome' ? outcomeDate : null;
+    const stageSinceAt = moved ? (datedStage ? new Date(`${datedStage}T12:00:00Z`).toISOString() : now.toISOString()) : null;
+    const inserted = (await client.query<{ id: string; created_at: Date }>(
+      `INSERT INTO deal_stage_events(note_id, project_id, event_type, from_stage, to_stage, stage_since_at,
+         proposal_date, proposal_kind, evidence_type, evidence, outcome_date, outcome_reason, lesson, value_text, actor)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id::text, created_at`,
+      [noteId, opp.projectId, input.eventType, previous, next, stageSinceAt, proposalDate, input.proposalKind ?? null,
+        input.evidenceType ?? null, evidence || null, outcomeDate, outcomeReason || null, lesson || null, valueText || null, input.actor])).rows[0]!;
+    if (moved) state.stages[noteId] = next;
+    await client.query(
+      'UPDATE sync_state SET last_cursor=$2, last_sync_at=NOW(), updated_at=NOW(), last_error=NULL WHERE source=$1',
+      [STATE_KEY, JSON.stringify(state)]);
+
+    if (input.eventType === 'proposal-sent') {
+      const progressRaw = (await client.query<{ last_cursor: string | null }>(
+        'SELECT last_cursor FROM sync_state WHERE source=$1 FOR UPDATE', ['athena-goals-progress'])).rows[0]?.last_cursor ?? null;
+      const progress = parseCursor<{ entries: Array<Record<string, unknown>> }>(progressRaw, { entries: [] });
+      const count = input.proposalKind === 'new' ? 1 : 0;
+      progress.entries = [{ id: randomUUID(), measureId: 'imagine-proposals', at: new Date(`${proposalDate}T12:00:00Z`).toISOString(),
+        count, note: `${input.proposalKind === 'new' ? 'New proposal' : 'Proposal revision'} for ${opp.name}: ${evidence}`,
+        actor: input.actor, sourceEventId: inserted.id }, ...(progress.entries ?? [])].slice(0, MAX_ENTRIES);
+      await client.query(
+        'UPDATE sync_state SET last_cursor=$2, last_sync_at=NOW(), updated_at=NOW(), last_error=NULL WHERE source=$1',
+        ['athena-goals-progress', JSON.stringify(progress)]);
+    }
+    await client.query('COMMIT');
+    const event: DealEvent = { id: inserted.id, projectId: opp.projectId, noteId, type: input.eventType, fromStage: previous, toStage: next,
+      createdAt: inserted.created_at.toISOString(), stageSinceAt, proposalDate, proposalKind: input.proposalKind ?? null,
+      evidenceType: input.evidenceType ?? null, evidence: evidence || null, outcomeDate, outcomeReason: outcomeReason || null,
+      lesson: lesson || null, valueText: valueText || null, undoneAt: null, canUndo: true };
+    return { event, previous };
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
+}
+
+function proposalInput(args: Record<string, unknown>): Pick<DealEventInput, 'proposalDate' | 'proposalKind' | 'evidenceType' | 'evidence'> {
+  const proposalKind = args.proposalKind;
+  const evidenceType = args.evidenceType;
+  if (proposalKind !== 'new' && proposalKind !== 'revision') throw new ValidationError('Choose new proposal or revision.');
+  if (evidenceType !== 'draft' && evidenceType !== 'note' && evidenceType !== 'word') throw new ValidationError('Choose draft, note or confirmed-in-conversation as the evidence source.');
+  if (typeof args.evidence !== 'string' || !args.evidence.trim()) throw new ValidationError('Provide the evidence/reference.');
+  return { proposalDate: typeof args.proposalDate === 'string' ? args.proposalDate : '', proposalKind, evidenceType, evidence: args.evidence };
+}
+
+function outcomeInput(args: Record<string, unknown>): Pick<DealEventInput, 'outcomeDate' | 'outcomeReason' | 'lesson' | 'valueText'> {
+  if (typeof args.outcomeReason !== 'string' || !args.outcomeReason.trim()) throw new ValidationError('Provide the reason for the Won or Lost outcome.');
+  return { outcomeDate: typeof args.outcomeDate === 'string' ? args.outcomeDate : '', outcomeReason: args.outcomeReason,
+    lesson: typeof args.lesson === 'string' ? args.lesson : '', valueText: typeof args.valueText === 'string' ? args.valueText : '' };
+}
+
+export async function setDealStage(db: Pool, noteId: unknown, stage: unknown, details: Record<string, unknown> = {},
+  actor: 'richard' | 'athena' = 'richard'): Promise<{ noteId: string; stage: DealStage; previous: DealStage | null; event: DealEvent | null }> {
   if (typeof noteId !== 'string' || !noteId) throw new ValidationError('Provide the note id.');
   if (typeof stage !== 'string' || !(DEAL_STAGES as readonly string[]).includes(stage)) throw new ValidationError(`Stage must be one of: ${DEAL_STAGES.join(', ')}.`);
-  const row = (await db.query<{ content: string }>(`SELECT content FROM notes WHERE id::text=$1 AND status='active'`, [noteId])).rows[0];
-  if (!row) throw new NotFoundError('Note');
-  if (parseWriting(row.content).contentType !== 'deal-desk') throw new ValidationError('Only a Deal desk note has a stage.');
   const next = stage as DealStage;
-  const previous = await storeStage(db, noteId, next);
-  return { noteId, stage: next, previous };
+  if (next === 'Propose') {
+    const result = await createDealEvent(db, { noteId, stage: next, eventType: 'proposal-sent', actor, ...proposalInput(details) });
+    return { noteId, stage: next, previous: result.previous, event: result.event };
+  }
+  if (next === 'Won' || next === 'Lost') {
+    const result = await createDealEvent(db, { noteId, stage: next, eventType: 'outcome', actor, ...outcomeInput(details) });
+    return { noteId, stage: next, previous: result.previous, event: result.event };
+  }
+  const result = await createDealEvent(db, { noteId, stage: next, eventType: 'stage', actor });
+  return { noteId, stage: next, previous: result.previous, event: result.event };
 }
 
 async function storeStage(db: Pool, noteId: string, stage: DealStage): Promise<DealStage | null> {
-  return mutateState<DeskState, DealStage | null>(db, STATE_KEY, EMPTY_STATE, s => {
+  const previous = await mutateState<DeskState, DealStage | null>(db, STATE_KEY, EMPTY_STATE, s => {
     s.stages ??= {};
     const before = s.stages[noteId] ?? null;
     s.stages[noteId] = stage;
     return before;
   });
+  await db.query(
+    `INSERT INTO deal_stage_events(note_id, project_id, event_type, to_stage, actor, evidence)
+     SELECT $1::uuid, n.project_id, 'baseline', $2, 'system', 'Existing stage; date unknown'
+       FROM notes n WHERE n.id=$1::uuid
+     ON CONFLICT (note_id) WHERE event_type='baseline' DO NOTHING`, [noteId, stage]);
+  return previous;
+}
+
+export async function recordProposalSent(db: Pool, noteId: unknown, details: Record<string, unknown>, actor: 'richard' | 'athena' = 'richard'): Promise<DealEvent> {
+  if (typeof noteId !== 'string' || !noteId) throw new ValidationError('Provide the note id.');
+  const nextStage = (await dealStages(db))[noteId] ?? 'Qualify';
+  if (nextStage === 'Won' || nextStage === 'Lost') throw new ValidationError('A proposal cannot be recorded on a Won or Lost deal.');
+  const target = nextStage === 'Qualify' || nextStage === 'Shape' ? 'Propose' : nextStage;
+  return (await createDealEvent(db, { noteId, stage: target, eventType: 'proposal-sent', actor, ...proposalInput(details) })).event;
+}
+
+export async function undoDealEvent(db: Pool, eventId: unknown): Promise<DealEvent> {
+  if (typeof eventId !== 'string' || !eventId) throw new ValidationError('Choose a deal event.');
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const row = (await client.query<{
+      id: string; note_id: string; project_id: string; event_type: DealEvent['type']; from_stage: DealStage | null; to_stage: DealStage | null;
+      stage_since_at: Date | null; proposal_date: string | null; proposal_kind: 'new' | 'revision' | null;
+      evidence_type: DealEvent['evidenceType']; evidence: string | null; outcome_date: string | null; outcome_reason: string | null;
+      lesson: string | null; value_text: string | null; actor: 'richard' | 'athena'; created_at: Date; undone_at: Date | null;
+    }>(`SELECT id::text, note_id::text, project_id, event_type, from_stage, to_stage, stage_since_at, proposal_date::text, proposal_kind,
+               evidence_type, evidence, outcome_date::text, outcome_reason, lesson, value_text, actor, created_at, undone_at
+          FROM deal_stage_events WHERE id::text=$1 AND event_type <> 'baseline' FOR UPDATE`, [eventId])).rows[0];
+    if (!row) throw new NotFoundError('Deal event');
+    if (row.undone_at) throw new ConflictError('This deal event has already been undone.', 'DEAL_EVENT_UNDONE');
+    await ensureCursorRow(client, STATE_KEY);
+    const rawState = (await client.query<{ last_cursor: string | null }>(
+      'SELECT last_cursor FROM sync_state WHERE source=$1 FOR UPDATE', [STATE_KEY])).rows[0]?.last_cursor ?? null;
+    const state = parseCursor<DeskState>(rawState, { ...EMPTY_STATE });
+    state.stages ??= {};
+    const current = state.stages[row.note_id] ?? 'Qualify';
+    const latestActive = (await client.query<{ id: string }>(
+      `SELECT id::text FROM deal_stage_events
+        WHERE note_id=$1::uuid AND event_type <> 'baseline' AND undone_at IS NULL
+        ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE`, [row.note_id])).rows[0];
+    if (latestActive?.id !== row.id) {
+      throw new ConflictError('Only the latest active deal event can be undone.', 'DEAL_EVENT_NOT_LATEST');
+    }
+    if (row.from_stage !== row.to_stage && current !== row.to_stage) {
+      throw new ConflictError('The deal stage has changed since this event; it cannot safely be undone.', 'DEAL_STAGE_CHANGED');
+    }
+    if (row.from_stage !== row.to_stage && row.from_stage) state.stages[row.note_id] = row.from_stage;
+    await client.query('UPDATE deal_stage_events SET undone_at=NOW() WHERE id::text=$1', [eventId]);
+    await client.query('UPDATE sync_state SET last_cursor=$2, last_sync_at=NOW(), updated_at=NOW() WHERE source=$1', [STATE_KEY, JSON.stringify(state)]);
+    if (row.event_type === 'proposal-sent' && row.proposal_kind === 'new') {
+      await ensureCursorRow(client, 'athena-goals-progress');
+      const rawProgress = (await client.query<{ last_cursor: string | null }>(
+        'SELECT last_cursor FROM sync_state WHERE source=$1 FOR UPDATE', ['athena-goals-progress'])).rows[0]?.last_cursor ?? null;
+      const progress = parseCursor<{ entries: Array<Record<string, unknown>> }>(rawProgress, { entries: [] });
+      progress.entries = [{ id: randomUUID(), measureId: 'imagine-proposals',
+        at: row.proposal_date ? new Date(`${row.proposal_date}T12:00:00Z`).toISOString() : row.created_at.toISOString(), count: -1,
+        note: `Undo proposal event ${row.id} for ${row.project_id}`, actor: row.actor, sourceEventId: row.id },
+        ...(progress.entries ?? [])].slice(0, MAX_ENTRIES);
+      await client.query('UPDATE sync_state SET last_cursor=$2, last_sync_at=NOW(), updated_at=NOW() WHERE source=$1',
+        ['athena-goals-progress', JSON.stringify(progress)]);
+    }
+    await client.query('COMMIT');
+    return { id: row.id, projectId: row.project_id, noteId: row.note_id, type: row.event_type, fromStage: row.from_stage, toStage: row.to_stage,
+      createdAt: row.created_at.toISOString(), stageSinceAt: row.stage_since_at?.toISOString() ?? null, proposalDate: row.proposal_date,
+      proposalKind: row.proposal_kind, evidenceType: row.evidence_type, evidence: row.evidence, outcomeDate: row.outcome_date,
+      outcomeReason: row.outcome_reason, lesson: row.lesson, valueText: row.value_text, undoneAt: new Date().toISOString(), canUndo: false };
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
 }
 
 /** Resolves a deal brief from a note id or one of the four opportunity ids. */
@@ -132,7 +350,7 @@ async function conformNote(db: Pool, opp: Opportunity, noteId: string): Promise<
   const stageKnown = (await dealStages(db))[noteId];
   if (!stageKnown) {
     const stage = stageFromText(sectionText(blocks, 'Stage')) ?? 'Qualify';
-    await mutateState<DeskState, void>(db, STATE_KEY, EMPTY_STATE, s => { s.stages ??= {}; s.stages[noteId] ??= stage; });
+    await storeStage(db, noteId, stage);
   }
   const retitled = !(blocks[0]?.type === 'heading' && blocks[0].props?.['level'] === 1);
   if (previous.contentType === 'deal-desk' && !retitled && JSON.stringify(converted) === JSON.stringify(blocks)) return;
@@ -160,6 +378,10 @@ async function ensureNote(db: Pool, opp: Opportunity): Promise<string> {
   const note = await createNoteRecord(db, { projectId: opp.projectId,
     content: JSON.stringify({ title: noteTitle(opp), contentType: 'deal-desk', contentJson: JSON.stringify(dealTemplate(noteTitle(opp), intro(opp))) }) });
   await mutateState<DeskState, void>(db, STATE_KEY, EMPTY_STATE, s => { s.notes[opp.projectId] = note.id; s.stages = { ...s.stages, [note.id]: 'Qualify' }; });
+  await db.query(
+    `INSERT INTO deal_stage_events(note_id, project_id, event_type, to_stage, actor, evidence)
+     VALUES($1,$2,'baseline','Qualify','system','Stage date unknown')
+     ON CONFLICT (note_id) WHERE event_type='baseline' DO NOTHING`, [note.id, opp.projectId]);
   return note.id;
 }
 
@@ -259,8 +481,11 @@ async function updateOne(db: Pool, opp: Opportunity, trigger: string, since: Dat
     next = addBullets(next, heading, added);
     changes.push({ section: heading, before: '', after: listText(added) });
   }
-  const newStage = typeof parsed.stage === 'string' && (DEAL_STAGES as readonly string[]).includes(parsed.stage) ? parsed.stage as DealStage : stage;
+  const proposedStage = typeof parsed.stage === 'string' && (DEAL_STAGES as readonly string[]).includes(parsed.stage) ? parsed.stage as DealStage : stage;
+  const confirmationRequired = proposedStage !== stage && ['Propose', 'Won', 'Lost'].includes(proposedStage);
+  const newStage = confirmationRequired ? stage : proposedStage;
   if (newStage !== stage) changes.push({ section: 'Stage', before: stage, after: newStage });
+  if (confirmationRequired) changes.push({ section: 'Stage requires confirmation', before: stage, after: proposedStage });
   if (!changes.length) return 'unchanged';
   let revision = row.revision;
   if (next !== blocks) {
@@ -268,7 +493,9 @@ async function updateOne(db: Pool, opp: Opportunity, trigger: string, since: Dat
     const saved = await writeNote(db, noteId, { content: JSON.stringify({ ...JSON.parse(row.content) as object, ...writing }), expectedRevision: row.revision, protectBefore: true });
     revision = saved.revision ?? row.revision + 1;
   }
-  if (newStage !== stage) await storeStage(db, noteId, newStage);
+  const stageEvent = newStage !== stage
+    ? (await createDealEvent(db, { noteId, stage: newStage, eventType: 'stage', actor: 'athena' })).event
+    : null;
   const savedRevision = revision;
   let followUp: DealFollowUp | null = null;
   const f = parsed.followUp;
@@ -282,9 +509,10 @@ async function updateOne(db: Pool, opp: Opportunity, trigger: string, since: Dat
   }
   const summary = clip(parsed.summary, SUMMARY_CHARS) || `Updated ${changes.map(c => c.section).join(', ')}.`;
   const inserted = (await db.query<{ id: string; created_at: Date }>(
-    `INSERT INTO deal_desk_updates(project_id, note_id, trigger, summary, changes, previous_writing, revision_after, follow_up)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id::text, created_at`,
-    [opp.projectId, noteId, trigger, summary, JSON.stringify(changes), JSON.stringify(previous), savedRevision, followUp ? JSON.stringify(followUp) : null])).rows[0]!;
+    `INSERT INTO deal_desk_updates(project_id, note_id, trigger, summary, changes, previous_writing, revision_after, follow_up, stage_event_id)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id::text, created_at`,
+    [opp.projectId, noteId, trigger, summary, JSON.stringify(changes), JSON.stringify(previous), savedRevision, followUp ? JSON.stringify(followUp) : null,
+      stageEvent?.id ?? null])).rows[0]!;
   if (followUp) await recordProposal(db, 'deal-followup', `deal:${inserted.id}`, `${opp.name}: follow-up draft`).catch(() => { /* reporting only */ });
   return { id: inserted.id, projectId: opp.projectId, noteId, trigger, summary, changes, followUp, draftId: null, createdAt: inserted.created_at.toISOString(), undoneAt: null, canUndo: true };
 }
@@ -321,7 +549,7 @@ export async function updateDealFromNotes(db: Pool, projectId: unknown, pasted: 
   return typeof r === 'string' ? null : r;
 }
 
-interface UpdateRow { id: string; project_id: string; note_id: string; trigger: string; summary: string; changes: DealChange[];
+interface UpdateRow { id: string; project_id: string; note_id: string; trigger: string; summary: string; changes: DealChange[]; stage_event_id?: string | null;
   follow_up: DealFollowUp | null; draft_id: string | null; created_at: Date; undone_at: Date | null; revision_after: number; revision: number | null }
 const toUpdate = (r: UpdateRow): DealUpdate => ({ id: r.id, projectId: r.project_id, noteId: r.note_id, trigger: r.trigger, summary: r.summary,
   changes: r.changes, followUp: r.follow_up, draftId: r.draft_id, createdAt: r.created_at.toISOString(), undoneAt: r.undone_at?.toISOString() ?? null,
@@ -352,16 +580,57 @@ export async function createDealDraft(db: Pool, updateId: unknown): Promise<Deal
   return { ...toUpdate(r), draftId: draft.noteId };
 }
 
-export async function dealDeskStatus(db: Pool): Promise<DealDeskRow[]> {
+interface EventRow {
+  id: string; project_id: string; note_id: string; event_type: 'stage' | 'proposal-sent' | 'outcome';
+  from_stage: DealStage | null; to_stage: DealStage | null; stage_since_at: Date | null; proposal_date: string | null;
+  proposal_kind: 'new' | 'revision' | null; evidence_type: DealEvent['evidenceType']; evidence: string | null;
+  outcome_date: string | null; outcome_reason: string | null; lesson: string | null; value_text: string | null;
+  created_at: Date; undone_at: Date | null;
+}
+const toEvent = (r: EventRow, canUndo = false): DealEvent => ({
+  id: r.id, projectId: r.project_id, noteId: r.note_id, type: r.event_type, fromStage: r.from_stage, toStage: r.to_stage,
+  createdAt: r.created_at.toISOString(), stageSinceAt: r.stage_since_at?.toISOString() ?? null, proposalDate: r.proposal_date,
+  proposalKind: r.proposal_kind, evidenceType: r.evidence_type, evidence: r.evidence, outcomeDate: r.outcome_date,
+  outcomeReason: r.outcome_reason, lesson: r.lesson, valueText: r.value_text, undoneAt: r.undone_at?.toISOString() ?? null, canUndo,
+});
+const EVENT_SELECT = `SELECT id::text, project_id, note_id::text, event_type, from_stage, to_stage, stage_since_at,
+  proposal_date::text, proposal_kind, evidence_type, evidence, outcome_date::text, outcome_reason, lesson, value_text, created_at, undone_at
+  FROM deal_stage_events`;
+
+export async function dealDeskStatus(db: Pool, now = new Date()): Promise<DealDeskRow[]> {
   const state = await readState<DeskState>(db, STATE_KEY);
-  const rows = (await db.query<UpdateRow>(
+  const noteIds = OPPORTUNITIES.flatMap(o => state?.notes[o.projectId] ? [state.notes[o.projectId]!] : []);
+  const rows = noteIds.length ? (await db.query<UpdateRow>(
     `SELECT DISTINCT ON (u.project_id) u.id::text, u.project_id, u.note_id::text, u.trigger, u.summary, u.changes, u.follow_up, u.draft_id::text,
             u.created_at, u.undone_at, u.revision_after, n.revision FROM deal_desk_updates u LEFT JOIN notes n ON n.id=u.note_id AND n.status='active'
-      ORDER BY u.project_id, u.created_at DESC`)).rows;
+      WHERE u.undone_at IS NULL AND u.note_id::text=ANY($1) ORDER BY u.project_id, u.created_at DESC, u.id DESC`, [noteIds])).rows : [];
+  const [events, outcomes, stageChanges, notes] = noteIds.length ? await Promise.all([
+    db.query<EventRow>(`${EVENT_SELECT} WHERE note_id::text=ANY($1) AND event_type <> 'baseline' AND undone_at IS NULL ORDER BY created_at DESC, id DESC`, [noteIds]),
+    db.query<EventRow>(`${EVENT_SELECT} WHERE note_id::text=ANY($1) AND event_type='outcome' AND undone_at IS NULL ORDER BY created_at DESC, id DESC`, [noteIds]),
+    db.query<EventRow>(`${EVENT_SELECT} WHERE note_id::text=ANY($1) AND from_stage IS DISTINCT FROM to_stage AND undone_at IS NULL ORDER BY created_at DESC, id DESC`, [noteIds]),
+    db.query<{ id: string; content: string; updated_at: Date }>('SELECT id::text, content, updated_at FROM notes WHERE id::text=ANY($1) AND status=\'active\'', [noteIds]),
+  ]) : [{ rows: [] as EventRow[] }, { rows: [] as EventRow[] }, { rows: [] as EventRow[] }, { rows: [] as Array<{ id: string; content: string; updated_at: Date }> }];
   return OPPORTUNITIES.map(o => {
-    const r = rows.find(x => x.project_id === o.projectId);
     const noteId = state?.notes[o.projectId] ?? null;
-    return { projectId: o.projectId, name: o.name, noteId, stage: noteId ? state?.stages?.[noteId] ?? null : null, latest: r ? toUpdate(r) : null };
+    const r = rows.find(x => x.project_id === o.projectId && x.note_id === noteId);
+    const stage = noteId ? state?.stages?.[noteId] ?? null : null;
+    const lastEvent = events.rows.find(e => e.note_id === noteId);
+    const stageEvent = stageChanges.rows.find(e => e.note_id === noteId && e.to_stage === stage);
+    const outcomeRow = outcomes.rows.find(e => e.note_id === noteId);
+    const note = notes.rows.find(n => n.id === noteId);
+    const blocks = note ? blocksOf(parseWriting(note.content)) : [];
+    const next = readTable(blocks, NEXT_STEP_HEADING, NEXT_STEP_COLUMNS)?.find(step =>
+      Boolean(step['action']) && !['yes', 'true', 'done', 'x'].includes((step['done'] ?? '').trim().toLowerCase()));
+    const stageSince = stageEvent?.stage_since_at?.toISOString() ?? null;
+    const stageAgeDays = stageSince ? Math.max(0, Math.floor((now.getTime() - new Date(stageSince).getTime()) / 86_400_000)) : null;
+    const updateAt = r?.created_at ?? null;
+    const activityAt = [lastEvent?.created_at, updateAt, note?.updated_at].filter((v): v is Date => v instanceof Date).sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
+    const noRecentActivity = activityAt !== null && now.getTime() - activityAt.getTime() >= 14 * 86_400_000;
+    const stalled = stage !== 'Won' && stage !== 'Lost' && stageAgeDays !== null && stageAgeDays >= 14 && noRecentActivity && !next;
+    const latestEvent = lastEvent ? toEvent(lastEvent, true) : null;
+    return { projectId: o.projectId, name: o.name, noteId, stage, stageSince, stageAgeDays, lastActivityAt: activityAt?.toISOString() ?? null,
+      stalled, nextStep: next?.['action'] ?? null, nextStepOwner: next?.['owner'] ?? null,
+      outcome: outcomeRow ? toEvent(outcomeRow) : null, latestEvent, latest: r ? toUpdate(r) : null };
   });
 }
 
@@ -373,19 +642,50 @@ export async function dealDeskHistory(db: Pool, projectId: unknown, limit = 10):
     [opp.projectId, Math.min(Math.max(limit, 1), 50)])).rows.map(toUpdate);
 }
 
+export async function dealEventHistory(db: Pool, projectId: unknown, limit = 30): Promise<DealEvent[]> {
+  const opp = opportunity(projectId);
+  const rows = (await db.query<EventRow>(`${EVENT_SELECT} WHERE project_id=$1 AND event_type <> 'baseline' ORDER BY created_at DESC, id DESC LIMIT $2`,
+    [opp.projectId, Math.min(Math.max(limit, 1), 100)])).rows;
+  let canUndo = true;
+  return rows.map(row => {
+    const undoable = canUndo && !row.undone_at;
+    if (undoable) canUndo = false;
+    return toEvent(row, undoable);
+  });
+}
+
 /** Restores the brief as it was before an update, provided nobody has edited it since. An unsent follow-up draft is archived. */
 export async function undoDealUpdate(db: Pool, updateId: unknown): Promise<DealUpdate> {
   if (typeof updateId !== 'string' || !updateId) throw new ValidationError('Choose a deal-desk change.');
   const r = (await db.query<UpdateRow & { previous_writing: Writing }>(
     `SELECT u.id::text, u.project_id, u.note_id::text, u.trigger, u.summary, u.changes, u.follow_up, u.draft_id::text, u.created_at, u.undone_at,
+            u.stage_event_id::text,
             u.revision_after, u.previous_writing, n.revision FROM deal_desk_updates u LEFT JOIN notes n ON n.id=u.note_id AND n.status='active' WHERE u.id::text=$1`,
     [updateId])).rows[0];
   if (!r) throw new NotFoundError('Deal-desk change');
   if (r.undone_at) throw new ConflictError('This change has already been undone.', 'DEAL_UNDONE');
   if (r.revision !== r.revision_after) throw new ConflictError('The brief has changed since; open it and edit by hand, or use its version history.', 'DEAL_EDITED');
+  let undoStageEvent = false;
+  if (r.stage_event_id) {
+    const event = (await db.query<{ id: string; note_id: string; from_stage: DealStage | null; to_stage: DealStage | null; undone_at: Date | null }>(
+      'SELECT id::text, note_id::text, from_stage, to_stage, undone_at FROM deal_stage_events WHERE id::text=$1', [r.stage_event_id])).rows[0];
+    if (event && !event.undone_at) {
+      const currentStage = (await dealStages(db))[event.note_id] ?? 'Qualify';
+      const latest = (await db.query<{ id: string }>(
+        `SELECT id::text FROM deal_stage_events
+          WHERE note_id=$1::uuid AND event_type <> 'baseline' AND undone_at IS NULL
+          ORDER BY created_at DESC, id DESC LIMIT 1`, [event.note_id])).rows[0];
+      if (latest?.id !== event.id) throw new ConflictError('A newer deal event exists; undo it first.', 'DEAL_EVENT_NOT_LATEST');
+      if (event.from_stage !== event.to_stage && currentStage !== event.to_stage) {
+        throw new ConflictError('The deal stage has changed since this update; undo it through the latest event instead.', 'DEAL_STAGE_CHANGED');
+      }
+      undoStageEvent = true;
+    }
+  }
   await writeNote(db, r.note_id, { restoreWriting: r.previous_writing, expectedRevision: r.revision_after });
   const stageChange = r.changes.find(c => c.section === 'Stage');
-  if (stageChange && (DEAL_STAGES as readonly string[]).includes(stageChange.before) && (await dealStages(db))[r.note_id] === stageChange.after) {
+  if (undoStageEvent && r.stage_event_id) await undoDealEvent(db, r.stage_event_id);
+  else if (!r.stage_event_id && stageChange && (DEAL_STAGES as readonly string[]).includes(stageChange.before) && (await dealStages(db))[r.note_id] === stageChange.after) {
     await storeStage(db, r.note_id, stageChange.before as DealStage);
   }
   if (r.draft_id) await db.query(`UPDATE notes SET status='archived', updated_at=NOW() WHERE id=$1 AND EXISTS (SELECT 1 FROM email_drafts WHERE note_id=$1 AND status <> 'sent')`, [r.draft_id]);

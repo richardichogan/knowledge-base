@@ -33,7 +33,10 @@ export const ChatDecisionsTab: React.FC<ChatDecisionsTabProps> = ({ sessionId, r
       return r.success ? r.data : null;
     },
   });
-  const refresh = (): void => { void queryClient.invalidateQueries({ queryKey: ['chat-decisions', sessionId] }); };
+  const refresh = (): void => {
+    void queryClient.invalidateQueries({ queryKey: ['chat-decisions', sessionId] });
+    void queryClient.invalidateQueries({ queryKey: ['today', 'decide'] });
+  };
 
   if (sessionId === null) {
     return <div className="ai-panel-empty">Start a chat and the points you agree — and the questions still open — are listed here.</div>;

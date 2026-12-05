@@ -16,7 +16,7 @@ export const GOALS_TOOL: LlmToolDefinition = {
     name: 'manage_goals',
     description: 'Richard\'s four goals and Athena\'s weekly rhythm, shown on Today. Goals: imagine (2 Imagine proposals sent per quarter), practice (Advanced Specialisation submitted by 31 Jan 2027), voice (podcast every 14 days, 3 posts a week, 1 CFP a month), attention (inbox under 30, no open decision older than 14 days). '
       + 'status returns live health per goal and measure, this week\'s Monday brief (one move per goal, with any prepared draft or research) and the latest Friday scorecard (per-goal summary, honest date proposals for overdue tasks, Athena\'s own record and the tidy-up batch). Read status before any change and cite only what it returns. '
-      + 'record_progress records a manual measure (imagine-proposals or cfp-month: count, default 1, negative to correct; advanced-specialisation: done true/false) with an optional note and date. '
+      + 'record_progress records a manual measure (cfp-month: count, default 1, negative to correct; advanced-specialisation: done true/false) with an optional note and date. Imagine proposals must be recorded with manage_proactive record-proposal-sent so their date and evidence are captured; correct one with undo-deal-event. '
       + 'refresh_brief or refresh_scorecard starts a regeneration in the background; read status again later. '
       + 'accept_move moves the task to in progress (or creates it in the goal\'s workstream); dismiss_move marks it "not this week". accept_date/dismiss_date decide a date proposal; accepting changes the task\'s due date. '
       + 'status also returns settings: pending monthly adjustments (proposed target/deadline/link changes), effective measures, overrides, lastReview and links (every workstream with its goal — a goal id, "none" for outside the goals, or null for undecided — plus open tasks in undecided workstreams). '
@@ -25,7 +25,7 @@ export const GOALS_TOOL: LlmToolDefinition = {
     parameters: { type: 'object', properties: {
       action: { type: 'string', enum: ['status', 'record_progress', 'refresh_brief', 'refresh_scorecard', 'accept_move', 'dismiss_move', 'accept_date', 'dismiss_date', 'apply_tidy', 'undo_tidy', 'run_review', 'accept_adjustment', 'dismiss_adjustment', 'set_measure', 'link_project', 'link_task'] },
       id: { type: 'string', description: 'Move id for accept_move/dismiss_move; date proposal id for accept_date/dismiss_date; batch id for undo_tidy; adjustment id for accept_adjustment/dismiss_adjustment.' },
-      measureId: { type: 'string', description: 'Measure id from status (record_progress: imagine-proposals, cfp-month or advanced-specialisation; set_measure: any measure id).' },
+      measureId: { type: 'string', description: 'Measure id from status (record_progress: cfp-month or advanced-specialisation; set_measure: any measure id).' },
       value: { type: ['integer', 'string'], description: 'set_measure: whole-number target or YYYY-MM-DD deadline.' },
       projectId: { type: 'string', description: 'Workstream id for link_project.' }, taskId: { type: 'string', description: 'Task id for link_task.' },
       goalId: { type: 'string', description: 'imagine, practice, voice, attention, or "none" (link_project only).' },
@@ -62,15 +62,15 @@ export async function executeGoalsTool(db: Pool, args: Record<string, unknown>):
 export const PROACTIVE_TOOL: LlmToolDefinition = {
   type: 'function', function: {
     name: 'manage_proactive',
-    description: 'Athena\'s proactive work towards Richard\'s goals. status returns: deal desk (one Deal desk note per Imagine opportunity — ADNOC turnaround, Royal London complaints, IKEA, Reckitt — with its stage and the latest logged change and canUndo), '
+    description: 'Athena\'s proactive work towards Richard\'s goals. status returns: deal desk (one Deal desk note per Imagine opportunity — ADNOC turnaround, Royal London complaints, IKEA, Reckitt — with stage age, stall state, latest outcome/event and canUndo), '
       + 'meeting prep (prep cards from the latest Daily Briefing with attendees, last exchange, promises both ways, talking points and deal-brief link; proposed promises; chases on Waiting-on tasks; cadence nudges for Miha, Chad and Josh), '
       + 'the CFP shortlist and scheduled abstracts, and Athena\'s self-report (proposed/accepted/ignored/rejected per proposal type and which types are switched off). Read status before any change and cite only what it returns. '
-      + 'run-deal-desk and refresh-meeting-prep start in the background; read status later. A Deal desk note holds its Next step and Who matters tables (Action/Owner/Due/Done; Name/Role/Stance) and bullet sections; the job only adds rows and bullets and never changes a heading or anything Richard wrote. Read the note itself for its content and edit it with the note-edit tools. set-deal-stage (noteId or projectId, stage: Qualify, Shape, Propose, Negotiate, Won, Lost) sets the stage shown in the note\'s properties. update-deal-from-notes (projectId, notes) adds to one deal brief from pasted meeting notes now. deal-history (projectId); undo-deal-update (updateId) restores the previous writing if the note has not been edited since. '
+      + 'run-deal-desk and refresh-meeting-prep start in the background; read status later. A Deal desk note holds its Next step and Who matters tables (Action/Owner/Due/Done; Name/Role/Stance) and bullet sections; the job only adds rows and bullets and never changes a heading or anything Richard wrote. Read the note itself for its content and edit it with the note-edit tools. set-deal-stage (noteId or projectId, stage: Qualify, Shape, Propose, Negotiate, Won, Lost) records stage changes. Propose requires proposalDate, proposalKind (new/revision), evidenceType (draft/note/word) and evidence; a confirmed new proposal also records the imagine-proposals count, while a revision is logged but not counted. Won/Lost requires outcomeDate and outcomeReason; lesson and valueText are optional. record-proposal-sent takes the same proposal fields without changing a later stage. deal-timeline (projectId) reads the event history; undo-deal-event (eventId) reverses the latest proposal/outcome/stage event and its count where applicable. update-deal-from-notes (projectId, notes) adds to one deal brief from pasted meeting notes now. deal-history (projectId); undo-deal-update (updateId) restores the previous writing if the note has not been edited since. '
       + 'accept-promise creates a task (Richard\'s promise) or a Waiting-on task (someone else\'s) plus a draft; accept-cadence creates a task and a draft; accept-chase creates the chase draft (chases carry suggested wording only until accepted); dismiss-promise/dismiss-cadence/dismiss-chase decline. '
       + 'Deal desk updates may carry a suggested follow-up (followUp) with no draft; create-deal-draft (updateId) creates it as a draft. No draft exists until Richard accepts. paused lists jobs or specialist agents Athena stopped after repeated failures, each with its question; resume-paused (id) tries again, stop-paused (id) leaves it stopped. timing shows peak-hour gating: proposals surface Mon–Fri 09:00–11:00 and 16:00–18:00 UK, at most three at a time; items marked held are waiting for the next window. confirm-cfp saves the CFP and schedules an abstract note and submission task at deadline minus 21 days; dismiss-cfp archives it. '
       + 'enable-proposal-type/disable-proposal-type (type) switch a kind of proposal on or off. Use decisions only when Richard asks in this chat. Drafts are never sent and CFPs are never submitted by Athena.',
     parameters: { type: 'object', properties: {
-      action: { type: 'string', enum: ['status', 'run-deal-desk', 'update-deal-from-notes', 'deal-history', 'undo-deal-update', 'set-deal-stage', 'refresh-meeting-prep', 'accept-promise', 'dismiss-promise',
+      action: { type: 'string', enum: ['status', 'run-deal-desk', 'update-deal-from-notes', 'deal-history', 'deal-timeline', 'undo-deal-event', 'record-proposal-sent', 'undo-deal-update', 'set-deal-stage', 'refresh-meeting-prep', 'accept-promise', 'dismiss-promise',
         'accept-cadence', 'dismiss-cadence', 'accept-chase', 'dismiss-chase', 'create-deal-draft', 'resume-paused', 'stop-paused', 'confirm-cfp', 'dismiss-cfp', 'enable-proposal-type', 'disable-proposal-type'] },
       id: { type: 'string', description: 'Promise, cadence, chase, CFP or pause id from status.' },
       projectId: { type: 'string', enum: ['imagine-turnaround', 'imagine-complaints-process', 'ikea', 'reckitt'] },
@@ -78,6 +78,15 @@ export const PROACTIVE_TOOL: LlmToolDefinition = {
       noteId: { type: 'string', description: 'Deal desk note id, for set-deal-stage (or give projectId).' },
       stage: { type: 'string', enum: ['Qualify', 'Shape', 'Propose', 'Negotiate', 'Won', 'Lost'] },
       updateId: { type: 'string' },
+      eventId: { type: 'string' },
+      proposalDate: { type: 'string', description: 'YYYY-MM-DD, not in the future.' },
+      proposalKind: { type: 'string', enum: ['new', 'revision'] },
+      evidenceType: { type: 'string', enum: ['draft', 'note', 'word'] },
+      evidence: { type: 'string', description: 'A reference or concise confirmation of the proposal evidence.' },
+      outcomeDate: { type: 'string', description: 'YYYY-MM-DD, not in the future.' },
+      outcomeReason: { type: 'string' },
+      lesson: { type: 'string' },
+      valueText: { type: 'string', description: 'Optional amount/value with currency if known.' },
       type: { type: 'string', enum: ['goal-move', 'date-proposal', 'deal-followup', 'promise', 'chase', 'cadence', 'cfp', 'chat-next-step', 'goal-adjustment'] },
     }, required: ['action'] },
   },

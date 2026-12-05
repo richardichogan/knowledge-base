@@ -6,7 +6,7 @@
 import type { Pool } from 'pg';
 import { ValidationError } from '../types/errors.js';
 import type { TaskActivityActor } from '../work/taskEditActivity.js';
-import { createDealDraft, dealDeskHistory, dealDeskRunning, dealDeskStatus, dealNoteId, runDealDesk, setDealStage, undoDealUpdate, updateDealFromNotes } from './dealDesk.js';
+import { createDealDraft, dealDeskHistory, dealDeskRunning, dealDeskStatus, dealEventHistory, dealNoteId, recordProposalSent, runDealDesk, setDealStage, undoDealEvent, undoDealUpdate, updateDealFromNotes } from './dealDesk.js';
 import { acceptChase, decideCadence, decidePromise, dismissChase, getMeetingPrep, meetingPrepRunning, refreshMeetingPrep } from './meetingPrep.js';
 import { cfpShortlist, decideCfp } from './cfpShortlist.js';
 import { gateProposals, proposalReport, proposalType, setProposalTypeEnabled } from './proposals.js';
@@ -45,7 +45,7 @@ export async function proactiveOverview(db: Pool) {
 export type ProactiveOverview = Awaited<ReturnType<typeof proactiveOverview>>;
 
 export const PROACTIVE_ACTIONS = [
-  'run-deal-desk', 'update-deal-from-notes', 'deal-history', 'undo-deal-update', 'create-deal-draft', 'set-deal-stage',
+  'run-deal-desk', 'update-deal-from-notes', 'deal-history', 'deal-timeline', 'undo-deal-event', 'record-proposal-sent', 'undo-deal-update', 'create-deal-draft', 'set-deal-stage',
   'refresh-meeting-prep', 'accept-promise', 'dismiss-promise', 'accept-cadence', 'dismiss-cadence', 'accept-chase', 'dismiss-chase',
   'confirm-cfp', 'dismiss-cfp', 'enable-proposal-type', 'disable-proposal-type',
   'resume-paused', 'stop-paused',
@@ -65,16 +65,19 @@ export async function proactiveAction(db: Pool, action: unknown, args: Record<st
     case 'run-deal-desk': void runDealDesk(db, trigger).catch(log('Deal desk')); return { started: true };
     case 'update-deal-from-notes': return updateDealFromNotes(db, args.projectId, args.notes);
     case 'deal-history': return dealDeskHistory(db, args.projectId);
+    case 'deal-timeline': return dealEventHistory(db, args.projectId);
+    case 'undo-deal-event': return undoDealEvent(db, args.eventId ?? args.id);
+    case 'record-proposal-sent': return recordProposalSent(db, await dealNoteId(db, args), args, actor === 'athena' ? 'athena' : 'richard');
     case 'undo-deal-update': return undoDealUpdate(db, args.updateId ?? args.id);
     case 'refresh-meeting-prep': void refreshMeetingPrep(db, trigger).catch(log('Meeting prep')); return { started: true };
     case 'accept-promise': return decidePromise(db, args.id, true, actor);
     case 'dismiss-promise': return decidePromise(db, args.id, false, actor);
     case 'accept-cadence': return decideCadence(db, args.id, true, actor);
     case 'dismiss-cadence': return decideCadence(db, args.id, false, actor);
-    case 'accept-chase': return acceptChase(db, args.id);
+    case 'accept-chase': return acceptChase(db, args.id, actor);
     case 'dismiss-chase': return dismissChase(db, args.id);
     case 'create-deal-draft': return createDealDraft(db, args.updateId ?? args.id);
-    case 'set-deal-stage': return setDealStage(db, await dealNoteId(db, args), args.stage);
+    case 'set-deal-stage': return setDealStage(db, await dealNoteId(db, args), args.stage, args, actor === 'athena' ? 'athena' : 'richard');
     case 'confirm-cfp': return decideCfp(db, str(args.id, 'the CFP id'), true, actor);
     case 'dismiss-cfp': return decideCfp(db, str(args.id, 'the CFP id'), false, actor);
     case 'enable-proposal-type': await setProposalTypeEnabled(db, proposalType(args.type), true); return proposalReport(db);

@@ -21,6 +21,7 @@ export interface GoalMove {
 export interface GoalBrief {
   week: string; generatedAt: string; trigger: 'job' | 'manual' | 'athena'; current: boolean;
   health: Array<{ goalId: GoalId; health: GoalHealth }>; moves: GoalMove[];
+  dealPipeline?: Array<{ projectId: string; name: string; stage: string | null; stageAgeDays: number | null; stalled: boolean }>;
 }
 export interface DateProposal { id: string; taskId: string; taskTitle: string; currentDue: string; proposedDue: string; reason: string; status: 'proposed' | 'accepted' | 'dismissed' }
 export interface GoalScore {
@@ -34,6 +35,7 @@ export interface TidyItem { id: string; kind: TidyKind; entityId: string; title:
 export type DecisionAction = 'drop' | 'task' | 'note' | 'spark';
 export interface Scorecard {
   week: string; generatedAt: string; trigger: 'job' | 'manual' | 'athena'; current: boolean; undoUntil: string | null; goals: GoalScore[];
+  dealPipeline?: DealPipelineSummary;
   athena: { proposed: number; accepted: number; done: number; dismissed: number; ignored: number; drafts: number; research: number; summary: string };
   tidy: { items: TidyItem[]; note: string | null; batchId: string | null; appliedAt: string | null; applied: number; excluded: string[]; undoneAt: string | null; actions?: Record<string, DecisionAction> };
 }
@@ -65,11 +67,24 @@ export interface DealUpdate {
   id: string; projectId: string; noteId: string; trigger: string; summary: string; changes: DealChange[];
   followUp: DealFollowUp | null; draftId: string | null; createdAt: string; undoneAt: string | null; canUndo: boolean;
 }
-export interface DealDeskRow { projectId: string; name: string; noteId: string | null; stage: string | null; latest: DealUpdate | null }
+export interface DealEvent {
+  id: string; projectId: string; noteId: string; type: 'stage' | 'proposal-sent' | 'outcome';
+  fromStage: string | null; toStage: string | null; createdAt: string; stageSinceAt: string | null;
+  proposalDate: string | null; proposalKind: 'new' | 'revision' | null; evidenceType: 'draft' | 'note' | 'word' | null; evidence: string | null;
+  outcomeDate: string | null; outcomeReason: string | null; lesson: string | null; valueText: string | null;
+  undoneAt: string | null; canUndo: boolean;
+}
+export interface DealPipelineSummary { summary: string; byStage: Partial<Record<string, number>>; stalled: string[]; won: number; lost: number }
+export interface DealDeskRow {
+  projectId: string; name: string; noteId: string | null; stage: string | null; stageSince: string | null; stageAgeDays: number | null;
+  lastActivityAt: string | null; stalled: boolean; nextStep: string | null; nextStepOwner: string | null;
+  outcome: DealEvent | null; latestEvent: DealEvent | null; latest: DealUpdate | null;
+}
 export interface DraftText { channel: 'email' | 'slack' | 'teams'; to: string; subject: string; body: string }
 export interface PrepCard {
   id: string; time: string; meeting: string; attendees: string[]; lastExchange: string;
   ourPromises: string[]; theirPromises: string[]; talkingPoints: string[]; projectId: string | null; dealNoteId: string | null;
+  dealStage: string | null; dealStageAgeDays: number | null;
 }
 export interface PromiseProposal {
   held?: boolean;
@@ -77,8 +92,9 @@ export interface PromiseProposal {
   draft: DraftText | null; status: 'proposed' | 'accepted' | 'dismissed'; taskId: string | null; draftId: string | null; decidedAt: string | null;
 }
 export interface ChaseProposal {
-  held?: boolean; id: string; taskId: string; taskTitle: string; waitingOn: string; workingDays: number;
+  held?: boolean; id: string; taskId: string | null; taskTitle: string; waitingOn: string; workingDays: number;
   draft?: DraftText; draftId: string | null; at: string; status: 'proposed' | 'accepted' | 'dismissed'; decidedAt?: string | null;
+  dealProjectId?: string; dealNoteId?: string; dealCycle?: string; dealStalledDays?: number; dealStage?: string;
 }
 export interface CadenceNudge {
   held?: boolean;
@@ -113,7 +129,7 @@ export interface ProactiveOverview {
   cfps: { shortlist: CfpCard[]; scheduled: CfpSchedule[] };
   ledger: ProposalReport;
 }
-export type ProactiveAction = 'run-deal-desk' | 'set-deal-stage' | 'update-deal-from-notes' | 'deal-history' | 'undo-deal-update' | 'create-deal-draft' | 'refresh-meeting-prep'
+export type ProactiveAction = 'run-deal-desk' | 'set-deal-stage' | 'update-deal-from-notes' | 'deal-history' | 'deal-timeline' | 'undo-deal-event' | 'record-proposal-sent' | 'undo-deal-update' | 'create-deal-draft' | 'refresh-meeting-prep'
   | 'accept-promise' | 'dismiss-promise' | 'accept-cadence' | 'dismiss-cadence' | 'accept-chase' | 'dismiss-chase' | 'resume-paused' | 'stop-paused'
   | 'confirm-cfp' | 'dismiss-cfp' | 'enable-proposal-type' | 'disable-proposal-type';
 

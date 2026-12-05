@@ -4,14 +4,14 @@
  * after repeated failures. Proposals surface in peak hours, at most three at a time; held items stay in Athena's context.
  * Everything reads GET /api/today/proactive and acts through the same actions as Athena's manage_proactive tool.
  */
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, Renew } from '@carbon/icons-react';
 import { api } from '../../services/api';
-import { DealStageBadge } from '../../notes/DealStage';
+import { DealEventDialog, DealStageBadge } from '../../notes/DealStage';
 import { describeApiError, requireApiData } from '../../services/apiError';
-import type { CadenceNudge, ChaseProposal, LoopPause, PrepCard, ProactiveAction, ProactiveOverview, PromiseProposal } from '../../types/goals';
+import type { CadenceNudge, ChaseProposal, DealDeskRow, LoopPause, PrepCard, ProactiveAction, ProactiveOverview, PromiseProposal } from '../../types/goals';
 
 export const PROACTIVE_KEY = ['today', 'proactive'] as const;
 const POLL_MS = 4_000;
@@ -35,9 +35,15 @@ function useProactiveAction() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async ({ action, args }: { action: ProactiveAction; args?: Record<string, unknown>; key?: string }) => requireApiData(await api.proactiveAction(action, args)),
-    onSuccess: async data => {
+    onSuccess: async (data, variables) => {
       qc.setQueryData(PROACTIVE_KEY, data.overview);
-      await Promise.all([qc.invalidateQueries({ queryKey: ['tasks'] }), qc.invalidateQueries({ queryKey: ['work-drafts'] }), qc.invalidateQueries({ queryKey: ['today', 'goals'] })]);
+      const dealChanged = ['run-deal-desk', 'set-deal-stage', 'record-proposal-sent', 'undo-deal-event', 'undo-deal-update'].includes(variables.action);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['tasks'] }),
+        qc.invalidateQueries({ queryKey: ['work-drafts'] }),
+        qc.invalidateQueries({ queryKey: ['today', 'goals'] }),
+        ...(dealChanged ? [qc.invalidateQueries({ queryKey: ['deal-stages'] })] : []),
+      ]);
     },
   });
 }
@@ -45,7 +51,7 @@ function useProactiveAction() {
 /** Compact summary for Athena's page context; manage_proactive status returns the full records. */
 export function proactiveContext(data: ProactiveOverview | undefined): string {
   if (!data) return 'Proactive work: not loaded yet; use manage_proactive status.';
-  const deals = data.deals.rows.map(d => `- ${d.name} [${d.projectId}]${d.noteId ? ` brief note ${d.noteId}` : ' no brief yet'}${d.stage ? `, stage ${d.stage}` : ''}${d.latest ? `; latest change ${when(d.latest.createdAt, true)}: ${d.latest.summary}${d.latest.undoneAt ? ' (undone)' : ''}${d.latest.draftId ? ` follow-up draft ${d.latest.draftId}` : d.latest.followUp && !d.latest.undoneAt ? ` suggested follow-up to ${d.latest.followUp.to || 'recipient'} (no draft yet; create-deal-draft)` : ''} [update ${d.latest.id}]` : ''}`);
+  const deals = data.deals.rows.map(d => `- ${d.name} [${d.projectId}]${d.noteId ? ` brief note ${d.noteId}` : ' no brief yet'}${d.stage ? `, stage ${d.stage}${d.stageAgeDays === null ? ' (stage date unknown)' : ` for ${d.stageAgeDays} days`}` : ''}${d.stalled ? ' STALLED: 14+ days without a stage move/evidence and no open next step' : ''}${d.outcome ? `; latest outcome ${d.outcome.toStage} on ${d.outcome.outcomeDate}: ${d.outcome.outcomeReason}${d.outcome.lesson ? `; lesson: ${d.outcome.lesson}` : ''}${d.outcome.valueText ? `; value: ${d.outcome.valueText}` : ''}` : ''}${d.latestEvent ? `; latest deal event ${d.latestEvent.type} ${when(d.latestEvent.createdAt, true)}${d.latestEvent.proposalKind ? ` (${d.latestEvent.proposalKind})` : ''}${d.latestEvent.evidence ? `; evidence: ${d.latestEvent.evidence}` : ''} [event ${d.latestEvent.id}]` : ''}${d.latest ? `; latest brief change ${when(d.latest.createdAt, true)}: ${d.latest.summary}${d.latest.undoneAt ? ' (undone)' : ''}${d.latest.draftId ? ` follow-up draft ${d.latest.draftId}` : d.latest.followUp && !d.latest.undoneAt ? ` suggested follow-up to ${d.latest.followUp.to || 'recipient'} (no draft yet; create-deal-draft)` : ''} [update ${d.latest.id}]` : ''}`);
   const prep = data.meetingPrep;
   const open = <T extends { status: string }>(xs: T[]): T[] => xs.filter(x => x.status === 'proposed');
   const held = (x: { held?: boolean }): string => (x.held ? ' (held for the next peak window)' : '');
@@ -55,7 +61,7 @@ export function proactiveContext(data: ProactiveOverview | undefined): string {
     `Paused by Athena after repeated failures: ${(data.paused ?? []).filter(p => p.status === 'open').map(p => `[${p.key}] ${p.question}`).join('; ') || 'none'}.`,
     data.timing ? `Timing: ${data.timing.peak ? 'peak hours now' : `outside peak hours; next window ${when(data.timing.nextWindow, true)}`}; ${data.timing.held} proposal${data.timing.held === 1 ? '' : 's'} held.` : 'Timing: unknown.',
     `Promises awaiting a decision: ${open(prep.promises).map(p => `[${p.id}] ${p.owner === 'richard' ? 'Richard' : p.who} — ${p.text}${held(p)}`).join('; ') || 'none'}.`,
-    `Chases: ${open(prep.chases).map(c => `[${c.id}] ${c.taskTitle} (${c.waitingOn ? `waiting on ${c.waitingOn}, ` : ''}${c.workingDays} working days, ${c.draftId ? `draft ${c.draftId}` : 'no draft until accepted'})${held(c)}`).join('; ') || 'none'}.`,
+    `Chases: ${open(prep.chases).map(c => `[${c.id}] ${c.taskTitle}${c.dealProjectId ? ` [deal ${c.dealProjectId}, stage ${c.dealStage ?? 'unknown'}, stalled ${c.dealStalledDays ?? c.workingDays} days]` : ''} (${c.waitingOn ? `waiting on ${c.waitingOn}, ` : ''}${c.dealProjectId ? '' : `${c.workingDays} working days, `}${c.draftId ? `draft ${c.draftId}` : 'no draft until accepted'})${held(c)}`).join('; ') || 'none'}.`,
     `Keep-in-touch: ${open(prep.cadence).map(c => `[${c.id}] ${c.person}, ${c.workingDays} working days${held(c)}`).join('; ') || 'none'}.`,
     `CFP shortlist: ${data.cfps.shortlist.map(c => `[${c.id}] ${c.conference}, deadline ${when(c.deadline)}${held(c)}`).join('; ') || 'none'}. Scheduled: ${data.cfps.scheduled.map(s => `${s.conference} abstract due ${when(s.dueAt)}`).join('; ') || 'none'}.`,
     `Athena's proposals since ${when(data.ledger.since)}: ${data.ledger.proposed} proposed, ${data.ledger.accepted} accepted, ${data.ledger.open} awaiting a decision, ${data.ledger.ignored} ignored, ${data.ledger.dismissed} rejected. Stopped: ${data.ledger.stopped.map(s => s.label).join(', ') || 'none'}.`,
@@ -77,9 +83,25 @@ function HeldNote({ count, data }: { count: number; data: ProactiveOverview | un
 /** Imagine goal: one row per opportunity with its latest logged change, Undo and Open brief. */
 export function DealDesk(): React.ReactElement {
   const q = useProactive();
+  const qc = useQueryClient();
   const act = useProactiveAction();
   const data = q.data?.deals;
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    const runningNow = Boolean(data?.running);
+    if (wasRunning.current && !runningNow) void qc.invalidateQueries({ queryKey: ['deal-stages'] });
+    wasRunning.current = runningNow;
+  }, [data?.running, qc]);
+  const [dialog, setDialog] = useState<{ row: DealDeskRow; state: { kind: 'proposal'; transition: boolean } | { kind: 'outcome'; stage: 'Won' | 'Lost' } } | null>(null);
   const running = Boolean(data?.running) || busy(act, 'run');
+  const confirm = (fields: Record<string, string>): void => {
+    if (!dialog?.row.noteId) return;
+    const args = dialog.state.kind === 'proposal'
+      ? { noteId: dialog.row.noteId, ...fields }
+      : { noteId: dialog.row.noteId, stage: dialog.state.stage, ...fields };
+    act.mutate({ action: dialog.state.kind === 'proposal' ? 'record-proposal-sent' : 'set-deal-stage', args, key: `deal-event:${dialog.row.projectId}` },
+      { onSuccess: () => { setDialog(null); } });
+  };
   return (
     <section className="today-goals__section" aria-labelledby="deal-desk">
       <h4 id="deal-desk">Deal desk</h4>
@@ -90,10 +112,28 @@ export function DealDesk(): React.ReactElement {
         return <li key={row.projectId} className="today-proactive__row">
           <div className="today-goals__measure-top"><span className="today-goals__measure-label">{row.name}{row.stage && <> <DealStageBadge stage={row.stage} /></>}</span>
             {u && <span className="today-brief__meta">{when(u.createdAt, true)}</span>}</div>
+          <p className="today-brief__meta">{row.stageAgeDays === null ? 'Stage age unknown' : `${row.stageAgeDays} days in ${row.stage ?? 'the current stage'}`}
+            {row.stageSince ? ` · since ${when(row.stageSince)}` : ''}{row.stalled ? ' · Stalled' : ''}</p>
           <p className="today-brief__reason">{u ? (u.undoneAt ? `Undone: ${u.summary}` : u.summary) : row.noteId ? 'No changes logged yet.' : 'No brief yet. Athena creates it on the next run.'}</p>
+          {row.outcome && <p className="today-brief__reason"><strong>{row.outcome.toStage} · {row.outcome.outcomeDate}:</strong> {row.outcome.outcomeReason}
+            {row.outcome.lesson ? ` Lesson: ${row.outcome.lesson}` : ''}{row.outcome.valueText ? ` Value: ${row.outcome.valueText}` : ''}</p>}
+          {row.latestEvent && <p className="today-brief__meta">Latest event: {row.latestEvent.type === 'proposal-sent'
+            ? `${row.latestEvent.proposalKind === 'new' ? 'New proposal' : 'Proposal revision'} recorded ${when(row.latestEvent.proposalDate ?? row.latestEvent.createdAt)}${row.latestEvent.evidence ? ` · ${row.latestEvent.evidence}` : ''}`
+            : row.latestEvent.type === 'outcome' ? `${row.latestEvent.toStage} outcome recorded ${when(row.latestEvent.outcomeDate ?? row.latestEvent.createdAt)}`
+              : `Stage changed to ${row.latestEvent.toStage} ${when(row.latestEvent.createdAt)}`}</p>}
           {u && u.changes.length > 0 && !u.undoneAt && <p className="today-brief__meta">Changed: {u.changes.map(c => c.section).join(', ')}</p>}
           <div className="today-brief__actions">
             {row.noteId && <Link className="today-brief__quiet" to={noteLink(row.noteId)}>Open brief <ArrowRight size={16} /></Link>}
+            {row.noteId && row.stage !== 'Won' && row.stage !== 'Lost' && <button type="button" className="today-brief__quiet" disabled={act.isPending}
+              onClick={() => { setDialog({ row, state: { kind: 'proposal', transition: false } }); }}>Record proposal sent</button>}
+            {row.noteId && row.stage !== 'Won' && row.stage !== 'Lost' && <>
+              <button type="button" className="today-brief__quiet" disabled={act.isPending}
+                onClick={() => { setDialog({ row, state: { kind: 'outcome', stage: 'Won' } }); }}>Record Won</button>
+              <button type="button" className="today-brief__quiet" disabled={act.isPending}
+                onClick={() => { setDialog({ row, state: { kind: 'outcome', stage: 'Lost' } }); }}>Record Lost</button>
+            </>}
+            {row.latestEvent?.canUndo && <button type="button" className="today-brief__quiet" disabled={act.isPending}
+              onClick={() => { act.mutate({ action: 'undo-deal-event', args: { eventId: row.latestEvent?.id }, key: `undo-event:${row.projectId}` }); }}>Undo event</button>}
             {u?.draftId && <Link className="today-brief__quiet" to={draftLink(u.draftId)}>Open follow-up draft <ArrowRight size={16} /></Link>}
             {u?.followUp && !u.draftId && !u.undoneAt && <button type="button" className="today-brief__quiet" disabled={act.isPending}
               onClick={() => { act.mutate({ action: 'create-deal-draft', args: { updateId: u.id }, key: `draft:${u.id}` }); }}>
@@ -110,6 +150,8 @@ export function DealDesk(): React.ReactElement {
       </div>
       <p className="today-brief__meta">Athena edits each brief directly every weekday at 10:30 and logs every change. Athena suggests follow-ups; a draft is created only when you choose Create follow-up draft, and nothing is sent.</p>
       <ActionError m={act} />
+      {dialog && <DealEventDialog state={dialog.state} onClose={() => { setDialog(null); }} onConfirm={confirm}
+        busy={act.isPending} error={act.isError ? describeApiError(act.error) : undefined} />}
     </section>
   );
 }
@@ -168,7 +210,10 @@ function PrepCardView({ card }: { card: PrepCard }): React.ReactElement {
       {list('You promised', card.ourPromises)}
       {list('They promised', card.theirPromises)}
       {list('Talking points', card.talkingPoints)}
-      {card.dealNoteId && <div className="today-brief__actions"><Link className="today-brief__quiet" to={noteLink(card.dealNoteId)}>Open deal brief <ArrowRight size={16} /></Link></div>}
+      {card.dealNoteId && <div className="today-brief__actions">
+        {card.dealStage && <span className="today-brief__meta">{card.dealStage}{card.dealStageAgeDays === null ? ' · stage date unknown' : ` · ${card.dealStageAgeDays} days in stage`}</span>}
+        <Link className="today-brief__quiet" to={noteLink(card.dealNoteId)}>Open deal brief <ArrowRight size={16} /></Link>
+      </div>}
     </li>
   );
 }
@@ -231,9 +276,13 @@ export function MeetingPrepPanel(): React.ReactElement {
         <section className="today-goals__section" aria-labelledby="prep-chases">
           <h4 id="prep-chases">Chases</h4>
           {chases.length === 0 ? <p className="today-brief__empty">{allChases.length ? 'Chases are held for your next peak window.' : 'Nothing has been waiting five working days.'}</p>
-            : <ul className="today-goals__dates">{chases.map(c => <Decision key={c.id} p={c} act={act} accept="accept-chase" dismiss="dismiss-chase" acceptLabel={c.draftId ? 'Accept' : 'Create draft'}>
-              <Link className="today-goals__tidy-title" to={taskLink(c.taskId)}>{c.taskTitle}</Link>
-              <span className="today-brief__meta">{c.waitingOn ? `Waiting on ${c.waitingOn}` : 'Waiting'} for {c.workingDays} working days. {c.draftId ? 'A chase draft is ready.' : `Chase${c.draft?.to ? ` to ${c.draft.to}` : ''} drafted only if you accept.`}</span>
+            : <ul className="today-goals__dates">{chases.map(c => <Decision key={c.id} p={c} act={act} accept="accept-chase" dismiss="dismiss-chase" acceptLabel={c.draftId ? 'Accept' : c.dealProjectId ? 'Create task and draft' : 'Create draft'}>
+                {c.dealNoteId ? <Link className="today-goals__tidy-title" to={noteLink(c.dealNoteId)}>{c.taskTitle}</Link>
+                  : c.taskId ? <Link className="today-goals__tidy-title" to={taskLink(c.taskId)}>{c.taskTitle}</Link>
+                    : <span className="today-goals__tidy-title">{c.taskTitle}</span>}
+                <span className="today-brief__meta">{c.dealProjectId
+                  ? `Stalled ${c.dealStalledDays ?? c.workingDays} days${c.dealStage ? ` in ${c.dealStage}` : ''}. Review and accept to create a linked Plan task and draft.`
+                  : `${c.waitingOn ? `Waiting on ${c.waitingOn}` : 'Waiting'} for ${c.workingDays} working days. ${c.draftId ? 'A chase draft is ready.' : `Chase${c.draft?.to ? ` to ${c.draft.to}` : ''} drafted only if you accept.`}`}</span>
             </Decision>)}</ul>}
         </section>
         <section className="today-goals__section" aria-labelledby="prep-cadence">

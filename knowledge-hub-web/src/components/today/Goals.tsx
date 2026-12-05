@@ -9,6 +9,7 @@ import { ArrowRight, Renew } from '@carbon/icons-react';
 import { api } from '../../services/api';
 import { describeApiError, requireApiData } from '../../services/apiError';
 import { CfpShortlist, DealDesk, ProposalLedger } from './Proactive';
+import { useDealStages } from '../../notes/DealStage';
 import type { GoalAdjustment, GoalHealth, GoalMove, GoalStatus, GoalsOverview, MeasureStatus, ProjectGoal, Scorecard, TidyItem, TidyKind, DecisionAction } from '../../types/goals';
 
 export const GOALS_KEY = ['today', 'goals'] as const;
@@ -59,14 +60,17 @@ export function goalsContext(data: GoalsOverview | null): string {
     const move = goalMove(data, g.id);
     return `- ${g.name} [${g.id}] ${HEALTH[g.health]}: ${g.measures.map(m => `${m.label}: ${m.summary}`).join('; ')}. ${g.openTasks} open, ${g.overdueTasks} overdue.${move ? ` This week's move [${move.id}] (${move.status}): ${move.title}.` : ''}`;
   });
-  const card = data.scorecard?.current ? `\nFriday scorecard ${data.scorecard.week}: ${data.scorecard.athena.summary} Tidy-up: ${data.scorecard.tidy.items.length} items${data.scorecard.tidy.appliedAt ? ', applied' : ', awaiting approval'}.` : '';
+  const pipeline = data.brief?.current && data.brief.dealPipeline?.length
+    ? `\nImagine deal pipeline for this week's move: ${data.brief.dealPipeline.map(d => `${d.name}: ${d.stage ?? 'stage unknown'}${d.stageAgeDays === null ? '' : ` for ${d.stageAgeDays} days`}${d.stalled ? ' (stalled)' : ''}`).join('; ')}.`
+    : '';
+  const card = data.scorecard?.current ? `\nFriday scorecard ${data.scorecard.week}: ${data.scorecard.athena.summary} ${data.scorecard.dealPipeline?.summary ?? ''} Tidy-up: ${data.scorecard.tidy.items.length} items${data.scorecard.tidy.appliedAt ? ', applied' : ', awaiting approval'}.` : '';
   const st = data.settings;
   const goalName = (id: ProjectGoal | null | undefined): string => (id === 'none' ? 'no goal' : data.goals.find(g => g.id === id)?.name ?? 'undecided');
   const adjustments = st.adjustments.filter(a => a.status === 'proposed');
   const review = `\nMonthly goal review (last ${st.lastReview ? date(st.lastReview) : 'never'}${data.reviewRunning ? ', running now' : ''}): ${adjustments.map(a => `[${a.id}] ${a.kind} ${a.from} → ${a.to} (${a.reason})`).join('; ') || 'no adjustments waiting'}.`
     + `\nWorkstream links: ${st.links.projects.map(p => `${p.name} [${p.id}] → ${goalName(p.goalId)}`).join('; ') || 'none'}.`
     + `\nOpen tasks not linked to a goal: ${st.links.unlinkedTasks.length ? st.links.unlinkedTasks.slice(0, 20).map(t => `[${t.id}] ${t.title}`).join('; ') : 'none'}${st.links.unlinkedTasks.length > 20 ? ` and ${st.links.unlinkedTasks.length - 20} more` : ''}.`;
-  return `Your goals (manage_goals status returns full measures, moves, scorecard and tidy items):\n${lines.join('\n')}${card}${review}`;
+  return `Your goals (manage_goals status returns full measures, moves, scorecard and tidy items):\n${lines.join('\n')}${pipeline}${card}${review}`;
 }
 
 export function goalListMeta(goal: GoalStatus): string {
@@ -94,6 +98,8 @@ function Generate({ which, goals }: { which: 'brief' | 'scorecard'; goals: Retur
 
 function MeasureRow({ m }: { m: MeasureStatus }): React.ReactElement {
   const [note, setNote] = useState('');
+  const dealStages = useDealStages(m.id === 'imagine-proposals');
+  const dealNotes = Object.values(dealStages.data ?? {}).flatMap(deal => deal.noteId ? [{ ...deal, noteId: deal.noteId }] : []);
   const record = useGoalAction((input: { count?: number; done?: boolean }) => api.recordGoalProgress({ measureId: m.id, ...input, ...(note.trim() ? { note: note.trim() } : {}) })
     .then(r => { requireApiData(r); setNote(''); }));
   const unit = (m.unit ?? '').replace(/s$/, '');
@@ -102,7 +108,16 @@ function MeasureRow({ m }: { m: MeasureStatus }): React.ReactElement {
       <div className="today-goals__measure-top"><span className="today-goals__measure-label">{m.label}</span><Health health={m.health} /></div>
       <p className="today-brief__reason">{m.summary}</p>
       {m.recent[0] && <p className="today-brief__meta">Last recorded {date(m.recent[0].at)}{m.recent[0].note ? ` · ${m.recent[0].note}` : ''}{m.recent[0].actor === 'athena' ? ' · by Athena' : ''}</p>}
-      {m.manual && <div className="today-goals__record">
+      {m.manual && m.id === 'imagine-proposals' && <div className="today-goals__record">
+        <p className="today-brief__meta">Record each proposal from its Deal desk so the date, evidence and revision history stay together.</p>
+        {dealStages.isLoading && <span className="today-brief__meta">Loading Deal desk notes…</span>}
+        {!dealStages.isLoading && !dealNotes.length && !dealStages.error && <span className="today-brief__meta">No Deal desk notes are available yet.</span>}
+        {dealNotes.map(deal => <Link key={deal.noteId} className="today-brief__quiet" to={`/think?note=${encodeURIComponent(deal.noteId)}`}>
+          {deal.name} · {deal.stage ?? 'Stage not set'} <ArrowRight size={16} />
+        </Link>)}
+        {dealStages.error && <p className="today-brief__error" role="alert">{describeApiError(dealStages.error)}</p>}
+      </div>}
+      {m.manual && m.id !== 'imagine-proposals' && <div className="today-goals__record">
         <label className="today-brief__sr" htmlFor={`goal-note-${m.id}`}>Note for {m.label}</label>
         <input id={`goal-note-${m.id}`} value={note} maxLength={200} placeholder="Optional note, e.g. who it went to" onChange={e => { setNote(e.target.value); }} />
         {m.kind === 'count'
@@ -334,6 +349,7 @@ export function ScorecardDetail({ goals, onAsk }: { goals: ReturnType<typeof use
       <h3>Friday scorecard</h3>
       {!card ? <p className="today-brief__empty">No scorecard yet. Athena scores the week on Friday at 16:00, or score it now.</p> : <>
         {!card.current && <p className="today-brief__meta">This scorecard is from a previous week.</p>}
+        {card.dealPipeline && <p className="today-brief__reason" aria-label="Imagine deal pipeline">{card.dealPipeline.summary}</p>}
         <ul className="today-goals__scores">{card.goals.map(g => <li key={g.goalId}>
           <div className="today-goals__measure-top"><span className="today-goals__measure-label">{g.goalName}</span>
             <span className="today-goals__trend">{g.healthAtBrief && g.healthAtBrief !== g.health && <span className="today-brief__meta">{HEALTH[g.healthAtBrief]} →</span>}<Health health={g.health} /></span></div>

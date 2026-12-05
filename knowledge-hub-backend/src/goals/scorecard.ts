@@ -16,6 +16,7 @@ import { textToBlocks } from '../ai/markdownToNoteBlocks.js';
 import { createNoteRecord } from '../routes/notes.js';
 import { createSpark, deleteSpark } from '../services/sparkService.js';
 import { decideProposal, evaluateAutoOff, proposalReport, recordProposal, type ProposalReport } from './proposals.js';
+import { dealDeskStatus, summariseDealPipeline, type DealPipelineSummary } from './dealDesk.js';
 
 const SCORECARD_KEY = 'goals-scorecard';
 const UNDO_KEY = 'goals-tidy-undo';
@@ -49,6 +50,7 @@ export type DecisionAction = 'drop' | 'task' | 'note' | 'spark';
 const DECISION_ACTIONS: readonly DecisionAction[] = ['drop', 'task', 'note', 'spark'];
 export interface Scorecard {
   week: string; generatedAt: string; trigger: 'job' | 'manual' | 'athena'; goals: GoalScore[];
+  dealPipeline?: DealPipelineSummary;
   athena: { proposed: number; accepted: number; done: number; dismissed: number; ignored: number; drafts: number; research: number; summary: string };
   /** Every proactive proposal type over the last seven days, and the types Athena (or Richard) has switched off. */
   ledger?: ProposalReport;
@@ -126,6 +128,7 @@ async function generate(db: Pool, trigger: Scorecard['trigger']): Promise<Scorec
   const week = weekOf();
   const weekStart = `${week}T00:00:00Z`;
   const status = await goalsStatus(db);
+  const dealPipeline = summariseDealPipeline(await dealDeskStatus(db));
   const brief = await getGoalBrief(db);
   const thisWeek = brief?.week === week ? brief : null;
   const projects = (await db.query<{ id: string; name: string }>('SELECT id, name FROM projects ORDER BY name')).rows;
@@ -148,7 +151,7 @@ async function generate(db: Pool, trigger: Scorecard['trigger']): Promise<Scorec
     goals: perGoal.map(x => ({ goalId: x.g.id, name: x.g.name, health: x.s.health, measures: x.s.measures.map(m => `${m.label}: ${m.summary}`),
       completedThisWeek: x.completed.slice(0, 10).map(t => t.title), openTasks: x.s.openTasks,
       weeklyMove: x.move ? { title: x.move.title, status: x.move.status, done: x.move.acceptedTaskId ? doneIds.has(x.move.acceptedTaskId) : false } : null,
-      overdue: x.overdue })),
+      overdue: x.overdue, ...(x.g.id === 'imagine' ? { dealPipeline: dealPipeline.summary } : {}) })),
     unfiled: tidy.files.map(f => ({ key: f.key, type: f.type, title: f.title })),
     projects: projects.map(p => ({ projectId: p.id, name: p.name })),
   };
@@ -209,7 +212,7 @@ async function generate(db: Pool, trigger: Scorecard['trigger']): Promise<Scorec
     const stopped = ledger.stopped.filter(s => stoppedNow.includes(s.type));
     if (stopped.length) athena.summary += ` You ignored ${stopped.map(s => s.label.toLowerCase()).join(' and ')} three weeks running, so I have stopped proposing them; switch them back on below if you want them.`;
   }
-  const card: Scorecard = { week, generatedAt: new Date().toISOString(), trigger, goals, athena, ...(ledger ? { ledger } : {}),
+  const card: Scorecard = { week, generatedAt: new Date().toISOString(), trigger, goals, dealPipeline, athena, ...(ledger ? { ledger } : {}),
     tidy: { items: tidy.items, note: tidy.note, batchId: null, appliedAt: null, applied: 0, excluded: [], undoneAt: null } };
   await writeState(db, SCORECARD_KEY, card, tidy.items.length);
   return card;
