@@ -60,6 +60,7 @@ const tests = frontend ? [
   '../knowledge-hub-web/tests/useCaseView.test.ts',
   '../knowledge-hub-web/tests/savedViews.test.ts',
   '../knowledge-hub-web/tests/noteDraftStorage.test.ts',
+  '../knowledge-hub-web/tests/memoryBuildSpec.test.ts',
   '../knowledge-hub-web/tests/diagramDraftStorage.test.ts',
   '../knowledge-hub-web/tests/documentList.test.ts',
   '../knowledge-hub-web/tests/blogPostEditor.test.tsx',

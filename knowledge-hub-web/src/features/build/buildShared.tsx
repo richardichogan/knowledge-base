@@ -7,9 +7,11 @@ import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { isAxiosError } from 'axios';
 import { api, type BuildSpecWithTasks } from '../../services/api';
+import type { AthenaMemory } from '../../types';
 import type { ApiResponse } from '../../types/apiResponse';
 import { AppDialog } from '../../components/AppDialog';
 import { BlockingProgress } from '../../components/BlockingProgress';
+import { createMemoryImplementationSpec } from './memoryBuildSpec';
 
 const REPO_LIST_STALE_MS = 5 * 60_000;
 
@@ -50,7 +52,8 @@ export const RepoField: React.FC<{ value: string; repos: string[]; onChange: (v:
   </label>
 );
 
-type Source = { kind: 'note'; noteId: string } | { kind: 'output'; outputId: string };
+type Source = { kind: 'note'; noteId: string } | { kind: 'output'; outputId: string }
+  | { kind: 'memory'; memory: Pick<AthenaMemory, 'id' | 'revision' | 'kind' | 'content' | 'scopeType' | 'scopeValue' | 'status'> };
 
 const REPO_PATTERN = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
 const REPO_DEBOUNCE_MS = 400;
@@ -126,22 +129,40 @@ export const SendToBuildDialog: React.FC<{ source: Source; onClose: () => void }
     const branch = baseBranch.trim() !== '' ? { baseBranch: baseBranch.trim() } : {};
     const req: Promise<ApiResponse<BuildSpecWithTasks>> = source.kind === 'note'
       ? api.createBuildSpecFromNote({ noteId: source.noteId, repo, ...branch })
-      : api.createBuildSpecFromOutput({ outputId: source.outputId, repo, ...branch });
+      : source.kind === 'output'
+        ? api.createBuildSpecFromOutput({ outputId: source.outputId, repo, ...branch })
+        : (() => {
+          const draft = createMemoryImplementationSpec(source.memory);
+          return api.createBuildSpec({
+            title: draft.title,
+            repo,
+            specMarkdown: draft.specMarkdown,
+            ...branch,
+            autoMerge: false,
+            useWorkBranch: true,
+          });
+        })();
     void req.then((r) => { const spec = unwrap(r); onClose(); navigate(`/build?spec=${spec.id}`); })
       .catch((e: unknown) => { setError(describeBuildError(e)); })
       .finally(() => { setBusy(false); });
   };
 
   return (
-    <AppDialog title="Send to Build" onClose={() => { if (!busy) onClose(); }}
+    <AppDialog title={source.kind === 'memory' ? 'Implement this entry' : 'Send to Build'} onClose={() => { if (!busy) onClose(); }}
       actions={<>
-        <button type="button" className="kh-dialog__button" onClick={onClose}>Cancel</button>
-        <button type="button" className="kh-dialog__button kh-dialog__button--primary" disabled={busy || repo === ''} onClick={send}>{busy ? 'Creating…' : 'Create spec'}</button>
+        <button type="button" className="kh-dialog__button" disabled={busy} onClick={() => { if (!busy) onClose(); }}>Cancel</button>
+        <button type="button" className="kh-dialog__button kh-dialog__button--primary" disabled={busy || repo === ''} onClick={send}>{busy ? 'Creating…' : source.kind === 'memory' ? 'Create Build draft' : 'Create spec'}</button>
       </>}>
       <BlockingProgress message={busy ? 'Creating build spec...' : null} />
       <p className="kh-dialog__intro">
-        Creates a build spec from this {source.kind === 'note' ? 'note' : 'output'}. You can review it and decompose it into agent tasks before anything is sent to GitHub.
+        {source.kind === 'memory'
+          ? 'Creates a reviewable Build draft. The implementation agent must first check for an exact existing code control; otherwise it will implement the smallest code-backed enforcement. This does not change the saved entry or start any work.'
+          : `Creates a build spec from this ${source.kind === 'note' ? 'note' : 'output'}. You can review it and decompose it into agent tasks before anything is sent to GitHub.`}
       </p>
+      {source.kind === 'memory' && <div className="build-memory-source">
+        <p className="build-memory-source__meta">Active {source.memory.kind} · {source.memory.scopeType}{source.memory.scopeValue ? `: ${source.memory.scopeValue}` : ''} · revision {source.memory.revision}</p>
+        <p className="build-memory-source__content">{source.memory.content}</p>
+      </div>}
       <div className="build-send-dialog__fields">
         <RepoField value={repo} repos={repos} onChange={(r) => { setRepo(r); setBaseBranch(''); }} listId="build-send-repo-options" />
         <BranchField repo={repo} value={baseBranch} onChange={setBaseBranch} />

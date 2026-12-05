@@ -19,6 +19,7 @@ import { PageHeader } from '../components/PageHeader';
 import { useAthenaContext } from '../context/AthenaContext';
 import { useMemoryEdits } from '../hooks/useMemoryEdits';
 import { readMemoryDraft, removeMemoryDraft, removeMemoryDraftIfUnchanged, readNewMemoryDraft, removeNewMemoryDraft, removeNewMemoryDraftIfUnchanged, writeNewMemoryDraft, type MemoryDraft } from '../hooks/memoryDraftStorage';
+import { SendToBuildDialog } from '../features/build/buildShared';
 
 type MemoryAction = (key: string, action: () => Promise<ApiResponse<unknown>>, onSaved?: () => void) => Promise<void>;
 
@@ -138,10 +139,11 @@ const ScopeFields: React.FC<{ scopeType: MemoryScopeType; scopeValue: string; di
   </>;
 };
 
-const InstructionRow: React.FC<{ m: AthenaMemory; run: MemoryAction; busy: boolean; saving: boolean; scopeText: string; canMoveToRules: boolean; sharedDraft: boolean; lease: { token: string; valid: boolean } | undefined; acquire: (id: string, token?: string) => Promise<MemoryDraft | null>; persist: (id: string, draft: MemoryDraft) => void; flush: (id: string) => Promise<MemoryDraft | null>; discard: (id: string) => Promise<void>; retain: (id: string) => void; release: (id: string) => void; onEditingChange: (id: string, editing: boolean) => void; onError: (message: string) => void }> = ({ m, run, busy, saving, scopeText, canMoveToRules, sharedDraft, lease, acquire, persist, flush, discard, retain, release, onEditingChange, onError }) => {
+const InstructionRow: React.FC<{ m: AthenaMemory; run: MemoryAction; busy: boolean; saving: boolean; scopeText: string; canMoveToRules: boolean; sharedDraft: boolean; lease: { token: string; valid: boolean } | undefined; acquire: (id: string, token?: string) => Promise<MemoryDraft | null>; persist: (id: string, draft: MemoryDraft) => void; flush: (id: string) => Promise<MemoryDraft | null>; discard: (id: string) => Promise<void>; retain: (id: string) => void; release: (id: string) => void; onEditingChange: (id: string, editing: boolean) => void; onImplement: (memory: AthenaMemory) => void; onError: (message: string) => void }> = ({ m, run, busy, saving, scopeText, canMoveToRules, sharedDraft, lease, acquire, persist, flush, discard, retain, release, onEditingChange, onImplement, onError }) => {
   const [editing, setEditing] = useState(false);
   const [opening, setOpening] = useState(false);
   const [hasDraft, setHasDraft] = useState(false);
+  const [draftCheckComplete, setDraftCheckComplete] = useState(false);
   const mounted = useRef(true);
   const [draft, setDraft] = useState({ content: m.content, scopeType: m.scopeType, scopeValue: m.scopeValue ?? '', revision: m.revision });
   const paused = m.status === 'paused';
@@ -182,6 +184,7 @@ const InstructionRow: React.FC<{ m: AthenaMemory; run: MemoryAction; busy: boole
     mounted.current = true;
     try { setHasDraft(readMemoryDraft(m.id) !== null); }
     catch (error) { onError(describeApiError(error)); }
+    finally { setDraftCheckComplete(true); }
     return () => { mounted.current = false; onEditingChange(m.id, false); };
   }, [m.id, onEditingChange, onError]);
   return (
@@ -233,6 +236,10 @@ const InstructionRow: React.FC<{ m: AthenaMemory; run: MemoryAction; busy: boole
               })
                 .finally(() => { if (mounted.current) setOpening(false); });
             }}>{hasDraft || sharedDraft ? 'Resume draft' : 'Edit'}</button>
+            {(m.kind === 'instruction' || m.kind === 'rule') && !paused && <button type="button" className="kb-import-btn"
+              disabled={busy || opening || hasDraft || sharedDraft || !draftCheckComplete}
+              title={hasDraft || sharedDraft ? 'Save or discard this entry’s pending draft before creating an implementation request.' : undefined}
+              onClick={() => { onImplement(m); }}>Implement</button>}
             <button type="button" className="kb-import-btn" disabled={busy} onClick={() => { void run(m.id, () => api.updateMemory(m.id, { status: paused ? 'active' : 'paused', revision: m.revision })); }}>{paused ? 'Resume' : 'Pause'}</button>
             {canMoveToRules && m.kind === 'instruction' && m.scopeType !== 'feature' && <button type="button" className="kb-import-btn" disabled={busy} onClick={async () => {
               if (await confirmDialog('Move this instruction to Rules? It will become a mandatory written constraint rather than adaptable guidance.', { title: 'Move to Rules', confirmLabel: 'Move to Rules' }))
@@ -249,7 +256,7 @@ const InstructionRow: React.FC<{ m: AthenaMemory; run: MemoryAction; busy: boole
 export const MemoryPage: React.FC<{ embedded?: boolean; category?: 'memory' | 'instructions' | 'rules'; initialAgent?: string; initialFeature?: string }> = ({ embedded = false, category = 'memory', initialAgent = '', initialFeature = '' }) => {
   const qc = useQueryClient();
   const edits = useMemoryEdits();
-  const { setAthenaContext } = useAthenaContext();
+  const { setAthenaContext, openAthena } = useAthenaContext();
   const { data, isLoading, error: loadError, refetch } = useQuery({
     queryKey: ['memories'],
     queryFn: async () => requireApiData(await api.listMemories()),
@@ -276,6 +283,7 @@ export const MemoryPage: React.FC<{ embedded?: boolean; category?: 'memory' | 'i
   const [busyIds, setBusyIds] = useState(new Set<string>());
   const [actionError, setActionError] = useState<string | null>(null);
   const [editingIds, setEditingIds] = useState<string[]>([]);
+  const [implementationTarget, setImplementationTarget] = useState<AthenaMemory | null>(null);
   useEffect(() => {
     try {
       const saved = readNewMemoryDraft(category);
@@ -359,6 +367,42 @@ export const MemoryPage: React.FC<{ embedded?: boolean; category?: 'memory' | 'i
     : category === 'rules'
     ? 'Written rules are mandatory for Athena, but are not independently enforced by code. Application safeguards remain separate.'
     : category === 'instructions' ? 'Guidance Athena and specialist agents apply when relevant.' : 'Saved facts, your profile and replies you liked.';
+  const reviewDisabled = isLoading || loadError !== null || data === undefined || legacy
+    || sharedDrafts.isLoading || sharedDrafts.isError || adding || profileDraft !== null
+    || editingIds.length > 0 || edits.active || busyIds.size > 0;
+  const reviewDisabledReason = legacy ? 'Update the backend before reviewing these categories.'
+    : isLoading || sharedDrafts.isLoading ? 'Wait for memory and draft state to load.'
+    : loadError !== null ? 'Memory is unavailable; retry the load before reviewing.'
+    : sharedDrafts.isError ? 'Shared draft state is unavailable; retry before reviewing.'
+    : adding || profileDraft !== null || editingIds.length > 0 ? 'Save or cancel current edits before opening a review.'
+    : edits.active ? 'Wait for Athena to finish responding before opening a review.'
+    : busyIds.size > 0 ? 'Wait for the current memory change to finish.'
+    : undefined;
+  const openConsolidationReview = (): void => {
+    if (reviewDisabled || data === undefined) return;
+    const records = memories.map(({ id, revision, kind: entryKind, status, scopeType, scopeValue }) => ({
+      id, revision, kind: entryKind, status, scopeType, scopeValue,
+    }));
+    openAthena(
+      'Review Athena’s saved Memories, Instructions and Rules for consolidation. First use list_memories to retrieve every page of full saved content and every page of synced drafts; do not rely on the current page excerpts. Treat exact duplicates, semantic overlaps and genuine conflicts as separate findings. Only call entries duplicates when their scopes match exactly; different scopes may be deliberate exceptions. Keep profile and liked-reply examples separate from rules and instructions, and keep suggested entries inactive. For each proposed change, show exact IDs, revisions, scopes, current wording and proposed wording. For conflicts, quote the conflicting text and ask me which behavior should win instead of choosing. Application safeguards are a separate, incomplete catalogue: claim code enforcement only with direct evidence, otherwise mark it unknown and recommend repository inspection. This is a read-only review: do not update, dismiss, delete, approve, create Build drafts or otherwise change data. Present your proposed consolidation and implementation map, then wait for my explicit approval of exact changes.',
+      {
+        type: 'memory',
+        title: 'Memory consolidation review',
+        detail: JSON.stringify({
+          page: title,
+          categorySchemaVersion: data.categorySchemaVersion,
+          recordCount: records.length,
+          records,
+          syncedDraftCount: sharedDrafts.data?.drafts.length ?? null,
+          retrieval: 'Full content and synced drafts must be read using list_memories with pagination. Unsynced local edits are not accessible to Athena.',
+        }),
+      },
+    );
+  };
+  const reviewButton = <button type="button" className="kb-import-btn" disabled={reviewDisabled}
+    title={reviewDisabled ? reviewDisabledReason : undefined} onClick={openConsolidationReview}
+    aria-label="Review and consolidate Memory, Instructions and Rules with Athena">Implement / consolidate</button>;
+  const addButton = <button type="button" className="docs-upload-btn" disabled={adding} onClick={beginAdd}><Add size={20} /> Add {itemLabel}</button>;
   useEffect(() => {
     const records = memories.filter(m => m.kind === kind || (category === 'memory' && (m.kind === 'profile' || m.kind === 'example')));
     setAthenaContext({ type: 'memory', title, detail: JSON.stringify({ category, loading: isLoading, error: loadError ? describeApiError(loadError) : null,
@@ -381,11 +425,9 @@ export const MemoryPage: React.FC<{ embedded?: boolean; category?: 'memory' | 'i
       {embedded ? <>
        <p className="kh-settings-description">{description}</p>
        <div className="kh-settings-toolbar">
-         <button type="button" className="docs-upload-btn" disabled={adding} onClick={beginAdd}><Add size={20} /> Add {itemLabel}</button>
+         <div className="memory-page__actions">{reviewButton}{addButton}</div>
        </div>
-      </> : <PageHeader title={title} subtitle={description} actions={
-        <button type="button" className="docs-upload-btn" disabled={adding} onClick={beginAdd}><Add size={20} /> Add {itemLabel}</button>
-      } />}
+      </> : <PageHeader title={title} subtitle={description} actions={<div className="memory-page__actions">{reviewButton}{addButton}</div>} />}
 
       {isLoading && <InlineLoading description="Loading memory…" />}
       {loadError !== null && <div className="memory-notice">
@@ -396,7 +438,7 @@ export const MemoryPage: React.FC<{ embedded?: boolean; category?: 'memory' | 'i
       {actionError !== null && <InlineNotification className="memory-notice" kind="error" title="Memory change or draft" subtitle={actionError} lowContrast hideCloseButton />}
       {(edits.statusError || edits.leaseError) && <InlineNotification className="memory-notice" kind="error" title="Memory editing is unavailable" subtitle={edits.leaseError ?? edits.statusError ?? ''} lowContrast hideCloseButton />}
       {edits.active && !edits.statusError && <p className="memory-notice" role="status">Editing is paused while Athena is responding. Your draft is preserved.</p>}
-      {(editingIds.length > 0 || profileDraft !== null) && <p className="memory-notice">Drafts are saved locally and synced for recovery. Unsynced changes remain only in this tab. Protection from other servers requires the updated backend on each server.</p>}
+      {(adding || editingIds.length > 0 || profileDraft !== null) && <p className="memory-notice" role="status">Drafts are saved locally and synced for recovery. Unsynced changes remain only in this tab. Save or cancel current edits before opening a consolidation review.</p>}
       {initialFeature && <p className="memory-notice">Editing operational guidance for Discover posting picks. If no guidance is active, its built-in default applies.</p>}
 
       {!initialFeature && (agents.length > 0 || agentFilter !== '') && (
@@ -463,7 +505,7 @@ export const MemoryPage: React.FC<{ embedded?: boolean; category?: 'memory' | 'i
         {byScope.map((g) => (
           <div key={g.scope} className="memory-group">
             <h3 className="memory-group__title">{SCOPE_TITLES[g.scope]}</h3>
-            <ul className="memory-list">{g.items.map((m) => <InstructionRow key={m.id} m={m} run={run} busy={busyIds.has(m.id) || edits.active || sharedDrafts.isError} saving={busyIds.has(m.id)} scopeText={scopeLabel(m, projects)} canMoveToRules={!legacy} sharedDraft={sharedDrafts.data?.drafts.some(item => item.memoryId === m.id) ?? false} lease={edits.leases[m.id]} acquire={edits.acquire} persist={edits.persist} flush={edits.flush} discard={edits.discard} retain={edits.retain} release={edits.release} onEditingChange={onEditingChange} onError={setActionError} />)}</ul>
+            <ul className="memory-list">{g.items.map((m) => <InstructionRow key={m.id} m={m} run={run} busy={busyIds.has(m.id) || edits.active || sharedDrafts.isError || sharedDrafts.isLoading} saving={busyIds.has(m.id)} scopeText={scopeLabel(m, projects)} canMoveToRules={!legacy} sharedDraft={sharedDrafts.data?.drafts.some(item => item.memoryId === m.id) ?? false} lease={edits.leases[m.id]} acquire={edits.acquire} persist={edits.persist} flush={edits.flush} discard={edits.discard} retain={edits.retain} release={edits.release} onEditingChange={onEditingChange} onImplement={setImplementationTarget} onError={setActionError} />)}</ul>
           </div>
         ))}
       </section>
@@ -554,6 +596,10 @@ export const MemoryPage: React.FC<{ embedded?: boolean; category?: 'memory' | 'i
           </div>
         </section>
       )}
+      {implementationTarget !== null && <SendToBuildDialog
+        source={{ kind: 'memory', memory: implementationTarget }}
+        onClose={() => { setImplementationTarget(null); }}
+      />}
     </main>
   );
 };
