@@ -2,16 +2,72 @@
 
 **Status:** Validated
 
-## Current release — Broader Athena research retrieval
+## Current release — Checkpointed internal research continuation (v378)
+
+- Continue commissioned internal research automatically when a retrieval,
+  source, wall-time, or model-round budget prevents a complete pass. Preserve
+  internal evidence, the interim report, reviewer feedback, and pass count
+  across worker passes. Do not approve a partial result; stop only when
+  readiness passes or a pass adds no new evidence, leaving an unresolved job
+  incomplete with its evidence retained.
+- No schema, migration, infrastructure, authentication, role, secret, or
+  frontend changes. Advance the existing backend image from v377 to v378; no
+  frontend deployment is needed. Roll back to backend v377 if verification
+  fails.
+
+**Release validation checklist (AZCLI):**
+- [x] Azure CLI authenticated; existing production subscription and targets
+  confirmed, with backend v377 currently deployed.
+- [x] Bicep compilation passed. Template validation and what-if are not
+  applicable: this is an existing-resource application release with no
+  infrastructure changes.
+- [x] Backend and frontend type checks and production builds passed.
+- [x] Focused chat-research, focused-context, and knowledge-evidence regression
+  suites passed.
+- [x] ACR remote container build passed for the current backend source. The
+  validation image is not deployed.
+- [x] Infrastructure and role assignments are unchanged; `git diff --check`
+  passed.
+
+**Section 7: Validation proof — Checkpointed internal research continuation
+(2026-12-06):**
+
+- Before the release changes, `HEAD` and `origin/main` both pointed to
+  `2eb6007f`. Azure CLI 2.79.0 confirmed the Alliance Tenant Reporting
+  subscription, existing production targets, and deployed image
+  `cad79107555facr.azurecr.io/kh-prod-api:v377`.
+- Backend and frontend `npm run typecheck` and `npm run build` passed.
+  `chat-research.test.ts` passed 9 tests, `knowledge-evidence.test.ts` passed
+  7 tests, and `focused-context.test.ts` passed.
+- `az bicep build --file infra/main.bicep --stdout` passed. Template validation
+  and what-if were not run because no infrastructure is being provisioned or
+  changed. Static review confirmed the infrastructure and role assignments
+  are unchanged.
+- Local Docker could not connect because its daemon was not running. The
+  remote ACR build `cacc` succeeded at 2026-12-06T14:37Z, producing
+  `cad79107555facr.azurecr.io/kh-prod-api:v378-validation`
+  (`sha256:ed87c76c77ba3d420aac4c81ca9ba5b99c88c4b57c9685562c679554e813a202`);
+  this validation image is not deployed.
+- The production dependency install reported 32 existing advisories (2
+  critical and 21 high). Dependency manifests are unchanged; dependency
+  remediation is outside this release.
+- `git diff --check` passed. The frontend source is unchanged, so the existing
+  Static Web App does not need redeployment.
+
+**Post-deployment verification:** To be recorded after the v378 rollout.
+
+## Previous release — Broader Athena research retrieval (v377)
 
 - Deploy the expanded source-backed Iris research path: consider up to 20 public
   candidates per topic, read selected sources, search relevant accessible
   internal collections, follow available paging, and reject incomplete research
   instead of treating a retrieval cutoff as complete. No database schema or
-  migration, infrastructure, authentication, role, secret, or frontend source
+  migration, infrastructure-code, authentication, secret, or frontend source
   changes. Advance the existing backend image from v376 to v377 and publish the
-  matching frontend build to the existing Static Web App. Roll back to backend
-  v376 and the prior frontend bundle if verification fails.
+  matching frontend build to the existing Static Web App. Post-deployment live
+  role verification found that the storage data role belonged to a stale
+  principal; restore the IaC-defined role for the active system identity.
+  Roll back to backend v376 and the prior frontend bundle if verification fails.
 
 **Release validation checklist (AZCLI):**
 - [x] Azure CLI installed/authenticated; existing production subscription and
@@ -25,8 +81,10 @@
   failed files were rerun successfully after correcting the checkpoint-batching
   regression and confirming the document-reading SIGABRT did not reproduce.
 - [x] ACR no-push backend container build passed against the current source.
-- [x] Static role review passed; infrastructure and role assignments are
-  unchanged. Existing Azure Policy findings are audit-only and recorded below.
+- [x] Static role review passed; infrastructure templates are unchanged. Live
+  role verification and the post-deployment assignment reconciliation are
+  recorded below. Existing Azure Policy findings are audit-only and recorded
+  below.
 - [x] `git diff --check` passed.
 
 **Section 7: Validation proof — Broader Athena research retrieval (2026-12-06):**
@@ -56,6 +114,25 @@
 - The container build's `npm ci` audit reported 32 production dependency
   advisories, including 2 critical and 21 high. Dependency manifests are
   unchanged; dependency remediation is outside this research release.
+
+**Post-deployment verification (2026-12-06):**
+- `kh-prod-api-vnet--0000377` is active, Healthy, and RunningAtMaxScale.
+  Log Analytics for that revision recorded
+  `[Server] Listening on port 3000 (production); initializing.` at
+  `2026-12-06T14:19:22.3700756Z` and `Migration complete.` at
+  `2026-12-06T14:19:24.3085985Z`. The filtered log query found no blob
+  authorization errors.
+- The production Static Web Apps CLI deployment completed successfully at
+  `https://nice-mud-0f780fb03.7.azurestaticapps.net`; Azure reports this as the
+  `kh-prod-web` default environment. Browser-canvas page inspection timed out,
+  so page-level content verification was unavailable.
+- Live RBAC verification found the storage account's
+  `Storage Blob Data Contributor` assignment pointed to stale principal
+  `3de9fb6f-a487-4191-8f61-fed9d5e5db3b`, not the active Container App identity
+  `33431199-d9a7-4bdc-a894-54eb77964f6a`. Restored the same IaC-defined role at
+  the storage-account scope for the active identity and verified the effective
+  assignment. The registry continues to use its existing secret-based pull
+  configuration.
 
 ## Previous release — Destination-aware publishing
 

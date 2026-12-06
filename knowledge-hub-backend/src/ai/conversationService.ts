@@ -125,7 +125,7 @@ export interface TurnHooks {
   /** Background workers can enforce approved external-query boundaries. */
   validateToolCall?: (name: string, args: Record<string, unknown>) => void;
   /** Evidence actually supplied to the model, after exclusions and context admission. */
-  onToolResult?: (name: string, result: unknown) => void;
+  onToolResult?: (name: string, result: unknown, toolArgs?: Record<string, unknown>) => void;
   /** A bounded worker can require evidence before accepting the model's final answer. */
   beforeReply?: () => string | undefined;
   /** Background turns use an inactivity deadline while a checkpointed source read is making progress. */
@@ -923,6 +923,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
           answerText = linked.text;
           const counts = ledgerCounts(ledger);
           const entries = [...ledger.entries.values()];
+          if (hooks.researchMode && i + 1 >= maxRounds) budget.noteModelRounds(i + 1);
           // Counts and categories only: the answer text is inspected in memory and never stored.
           const auditRow: TurnAuditRow = {
             sessionId: sessionId ?? null, assistantMessageId: null, persona: persona ?? 'general',
@@ -1238,7 +1239,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         && typeof result.note.id === 'string') researchDraftId = result.note.id;
       // Only register evidence actually sent to the model, not a discarded oversized payload.
       await recordTurnTrace('tool.result', { callId: call.id, name: call.function.name, content: toolContent });
-      hooks.onToolResult?.(call.function.name, result);
+      hooks.onToolResult?.(call.function.name, result, requestedArgs);
       if (used !== undefined) recordToolSources(used, call.function.name, result);
       if (ledger !== undefined) {
         recordToolEvidence(ledger, call.function.name, result, parseToolArgs(call.function.arguments));

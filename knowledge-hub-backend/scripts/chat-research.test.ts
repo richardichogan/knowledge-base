@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { commissionChatResearch, parseChatResearchInput, parseResearchBrief, parseResearchCheckpoint, researchSearchUrls, runChatResearch, selectPageSections } from '../src/work/chatResearch.js';
+import { commissionChatResearch, parseChatResearchInput, parseResearchBrief, parseResearchCheckpoint, researchPassDisposition, researchSearchUrls, runChatResearch, selectPageSections } from '../src/work/chatResearch.js';
 import { FoundryClient } from '../src/ai/foundryClient.js';
 import { modelReadingSteps } from '../src/ai/knowledge/documentReading.js';
 import { articleDocument } from '../src/utils/articleReading.js';
@@ -103,6 +103,27 @@ test('saved research is bound to the exact brief and preserves completed topics'
   assert.throws(() => parseResearchCheckpoint({ ...checkpoint, draft: 'Premature finished report' }, input), /unfinished/);
   assert.throws(() => parseResearchCheckpoint({ ...checkpoint, findings: [{ ...checkpoint.findings[0], sources: [] }] }, input), /successfully read/);
   assert.throws(() => parseResearchCheckpoint({ ...checkpoint, findings: [{ ...checkpoint.findings[0], title: 'Wrong topic' }] }, input), /commissioned topics/);
+});
+
+test('internal research continuations preserve evidence and cannot pass readiness after a cutoff', () => {
+  const checkpoint = {
+    ...parseResearchCheckpoint(undefined, input),
+    publicQueriesChecked: true,
+    internalEvidence: [{ tool: 'search_knowledge_base', arguments: { query: 'published workforce spec' }, result: { results: [] } }],
+    internalDraft: 'Partial comparison.',
+    internalReason: 'The Library results still need to be read.',
+    internalPasses: 1,
+  };
+  assert.deepEqual(parseResearchCheckpoint(checkpoint, input), checkpoint);
+  assert.throws(() => parseResearchCheckpoint({
+    ...checkpoint,
+    internalEvidence: [{ tool: 'delete_note', arguments: {}, result: {} }],
+  }, input), /Invalid internal research evidence/);
+  assert.equal(researchPassDisposition({ partial: true, budgetExhausted: [] }, true, true), 'continue');
+  assert.equal(researchPassDisposition({ partial: false, budgetExhausted: ['model_rounds'] }, true, true), 'continue');
+  assert.equal(researchPassDisposition({ partial: false, budgetExhausted: [] }, false, true), 'continue');
+  assert.equal(researchPassDisposition({ partial: false, budgetExhausted: [] }, false, false), 'blocked');
+  assert.equal(researchPassDisposition({ partial: false, budgetExhausted: [] }, true, false), 'complete');
 });
 
 test('draft handoff is bound to its destination without changing older research inputs', () => {
