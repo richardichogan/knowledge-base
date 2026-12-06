@@ -54,7 +54,25 @@
 - `git diff --check` passed. The frontend source is unchanged, so the existing
   Static Web App does not need redeployment.
 
-**Post-deployment verification:** To be recorded after the v378 rollout.
+**Post-deployment verification (2026-12-06):**
+- ACR build `cacd` from `main` completed successfully and pushed
+  `cad79107555facr.azurecr.io/kh-prod-api:v378`
+  (`sha256:05d65a2493131a3455ae0b09d3293013c211fa24e1d0b8fa2d1cf2f5c02a5e86`).
+- Revision `kh-prod-api-vnet--0000378` is active, Healthy, and
+  RunningAtMaxScale. The first startup probe failed before the process began
+  listening; the revision subsequently became healthy and served requests.
+  Log Analytics recorded `[Server] Listening on port 3000 (production);
+  initializing.` at `2026-12-06T14:42:43.4660954Z` and `Migration complete.`
+  at `2026-12-06T14:42:44.5016506Z`. The app then logged successful `GET /`
+  and `/assignments` requests.
+- The production endpoint is
+  `https://kh-prod-api-vnet.proudcoast-0a102078.uksouth.azurecontainerapps.io`.
+  Live role verification confirmed `Storage Blob Data Contributor` for the
+  active Container App identity `33431199-d9a7-4bdc-a894-54eb77964f6a` at
+  storage account `khprodr6mgdnys`. The existing secret-based registry pull
+  configuration is unchanged.
+- No frontend deployment was needed; the frontend source and Static Web App
+  deployment are unchanged.
 
 ## Previous release — Broader Athena research retrieval (v377)
 
