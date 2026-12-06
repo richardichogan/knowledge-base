@@ -30,6 +30,14 @@
 - ACR no-push backend build `cac8` succeeded. `git diff --check` passed.
 - Infrastructure, policies, role definitions, targets and identity are unchanged;
   previous template, what-if, policy and static role checks remain applicable.
+- Production backend image `v376` built from `main` in ACR run `cac9`.
+  Revision `kh-prod-api-vnet--0000376` reached Healthy / RunningAtMaxScale;
+  startup logs confirm migration 192 and migration completion.
+- The Static Web App deployment succeeded. The production root returned HTTP
+  200 and references the built `assets/index-CIuz7djb.js`.
+- Live role verification: the Container App retains its system-assigned
+  identity, with no role assignments returned. The existing registry
+  configuration uses its established secret-based pull, not managed identity.
 
 ## Previous release — Memory consolidation controls
 
