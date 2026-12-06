@@ -8,13 +8,20 @@ export const BUDGET_LIMITS = {
   maxModelRounds: 10,
 } as const;
 
-type BudgetLimits = { [K in keyof typeof BUDGET_LIMITS]: number };
+type BudgetLimits = { -readonly [K in keyof typeof BUDGET_LIMITS]: number };
 
 export const TRANSCRIPT_REVIEW_BUDGET = {
   sourceChars: 240_000,
   retrievalExecutions: 20,
   retrievalWallMs: 25_000,
   maxModelRounds: 16,
+} as const;
+
+export const RESEARCH_TURN_BUDGET = {
+  sourceChars: 240_000,
+  retrievalExecutions: 64,
+  retrievalWallMs: 90_000,
+  maxModelRounds: 32,
 } as const;
 
 const TRANSCRIPT_REVIEW_QUERY = /\b(?:transcripts?|meeting transcript|call transcript|verbatim minutes)\b/i;
@@ -68,7 +75,9 @@ export class TurnBudget {
 
   /** A structured full-document read can expand the budget without resetting consumed work. */
   useDocumentReviewLimits(): void {
-    Object.assign(this.limits, TRANSCRIPT_REVIEW_BUDGET);
+    for (const key of Object.keys(TRANSCRIPT_REVIEW_BUDGET) as (keyof BudgetLimits)[]) {
+      this.limits[key] = Math.max(this.limits[key], TRANSCRIPT_REVIEW_BUDGET[key]);
+    }
   }
 
   /** Whether another retrieval tool execution may start. Aborted turns launch nothing new. */

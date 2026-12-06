@@ -22,10 +22,21 @@ import { createLedger, ledgerCounts } from './knowledge/evidence.js';
 import { recordTurnAudit, looksAbstained, type TurnAuditRow } from './knowledge/turnAudit.js';
 import { RECORD_TOOLS } from './knowledge/toolRecords.js';
 import { collectIds, resolveAnswer, stripUnseenIds } from './knowledge/citations.js';
-import { TurnBudget, TRANSCRIPT_REVIEW_BUDGET, DETERMINISTIC_TOOLS, budgetLimitation, finalizeEvidenceAnswer, isDeterministicResultComplete, isKnowledgeOrchestrationEnabled } from './knowledge/budgets.js';
+import { TurnBudget, TRANSCRIPT_REVIEW_BUDGET, RESEARCH_TURN_BUDGET, DETERMINISTIC_TOOLS, budgetLimitation, finalizeEvidenceAnswer, isDeterministicResultComplete, isKnowledgeOrchestrationEnabled } from './knowledge/budgets.js';
 
 const DISCOVERY_TOOLS = new Set(['search_diagrams', 'search_knowledge_base', 'search_library', 'search_past_chats', 'search_knowledge_graph']);
-const RETRIEVAL_TOOLS = new Set([...DISCOVERY_TOOLS, 'read_diagram', 'read_diagram_versions', 'read_past_chat', 'read_output', 'traverse_relationships', 'read_record_relationships', 'read_knowledge_record', 'read_note_tags', ...STRUCTURED_TOOL_NAMES]);
+const RETRIEVAL_TOOLS = new Set([...DISCOVERY_TOOLS, 'read_diagram', 'read_diagram_versions', 'read_past_chat',
+  'read_output', 'traverse_relationships', 'read_record_relationships', 'read_knowledge_record', 'read_note_tags', ...STRUCTURED_TOOL_NAMES]);
+const RESEARCH_RETRIEVAL_TOOLS = new Set([...RETRIEVAL_TOOLS, 'search_ica', 'get_project_details',
+  'read_project_progress_reviews', 'list_tasks', 'read_task_activity', 'get_content_pipeline', 'list_memories',
+  'read_agents', 'read_skills', 'read_integrations', 'read_activity', 'get_discover_sources',
+  'get_discover_watchlist_records', 'read_discover_picks', 'read_design_package', 'read_design_blueprint',
+  'read_design_readiness', 'read_design_workflow', 'read_design_acceptance', 'read_imagine_harness',
+  'read_imagine_blueprint_mapping']);
+
+function isRetrievalTool(name: string, researchMode = false): boolean {
+  return (researchMode ? RESEARCH_RETRIEVAL_TOOLS : RETRIEVAL_TOOLS).has(name);
+}
 import { STRUCTURED_TOOL_NAMES } from './knowledge/structuredTools.js';
 import { buildOutputsBlock } from './chatOutputs.js';
 import { buildDecisionsBlock } from './chatDecisions.js';
@@ -78,14 +89,11 @@ const EXPORT_MAX_TOKENS = 1_500;
 const EXPORT_SEPARATOR = '---';
 const TITLE_SOURCE_CHARS = 1_500;
 const TITLE_MAX_TOKENS = 24;
+const RESEARCH_READING_BATCH_TOKENS = 4_000;
 const REVIEW_SUPPORTING_CHARS = 24_000;
-const RESEARCH_SUPPORTING_CHARS = 12_000;
 const READ_ENVELOPE_CHARS = 4_000;
 const JSON_CHAR_EXPANSION = 6;
 const MIN_READ_PAGE_CHARS = 256;
-const RESEARCH_READING_BATCH_TOKENS = 4_000;
-const BOUNDED_RESEARCH_READS = 4;
-const BOUNDED_RESEARCH_READ_CHARS = 24_000;
 const NOT_FOLLOWED_LIVE = (): void => { /* not followed live */ };
 
 const READ_ONLY_REFUSAL = 'This request is read-only: it permits reading context and saving Outputs where allowed. The source note and other records cannot be changed.';
@@ -137,8 +145,8 @@ export interface TurnHooks {
   maxToolRounds?: number;
   /** Staged research retains bounded derived memory instead of accumulating full internal originals. */
   checkpointSources?: boolean;
-  /** Research comparisons use search results and only a few targeted internal passages. */
-  boundedResearchReads?: boolean;
+  /** Research-worker turns receive the larger retrieval budget and broad read-only research tools. */
+  researchMode?: boolean;
   /** Filled in with what the reply drew on (the "Used:" line). */
   contextUsed?: ContextUsed;
   /** Route persists this after the accepted reply has an assistant-message id. */
@@ -447,12 +455,9 @@ It proves persistence of that revision, not visual correctness or that the open 
   let retrievalScope: RetrievalScope | undefined;
   let declaredScopeKey: string | undefined;
   let documentReview = false;
-  let boundedResearchReadsUsed = 0;
-  let boundedResearchCharsUsed = 0;
   const retrievalAudit = createRetrievalAudit();
-  const reviewBlock = hooks.boundedResearchReads === true
-    ? '## Source reading\nThis is a bounded research comparison, not a full-document review. Search for the most relevant internal evidence and use only targeted one-page reads with fullDocument:false. Do not request complete manuals, deployment plans or other large documents; the server enforces a maximum of four internal pages and 24,000 characters for this comparison. Search previews may guide which passage to read but are not proof. If the bounded evidence cannot establish current implementation, state that it is unverified. Do not continue reading after the limit.'
-    : '## Source reading\nInterpret the requested review depth from the conversation, not the document type or isolated words. Ask only if a consequential choice is unresolved. For a full review, request the actual sources with read_knowledge_record(fullDocument:true, purpose:the requested review). The server supplies complete original text when the combined context fits; only oversized evidence needs checkpointed synthesis. Request independent source reads together when their identities are known. Compare the supplied originals directly and answer the review; do not make a separate summarisation pass per retrieval page or reread a source already fully supplied in this turn. For a quick reaction use supplied material without inventing missing facts. Search previews are not a full document read. For an earlier discussion, search_past_chats and read_past_chat supply the original exchanges; a related note is not a substitute.' +
+  const reviewBlock =
+    '## Source reading\nInterpret the requested review depth from the conversation, not the document type or isolated words. Ask only if a consequential choice is unresolved. For a full review, request the actual sources with read_knowledge_record(fullDocument:true, purpose:the requested review). The server supplies complete original text when the combined context fits; only oversized evidence needs checkpointed synthesis. Request independent source reads together when their identities are known. Compare the supplied originals directly and answer the review; do not make a separate summarisation pass per retrieval page or reread a source already fully supplied in this turn. For a quick reaction use supplied material without inventing missing facts. Search previews are not a full document read. For an earlier discussion, search_past_chats and read_past_chat supply the original exchanges; a related note is not a substitute.' +
       (toolContext.noteId === undefined ? '' : ` Open record identity: ${JSON.stringify(toolContext.noteId)}. An open record is not automatically the subject of the request.`);
   const design = toolContext.designOwner ? await getDesign(db, toolContext.designOwner) : undefined;
   const designBlock = design ? `## Working Design package (server-resolved)
@@ -661,8 +666,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   const orchestrated = isKnowledgeOrchestrationEnabled();
   const ledger = orchestrated ? createLedger() : undefined;
   const budget = orchestrated
-    ? new TurnBudget(hooks.signal, hooks.boundedResearchReads === true
-      ? { retrievalWallMs: TRANSCRIPT_REVIEW_BUDGET.retrievalWallMs } : {})
+    ? new TurnBudget(hooks.signal, hooks.researchMode ? RESEARCH_TURN_BUDGET : {})
     : undefined;
   let citationRepairs = 0;
   const FOUND_OPEN_RESERVE_ROUNDS = 2;
@@ -689,7 +693,8 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   let readingMs = 0;
   const failedDocumentReads = new Set<string>();
   // Show Notes saves seven deliverables in three batches after one round of link checks, so it gets more rounds.
-  let maxRounds = persona === 'podcast_show_notes' ? SHOW_NOTES_MAX_TOOL_ITERATIONS : AI_MAX_TOOL_ITERATIONS;
+  let maxRounds = hooks.maxToolRounds ?? (hooks.researchMode ? RESEARCH_TURN_BUDGET.maxModelRounds
+    : persona === 'podcast_show_notes' ? SHOW_NOTES_MAX_TOOL_ITERATIONS : AI_MAX_TOOL_ITERATIONS);
   const minimumToolRounds = 2;
   const incomplete = (reason: string): string => {
     if (!toolContext.noteEdits?.length) return reason;
@@ -971,8 +976,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       const requestedArgs = parseToolArgs(call.function.arguments);
       await recordTurnTrace('tool.request', { callId: call.id, name: call.function.name, arguments: requestedArgs });
       const diagramRead = call.function.name === 'read_diagram';
-      const boundedResearchRead = hooks.boundedResearchReads === true && call.function.name === 'read_knowledge_record';
-      const wholeReadRequested = !boundedResearchRead && (call.function.name === 'read_knowledge_record' || diagramRead) && sessionId !== undefined
+      const wholeReadRequested = (call.function.name === 'read_knowledge_record' || diagramRead) && sessionId !== undefined
         && (diagramRead || requestedArgs['fullDocument'] !== false && (documentReview || requestedArgs['fullDocument'] === true || requestedArgs['resumeReading'] === true))
         && requestedArgs['cursor'] === undefined && requestedArgs['offset'] === undefined && requestedArgs['memoryReviewId'] === undefined;
       const documentReadKey = JSON.stringify(diagramRead ? ['diagram', requestedArgs['diagramId']] : [requestedArgs['kind'], requestedArgs['id']]);
@@ -1020,13 +1024,14 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
           messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
           continue;
         }
-        if (wholeReadRequested || !boundedResearchRead && call.function.name === 'read_knowledge_record'
+        if (wholeReadRequested || call.function.name === 'read_knowledge_record'
           && (requestedArgs['fullDocument'] === true || requestedArgs['resumeReading'] === true)) {
           documentReview = true;
           budget?.useDocumentReviewLimits();
           maxRounds = Math.max(maxRounds, TRANSCRIPT_REVIEW_BUDGET.maxModelRounds);
         }
-        const gate = budget !== undefined && RETRIEVAL_TOOLS.has(call.function.name) && !wholeReadRequested ? budget.canStartRetrieval() : { ok: true as const };
+        const gate = budget !== undefined && isRetrievalTool(call.function.name, hooks.researchMode) && !wholeReadRequested
+          ? budget.canStartRetrieval() : { ok: true as const };
         const canHandOff = permittedTools.some(tool => tool.function.name === 'hand_off_to_specialist');
         if (!gate.ok) {
           result = { partial: true, note: canHandOff && !calledTools.has('hand_off_to_specialist')
@@ -1034,31 +1039,6 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
             : `${budgetLimitation(budget as TurnBudget)} Do not search again; answer from what was read and say not everything was checked.` };
         } else {
           let toolArguments = call.function.arguments;
-          if (boundedResearchRead) {
-            const remainingChars = BOUNDED_RESEARCH_READ_CHARS - boundedResearchCharsUsed;
-            if (boundedResearchReadsUsed >= BOUNDED_RESEARCH_READS || remainingChars < MIN_READ_PAGE_CHARS) {
-              result = { partial: true, code: 'bounded_research_read_limit',
-                note: 'The bounded internal comparison reached its four-page or 24,000-character limit. Use already supplied evidence and state any remaining uncertainty; do not request full documents.' };
-              await recordTurnTrace('tool.result', { callId: call.id, name: call.function.name, content: JSON.stringify(result) });
-              hooks.onToolResult?.(call.function.name, result);
-              messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
-              continue;
-            }
-            const args = parseToolArgs(toolArguments);
-            const requested = args['maxChars'];
-            const pageChars = Math.min(
-              typeof requested === 'number' && Number.isSafeInteger(requested) && requested > 0 ? requested : DEFAULT_PAGE_CHARS,
-              DEFAULT_PAGE_CHARS, remainingChars,
-            );
-            args['fullDocument'] = false;
-            args['resumeReading'] = false;
-            delete args['memoryReviewId'];
-            delete args['memoryOffset'];
-            args['maxChars'] = pageChars;
-            boundedResearchReadsUsed++;
-            boundedResearchCharsUsed += pageChars;
-            toolArguments = JSON.stringify(args);
-          }
           if (budget !== undefined && call.function.name === 'read_knowledge_record' && !wholeReadRequested) {
             const args = parseToolArgs(toolArguments);
             const room = Math.floor((budget.remainingSourceChars() - READ_ENVELOPE_CHARS) / JSON_CHAR_EXPANSION);
@@ -1174,7 +1154,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
               return reviewed;
             } finally { readingMs += Date.now() - started; hooks.onReadingProgress?.(); }
           };
-          if (budget !== undefined && RETRIEVAL_TOOLS.has(call.function.name)) {
+          if (budget !== undefined && isRetrievalTool(call.function.name, hooks.researchMode)) {
             retrievalRan = true;
             if (wholeRead || call.function.name === 'knowledge_list_tasks' || call.function.name === 'knowledge_list_changes') result = await run();
             else {
@@ -1218,10 +1198,11 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       const failedRead = typeof result === 'object' && result !== null && ('error' in result
         || 'status' in result && ['not_found', 'excluded', 'unavailable'].includes(String(result.status)));
       if (wholeReadRequested && failedRead) failedDocumentReads.add(documentReadKey);
-      if (budget !== undefined && ledger !== undefined && RETRIEVAL_TOOLS.has(call.function.name) && !checkpointReview && !failedRead && !directRead) {
+      if (budget !== undefined && ledger !== undefined && isRetrievalTool(call.function.name, hooks.researchMode)
+        && !checkpointReview && !failedRead && !directRead) {
         const supportingLookup = DISCOVERY_TOOLS.has(call.function.name)
           || documentReview && call.function.name !== 'read_knowledge_record';
-        const supportingChars = hooks.boundedResearchReads === true ? RESEARCH_SUPPORTING_CHARS : REVIEW_SUPPORTING_CHARS;
+        const supportingChars = hooks.researchMode ? RESEARCH_TURN_BUDGET.sourceChars : REVIEW_SUPPORTING_CHARS;
         const admitted = budget.admitResult(result, supportingLookup ? supportingChars : undefined);
         result = admitted.result;
         toolContent = admitted.content;

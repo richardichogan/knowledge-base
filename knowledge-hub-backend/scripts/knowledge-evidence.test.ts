@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createLedger, noteFound, noteRead, ledgerCounts, summariseLedger, dropFromLedger } from '../src/ai/knowledge/evidence.js';
 import { resolveAnswer, validateCitation, normaliseWhitespace, parseCitations } from '../src/ai/knowledge/citations.js';
-import { TurnBudget, TRANSCRIPT_REVIEW_BUDGET, budgetLimitation, completenessAnswer, exhaustiveQualification, finalizeEvidenceAnswer, isKnowledgeOrchestrationEnabled, isTranscriptReviewRequest, isDocumentReviewRequest } from '../src/ai/knowledge/budgets.js';
+import { TurnBudget, TRANSCRIPT_REVIEW_BUDGET, RESEARCH_TURN_BUDGET, budgetLimitation, completenessAnswer, exhaustiveQualification, finalizeEvidenceAnswer, isKnowledgeOrchestrationEnabled, isTranscriptReviewRequest, isDocumentReviewRequest } from '../src/ai/knowledge/budgets.js';
 import { authorityLabel, attributionVerb, overclaimProblems, dedupeSyndicated, interpretWatchRun, watchStatement, chatQuoteAllowed } from '../src/ai/knowledge/evidenceAuthority.js';
 import { emptyContextUsed, attachEvidence, recordToolEvidence } from '../src/ai/contextUsage.js';
 
@@ -71,6 +71,16 @@ test('document reviews reserve primary-source room independently of supporting l
   assert.deepEqual(JSON.parse(search.content).results.map((row: { id: string }) => row.id), ['primary', 'related']);
   assert.equal(JSON.parse(search.content).partial, true);
   assert.equal(searchBudget.partial, false);
+});
+
+test('full-document reads do not shrink a broad-research turn budget', async () => {
+  const budget = new TurnBudget(undefined, RESEARCH_TURN_BUDGET);
+  budget.useDocumentReviewLimits();
+  for (let index = 0; index < RESEARCH_TURN_BUDGET.retrievalExecutions; index++) {
+    assert.equal((await budget.runRetrieval(async () => index)).ok, true);
+  }
+  assert.equal(budget.canStartRetrieval().ok, false);
+  assert.equal(budget.sourceChars, 0);
 });
 
 function ledgerWith(text: string, version = 'v1') {

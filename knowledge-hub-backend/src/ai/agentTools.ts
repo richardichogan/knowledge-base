@@ -117,7 +117,7 @@ export function agentToolDefinitions(): LlmToolDefinition[] {
             },
             researchBrief: {
               type: 'object', additionalProperties: false,
-              description: 'Iris chat research only. Split external research into distinct public topics before reading internal material. Queries must contain public product/topic terms only, never private content, customer details or internal identifiers.',
+              description: 'Iris chat research only. Split external research into distinct public topics before reading internal material. Queries must contain public product/topic terms only, never private content, customer details or internal identifiers. When compareInternally is true, Athena searches all relevant accessible internal collections, follows available paging and reads relevant originals; report only genuine unavailable or unconfigured sources as coverage gaps.',
               properties: {
                 title: { type: 'string', maxLength: 200 },
                 objective: { type: 'string', maxLength: 4000, description: 'The complete agreed deliverable. Kept internal; not sent to public search.' },

@@ -207,10 +207,13 @@ test('a resumed source batch cannot count missing or unrelated pages as complete
 test('research checkpoints retain screened candidates and selected-section coverage', () => {
   const checkpoint = { ...parseResearchCheckpoint(undefined, input), publicQueriesChecked: true,
     searchCandidates: [{ url: source.url, title: 'Bases', excerpt: 'A search lead, not evidence.' }],
-    timeoutContinuations: 2 };
+    timeoutContinuations: 4 };
   assert.deepEqual(parseResearchCheckpoint(checkpoint, input), checkpoint);
-  assert.throws(() => parseResearchCheckpoint({ ...checkpoint, timeoutContinuations: 4 }, input), /timeout continuation/);
   assert.throws(() => parseResearchCheckpoint({ ...checkpoint, current: { urls: [source.url], next: 0, sources: [], failures: [] } }, input), /candidates/);
+  const manySources = [source, { ...source, url: 'https://notion.com/guide' }, { ...source, url: 'https://microsoft.com/docs' }];
+  const complete = { ...parseResearchCheckpoint(undefined, input), publicQueriesChecked: true,
+    findings: [{ title: input.topics[0]!.title, summary: 'Finding.', sources: manySources, failures: [] }] };
+  assert.equal(parseResearchCheckpoint(complete, input).findings[0]?.sources.length, 3);
   const selected = { ...source, coverage: 'selected', totalChars: 50_000, sections: ['Bases'] };
   const current = { ...checkpoint, searchCandidates: undefined, current: {
     urls: [source.url], next: 1, sources: [selected], failures: [],
@@ -246,7 +249,7 @@ test('long structured sources select relevant sections or explicitly fall back t
   assert.equal(chat.mock.callCount(), 3);
 });
 
-test('research timeouts continue saved candidates, then stop after bounded retries', async t => {
+test('research timeouts keep continuing from checkpoints without an arbitrary retry ceiling', async t => {
   const db = new Pool();
   t.mock.method(db, 'query', async () => ({ rows: [], rowCount: 0 }));
   const saved: unknown[] = [];
@@ -269,8 +272,9 @@ test('research timeouts continue saved candidates, then stop after bounded retri
     assert.equal(outcome.continueAfterMs, 1_000);
     assert.deepEqual(saved[0], { ...checkpoint, timeoutContinuations: 1 });
     const exhausted = { ...context, input: { ...input, researchCheckpoint: { ...checkpoint, timeoutContinuations: 3 } } };
-    await assert.rejects(runChatResearch(exhausted), /time limit repeatedly.*checkpoints are retained/);
-    assert.equal(saved.length, 1);
+    const continued = await runChatResearch(exhausted);
+    assert.equal(continued.continueAfterMs, 1_000);
+    assert.deepEqual(saved[1], { ...checkpoint, timeoutContinuations: 4 });
     const cancelled = new AbortController();
     cancelled.abort(new Error('Cancelled by user'));
     await assert.rejects(runChatResearch({ ...context, signal: cancelled.signal }), /Cancelled by user/);
@@ -281,8 +285,12 @@ test('public search candidates are explicit URLs, not search snippets masqueradi
   const response = { result: JSON.stringify({ results: [
     { url: 'https://obsidian.md/help/bases', content: 'Search preview only' },
     { url: 'https://notion.com/help', content: 'Another preview' },
+    { url: 'https://microsoft.com/docs', content: 'Third preview' },
+    { url: 'https://github.com/docs', content: 'Fourth preview' },
   ] }) };
-  assert.deepEqual(researchSearchUrls(response), ['https://obsidian.md/help/bases', 'https://notion.com/help']);
+  assert.deepEqual(researchSearchUrls(response), [
+    'https://obsidian.md/help/bases', 'https://notion.com/help', 'https://microsoft.com/docs', 'https://github.com/docs',
+  ]);
   assert.deepEqual(researchSearchUrls(response, ['obsidian.md']), ['https://obsidian.md/help/bases']);
   assert.throws(() => researchSearchUrls({ result: JSON.stringify({ results: [{ url: 'https://obsidian.md.example.com/' }] }) }, ['obsidian.md']), /No public sources/);
   assert.deepEqual(researchSearchUrls({ result: JSON.stringify({ results: [{ url: 'https://help.obsidian.md/' }] }) }, ['obsidian.md']), ['https://help.obsidian.md/']);

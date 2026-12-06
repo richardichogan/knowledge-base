@@ -2,42 +2,72 @@
 
 **Status:** Validated
 
-## Current release — Destination-aware publishing
+## Current release — Broader Athena research retrieval
 
-- Deploy all current working changes to the existing production Container App
-  and Static Web App. Migration 192 runs during backend startup; infrastructure,
-  targets, identities and permissions remain unchanged.
+- Deploy the expanded source-backed Iris research path: consider up to 20 public
+  candidates per topic, read selected sources, search relevant accessible
+  internal collections, follow available paging, and reject incomplete research
+  instead of treating a retrieval cutoff as complete. No database schema or
+  migration, infrastructure, authentication, role, secret, or frontend source
+  changes. Advance the existing backend image from v376 to v377 and publish the
+  matching frontend build to the existing Static Web App. Roll back to backend
+  v376 and the prior frontend bundle if verification fails.
 
 **Release validation checklist (AZCLI):**
-- [x] Azure CLI installation and authentication; existing targets confirmed.
-- [x] Bicep compilation, template validation, what-if and Azure Policy checks
-  confirmed applicable from the prior release for unchanged infrastructure.
-- [x] Frontend and backend TypeScript checks, production builds and release suites.
-- [x] Backend container no-push build against the current application source.
-- [x] Static role validation confirmed applicable for unchanged infrastructure.
+- [x] Azure CLI installed/authenticated; existing production subscription and
+  Container App, registry, and Static Web App confirmed.
+- [x] Bicep compilation passed. Template validation and what-if are not
+  applicable: this is an existing-resource application release with no
+  provisioning or infrastructure changes.
+- [x] Backend/frontend TypeScript checks and production builds passed after
+  syncing with `origin/main`.
+- [x] Frontend isolated release suite passed. Backend isolated suite was run;
+  failed files were rerun successfully after correcting the checkpoint-batching
+  regression and confirming the document-reading SIGABRT did not reproduce.
+- [x] ACR no-push backend container build passed against the current source.
+- [x] Static role review passed; infrastructure and role assignments are
+  unchanged. Existing Azure Policy findings are audit-only and recorded below.
+- [x] `git diff --check` passed.
 
-**Section 7: Validation proof — Destination-aware publishing (2026-12-06T13:31Z):**
+**Section 7: Validation proof — Broader Athena research retrieval (2026-12-06):**
 
-- `git fetch origin` and `git merge --no-edit origin/main` confirmed the current
-  release base. Azure CLI 2.79.0 confirmed the Alliance Tenant Reporting
-  subscription, the existing production targets and backend image `v375`.
-- Backend and frontend `npx tsc --noEmit` and `npm run build` passed.
-- The backend isolated release suite reported 1,179 passes and two failures
-  caused by missing availability tables in Discover test fixtures. After
-  correcting the fixtures, the three affected files passed all 35 tests.
-  The frontend suite's three LinkedIn fixture failures were corrected and its
-  affected file passed all four tests. No full suite was rerun.
-- ACR no-push backend build `cac8` succeeded. `git diff --check` passed.
-- Infrastructure, policies, role definitions, targets and identity are unchanged;
-  previous template, what-if, policy and static role checks remain applicable.
-- Production backend image `v376` built from `main` in ACR run `cac9`.
-  Revision `kh-prod-api-vnet--0000376` reached Healthy / RunningAtMaxScale;
-  startup logs confirm migration 192 and migration completion.
-- The Static Web App deployment succeeded. The production root returned HTTP
-  200 and references the built `assets/index-CIuz7djb.js`.
-- Live role verification: the Container App retains its system-assigned
-  identity, with no role assignments returned. The existing registry
-  configuration uses its established secret-based pull, not managed identity.
+- `git fetch origin` and `git merge --no-edit origin/main` confirmed the source
+  is based on `d173ad6f`, equal to `origin/main`. Azure CLI 2.79.0 confirmed the
+  Alliance Tenant Reporting subscription, existing targets, and deployed image
+  `cad79107555facr.azurecr.io/kh-prod-api:v376`.
+- Backend and frontend `npx tsc --noEmit` passed after synchronization;
+  `npm run build` passed in both projects. The frontend isolated release suite
+  passed 404 tests. The backend isolated suite reported 1,178 passes and two
+  failures: a checkpoint-batching expectation fixed in this release and a
+  document-reading subprocess SIGABRT. The affected `focused-context.test.ts`
+  and `document-reading.test.ts` reruns passed 43 and 10 tests respectively.
+- `az bicep build --file infra/main.bicep` passed. Template validation and
+  what-if were not run because no infrastructure is being provisioned or
+  changed. Static review confirmed the existing Container App system identity
+  and storage-scoped `Storage Blob Data Contributor` assignment are unchanged.
+- Subscription policy summary reported existing `audit` /
+  `auditIfNotExists` findings; no deny effects were present. In the production
+  resource group, the existing ACR has audit findings for image vulnerability
+  assessment, Private Link, and unrestricted network access. These predate this
+  code-only release; the Container App and Static Web App had no findings in
+  the resource-group query. No policy or infrastructure remediation is included.
+- ACR no-push build `caca` for `kh-prod-api:v377-validation` succeeded from the
+  current backend source. No image was pushed by this validation build.
+- The container build's `npm ci` audit reported 32 production dependency
+  advisories, including 2 critical and 21 high. Dependency manifests are
+  unchanged; dependency remediation is outside this research release.
+
+## Previous release — Destination-aware publishing
+
+- Deploy all current working changes to the existing production Container App
+  and Static Web App. Migration 192 ran during backend startup; infrastructure,
+  targets, identities and permissions remained unchanged. Backend v376 is live.
+- Validation completed 2026-12-06T13:31Z. Backend and frontend typechecks,
+  production builds, applicable infrastructure checks and ACR build passed.
+  Backend v376 reached Healthy / RunningAtMaxScale; migration 192 completed.
+  The Static Web App returned HTTP 200 with the deployed bundle.
+- The Container App retains its system-assigned identity. Its registry pull
+  uses the established secret-based configuration, not managed identity.
 
 ## Previous release — Memory consolidation controls
 

@@ -478,8 +478,10 @@ const TOOL_CAPABILITIES_BLURB_LINES = [
     'research into focused public topics; each gets one public query. Use official sources where possible. ' +
     'Keep private client/project information and internal identifiers out of topic titles and queries. The ' +
     'objective can contain the internal comparison required, but is never a public search query. Iris researches ' +
-    'external sources first in saved small batches, then Athena compares the findings with relevant internal ' +
-    'content. Report started only from a successful handoff; do not claim the research is already complete. ' +
+    'external sources first in saved, resumable batches, then Athena compares them with all relevant accessible ' +
+    'internal collections, follows available paging and reads the underlying sources rather than relying on search ' +
+    'previews. Report genuine access or extraction gaps precisely; a retrieval cutoff is not completed research. ' +
+    'Report started only from a successful handoff; do not claim the research is already complete. ' +
     'Quick single-source lookups stay in chat: find a suitable source and read it, rather than repeatedly ' +
     'searching variations. Do not delegate from a read-only worker or when that tool is not permitted. ' +
     'Use the returned job ID to check progress or, when requested, resume/cancel the research in this chat. ' +
