@@ -244,7 +244,7 @@ export async function listSchedule(db: Pool, includeDrafts = false): Promise<Sch
       LEFT JOIN content_items c ON c.id=s.item_id WHERE s.topic_id=ANY($1::uuid[])`, [candidates.map(d => d.topicId)])).rows : [];
   return candidates.filter(d => d.approval !== 'rejected' && (d.topicState !== 'rejected' || d.approval === 'approved')
     && (includeDrafts || d.approval === 'approved') && !completed(d, history)
-    && !(includeDrafts && d.approval !== 'approved' && history.some(p => p.topicId === d.topicId && p.destination === 'bluesky' && p.status === 'sent'))).map(d => {
+    && !(includeDrafts && d.approval !== 'approved' && history.some(p => p.topicId === d.topicId && p.destination === d.destination && p.status === 'sent'))).map(d => {
     const feed = feedFor(d, settings);
     const committed = d.approval === 'approved' && Boolean(d.scheduledAt) && !d.held;
     const blocker = committed ? null : d.approval === 'approved'

@@ -7,8 +7,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { LinkedInDraftModal } from '../src/components/discover/LinkedInDraftModal';
 import type { SocialDraft } from '../src/services/api';
 
-function markup(overrides: Partial<SocialDraft> = {}): string {
+function markup(overrides: Partial<SocialDraft> = {}, available: Array<'blog' | 'linkedin' | 'bluesky'> = ['blog', 'linkedin', 'bluesky']): string {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  client.setQueryData(['discover', 'publishing-availability', 'fixture'], available);
   client.setQueryData<SocialDraft>(['discover-linkedin-draft', 'fixture', 'linkedin'], {
     post: 'Reviewed copy', sourceUrl: 'https://example.com/article',
     sourceKind: 'discovered-article', linkedinConfigured: true, linkedinPostUrl: null, linkedinPostStatus: null,
@@ -66,4 +67,12 @@ test('previously posted, uncertain and oversized posts cannot be sent again from
   const oversized = markup({ post: 'x'.repeat(3000) });
   assert.match(button(oversized, 'Post to LinkedIn'), /disabled/);
   assert.match(oversized, /Shorten the post before publishing/);
+});
+
+test('scheduled or published destinations do not offer drafting or posting actions', () => {
+  const html = markup({}, ['blog']);
+  assert.ok(!html.includes('Post to LinkedIn'));
+  assert.match(button(html, 'Generate again'), /disabled/);
+  assert.match(button(html, 'Copy post + link'), /disabled/);
+  assert.match(html, /Both social destinations are already scheduled or published/);
 });

@@ -733,6 +733,13 @@ Explicitly adding a new decision remains a user action, not automatic recurrence
 | **Projects** (`/projects`) | Project goal, role, dates, expected outputs, and the project **cockpit**, which holds the register of questions, risks and issues, and review packets. |
 | **Share** | Manual, review-before-send emails through SMTP2GO (Mural links, draw.io attachments, GitHub note links), Mural export, GitHub note publishing and Bluesky/LinkedIn personal-profile posting from Discover articles. Automatic publishing is permitted only through an explicitly enabled Jobs workflow with automatic delivery selected. |
 
+Today and Discover offer an article only for destinations that have not been
+sent for scheduling or published. A published article stays in Published and
+also appears in For You while another destination is available; Today retains
+it while LinkedIn or Bluesky is available. Scheduling and history remain
+accessible. An older Published state without destination evidence does not
+block any destination. Copying social text is not publication.
+
 The selected article's main reading pane shows **Why Athena picked it** immediately beneath the publisher summary, using the saved relevance explanation rather than generating another assessment. Neither section appears in the left article list. Unassessed items say so explicitly; existing controls are unchanged.
 | **Management** | Tag Manager, repo-to-tag and repo-to-project mappings, Knowledge health (AI usage, sync runs, index freshness), practice-exam score history, and voice transcription and speech. |
 

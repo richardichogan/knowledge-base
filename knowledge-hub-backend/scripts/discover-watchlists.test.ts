@@ -19,6 +19,7 @@ import { saveInterestWeight, parseInterestWeight } from '../src/services/discove
 import { acquireNewWatchlistEdit, acquireWatchlistEdit, applyNewWatchlistDraftProposal, applySharedWatchlistDraftProposal, createWatchlistOnce, createWatchlistWithoutDraft, discardNewWatchlistDraft,
   discardWatchlistDraft, releaseNewWatchlistEdit, releaseWatchlistEdit, saveNewWatchlistDraft, saveWatchlistDraft, withWatchlistMutation } from '../src/services/watchlistDrafts.js';
 import type { WatchlistInput, WatchFinding, WatchRun, Watchlist } from '../src/types/watchlists.js';
+import { publishingAvailabilitySchema } from './discover-availability-fixture.js';
 
 const sourceId = '11111111-1111-4111-8111-111111111111';
 const articleId = '22222222-2222-4222-8222-222222222222';
@@ -771,6 +772,7 @@ test('claim recovery prevents stale workers saving findings and scheduled runs r
 
 test('authenticated API surface validates revisions and retrieves durable data, weights rerank server-side and explain filtered articles', async () => {
   const { pg, db } = await fixture();
+  await pg.exec(publishingAvailabilitySchema);
   await pg.exec(await readFile(new URL('../src/db/migrations/177_watchlist_drafts.sql', import.meta.url), 'utf8'));
   await pg.exec(await readFile(new URL('../src/db/migrations/178_new_watchlist_drafts.sql', import.meta.url), 'utf8'));
   const query = mock.method(getDb(), 'query', (sql: string, values?: unknown[]) => pg.query(sql, values));

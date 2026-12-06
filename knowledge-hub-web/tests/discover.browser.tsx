@@ -21,7 +21,6 @@ const post = 'Microsoft has announced a new cloud management capability.\n\nFor 
 let requests = 0;
 let feedReads = 0;
 let workflowWrites = 0;
-let failWorkflow = true;
 let fail = false;
 let denied = false;
 let clipboard = '';
@@ -52,6 +51,7 @@ api.getDiscoverFeed = async () => {
   return success({ items: [{
   id: articleId, sourceId: 'test', title: 'A public cloud management announcement', url: 'https://example.com/news',
   description: 'Public news', publishedAt: now, indexedAt: now, sourceTitle: 'Test newsletter', workflowState: 'to-review',
+  availableDestinations: ['blog', 'linkedin', 'bluesky'],
   relevanceScore: 0.8, rankScore: 1.248, relevanceExplanation: 'A useful enterprise IT update.', publishedUrl: null, taxonomyTagIds: [],
   articleType: null, platform: null, sourceType: null, spark: false, sparkReason: null, compositeScore: null,
   rankFactors: { editorial: 0.8, recency: 1, authority: 1.3, articleType: 1.2, project: 1, halfLifeDays: 7, computedAt: now },
@@ -73,10 +73,10 @@ api.createLinkedInDraft = async (id) => {
   return success({ post, sourceUrl: id === emailId ? 'https://outlook.office.com/mail/id/example' : 'https://example.com/news',
     sourceKind: id === emailId ? 'email' : 'discovered-article' });
 };
+api.getDiscoverPublishingAvailability = async () => success(['blog', 'linkedin', 'bluesky']);
 api.updateDiscoverWorkflow = async (id, state) => {
-  check(id === articleId && state === 'published', 'Article copies match Copy URL workflow');
+  check(id === articleId && state === 'published', 'Unexpected workflow update');
   workflowWrites++;
-  if (failWorkflow) throw new Error('Workflow unavailable');
   return success({});
 };
 
@@ -172,18 +172,15 @@ export async function runDiscoverChecks(): Promise<string[]> {
   check(document.querySelector('dialog a')?.getAttribute('href') === 'https://example.com/news', 'Original article link');
   check(workflowWrites === 0, 'Generating does not move the article');
   click('Copy post + link');
-  await waitFor(() => document.querySelector('.dc-linkedin__error')?.textContent?.includes('could not be moved') === true);
-  failWorkflow = false;
-  click('Copied');
-  await waitFor(() => document.querySelector('dialog')?.textContent?.includes('Article moved to Published') === true);
+  await waitFor(() => document.querySelector('dialog')?.textContent?.includes('Copying does not publish') === true);
   check(clipboard === `${post}\n\nhttps://example.com/news`, 'Clipboard paragraph breaks and source URL');
-  check(workflowWrites === 2, 'Copy moves article to Published with explicit failure and retry');
-  checks.push('Explore social draft, clipboard paragraphs, Published workflow, explicit workflow failure and retry');
+  check(workflowWrites === 0, 'Copy does not mark the article as published');
+  checks.push('Explore social draft and copy without changing publication state');
   denied = true;
   click('Copied');
   await waitFor(() => document.querySelector('.dc-linkedin__error') !== null);
   check(document.querySelector('.dc-linkedin__error')!.textContent!.includes('copy it manually'), 'Clipboard denial recovery');
-  check(workflowWrites === 2, 'Clipboard denial never changes workflow');
+  check(workflowWrites === 0, 'Clipboard denial never changes workflow');
   denied = false;
   fail = true;
   click('Generate again');
@@ -221,8 +218,8 @@ export async function runDiscoverChecks(): Promise<string[]> {
   await waitFor(() => document.querySelector('dialog a')?.getAttribute('href')?.includes('outlook.office.com') === true);
   check(document.querySelector('dialog')!.textContent!.includes('mailbox access'), 'Private mailbox link warning');
   click('Copy post + link');
-  await waitFor(() => document.querySelector('dialog')?.textContent?.includes('Nothing has been posted to social media') === true);
-  check(workflowWrites === 2, 'Email copies do not use article workflow');
+  await waitFor(() => document.querySelector('dialog')?.textContent?.includes('Copying does not publish') === true);
+  check(workflowWrites === 0, 'Email copies do not use article workflow');
   click('Close');
   await waitFor(() => document.querySelector('dialog[open]') === null);
   checks.push('Inbox email action and exact original mailbox link');

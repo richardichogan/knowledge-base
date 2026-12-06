@@ -729,6 +729,7 @@ export interface DiscoverItem {
   indexedAt: string;
   sourceTitle: string;
   workflowState: DiscoverWorkflowState;
+  availableDestinations: DiscoverPublishingDestination[];
   relevanceScore: number | null;
   relevanceExplanation: string | null;
   /** Live weighted score used by the backend to order articles; may exceed 1. */
@@ -772,6 +773,8 @@ export interface DiscoverItem {
   /** Live projects this article is useful to (fit 2 = directly, 1 = background), strongest first */
   projectFit?: DiscoverProjectFit[];
 }
+
+export type DiscoverPublishingDestination = 'blog' | 'linkedin' | 'bluesky';
 
 export interface DiscoverProjectFit {
   projectId: string;
@@ -2402,6 +2405,10 @@ export class KnowledgeHubApi {
       { format },
       { timeout: CHAT_TIMEOUT_MS },
     )).data;
+  }
+
+  async getDiscoverPublishingAvailability(id: string): Promise<ApiResponse<DiscoverPublishingDestination[]>> {
+    return (await this.client.get<ApiResponse<DiscoverPublishingDestination[]>>(`/api/discover/${encodeURIComponent(id)}/publishing-availability`)).data;
   }
 
   /** Publishes the reviewed short post and original link to Bluesky; the article moves to Published. */

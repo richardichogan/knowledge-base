@@ -2,7 +2,36 @@
 
 **Status:** Validated
 
-## Current release — Memory consolidation controls
+## Current release — Destination-aware publishing
+
+- Deploy all current working changes to the existing production Container App
+  and Static Web App. Migration 192 runs during backend startup; infrastructure,
+  targets, identities and permissions remain unchanged.
+
+**Release validation checklist (AZCLI):**
+- [x] Azure CLI installation and authentication; existing targets confirmed.
+- [x] Bicep compilation, template validation, what-if and Azure Policy checks
+  confirmed applicable from the prior release for unchanged infrastructure.
+- [x] Frontend and backend TypeScript checks, production builds and release suites.
+- [x] Backend container no-push build against the current application source.
+- [x] Static role validation confirmed applicable for unchanged infrastructure.
+
+**Section 7: Validation proof — Destination-aware publishing (2026-12-06T13:31Z):**
+
+- `git fetch origin` and `git merge --no-edit origin/main` confirmed the current
+  release base. Azure CLI 2.79.0 confirmed the Alliance Tenant Reporting
+  subscription, the existing production targets and backend image `v375`.
+- Backend and frontend `npx tsc --noEmit` and `npm run build` passed.
+- The backend isolated release suite reported 1,179 passes and two failures
+  caused by missing availability tables in Discover test fixtures. After
+  correcting the fixtures, the three affected files passed all 35 tests.
+  The frontend suite's three LinkedIn fixture failures were corrected and its
+  affected file passed all four tests. No full suite was rerun.
+- ACR no-push backend build `cac8` succeeded. `git diff --check` passed.
+- Infrastructure, policies, role definitions, targets and identity are unchanged;
+  previous template, what-if, policy and static role checks remain applicable.
+
+## Previous release — Memory consolidation controls
 
 - Deploy the Memory consolidation controls as a frontend-only release to the
   existing production Static Web App. The feature adds a read-only Athena

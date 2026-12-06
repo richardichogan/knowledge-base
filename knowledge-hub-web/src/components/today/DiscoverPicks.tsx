@@ -21,6 +21,7 @@ export function useDiscoverPicks() {
       if (!res.success) throw new Error(res.error.message);
       return res.data;
     },
+    refetchInterval: 30000,
   });
   const refresh = useMutation({
     mutationFn: async (): Promise<DiscoverPicksResponse> => {
@@ -45,8 +46,8 @@ export function draftHref(pick: DiscoverPick, format: 'linkedin' | 'short'): str
 export function picksContext(picks: DiscoverPick[], generatedAt: string | null): string {
   if (!generatedAt) return 'Worth posting today: no picks have been chosen yet.';
   if (picks.length === 0) return `Worth posting today (chosen ${generatedAt}): no remaining picks.`;
-  return `Worth posting today (chosen ${generatedAt}; read_discover_picks returns the live list; set_discover_item_state with archived removes a pick):\n${picks.map((p, i) =>
-    `${i + 1}. [${p.id}] ${p.title} — ${p.source || 'unknown source'}, ${p.workflowState}. Angle: ${p.angle}`).join('\n')}`;
+  return `Worth posting today (chosen ${generatedAt}; read_discover_picks returns the live list; unpublished picks can be archived):\n${picks.map((p, i) =>
+    `${i + 1}. [${p.id}] ${p.title} — ${p.source || 'unknown source'}, ${p.workflowState}. Available destinations: ${p.availableDestinations.join(', ')}. Angle: ${p.angle}`).join('\n')}`;
 }
 
 export function DiscoverPickDetail({ pick, onAsk }: { pick: DiscoverPick; onAsk: () => void }): React.ReactElement {
@@ -66,19 +67,19 @@ export function DiscoverPickDetail({ pick, onAsk }: { pick: DiscoverPick; onAsk:
   return (
     <article className="today-brief__item">
       <div className="today-brief__item-top">
-        <span className="today-brief__meta">{[pick.source, pick.workflowState === 'saved' ? 'Saved' : 'To review'].filter(Boolean).join(' · ')}</span>
+        <span className="today-brief__meta">{[pick.source, pick.workflowState === 'saved' ? 'Saved' : pick.workflowState === 'published' ? 'Published' : 'To review'].filter(Boolean).join(' · ')}</span>
       </div>
       <h3>{pick.title}</h3>
       <p className="today-brief__reason"><strong>Suggested angle:</strong> {pick.angle}</p>
       {pick.publishedAt && <p className="today-brief__meta">Published {new Date(pick.publishedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</p>}
       <div className="today-brief__actions">
-        <Link className="today-brief__primary" to={draftHref(pick, 'linkedin')}>Draft for LinkedIn <ArrowRight size={16} /></Link>
-        <Link className="today-brief__primary" to={draftHref(pick, 'short')}>Draft for Bluesky <ArrowRight size={16} /></Link>
+        {pick.availableDestinations.includes('linkedin') && <Link className="today-brief__primary" to={draftHref(pick, 'linkedin')}>Draft for LinkedIn <ArrowRight size={16} /></Link>}
+        {pick.availableDestinations.includes('bluesky') && <Link className="today-brief__primary" to={draftHref(pick, 'short')}>Draft for Bluesky <ArrowRight size={16} /></Link>}
         {pick.url && <a className="today-brief__quiet" href={pick.url} target="_blank" rel="noreferrer">Read article <Launch size={16} /></a>}
         <button type="button" className="today-brief__quiet" aria-label={`Ask Athena about ${pick.title}`} onClick={onAsk}>Ask Athena</button>
-                <button type="button" className="today-brief__quiet" disabled={archive.isPending} onClick={() => { archive.mutate(); }}>
+                {pick.workflowState !== 'published' && <button type="button" className="today-brief__quiet" disabled={archive.isPending} onClick={() => { archive.mutate(); }}>
                   <Archive size={16} /> {archive.isPending ? 'Archiving...' : 'Archive'}
-                </button>
+                </button>}
               </div>
               {archive.isError && <p className="today-brief__error" role="alert">The article could not be archived. {describeApiError(archive.error)}</p>}
             </article>

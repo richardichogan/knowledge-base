@@ -1,6 +1,9 @@
+import type { DiscoverPublishingDestination } from '../services/api';
+
 export interface DiscoverPick {
   id: string; title: string; url: string | null; source: string;
-  workflowState: 'to-review' | 'saved'; publishedAt: string | null; angle: string;
+  workflowState: 'to-review' | 'saved' | 'published'; publishedAt: string | null; angle: string;
+  availableDestinations: DiscoverPublishingDestination[];
 }
 export interface DiscoverPicks {
   generatedAt: string; trigger: 'job' | 'manual' | 'athena';

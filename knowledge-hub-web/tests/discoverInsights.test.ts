@@ -7,7 +7,7 @@ test('source balancing changes position without mislabelling a strong story as l
   const now = new Date().toISOString();
   const item: DiscoverItem = {
     id: 'strong', sourceId: 'strong', title: 'Strong story', url: null, description: null,
-    sourceTitle: 'A source', workflowState: 'to-review', publishedAt: now, indexedAt: now,
+    sourceTitle: 'A source', workflowState: 'to-review', availableDestinations: ['blog', 'linkedin', 'bluesky'], publishedAt: now, indexedAt: now,
     relevanceScore: 0.95, relevanceExplanation: 'Important news', rankScore: 0.3,
     rankFactors: { editorial: 0.95, recency: 1, authority: 1.1, articleType: 1.2,
       project: 1, halfLifeDays: 30, computedAt: now, diversity: 0.25 },

@@ -169,7 +169,7 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
     } },
     { type: 'function', function: {
       name: 'read_discover_picks',
-      description: 'Read the "Worth posting today" list on Today: the three unposted to-review or saved Discover articles Athena chose for a LinkedIn or Bluesky post, each with id, title, source, URL, state and suggested angle, plus when they were chosen. Articles posted or moved since are already removed. Use search tools with the article id or title for full article text.',
+      description: 'Read the "Worth posting today" list on Today: Discover articles Athena chose for a LinkedIn or Bluesky post, with id, title, source, URL, state, suggested angle and currently available destinations. Scheduled or published destinations are omitted; an article remains while another social destination is available. Use search tools with the article id or title for full article text.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
     } },
     { type: 'function', function: {

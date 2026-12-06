@@ -123,7 +123,7 @@ test('Drafts excludes posts over seven days old without changing approved schedu
   } finally { await f.close(); }
 });
 
-test('a legacy sent Bluesky delivery hides unapproved topic drafts but preserves approved posts', async () => {
+test('a sent Bluesky delivery leaves other destination drafts available', async () => {
   const f = await publishingFixture();
   try {
     const t = await topic(f.db);
@@ -132,7 +132,7 @@ test('a legacy sent Bluesky delivery hides unapproved topic drafts but preserves
     await f.db.query(`INSERT INTO publishing_deliveries(identity,topic_id,destination,account,status,published_at)
       VALUES('legacy-source',$1,'bluesky','fixture.bsky.social','sent',NOW())`, [t.id]);
     const entries = await listSchedule(f.db, true);
-    assert.ok(!entries.some(entry => entry.draftId === b.id));
+    assert.ok(entries.some(entry => entry.draftId === b.id));
     assert.ok(entries.some(entry => entry.draftId === blue.id && entry.approved));
     assert.equal((await f.db.query('SELECT id FROM publishing_drafts WHERE id=$1', [b.id])).rowCount, 1);
   } finally { await f.close(); }

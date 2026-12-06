@@ -55,6 +55,8 @@ export const DiscoverExplore: React.FC<DiscoverExploreProps> = ({ item, tagNames
   const reasons = whyPicked(item);
   const formats = DISCOVER_FORMATS
     .filter((f) => (item.formatFit?.[f.id] ?? 0) > 0)
+    .filter((f) => f.id === 'social' ? item.availableDestinations.some(destination => destination === 'linkedin' || destination === 'bluesky')
+      : f.id === 'fullBlog' || f.id === 'quickBlog' ? item.availableDestinations.includes('blog') : true)
     .sort((a, b) => item.formatFit[b.id] - item.formatFit[a.id]);
   const fits = [...(item.projectFit ?? [])].sort((a, b) => b.fit - a.fit);
   const band = relevanceBand(item);
@@ -142,13 +144,13 @@ export const DiscoverExplore: React.FC<DiscoverExploreProps> = ({ item, tagNames
               <OverflowMenuHorizontal size={20} /><span>More</span>
             </summary>
             <div className="dc-article-toolbar__create" aria-label="More article actions">
-            <button type="button" className="dc-explore__action" onClick={() => { onLinkedIn(item); }}>
+            {item.availableDestinations.some(destination => destination === 'linkedin' || destination === 'bluesky') && <button type="button" className="dc-explore__action" onClick={() => { onLinkedIn(item); }}>
               <Edit size={16} /> Social post
-            </button>
-            <button type="button" className="dc-explore__action" onClick={() => { onBlog(item); }}>
+            </button>}
+            {item.availableDestinations.includes('blog') && <button type="button" className="dc-explore__action" onClick={() => { onBlog(item); }}>
               <Launch size={16} /> Publish to blog
-            </button>
-            {item.workflowState !== 'blog' && (
+            </button>}
+            {item.workflowState !== 'blog' && item.availableDestinations.includes('blog') && (
               <button type="button" className="dc-explore__action" disabled={isUpdating}
                 onClick={() => { onStateChange(item.id, 'blog'); }}><Edit size={16} /> Plan as blog</button>
             )}

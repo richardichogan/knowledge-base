@@ -243,7 +243,7 @@ export const HomePage: React.FC = () => {
           <SectionState queries={[{ name: 'Posting picks', query: discoverPicks.query }]} hasItems={discoverPicks.picks.length > 0}
             empty={discoverPicks.saved?.note ?? (discoverPicks.saved ? 'All of today\'s picks have been posted or moved. Choose new picks for more.' : 'No picks yet. Choose new picks to select three articles worth posting today.')} />
           {discoverPicks.picks.map(pick => <ReviewItem key={pick.id} title={pick.title}
-            selected={selection === `pick:${pick.id}`} meta={[pick.source, pick.workflowState === 'saved' ? 'Saved' : 'To review'].filter(Boolean).join(' · ')}
+            selected={selection === `pick:${pick.id}`} meta={[pick.source, pick.workflowState === 'saved' ? 'Saved' : pick.workflowState === 'published' ? 'Published' : 'To review'].filter(Boolean).join(' · ')}
             description={pick.angle} onSelect={() => { setSelectedId(`pick:${pick.id}`); }} />)}
         </section>
         <section className="today-brief__attention" aria-labelledby="today-attention">

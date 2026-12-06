@@ -11,6 +11,7 @@ import { addDiscoverySource, DISCOVERY_SOURCE_FIELDS, syncDiscoveryFeeds, toSour
 import { discoverRankSql, discoverDiversitySql } from '../integrations/cms/discoverRank.js';
 import { interestSql } from '../services/discoverInterests.js';
 import { workflowStateSql } from '../services/discoverWorkflow.js';
+import { availableDestinationsSql, discoverPublishingAvailability, type DiscoverDestination } from '../services/discoverPublishingAvailability.js';
 import { generateLinkedInDraft, generateShortSocialDraft, sourceUrl, type LinkedInSource } from '../ai/linkedInDraft.js';
 import { effectiveOperationalGuidance } from '../ai/operationalGuidance.js';
 import { handOff } from '../agents/index.js';
@@ -56,6 +57,7 @@ export interface DiscoverItem {
   indexedAt: string;
   sourceTitle: string;
   workflowState: WorkflowState;
+  availableDestinations: DiscoverDestination[];
   relevanceScore: number | null;
   relevanceExplanation: string | null;
   /** URL of the user's own blog post written about this article */
@@ -122,6 +124,13 @@ function queryText(value: unknown, name: string, maximum: number): string | unde
 
 discoverRouter.get('/linkedin-account', (_req: Request, res: Response, next: NextFunction): void => {
   void getLinkedInMember().then(member => { res.json({ success: true, data: member }); }).catch(next);
+});
+
+discoverRouter.get('/:id/publishing-availability', (req, res, next): void => {
+  const id = req.params['id'];
+  if (!id || !UUID.test(id)) { next(new ValidationError('Invalid Discover item ID')); return; }
+  void discoverPublishingAvailability(getDb(), id)
+    .then(data => { res.json({ success: true, data }); }).catch(next);
 });
 
 discoverRouter.post('/:id/linkedin-draft', (req: Request, res: Response, next: NextFunction): void => {
@@ -334,7 +343,9 @@ discoverRouter.post('/:id/blog-publish', (req: Request, res: Response, next: Nex
       const sent = await sendToBlog(post);
       if (sent.payload.success && typeof jobId === 'string') await recordBlogDelivery(getDb(), jobId, post.status);
       if (sent.payload.success && post.status === 'published') {
-        await getDb().query(`UPDATE content_items SET workflow_state='published' WHERE id=$1 AND source='discovered-article'`, [id]);
+        await getDb().query(`UPDATE content_items SET workflow_state='published',
+          metadata=COALESCE(metadata,'{}'::jsonb) || jsonb_build_object('blogPost', jsonb_build_object('status','posted'))
+          WHERE id=$1 AND source='discovered-article'`, [id]);
       }
       res.status(sent.httpStatus).json(sent.payload);
     } catch (err) { next(err); }
@@ -390,8 +401,11 @@ const serveDiscoverFeed = (req: Request, res: Response, next: NextFunction): voi
       let p = 1;
 
       if (!isParking && !filtered && VALID_STATES.includes(state as WorkflowState)) {
-        conditions.push(`workflow_state = $${p++}`);
+        conditions.push(state === 'to-review'
+          ? `(ci.workflow_state = $${p++} OR ci.workflow_state = 'published')`
+          : `ci.workflow_state = $${p++}`);
         params.push(state);
+        if (state === 'to-review' || state === 'saved') conditions.push(`cardinality(${availableDestinationsSql('ci')}) > 0`);
       }
       if (sourceFilter) {
         conditions.push(`metadata->>'sourceTitle' = $${p++}`);
@@ -438,6 +452,7 @@ const serveDiscoverFeed = (req: Request, res: Response, next: NextFunction): voi
           indexed_at: Date;
           metadata: Record<string, unknown>;
           workflow_state: string;
+          available_destinations: DiscoverDestination[];
           relevance_score: number | null;
           relevance_explanation: string | null;
           taxonomy_tag_ids: string[] | null;
@@ -453,6 +468,7 @@ const serveDiscoverFeed = (req: Request, res: Response, next: NextFunction): voi
         } & Record<`fit_${ContentFormat}`, number>>(
           `WITH ranked AS MATERIALIZED (SELECT ci.id, ci.source_id, ci.title, ci.url, ci.body, ci.published_at, ci.indexed_at,
                   ci.metadata, ci.workflow_state, ci.relevance_score, ci.relevance_explanation,
+                  ${availableDestinationsSql('ci')} AS available_destinations,
                   CASE WHEN pl.article_id IS NOT NULL THEN
                     jsonb_build_object('newsletter',pl.newsletter,'podcast',pl.podcast,'parkedAt',pl.parked_at,'updatedAt',pl.updated_at)
                   END AS parking, pl.parked_at AS parked_at,
@@ -491,6 +507,7 @@ const serveDiscoverFeed = (req: Request, res: Response, next: NextFunction): voi
         indexedAt: row.indexed_at.toISOString(),
         sourceTitle: (row.metadata['sourceTitle'] as string) || '',
         workflowState: row.workflow_state as WorkflowState,
+        availableDestinations: row.available_destinations,
         relevanceScore: row.relevance_score,
         relevanceExplanation: row.relevance_explanation,
         publishedUrl: typeof row.metadata['publishedUrl'] === 'string' ? row.metadata['publishedUrl'] : null,
@@ -563,12 +580,13 @@ discoverRouter.get('/sources', (req: Request, res: Response, next: NextFunction)
       // every workflow state including archived items, which is what caused the "1137"
       // count to look wrong right after a bulk archive.
       if (state && VALID_STATES.includes(state as WorkflowState)) {
-        conditions.push(`workflow_state = $1`);
+        conditions.push(state === 'to-review' ? `(ci.workflow_state = $1 OR ci.workflow_state = 'published')` : `ci.workflow_state = $1`);
         params.push(state);
+        if (state === 'to-review' || state === 'saved') conditions.push(`cardinality(${availableDestinationsSql('ci')}) > 0`);
       }
       const result = await db.query<{ source_title: string; count: string }>(
         `SELECT metadata->>'sourceTitle' AS source_title, COUNT(*) AS count
-         FROM content_items
+         FROM content_items ci
          WHERE ${conditions.join(' AND ')}
          GROUP BY metadata->>'sourceTitle'
          ORDER BY count DESC`,

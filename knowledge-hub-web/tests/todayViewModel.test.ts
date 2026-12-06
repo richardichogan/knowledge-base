@@ -190,7 +190,7 @@ test('Discover review opens the actual article; missing explanations and already
   const article: DiscoverItem = {
     id: 'article', sourceId: 'feed', title: 'Relevant research', url: 'https://example.com/research',
     description: null, publishedAt: since, indexedAt: since, sourceTitle: 'Research feed',
-    workflowState: 'to-review', relevanceScore: 8, relevanceExplanation: 'Supports the current architecture review.',
+    workflowState: 'to-review', availableDestinations: ['blog', 'linkedin', 'bluesky'], relevanceScore: 8, relevanceExplanation: 'Supports the current architecture review.',
     publishedUrl: null, taxonomyTagIds: [], articleType: null, platform: null, sourceType: null,
     spark: false, sparkReason: null, compositeScore: null,
   };

@@ -12,6 +12,42 @@ import { buildRelevanceSystemPrompt, classifySourceAuthority, SOURCE_AUTHORITY_W
 import { interestSql, learnedSourceSql } from '../src/services/discoverInterests.js';
 import { buildDiscoverRoundup } from '../src/ai/morningBriefing.js';
 import { discoverRankSql, MICROSOFT_AI_PRIORITY } from '../src/integrations/cms/discoverRank.js';
+import { availableDestinationsSql } from '../src/services/discoverPublishingAvailability.js';
+import { getDiscoverPicks } from '../src/services/discoverPicks.js';
+import { publishingAvailabilitySchema } from './discover-availability-fixture.js';
+import type { Pool } from 'pg';
+
+test('publishing availability distinguishes destinations and requires evidence', async () => {
+  const db = new PGlite();
+  const item = '00000000-0000-4000-8000-000000000001';
+  const topic = '00000000-0000-4000-8000-000000000002';
+  try {
+    await db.exec(`CREATE TABLE content_items(id UUID PRIMARY KEY, metadata JSONB, workflow_state TEXT);
+      CREATE TABLE sync_state(source TEXT, last_sync_at TIMESTAMPTZ, last_cursor TEXT);
+      ${publishingAvailabilitySchema}`);
+    await db.query("INSERT INTO content_items VALUES ($1,'{}','published')", [item]);
+    await db.query(`INSERT INTO sync_state VALUES ('discover-picks', NOW(), $1)`, [JSON.stringify({
+      generatedAt: new Date().toISOString(), trigger: 'manual', picks: [{ id: item, title: 'Source', workflowState: 'published', angle: 'Angle' }], removed: 0, note: null,
+    })]);
+    const available = async () => (await db.query<{ value: string[] }>(
+      `SELECT ${availableDestinationsSql('ci')} AS value FROM content_items ci WHERE id=$1`, [item])).rows[0]!.value;
+    assert.deepEqual(await available(), ['blog', 'linkedin', 'bluesky'], 'ambiguous legacy Published state is not evidence');
+    await db.query("INSERT INTO publishing_sources VALUES ($1,$2)", [item, topic]);
+    await db.query("INSERT INTO publishing_drafts VALUES ($1,'linkedin','approved'), ($1,'blog','pending')", [topic]);
+    assert.deepEqual(await available(), ['blog', 'bluesky'], 'approval removes only its destination');
+    let picks = await getDiscoverPicks(db as unknown as Pool);
+    assert.deepEqual(picks?.picks[0]?.availableDestinations, ['blog', 'bluesky'], 'saved Today picks reflect current availability');
+    await db.query("INSERT INTO publishing_deliveries VALUES ($1,'draft','bluesky','sent')", [topic]);
+    assert.deepEqual(await available(), ['blog'], 'sent delivery removes only its destination');
+    picks = await getDiscoverPicks(db as unknown as Pool);
+    assert.equal(picks?.picks.length, 0, 'Today drops a pick when no social destination remains');
+    await db.query("UPDATE content_items SET metadata='{\"blogPost\":{\"status\":\"posted\"}}' WHERE id=$1", [item]);
+    assert.deepEqual(await available(), [], 'all destinations are unavailable after confirmed publication');
+    await db.exec("DELETE FROM publishing_drafts; DELETE FROM publishing_deliveries");
+    await db.query("UPDATE content_items SET metadata='{}' WHERE id=$1", [item]);
+    assert.deepEqual(await available(), ['blog', 'linkedin', 'bluesky'], 'withdrawn approval makes its destination available again');
+  } finally { await db.close(); }
+});
 
 test('Microsoft AI receives twice the official Microsoft ranking weight without bypassing relevance or freshness', async () => {
   const db = new PGlite();
@@ -216,6 +252,7 @@ test('Discovery sorts are stable across filtered pages, factors explain the SQL 
     published_at TIMESTAMPTZ NOT NULL, indexed_at TIMESTAMPTZ DEFAULT NOW(), metadata JSONB DEFAULT '{}',
     workflow_state TEXT DEFAULT 'to-review', relevance_score REAL, relevance_explanation TEXT);
     CREATE TABLE discover_item_tags (discover_item_id UUID, tag_id UUID);`);
+  await db.exec(publishingAvailabilitySchema);
   await db.exec(await readFile(new URL('../src/db/migrations/087_discover_parking.sql', import.meta.url), 'utf8'));
   await db.exec(`CREATE TABLE discover_interest_weights(kind TEXT,term TEXT,weight REAL);`);
   for (let index = 0; index < 107; index++) {
@@ -280,7 +317,18 @@ test('Discovery sorts are stable across filtered pages, factors explain the SQL 
     const removed = await fetch(`${base}/${id(0)}/feedback`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     assert.equal(removed.status, 404, 'Discovery feedback endpoint was removed');
 
-    await db.exec('DELETE FROM content_items');
+    await db.query("INSERT INTO publishing_sources VALUES ($1,$2)", [id(0), id(500)]);
+    await db.query("INSERT INTO publishing_drafts VALUES ($1,'linkedin','approved')", [id(500)]);
+    let updated = await read('title=Article%200');
+    assert.deepEqual(updated.items[0]?.availableDestinations, ['blog', 'bluesky']);
+    await db.query("UPDATE content_items SET workflow_state='published' WHERE id=$1", [id(0)]);
+    updated = await read('title=Article%200');
+    assert.equal(updated.items[0]?.workflowState, 'published', 'Published remains in For You while other destinations are available');
+    await db.query("INSERT INTO publishing_drafts VALUES ($1,'blog','approved'), ($1,'bluesky','approved')", [id(500)]);
+    assert.equal((await read('title=Article%200')).total, 0, 'For You excludes articles with no available destination');
+    assert.equal((await read('state=published&title=Article%200')).total, 1, 'Publishing history remains accessible');
+
+    await db.exec('DELETE FROM publishing_drafts; DELETE FROM publishing_sources; DELETE FROM content_items');
     for (let index = 0; index < 70; index++) {
       const microsoft = index < 60;
       await db.query(`INSERT INTO content_items(id,source,source_id,title,body,published_at,relevance_score,metadata)

@@ -20,7 +20,7 @@ api.getDiscoverSources = async () => ok([{ title: 'User selected feed', count: 1
 api.getDiscoverFeed = async () => ok({ items: [{
   id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', sourceId: 'fixture', title: 'Watchlist evidence article',
   url: 'https://example.com/evidence', description: 'A public announcement.', publishedAt: now, indexedAt: now,
-  sourceTitle: 'User selected feed', workflowState: 'to-review', relevanceScore: 0.8, relevanceExplanation: 'A source matched to your interests.',
+  sourceTitle: 'User selected feed', workflowState: 'to-review', availableDestinations: ['blog', 'linkedin', 'bluesky'], relevanceScore: 0.8, relevanceExplanation: 'A source matched to your interests.',
   pickReasons: ['Matched topic: agents ×1.5', 'Source weight ×1; published today.'], rankScore: 0.8,
   publishedUrl: null, taxonomyTagIds: [], articleType: null, platform: null, sourceType: null,
   spark: false, sparkReason: null, compositeScore: null,

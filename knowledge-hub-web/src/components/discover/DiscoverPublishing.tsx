@@ -363,7 +363,7 @@ export function TopicReview({ id, act, busy, feeds, readyOnly = false, unpublish
   const destinationOrder = { blog: 0, linkedin: 1, bluesky: 2 };
   const visibleDrafts = (d?.drafts ?? []).filter(draft => draft.approval !== 'rejected' && (!readyOnly || isReadyDraft(draft))
     && (!unpublishedOnly || visibleDraftIds?.includes(draft.id))
-    && (!unpublishedOnly || draft.approval === 'approved' || !d?.deliveries.some(delivery => delivery.destination === 'bluesky' && delivery.status === 'sent'))
+    && (!unpublishedOnly || draft.approval === 'approved' || !d?.deliveries.some(delivery => delivery.destination === draft.destination && delivery.status === 'sent'))
     && (!unpublishedOnly || !d?.deliveries.some(delivery => delivery.draftId === draft.id && delivery.version === draft.version && delivery.status === 'sent')))
     .sort((a, b) => destinationOrder[a.destination] - destinationOrder[b.destination]);
   const current = visibleDrafts.find(draft => draft.destination === destination)
@@ -698,6 +698,10 @@ export function DiscoverPublishing({ onClose, initialSettingsOpen = false }: { o
     try {
       const result = await api.publishing<unknown>(path, method, body);
       await qc.invalidateQueries({ queryKey: ['publishing'] });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['discover'] }),
+        qc.invalidateQueries({ queryKey: ['today', 'discover-picks'] }),
+      ]);
       if (path.startsWith('/podcasts/') && path.endsWith('/delete')) await qc.invalidateQueries({ queryKey: ['podcast-campaign'] });
       const held = path === '/drafts/hold-cold' && typeof result === 'object' && result !== null && 'held' in result ? Number(result.held) : 0;
       setMessage(path.startsWith('/replies/') && path.endsWith('/decision') && typeof result === 'object' && result !== null && 'status' in result

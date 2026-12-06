@@ -8,12 +8,14 @@ import { getDb } from '../src/db/db.js';
 import { discoverRouter, type DiscoverItem } from '../src/routes/discover.js';
 import { errorHandler } from '../src/middleware/errorHandler.js';
 import { getDiscoverParking, saveDiscoverParking, removeDiscoverParking, parseParkingSelection } from '../src/services/discoverParking.js';
+import { publishingAvailabilitySchema } from './discover-availability-fixture.js';
 
 const id = (index: number): string => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
 const newsletter = { newsletter: true, podcast: false };
 const both = { newsletter: true, podcast: true };
 async function fixture(): Promise<{ pg: PGlite; db: Pool }> {
   const pg = new PGlite();
+  await pg.exec(publishingAvailabilitySchema);
   await pg.exec(`CREATE TABLE content_items (
     id UUID PRIMARY KEY, source TEXT, source_id TEXT, title TEXT, url TEXT, body TEXT,
     published_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), indexed_at TIMESTAMPTZ DEFAULT NOW(), metadata JSONB DEFAULT '{}',

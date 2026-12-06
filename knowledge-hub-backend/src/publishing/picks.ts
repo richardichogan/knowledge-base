@@ -135,8 +135,19 @@ export async function getPublishingPicks(db: Pool): Promise<PublishingPicksView 
   if (state?.lastCursor != null) {
     try { stored = JSON.parse(state.lastCursor) as PublishingPicks; } catch { stored = null; }
   }
-  const live = new Set([...approvable(await listPublishingContent(db)).values()].flatMap(g => g.map(e => e.draftId)));
-  const picks = (stored?.picks ?? []).filter(p => live.has(p.draftId));
+  const groups = approvable(await listPublishingContent(db));
+  const sourceDrafts = stored?.picks.map(p => p.draftId) ?? [];
+  const sourceTopics = sourceDrafts.length ? (await db.query<{ id: string; topic_id: string }>(
+    'SELECT id::text, topic_id::text FROM publishing_drafts WHERE id::text = ANY($1::text[])', [sourceDrafts])).rows : [];
+  const topics = new Map(sourceTopics.map(row => [row.id, row.topic_id]));
+  const picks = (stored?.picks ?? []).flatMap(pick => {
+    const topicId = topics.get(pick.draftId);
+    const group = groups.get(topicId ? `topic:${topicId}` : pick.draftId);
+    if (!group?.length) return [];
+    const current = group.find(entry => entry.draftId === pick.draftId) ?? group[0]!;
+    return [{ ...pick, draftId: current.draftId, title: current.title,
+      destinations: [...new Set(group.map(entry => entry.destination))] }];
+  });
   const cold = (await db.query<{ n: number }>(`SELECT COUNT(*)::int AS n ${COLD_SQL}`, [COLD_DAYS, picks.map(p => p.draftId)])).rows[0]?.n ?? 0;
   if (!stored) return cold ? { generatedAt: '', trigger: 'manual', picks: [], considered: 0, note: null, removed: 0, cold, coldDays: COLD_DAYS } : null;
   return { ...stored, picks, removed: stored.picks.length - picks.length, cold, coldDays: COLD_DAYS };

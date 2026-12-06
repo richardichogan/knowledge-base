@@ -13,7 +13,6 @@ export const LinkedInDraftModal: React.FC<{ itemId: string; title: string; initi
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [markedPublished, setMarkedPublished] = useState(false);
   const [format, setFormat] = useState<'linkedin' | 'short'>(initialFormat);
   const [edits, setEdits] = useState<Partial<Record<'linkedin' | 'short', string>>>({});
   const [posting, setPosting] = useState<'bluesky' | 'linkedin' | null>(null);
@@ -21,6 +20,24 @@ export const LinkedInDraftModal: React.FC<{ itemId: string; title: string; initi
   const [blueskyUrl, setBlueskyUrl] = useState<string | null>(null);
   const [linkedinUrl, setLinkedinUrl] = useState<string | null>(null);
   const [linkedinWarning, setLinkedinWarning] = useState<string | null>(null);
+  const availability = useQuery({
+    queryKey: ['discover', 'publishing-availability', itemId],
+    queryFn: async () => {
+      const result = await api.getDiscoverPublishingAvailability(itemId);
+      if (!result.success) throw new Error(result.error.message);
+      return result.data;
+    },
+    staleTime: 0,
+    refetchInterval: 30000,
+  });
+  const available = availability.data;
+  const formatAvailable = !availability.isError && available?.includes(format === 'linkedin' ? 'linkedin' : 'bluesky') === true;
+  const completedInEditor = format === 'linkedin' ? linkedinUrl !== null : blueskyUrl !== null;
+  useEffect(() => {
+    if (!available || formatAvailable || completedInEditor) return;
+    if (available.includes('linkedin')) setFormat('linkedin');
+    else if (available.includes('bluesky')) setFormat('short');
+  }, [available, formatAvailable, completedInEditor]);
   const draft = useQuery({
     queryKey: ['discover-linkedin-draft', itemId, format],
     queryFn: async () => {
@@ -31,6 +48,7 @@ export const LinkedInDraftModal: React.FC<{ itemId: string; title: string; initi
     staleTime: Infinity,
     retry: false,
     refetchOnWindowFocus: false,
+    enabled: formatAvailable,
   });
   const post = edits[format] ?? draft.data?.post ?? '';
   useEffect(() => { setCopied(false); setCopyError(null); }, [draft.data, draft.dataUpdatedAt, format, edits]);
@@ -46,10 +64,10 @@ export const LinkedInDraftModal: React.FC<{ itemId: string; title: string; initi
   const tooLongForLinkedIn = linkedinCharacters > LINKEDIN_POST_LIMIT;
   const busy = saving || posting !== null;
 
-  function markPublished(): void {
-    setMarkedPublished(true);
+  function refreshPublishingState(): void {
     void queryClient.invalidateQueries({ queryKey: ['discover'] });
     void queryClient.invalidateQueries({ queryKey: ['discover-sources'] });
+    void queryClient.invalidateQueries({ queryKey: ['today', 'discover-picks'] });
   }
 
   async function postToBluesky(): Promise<void> {
@@ -61,9 +79,10 @@ export const LinkedInDraftModal: React.FC<{ itemId: string; title: string; initi
       const result = await api.postDiscoverToBluesky(itemId, post.trim());
       if (!result.success) throw new Error(result.error?.message ?? 'Could not post to Bluesky.');
       setBlueskyUrl(result.data.url);
-      markPublished();
+      refreshPublishingState();
     } catch (error) {
       setCopyError(`Bluesky: ${describeApiError(error)}`);
+      refreshPublishingState();
     } finally {
       setPosting(null);
       setSending(null);
@@ -89,10 +108,11 @@ export const LinkedInDraftModal: React.FC<{ itemId: string; title: string; initi
       setLinkedinWarning(result.data.warning ?? null);
       queryClient.setQueriesData<SocialDraft>({ queryKey: ['discover-linkedin-draft', itemId] }, current =>
         current ? { ...current, linkedinPostUrl: result.data.url, linkedinPostStatus: 'posted' } : current);
-      if (!result.data.warning) markPublished();
+      refreshPublishingState();
     } catch (error) {
       setCopyError(`LinkedIn: ${describeApiError(error)}`);
       void queryClient.invalidateQueries({ queryKey: ['discover-linkedin-draft', itemId] });
+      refreshPublishingState();
     } finally {
       setPosting(null);
       setSending(null);
@@ -112,32 +132,23 @@ export const LinkedInDraftModal: React.FC<{ itemId: string; title: string; initi
       setSaving(false);
       return;
     }
-    if (draft.data?.sourceKind === 'discovered-article' && !markedPublished) {
-      try {
-        const result = await api.updateDiscoverWorkflow(itemId, 'published');
-        if (!result.success) throw new Error(result.error?.message ?? 'Could not update the article.');
-        markPublished();
-      } catch (error) {
-        setCopyError(`Post copied, but the article could not be moved to Published. Copy again to retry. ${describeApiError(error)}`);
-      }
-    }
     setSaving(false);
   }
 
   return <AppDialog title="Socials" wide onClose={onClose}
     actions={<>
       <button type="button" className="kh-dialog__button" disabled={busy} onClick={onClose}>Close</button>
-      <button type="button" className="kh-dialog__button" disabled={draft.isFetching || busy}
+      <button type="button" className="kh-dialog__button" disabled={!formatAvailable || draft.isFetching || busy}
         onClick={() => { setEdits(current => ({ ...current, [format]: undefined })); void draft.refetch(); }}>
         <Renew size={16} /> {draft.isFetching ? 'Writing...' : 'Generate again'}
       </button>
-      {canPostBluesky && <button type="button" className="kh-dialog__button"
+      {canPostBluesky && formatAvailable && <button type="button" className="kh-dialog__button"
         disabled={!post.trim() || tooLongForBluesky || postedUrl !== null || draft.isFetching || draft.isError || busy}
         title={postedUrl ? 'Already posted to Bluesky' : undefined}
         onClick={() => { void postToBluesky(); }}>
         {postedUrl ? <Checkmark size={16} /> : <Send size={16} />} {posting === 'bluesky' ? 'Posting...' : postedUrl ? 'On Bluesky' : 'Post to Bluesky'}
       </button>}
-      {canPostLinkedIn && <button type="button" className="kh-dialog__button"
+      {canPostLinkedIn && formatAvailable && <button type="button" className="kh-dialog__button"
         disabled={!post.trim() || tooLongForLinkedIn || linkedinPostUrl !== null || linkedinPostPending || draft.isFetching || draft.isError || busy}
         title={linkedinPostUrl ? 'Already posted to LinkedIn' : linkedinPostPending ? 'Check your LinkedIn profile before any further posting' : undefined}
         onClick={() => { void postToLinkedIn(); }}>
@@ -145,26 +156,29 @@ export const LinkedInDraftModal: React.FC<{ itemId: string; title: string; initi
         {posting === 'linkedin' ? 'Checking / posting...' : linkedinPostUrl ? 'On LinkedIn' : linkedinPostPending ? 'Check LinkedIn' : 'Post to LinkedIn'}
       </button>}
       <button type="button" className="kh-dialog__button kh-dialog__button--primary"
-        disabled={!post.trim() || tooLong || draft.isFetching || draft.isError || busy} onClick={() => { void copy(); }}>
+        disabled={!formatAvailable || !post.trim() || tooLong || draft.isFetching || draft.isError || busy} onClick={() => { void copy(); }}>
         {copied ? <Checkmark size={16} /> : <Copy size={16} />} {copied ? 'Copied' : 'Copy post + link'}
       </button>
     </>}>
     <BlockingProgress message={sending === 'bluesky' ? 'Posting to Bluesky...' : sending === 'linkedin' ? 'Posting to LinkedIn...' : null} />
     <p className="dc-linkedin__source-title">{title}</p>
     <div className="dc-linkedin__formats" role="group" aria-label="Social post format">
-      <button type="button" disabled={busy} aria-pressed={format === 'linkedin'} onClick={() => { setFormat('linkedin'); }}>LinkedIn</button>
-      <button type="button" disabled={busy} aria-pressed={format === 'short'} onClick={() => { setFormat('short'); }}>Bluesky / X</button>
+      {available?.includes('linkedin') && <button type="button" disabled={busy} aria-pressed={format === 'linkedin'} onClick={() => { setFormat('linkedin'); }}>LinkedIn</button>}
+      {available?.includes('bluesky') && <button type="button" disabled={busy} aria-pressed={format === 'short'} onClick={() => { setFormat('short'); }}>Bluesky</button>}
     </div>
+    {availability.isLoading && <p className="dc-linkedin__status" role="status">Checking publishing availability…</p>}
+    {availability.isError && <p className="dc-linkedin__error" role="alert">{describeApiError(availability.error)}</p>}
+    {available && !available.includes('linkedin') && !available.includes('bluesky') && <p className="dc-linkedin__status">Both social destinations are already scheduled or published.</p>}
     {draft.isFetching && <p className="dc-linkedin__status" role="status">Athena is writing a short post with one enterprise IT observation where relevant...</p>}
     {draft.isError && <p className="dc-linkedin__error" role="alert">{describeApiError(draft.error)}</p>}
-    {draft.data && !draft.isFetching && !draft.isError && <>
+    {formatAvailable && draft.data && !draft.isFetching && !draft.isError && <>
       <label className="dc-linkedin__label" htmlFor="linkedin-post">Post copy</label>
       <textarea id="linkedin-post" className="dc-linkedin__copy" value={post} rows={7} autoFocus
         disabled={busy}
         onChange={(e) => { const value = e.target.value; setEdits(current => ({ ...current, [format]: value })); setCopied(false); setCopyError(null); }} />
       {format === 'short' && <p className={tooLong ? 'dc-linkedin__error' : 'dc-linkedin__status'} aria-live="polite">
-        {length} / {SHORT_POST_LIMIT} characters including URL and paragraph breaks (conservative X weighting).
-        {tooLong ? ' Shorten the copy to enable Copy.' : ' Fits both Bluesky and X.'}
+        {length} / {SHORT_POST_LIMIT} characters including URL and paragraph breaks.
+        {tooLong ? ' Shorten the copy to enable Copy.' : ''}
       </p>}
       {format === 'short' && draft.data.sourceKind === 'discovered-article' && draft.data.blueskyConfigured !== true && <p className="dc-linkedin__status">
         Direct posting to Bluesky is not set up on this server (BLUESKY_APP_PASSWORD).
@@ -188,7 +202,7 @@ export const LinkedInDraftModal: React.FC<{ itemId: string; title: string; initi
       {draft.data.sourceUrl && <input className="dc-linkedin__url" aria-label="Original source link" value={draft.data.sourceUrl} readOnly />}
     </>}
     {copyError && <p className="dc-linkedin__error" role="alert">{copyError}</p>}
-    {copied && <p className="dc-linkedin__status" role="status">Copied with paragraph breaks.{markedPublished ? ' Article moved to Published, just like Copy URL.' : ''} Copying does not publish to social media.</p>}
+    {copied && <p className="dc-linkedin__status" role="status">Copied with paragraph breaks. Copying does not publish to social media.</p>}
     {format === 'linkedin' && linkedinPostUrl && <p className="dc-linkedin__status" role="status">
       {linkedinUrl ? 'Posted to LinkedIn. ' : 'This article is already on LinkedIn. '}
       {linkedinUrl && !linkedinWarning ? 'Article moved to Published. ' : ''}

@@ -73,7 +73,7 @@ function Fixture(): React.ReactElement {
 if (comparisonPage === 'discover') api.getDiscoverFeed = async () => success(paginated([{
   id: 'style-reference', sourceId: 'test-feed', title: 'Reference article for style comparison',
   url: 'https://example.com', description: 'A test-only article body to compare the existing Discover typography.',
-  publishedAt: since, indexedAt: since, sourceTitle: 'Test feed', workflowState: 'to-review',
+  publishedAt: since, indexedAt: since, sourceTitle: 'Test feed', workflowState: 'to-review', availableDestinations: ['blog', 'linkedin', 'bluesky'],
   relevanceScore: null, relevanceExplanation: 'A test-only relevance explanation for the existing Discover typography.', publishedUrl: null, taxonomyTagIds: [],
   articleType: null, platform: null, sourceType: null, spark: false, sparkReason: null, compositeScore: null,
 }]));

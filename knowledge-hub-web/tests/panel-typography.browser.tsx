@@ -31,7 +31,7 @@ const graphNodes: GraphNode[] = ['first', 'second'].map(id => ({
 }));
 const item: DiscoverItem = {
   id: 'review', sourceId: 'source', title: 'GitHub Copilot model changes', sourceTitle: 'GitHub',
-  url: null, description: prose, publishedAt: now, indexedAt: now, workflowState: 'saved',
+  url: null, description: prose, publishedAt: now, indexedAt: now, workflowState: 'saved', availableDestinations: ['blog', 'linkedin', 'bluesky'],
   relevanceScore: 0.9, relevanceExplanation: prose, publishedUrl: null, taxonomyTagIds: [],
   articleType: null, platform: null, sourceType: null, spark: false, sparkReason: null, compositeScore: null,
   formatFit: { fullBlog: 0, quickBlog: 0, social: 1, newsletter: 1, podcast: 2 },
