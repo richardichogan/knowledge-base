@@ -806,9 +806,10 @@ test('ordinary and source-bound requests do not perform automatic knowledge, gra
       assert.ok(messages.at(-1)?.content.includes('Exact source material'));
       assert.ok(messages[0]?.content.includes('Essential preferences'));
       const systemPrompt = messages[0]?.content ?? '';
-      assert.ok(systemPrompt.includes('asking questions and challenging the thinking are part of the work, not a last resort'));
-      assert.ok(systemPrompt.includes('Start an exploratory exchange with a brief observation or specific challenge and one focused question'));
-      assert.ok(systemPrompt.includes('one question at a time is not a limit of one question per conversation'));
+      assert.ok(systemPrompt.includes('bring your own thinking, not just questions'));
+      assert.ok(systemPrompt.includes('Respond to the substance first'));
+      assert.ok(systemPrompt.includes('move the conversation forward without repeating a fixed observation-plus-question pattern'));
+      assert.ok(systemPrompt.includes('Sound like a thoughtful colleague, not a helpdesk script'));
       assert.ok(systemPrompt.includes('Answer clear factual questions directly'));
       assert.ok(systemPrompt.includes('Push back when his premise is unsupported'));
       assert.ok(systemPrompt.includes('pause and wait for his answer rather than answering your own question'));

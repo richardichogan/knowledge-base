@@ -267,6 +267,7 @@ for (const persona of personas) {
       assert.match(prompt, /Do not open with reflexive praise/);
       assert.match(prompt, /Do not invent a connection, shared argument, causal relationship or benefit/);
       assert.match(prompt, /without suppressing your warmth, curiosity or occasional dry wit/);
+      assert.match(prompt, /Sound like a thoughtful colleague, not a helpdesk script/i);
       if (persona === 'blog_post') {
         assert.match(prompt, /do not assume they need one overarching thesis/);
         assert.match(prompt, /product addresses an incident without evidence/);
@@ -275,10 +276,11 @@ for (const persona of personas) {
   });
 }
 
-test('policy makes curiosity consequential and turn-sized, not a mandatory question on every reply', () => {
-  assert.match(DIALOGUE_POLICY_PROMPT, /ask the single question whose answer would most change your advice/i);
-  assert.match(DIALOGUE_POLICY_PROMPT, /100 words.*follow-up turns/);
-  assert.match(DIALOGUE_POLICY_PROMPT, /question bolted onto an essay is a failure/);
+test('policy encourages a natural, varied conversation without imposing a fixed reply length', () => {
+  assert.match(DIALOGUE_POLICY_PROMPT, /ask when his answer would change what you recommend/i);
+  assert.match(DIALOGUE_POLICY_PROMPT, /vary your turns instead of repeating an observation-plus-question template/i);
+  assert.match(DIALOGUE_POLICY_PROMPT, /never impose a fixed length or force a question/i);
+  assert.doesNotMatch(DIALOGUE_POLICY_PROMPT, /At most four sentences and 100 words/);
   assert.match(DIALOGUE_POLICY_PROMPT, /use his answer explicitly to narrow or change the reasoning/);
   assert.match(DIALOGUE_POLICY_PROMPT, /Do not manufacture an endless interview/);
   assert.match(DIALOGUE_POLICY_PROMPT, /never ask a question merely to prove you are conversational/);
@@ -295,7 +297,8 @@ test('brainstorming replaces interview pacing with a two-way session that holds 
   assert.match(brainstorm, /keep his original question or goal in view/);
   assert.match(brainstorm, /Do not echo or restate/);
   assert.match(brainstorm, /No more questions, draft it/, 'delivery exceptions remain');
-  assert.match(general, /At most four sentences and 100 words/);
+  assert.match(general, /no fixed sentence or word limit/i);
+  assert.doesNotMatch(general, /Maximum 100 words|Stay under 100 words/);
   assert.doesNotMatch(general, /BRAINSTORM TOGETHER/);
   for (const prompt of [brainstorm, general]) assert.match(prompt, /dictated by voice and transcribed/);
 });
@@ -345,31 +348,31 @@ test('high-confidence turn hints distinguish exploration, answered questions, de
   }
 });
 
-test('one-repair policy catches conversational overruns but allows completed reasoning without a forced question', () => {
+test('exploration and follow-ups are not mechanically rewritten into short interview turns', () => {
   const user = 'Help me think through a design.';
   assert.equal(dialogueRepairInstruction([], user, 'That choice is settled. Use the simpler contract.'), null);
   assert.equal(dialogueRepairInstruction([], user, 'Who reads it?'), null);
   assert.equal(dialogueRepairInstruction([], user, 'Who reads it?**'), null, 'markdown is not post-question reasoning');
-  assert.ok(dialogueRepairInstruction([], user, 'Detail '.repeat(112)));
-  assert.ok(dialogueRepairInstruction([], user, 'Who reads it? If it is an agent then here is the full implementation.'));
-  assert.ok(dialogueRepairInstruction([], user, 'Who reads it? That changes the design.'));
-  assert.ok(dialogueRepairInstruction([], user, 'Who reads it? What do they need?'));
-  assert.ok(dialogueRepairInstruction([], user, 'The next consequential choice is whether this is UI or domain behaviour.'));
-  assert.ok(dialogueRepairInstruction([], user, 'The useful question is whether readers want news or useful experiments.'));
+  assert.equal(dialogueRepairInstruction([], user, 'Detail '.repeat(112)), null);
+  assert.equal(dialogueRepairInstruction([], user, 'Who reads it? If it is an agent then here is the full implementation.'), null);
+  assert.equal(dialogueRepairInstruction([], user, 'Who reads it? That changes the design.'), null);
+  assert.equal(dialogueRepairInstruction([], user, 'Who reads it? What do they need?'), null);
+  assert.equal(dialogueRepairInstruction([], user, 'The next consequential choice is whether this is UI or domain behaviour.'), null);
+  assert.equal(dialogueRepairInstruction([], user, 'The useful question is whether readers want news or useful experiments.'), null);
   assert.equal(dialogueTurnMode([{ role: 'assistant', content: 'The useful question is whether readers want news or useful experiments.' }],
     'Hands-on Azure architects need experiments.'), 'follow-up');
   assert.equal(dialogueRepairInstruction([], 'Write the complete design now.', 'Detail '.repeat(200)), null);
   assert.match(dialogueRepairInstruction([], 'No, stop writing essays.', 'Detail '.repeat(100))!, /corrected meaning/);
 });
 
-test('fixture checks reject essays, canned questions, interrogation and repeated known facts', () => {
+test('fixture checks reject essays, interrogation and repeated known facts without requiring a question', () => {
   const expected = { mode: 'explore' as const, maxWords: 110 };
-  assert.deepEqual(dialogueFindings('A schema makes this checkable. Which failure must the screen prevent?', expected), []);
+  assert.deepEqual(dialogueFindings('A schema makes this checkable.', expected), [], 'an exploratory reply need not end in a question');
   assert.deepEqual(dialogueFindings('A schema makes this checkable. **Which failure must the screen prevent?**', expected), []);
-  assert.ok(dialogueFindings(`${'Details '.repeat(120)}What matters?`, expected).some(f => f.includes('words exceeds')));
+  assert.deepEqual(dialogueFindings(`${'Details '.repeat(120)}What matters?`, expected), [],
+    'exploration is not rejected by a fixed word count');
   assert.ok(dialogueFindings('## Proposed design\nA schema. What matters?', expected).includes('essay headings during exploration'));
-  assert.ok(dialogueFindings('Do you want a schema? Here is the schema.', expected).includes('did not pause at the question'));
-  assert.ok(dialogueFindings('What matters? Who reads it?', expected).some(f => f.includes('got 2')));
+  assert.ok(dialogueFindings('What matters? Who reads it?', expected).some(f => f.includes('interrogation')));
   assert.ok(dialogueFindings('Would you like me to draft it?', expected).some(f => f.includes('generic offer')));
   assert.ok(dialogueFindings('Done. Anything else?', { mode: 'deliver', maxWords: 30 }).some(f => f.includes('unnecessary question')));
   assert.ok(dialogueFindings('Who is the audience?', { ...expected, avoids: /who.*audience/i }).some(f => f.includes('known information')));

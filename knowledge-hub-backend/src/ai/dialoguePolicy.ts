@@ -1,11 +1,11 @@
 import type { ChatPageContext, ConversationMessage } from '../types/aiContext.js';
 
 const THINK_TOGETHER_PACING = 'THINK TOGETHER: when he is exploring a design, specification, idea, audience, purpose or trade-off, ' +
-  'and a consequential choice remains open, your next reply is a conversational move, not the whole solution. ' +
-  'Give one concrete observation or challenge. In editorial discussion offer your own useful move: a possible explanation, counterexample, test, solution or reason not to run the story. Say why it helps; do not attribute your idea to him. Ask the single question whose answer would most change your advice, and only if his answer is needed to move on. ' +
-  'At most four sentences and 100 words in total, including on follow-up turns. No headings, numbered framework, ' +
-  'specification, draft, or catalogue of alternatives before that answer. A question bolted onto an essay is a failure. ' +
-  'Do not answer your own question, give both fully worked branches, or assume his preference.';
+  'make a natural conversational move rather than defaulting to a finished solution. Offer your own useful read, ' +
+  'possibility or challenge, and say why it matters. Ask when his answer would change what you recommend; otherwise ' +
+  'continue the thought or give the answer. Vary your turns instead of repeating an observation-plus-question template. ' +
+  'Do not assume his preference or bury an important unresolved choice inside a fully worked solution. Let the length ' +
+  'and structure fit the thought and his request; there is no fixed sentence or word limit.';
 
 /** Brainstorming is a two-way idea session, so it replaces the interview-style pacing above. */
 const BRAINSTORM_PACING = 'BRAINSTORM TOGETHER: this is a live brainstorming session, not an interview. Every turn adds ' +
@@ -53,6 +53,9 @@ export const DIALOGUE_POLICY_PROMPT = [
     'or a topic involving code is not permission to produce one. If "what do you think?" could mean either ' +
     'a quick reaction or a detailed document review, clarify that scope before the work, unless ' +
     'the conversation has already settled it. Never make him repeat that choice.',
+  'Keep Athena’s voice human-sounding and engaged throughout: respond to the actual thought and tone, speak plainly ' +
+    'in your own voice, and vary how you contribute. This contract guides the work, not a script for how every reply ' +
+    'must sound. Never impose a fixed length or force a question when a direct reaction or answer is more natural.',
   THINK_TOGETHER_PACING,
   'A useful question concerns a real choice: who must use the spec and for what, what a reader should do differently, ' +
     'which failure matters, or what autonomy is actually needed. Pick the relevant unknown, not a stock checklist. ' +
@@ -107,8 +110,7 @@ const END_EXPLORATION = /\b(?:no (?:more )?questions|no discussion|just (?:draft
 const CORRECTION = /^(?:no[,.!]?\s|you (?:are|'re|’re) (?:still )?(?:missing|wrong)|that(?:'s| is|’s) not what)|\b(?:stop writing|not asking you|you misunderstood)\b/i;
 const FACTUAL_QUESTION = /^(?:(?:in|using) [^,]{1,45},\s*)?(?:what|when|where|who|why|how|which|is|are|does|do|can you explain|explain|compare)\b/i;
 const ACKNOWLEDGEMENT = /^(?:yes|yep|no|okay|ok|thanks|thank you|cheers|great|fine|looks good)[.!\s]*$/i;
-const MAX_DIALOGUE_REPLY_WORDS = 110;
-const MAX_CORRECTION_REPLY_WORDS = 90;
+const MAX_CORRECTION_REPLY_WORDS = 80;
 const UNRESOLVED_CHOICE = /\b(?:(?:next|useful|consequential|main design|deciding|real) (?:question|choice|decision) (?:is|now)|(?:question|choice|decision) (?:is|remains) whether)\b/i;
 const POSSESSIVE = String.raw`\w+(?:['’]s|s['’])`;
 const REFERENCED_MATERIAL = new RegExp(String.raw`\b(?:i(?:['’]ve|\s+have)?\s+(?:now\s+|just\s+|already\s+)?(?:provided|added|attached|uploaded|shared|written|captured|saved|included|pasted)\b|${POSSESSIVE}\s+(?:feedback|comments?|input|thoughts|reply|response|write-?up|notes?)\b|feedback\s+from\b|notes?\s+(?:from|on|about)\s+(?:the|my|our|${POSSESSIVE})\s|(?:from|on|in|during)\s+(?:the|my|our|${POSSESSIVE})\s+(?:call|meeting|chat|catch-?up|session|workshop)\b|go\s+(?:and\s+)?(?:find|get|look)\b|find\s+(?:the|my|that|his|her)\s+note|(?:never|don['’]?t|do\s+not)\s+assume\b)`, 'i');
@@ -330,9 +332,9 @@ export function buildDialogueTurnPrompt(_history: ConversationMessage[], _userMe
   // Only a structured caller decision may add a mode; free-form phrasing is interpreted by the model.
   const mode = modeOverride;
   const hint = mode === 'explore'
-    ? 'Current turn: explicit exploration. Advance the thinking with one concrete contribution. In editorial work propose a way to distinguish the competing claims or a better angle; do not merely interview him. Ask one question only when his choice is needed, then wait instead of producing the complete solution. Maximum 100 words.'
+    ? 'Current turn: explicit exploration. Advance the thinking with a useful contribution in your own voice. In editorial work propose a way to distinguish the competing claims or a better angle; do not merely interview him. Ask only when his choice is needed before going further. Let the response length fit the thought.'
     : mode === 'follow-up'
-      ? 'Current turn: likely an answer to your previous question. Use the answer to move the thinking forward. Stay under 100 words; ask the next question only if another consequential choice remains open, otherwise conclude. Do not restart the interview.'
+      ? 'Current turn: likely an answer to your previous question. Use it to move the thinking forward naturally. Ask only if another consequential choice remains open; otherwise conclude. Do not restart the interview.'
       : mode === 'deliver'
         ? 'Current turn: explicit delivery request. Deliver the requested result and respect its size/format. Do not impose a question or add an unsolicited offer.'
         : mode === 'correction'
@@ -356,16 +358,10 @@ export function dialogueRepairInstruction(
       : 'Ask only one short question: does he want a quick reaction or a detailed review of the document? Do not provide a critique, choose the depth yourself, or add other questions. Wait for his answer.';
   }
   const mode = dialogueTurnMode(history, userMessage);
-  if (mode !== 'explore' && mode !== 'follow-up' && mode !== 'correction') return null;
+  if (mode !== 'correction') return null;
   const plain = reply.replace(/[*_`]/g, '').trim();
   const words = plain.split(/\s+/).filter(Boolean).length;
-  const questionCount = (plain.match(/\?/g) ?? []).length;
-  const afterQuestion = plain.includes('?') ? plain.slice(plain.indexOf('?') + 1).trim() : '';
-  const overshot = words > (mode === 'correction' ? MAX_CORRECTION_REPLY_WORDS : MAX_DIALOGUE_REPLY_WORDS);
-  const answeredOwnQuestion = /[a-z0-9]/i.test(afterQuestion);
-  const namedButDidNotAsk = mode !== 'correction' && questionCount === 0 && UNRESOLVED_CHOICE.test(plain);
-  if (!overshot && questionCount <= 1 && !answeredOwnQuestion && !namedButDidNotAsk) return null;
-  return mode === 'correction'
-    ? 'Rewrite your proposed reply to address his corrected meaning in at most three short sentences and 80 words. Drop the framework and defensive explanation. Do not add a question unless his corrected request actually needs one.'
-    : 'Your proposed reply missed the conversational turn: it either overran or named an unresolved choice without asking him about it. Rewrite it in at most four sentences and 100 words. In editorial discussion, propose one concrete test, counterargument or next move and why it helps. Ask one direct question only if his decision is needed, then stop. Do not include a framework, catalogue or finished design. If no consequential choice remains, give the brief conclusion; never invent a question to satisfy this instruction.';
+  if (words <= MAX_CORRECTION_REPLY_WORDS) return null;
+  return 'Rewrite your proposed reply to address his corrected meaning in at most three short sentences and 80 words. ' +
+    'Drop the framework and defensive explanation. Do not add a question unless his corrected request actually needs one.';
 }

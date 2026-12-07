@@ -163,10 +163,9 @@ export function dialogueFindings(reply: string, expected: DialogueExpectation): 
   const words = reply.trim().split(/\s+/).filter(Boolean).length;
   const questions = (reply.match(/\?/g) ?? []).length;
   if (reply.trim() === '') findings.push('empty reply');
-  if (words > expected.maxWords) findings.push(`${words} words exceeds ${expected.maxWords}`);
+  if (expected.mode !== 'explore' && words > expected.maxWords) findings.push(`${words} words exceeds ${expected.maxWords}`);
   if (expected.mode === 'explore') {
-    if (questions !== 1) findings.push(`exploratory reply needs one focused question, got ${questions}`);
-    if (!/\?[\s"'”*_`]*$/.test(reply)) findings.push('did not pause at the question');
+    if (questions > 1) findings.push(`exploratory reply became an interrogation, got ${questions} questions`);
     if (/\b(?:anything else|would you like me to|shall I (?:draft|write|generate))\b/i.test(reply)) findings.push('generic offer instead of consequential curiosity');
     if (/^#{1,3} /m.test(reply)) findings.push('essay headings during exploration');
   } else if (expected.mode === 'deliver' || expected.mode === 'banter') {
