@@ -2,7 +2,55 @@
 
 **Status:** Validated
 
-## Current release — Checkpointed internal research continuation (v378)
+## Current release — Athena spoken voice and Brainstorm pacing (v380)
+
+- Deploy the voice-turn reply style, two-to-three-sentence speech chunks,
+  DragonHD temperature default of 0.8, Brainstorm pacing, interrupted-turn
+  transcription preservation, and dictation echo-cancellation fix. No schema or
+  infrastructure changes. Backend v380 and the matching frontend are deployed
+  to the existing production targets. Roll back to backend v379 and the prior
+  Static Web App bundle if verification fails.
+
+**Release validation checklist (AZCLI):**
+- [x] Azure CLI authenticated to Alliance Tenant Reporting; existing production
+  targets confirmed, with backend v379 before deployment.
+- [x] Bicep compilation passed. Template validation and what-if were not run:
+  no infrastructure changes are included.
+- [x] Backend and frontend `npx tsc --noEmit` and production builds passed.
+- [x] Backend isolated suite passed 1,227 tests; frontend isolated suite passed
+  431 tests.
+- [x] Docker build uses Node.js 22 for both build and runtime stages. ACR
+  production build passed.
+- [x] Infrastructure and role assignments are unchanged; `git diff --check`
+  passed.
+
+**Section 7: Validation proof — Athena spoken voice and Brainstorm pacing
+(2026-12-07):**
+
+- Commit `de09ca9a` was pushed to the release branch and `main`. The local
+  `.impeccable/hook.cache.json` metadata was excluded from the release.
+- Backend and frontend type checks and production builds passed. The backend
+  isolated suite passed 1,227/1,227 tests; the frontend isolated suite passed
+  431/431 tests. Bicep compilation passed. No infrastructure changes were
+  made, so template deployment validation and what-if were not applicable.
+- The repository's Azure validation workflow script could not advance under
+  the installed Windows PowerShell 5.1 because its enum `TryParse` call is
+  unsupported there. The deployment followed the repository's manual Azure
+  CLI runbook; the existing deployment plan remained `Validated`.
+- The remote ACR build `cacf` succeeded from `main`, producing
+  `cad79107555facr.azurecr.io/kh-prod-api:v380`
+  (`sha256:5aa8dc4e87e1651651ecf4cee542e4d263dc1fc2d0eb471d180d20a1f414f0a3`).
+- Backend revision `kh-prod-api-vnet--0000380` is active, Healthy, and
+  RunningAtMaxScale. Its startup logs recorded `Migration complete.` and
+  subsequent successful API requests. Live role verification confirmed
+  `Storage Blob Data Contributor` for the active Container App identity at
+  `khprodr6mgdnys`; the existing secret-based registry pull is unchanged.
+- The frontend deployed successfully to the production Static Web App at
+  `https://nice-mud-0f780fb03.7.azurestaticapps.net`. The served page loaded
+  Athena's Microsoft sign-in screen; authenticated application behavior was
+  not checked.
+
+## Previous release — Checkpointed internal research continuation (v378)
 
 - Continue commissioned internal research automatically when a retrieval,
   source, wall-time, or model-round budget prevents a complete pass. Preserve
