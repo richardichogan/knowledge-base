@@ -57,7 +57,7 @@ async function candidates(db: Pool): Promise<CandidateRow[]> {
             ${availableDestinationsSql('ci')} AS available_destinations
        FROM content_items ci
       WHERE ci.source = 'discovered-article' AND ci.workflow_state IN ('to-review', 'saved', 'published')
-        AND (${availableDestinationsSql('ci')} && ARRAY['linkedin', 'bluesky']::text[]) AND ci.relevance_score IS NOT NULL
+        AND (${availableDestinationsSql('ci')} @> ARRAY['linkedin', 'bluesky']::text[]) AND ci.relevance_score IS NOT NULL
       ORDER BY ${formatFitSql('ci', 'social')} DESC, (${rank}) DESC NULLS LAST, ci.published_at DESC NULLS LAST, ci.id
       LIMIT $2`,
     [DISCOVER_RECENCY_HALF_LIFE_DAYS, CANDIDATES]);
@@ -124,7 +124,7 @@ export async function getDiscoverPicks(db: Pool): Promise<DiscoverPicks | null> 
   const { rows } = await db.query<{ id: string; workflow_state: DiscoverPick['workflowState']; available_destinations: DiscoverDestination[] }>(
     `SELECT ci.id, ci.workflow_state, ${availableDestinationsSql('ci')} AS available_destinations FROM content_items ci
       WHERE ci.id::text = ANY($1::text[]) AND ci.workflow_state IN ('to-review', 'saved', 'published')
-        AND (${availableDestinationsSql('ci')} && ARRAY['linkedin', 'bluesky']::text[])`,
+        AND (${availableDestinationsSql('ci')} @> ARRAY['linkedin', 'bluesky']::text[])`,
     [stored.picks.map(p => p.id)]);
   const live = new Map(rows.map(r => [String(r.id), r]));
   const picks = stored.picks.flatMap(p => {
