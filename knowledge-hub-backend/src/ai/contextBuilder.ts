@@ -1443,7 +1443,7 @@ export async function assembleMessages(
   return [
     { role: 'system', content: systemPrompt },
     ...shortenOldLongReplies(history),
-    { role: 'system', content: buildDialogueTurnPrompt(history, userMessage) },
+    { role: 'system', content: buildDialogueTurnPrompt(history, userMessage, undefined, persona) },
     { role: 'user', content: userMessageWithContext },
   ];
 }

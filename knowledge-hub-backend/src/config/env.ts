@@ -107,7 +107,7 @@ export const env = {
   VOICE_LIVE_MODEL: optionalWithDefault('VOICE_LIVE_MODEL', 'gpt-5.4'),
   VOICE_LIVE_VOICE: optionalWithDefault('VOICE_LIVE_VOICE', 'en-GB-Ada:DragonHDLatestNeural'),
   VOICE_LIVE_RATE: optionalWithDefault('VOICE_LIVE_RATE', '1.0'),
-  VOICE_LIVE_TEMPERATURE: optionalWithDefault('VOICE_LIVE_TEMPERATURE', '0.5'),
+  VOICE_LIVE_TEMPERATURE: optionalWithDefault('VOICE_LIVE_TEMPERATURE', '0.8'),
   VOICE_LIVE_LANGUAGE: optionalWithDefault('VOICE_LIVE_LANGUAGE', 'en-GB'),
 
   // Microsoft Graph (personal M365)

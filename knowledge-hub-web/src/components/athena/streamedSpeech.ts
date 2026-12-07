@@ -30,7 +30,7 @@ export interface SpeechOutput {
 }
 
 /**
- * Speaks a reply sentence by sentence while it streams. Streamed text is
+ * Speaks a reply a few sentences at a time while it streams. Streamed text is
  * provisional: if it is reset, Athena waits; if it is rewritten, she stops and
  * speaks again from the first sentence that changed.
  */
@@ -70,7 +70,7 @@ export class StreamedSpeech {
     if (this.silenced) return;
     const said = this.pieces.map(piece => piece.text).join('');
     if (text.startsWith(said)) {
-      this.say(text.slice(said.length));
+      this.say(text.slice(said.length), final);
       return;
     }
     // Reset for a tool round: wait for the new text to pass what was said.
@@ -83,23 +83,36 @@ export class StreamedSpeech {
     }
     this.output.cancelFrom(this.pieces[kept]!.id);
     this.pieces = this.pieces.slice(0, kept);
-    this.say(text.slice(length));
+    this.say(text.slice(length), final);
   }
 
-  private say(rest: string): void {
-    // One piece per sentence, so a rewrite re-speaks only from the sentence that changed.
+  private say(rest: string, final: boolean): void {
+    // Sentences are spoken in groups (two first, then three) so intonation carries across them;
+    // a rewrite re-speaks only from the group that changed. Unfinished groups wait for more text.
+    const sentences: string[] = [];
     let carry = '';
     for (const sentence of rest.split(/(?<=[.!?]\s)/)) {
-      const spoken = sentence.replace(/^[\s.,;:]+/, '').trim();
-      if (spoken === '') {
-        const last = this.pieces[this.pieces.length - 1];
-        if (last) last.text += sentence;
+      if (sentence.replace(/^[\s.,;:]+/, '').trim() === '') {
+        if (sentences.length > 0) sentences[sentences.length - 1] += sentence;
         else carry += sentence;
         continue;
       }
-      const id = nextSpeechId();
-      this.pieces.push({ text: carry + sentence, id });
+      sentences.push(carry + sentence);
       carry = '';
+    }
+    if (sentences.length === 0 && carry !== '' && final) {
+      const last = this.pieces[this.pieces.length - 1];
+      if (last) last.text += carry;
+    }
+    let index = 0;
+    while (index < sentences.length) {
+      const size = this.pieces.length === 0 ? 2 : 3;
+      if (!final && sentences.length - index < size) break;
+      const group = sentences.slice(index, index + size);
+      index += size;
+      const spoken = group.map(sentence => sentence.replace(/^[\s.,;:]+/, '').trim()).join(' ');
+      const id = nextSpeechId();
+      this.pieces.push({ text: group.join(''), id });
       this.output.speak(spoken, id);
     }
   }

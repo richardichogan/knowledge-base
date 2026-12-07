@@ -141,6 +141,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     skillId?: unknown;
   };
   if (outputsPanel === false) hooks = { ...hooks, noOutputsPanel: true };
+  if (reqBody['spokenReply'] === true) hooks = { ...hooks, spokenReply: true };
 
   if (!message) throw new ValidationError('message required', { message: 'required' });
 

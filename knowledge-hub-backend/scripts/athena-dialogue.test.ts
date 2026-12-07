@@ -258,7 +258,7 @@ for (const persona of personas) {
     const messages = await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, history, latest, persona, undefined, [standing, skillContext].filter(Boolean).join('\n\n'));
     assert.ok(messages[0]?.content.includes(standing));
     assert.deepEqual(messages.slice(1, -2), history, 'retain the actual prior question and user context');
-    assert.deepEqual(messages.at(-2), { role: 'system', content: buildDialogueTurnPrompt(history, latest) });
+    assert.deepEqual(messages.at(-2), { role: 'system', content: buildDialogueTurnPrompt(history, latest, undefined, persona) });
     assert.deepEqual(messages.at(-1), { role: 'user', content: latest });
     assert.equal(messages.filter(message => message.content.includes('## Dialogue turn contract')).length, 1);
     assert.ok(!messages[0]?.content.includes('it is fine to run longer'));
@@ -284,6 +284,20 @@ test('policy makes curiosity consequential and turn-sized, not a mandatory quest
   assert.match(DIALOGUE_POLICY_PROMPT, /never ask a question merely to prove you are conversational/);
   assert.match(DIALOGUE_POLICY_PROMPT, /material ambiguity or risk/);
   assert.match(DIALOGUE_POLICY_PROMPT, /does not override safety, evidence requirements, tool permissions/);
+});
+
+test('brainstorming replaces interview pacing with a two-way session that holds the thread', () => {
+  const brainstorm = buildDialogueTurnPrompt([], 'I want to explore token economics', undefined, 'brainstorming');
+  const general = buildDialogueTurnPrompt([], 'I want to explore token economics', undefined, 'general');
+  assert.doesNotMatch(brainstorm, /At most four sentences and 100 words/);
+  assert.doesNotMatch(brainstorm, /approval demo/);
+  assert.match(brainstorm, /BRAINSTORM TOGETHER/);
+  assert.match(brainstorm, /keep his original question or goal in view/);
+  assert.match(brainstorm, /Do not echo or restate/);
+  assert.match(brainstorm, /No more questions, draft it/, 'delivery exceptions remain');
+  assert.match(general, /At most four sentences and 100 words/);
+  assert.doesNotMatch(general, /BRAINSTORM TOGETHER/);
+  for (const prompt of [brainstorm, general]) assert.match(prompt, /dictated by voice and transcribed/);
 });
 
 test('policy preserves correction, humour and direct-delivery exceptions', () => {

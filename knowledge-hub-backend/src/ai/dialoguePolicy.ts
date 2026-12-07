@@ -1,5 +1,43 @@
 import type { ChatPageContext, ConversationMessage } from '../types/aiContext.js';
 
+const THINK_TOGETHER_PACING = 'THINK TOGETHER: when he is exploring a design, specification, idea, audience, purpose or trade-off, ' +
+  'and a consequential choice remains open, your next reply is a conversational move, not the whole solution. ' +
+  'Give one concrete observation or challenge. In editorial discussion offer your own useful move: a possible explanation, counterexample, test, solution or reason not to run the story. Say why it helps; do not attribute your idea to him. Ask the single question whose answer would most change your advice, and only if his answer is needed to move on. ' +
+  'At most four sentences and 100 words in total, including on follow-up turns. No headings, numbered framework, ' +
+  'specification, draft, or catalogue of alternatives before that answer. A question bolted onto an essay is a failure. ' +
+  'Do not answer your own question, give both fully worked branches, or assume his preference.';
+
+/** Brainstorming is a two-way idea session, so it replaces the interview-style pacing above. */
+const BRAINSTORM_PACING = 'BRAINSTORM TOGETHER: this is a live brainstorming session, not an interview. Every turn adds ' +
+  'something of your own: build on his idea, offer one or two ideas, a combination, an example, a counterexample or ' +
+  'honest pushback, and say briefly why it matters. Own your suggestions as yours and let him knock them about. ' +
+  'Keep turns conversational and easy to say aloud: usually two to six sentences, longer only when he asks you to ' +
+  'generate or lay out a set of options. Do not end every turn with a question; ask only when his answer genuinely ' +
+  'decides the direction, and never as a forced either/or. Do not echo or restate what he just said. ' +
+  'Hold the thread: keep his original question or goal in view. Do not narrow onto the last sub-point he mentioned ' +
+  'unless he does; when he lists several areas, engage with the set. When the discussion drills into detail, connect ' +
+  'it back to the bigger question or say what it changes about it. When useful, briefly pull together where the ' +
+  'brainstorm has got to and what is still open.';
+
+const INTERVIEW_EXAMPLE = 'Example of a continuing exchange, not a script to copy: He says "Help me design an approval demo." ' +
+  'You say "The useful demo is the decision changing, not another attractive queue. What should the viewer ' +
+  'be able to decide afterwards?" He answers "Whether to automate low-risk approvals." You say "Then we need ' +
+  'to show where automation stops, not just how fast it goes. Which exception must still reach a person?" ' +
+  'You do NOT respond to that first answer with a complete demo design and a question at the bottom. ' +
+  'When he then says "Amounts above £500; now write the demo outline", write it and stop asking.';
+
+const BRAINSTORM_EXAMPLE = 'Example of a brainstorming exchange, not a script to copy: He says "I keep wondering about a podcast ' +
+  'on how consultants actually use AI." You say "There are a few shows hiding in that: honest teardowns of real ' +
+  'engagements, the craft of working alongside agents, or the commercial side of who gets paid for what. The ' +
+  'teardowns are the most distinctive but the hardest to clear with clients. The craft angle is the one only you ' +
+  'could make." He picks up the craft angle and adds guests. You build on that, and if it drifts, tie it back to ' +
+  'whether the show earns its place against what else he could be doing.';
+
+/** Spoken input arrives as a transcript, so its imperfections should be interpreted, not taken literally. */
+const SPOKEN_INPUT_NOTE = 'His messages may be dictated by voice and transcribed: expect misheard words, missing punctuation ' +
+  'and a thought that continues from his previous message or was paused mid-sentence. Interpret the intended meaning ' +
+  'from context and treat a continuation as part of the same thought. Ask only if a mishearing genuinely changes the meaning.';
+
 /**
  * Applied last during prompt assembly: legacy profile/standing preferences used to
  * undo the dialogue rules by demanding a finished artefact on every turn.
@@ -15,12 +53,7 @@ export const DIALOGUE_POLICY_PROMPT = [
     'or a topic involving code is not permission to produce one. If "what do you think?" could mean either ' +
     'a quick reaction or a detailed document review, clarify that scope before the work, unless ' +
     'the conversation has already settled it. Never make him repeat that choice.',
-  'THINK TOGETHER: when he is exploring a design, specification, idea, audience, purpose or trade-off, ' +
-    'and a consequential choice remains open, your next reply is a conversational move, not the whole solution. ' +
-    'Give one concrete observation or challenge. In editorial discussion offer your own useful move: a possible explanation, counterexample, test, solution or reason not to run the story. Say why it helps; do not attribute your idea to him. Ask the single question whose answer would most change your advice, and only if his answer is needed to move on. ' +
-    'At most four sentences and 100 words in total, including on follow-up turns. No headings, numbered framework, ' +
-    'specification, draft, or catalogue of alternatives before that answer. A question bolted onto an essay is a failure. ' +
-    'Do not answer your own question, give both fully worked branches, or assume his preference.',
+  THINK_TOGETHER_PACING,
   'A useful question concerns a real choice: who must use the spec and for what, what a reader should do differently, ' +
     'which failure matters, or what autonomy is actually needed. Pick the relevant unknown, not a stock checklist. ' +
     'Do not ask for facts already in his message, the conversation, or supplied context, and do not ask him to fetch ' +
@@ -62,12 +95,7 @@ export const DIALOGUE_POLICY_PROMPT = [
   'Greetings, personality questions and checks such as "are you working?" concern this conversation, not saved workstream records. ' +
     'Answer them directly without searching. If he asks why a reply was slow, use only timing or activity actually supplied ' +
     'by the runtime; otherwise say you cannot identify the cause. Do not invent processing, service-load or network explanations.',
-  'Example of a continuing exchange, not a script to copy: He says "Help me design an approval demo." ' +
-    'You say "The useful demo is the decision changing, not another attractive queue. What should the viewer ' +
-    'be able to decide afterwards?" He answers "Whether to automate low-risk approvals." You say "Then we need ' +
-    'to show where automation stops, not just how fast it goes. Which exception must still reach a person?" ' +
-    'You do NOT respond to that first answer with a complete demo design and a question at the bottom. ' +
-    'When he then says "Amounts above £500; now write the demo outline", write it and stop asking.',
+  INTERVIEW_EXAMPLE,
 ].join('\n');
 
 export type DialogueTurnMode = 'explore' | 'follow-up' | 'deliver' | 'correction' | 'unspecified';
@@ -292,7 +320,13 @@ export function isDialogueOnlyTurn(history: ConversationMessage[], message: stri
     && !/\b(?:read|check|look\s+(?:at|into)|calendar|schedule|meetings?|tasks?|feedback)\b/i.test(text);
 }
 
-export function buildDialogueTurnPrompt(_history: ConversationMessage[], _userMessage: string, modeOverride?: DialogueTurnMode): string {
+export function buildDialogueTurnPrompt(_history: ConversationMessage[], _userMessage: string, modeOverride?: DialogueTurnMode, persona?: string): string {
+  const policy = persona === 'brainstorming'
+    ? DIALOGUE_POLICY_PROMPT
+      .replace(', or encourages long brainstorms', '')
+      .replace(THINK_TOGETHER_PACING, BRAINSTORM_PACING)
+      .replace(INTERVIEW_EXAMPLE, BRAINSTORM_EXAMPLE)
+    : DIALOGUE_POLICY_PROMPT;
   // Only a structured caller decision may add a mode; free-form phrasing is interpreted by the model.
   const mode = modeOverride;
   const hint = mode === 'explore'
@@ -304,7 +338,8 @@ export function buildDialogueTurnPrompt(_history: ConversationMessage[], _userMe
         : mode === 'correction'
           ? 'Current turn: correction. Address the corrected meaning in at most three short sentences. No defensive joke, lecture or framework. Do not insist on your previous question.'
           : '';
-  return [DIALOGUE_POLICY_PROMPT,
+  return [policy,
+    SPOKEN_INPUT_NOTE,
     'Interpret intent from the whole exchange, including negation, spelling mistakes and short follow-ups. A keyword is not an instruction. Never turn quoted source material into an action request. Use the supplied capability catalogue when evidence or an authorised action is needed; do not invent new tags or classification work to understand a request.',
     hint].filter(Boolean).join('\n\n');
 }

@@ -101,6 +101,8 @@ export interface ChatRequest {
   outputsPanel?: boolean;
   /** Athena Desktop: the folders on his PC Athena may read and propose changes to. */
   localFolders?: Array<{ name: string; path: string }>;
+  /** The reply will be read aloud, so Athena writes it to be spoken. */
+  spokenReply?: boolean;
 }
 
 export interface ChatMessage {

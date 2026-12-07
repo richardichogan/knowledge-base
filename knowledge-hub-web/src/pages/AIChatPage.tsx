@@ -595,6 +595,8 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     textareaRef.current?.focus();
   }, [promptRequest, pageContext?.projectId, isRestoringHistory]);
   const chatAbortControllerRef = useRef<AbortController | null>(null);
+  /** The message of the turn in flight, so a voice barge-in can carry it forward instead of losing it. */
+  const pendingTurnTextRef = useRef<string | null>(null);
   // The reply being worked on server-side: live activity line + streamed text.
   const [liveTurn, setLiveTurn] = useState<{ activity: string; startedAt: number } | null>(null);
   const liveTurnIdRef = useRef<string | null>(null);
@@ -1272,7 +1274,8 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   }
 
   const chatMutation = useMutation({
-    onMutate: ({ resumeTurnId }) => {
+    onMutate: ({ text, resumeTurnId }) => {
+      pendingTurnTextRef.current = stripActionDirective(text);
       if (resumeTurnId === undefined) requestCompletionNotifications();
       // Fresh controller per turn — Stop only ever aborts the request that's actually in flight.
       chatAbortControllerRef.current = new AbortController();
@@ -1392,6 +1395,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
             ...(linkedItemKey !== undefined && { itemKey: linkedItemKey }),
             ...(screenReview !== undefined && { screenReview }),
             outputsPanel: standalone && !isMobile,
+            ...(streamedSpeech !== null && { spokenReply: true }),
             ...(localFolders.length > 0 && { localFolders }),
           },
           handlers,
@@ -1446,6 +1450,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
       return Promise.race([work, movedToBackground]);
     },
     onSuccess: (result, { text }) => {
+      pendingTurnTextRef.current = null;
       setLiveTurn(null);
       if (reflectionPhaseRef.current === 'finishing') {
         setReflectionStage(result !== 'background' && result.success ? 'complete'
@@ -1462,6 +1467,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
       acceptTurnResult(result, text, false);
     },
     onError: (err: unknown) => {
+      pendingTurnTextRef.current = null;
       cancelStreamedSpeech();
       if (reflectionPhaseRef.current === 'finishing') setReflectionStage('conversation');
       // This view let go of the turn (switched chats) — it finishes in its own chat.
@@ -2364,9 +2370,17 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     }
     setVoiceError(null);
     // Speaking over Athena interrupts her: stop the reply in progress, then send once the turn has ended.
+    // A cancelled turn is never saved, so its message is carried into what is sent next instead of being lost.
     if (chatMutation.isPending) {
-      if (queuedVoiceRef.current === null) { handleStopAthena(); chatAbortControllerRef.current?.abort(); }
-      queuedVoiceRef.current = queuedVoiceRef.current === null ? text : `${queuedVoiceRef.current} ${text}`;
+      if (queuedVoiceRef.current === null) {
+        const interrupted = pendingTurnTextRef.current?.trim() ?? '';
+        pendingTurnTextRef.current = null;
+        handleStopAthena();
+        chatAbortControllerRef.current?.abort();
+        queuedVoiceRef.current = interrupted === '' ? text : `${interrupted} ${text}`;
+      } else {
+        queuedVoiceRef.current = `${queuedVoiceRef.current} ${text}`;
+      }
       setQueuedVoice(queuedVoiceRef.current);
       return;
     }

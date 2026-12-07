@@ -157,6 +157,8 @@ export interface TurnHooks {
   screenImages?: Array<{ label: string; url: string }>;
   /** This view shows no Outputs panel: deliverables go in the reply, not save_output. */
   noOutputsPanel?: boolean;
+  /** The reply will be read aloud (voice conversation or read-aloud is on). */
+  spokenReply?: boolean;
   /** Saved documents resolved from explicit @mentions, independently of automatic retrieval. */
   referenceBlock?: string;
   /** Moves this turn to the background (it looks like a long job); the chat carries on. */
@@ -168,6 +170,12 @@ export interface TurnHooks {
   /** The background job running this turn. */
   turnId?: string;
 }
+
+const SPOKEN_REPLY_NOTE = '## This reply will be spoken aloud\n' +
+  'He is listening to your reply, so write it the way you would say it. Use natural contractions (it\'s, you\'d, ' +
+  'that\'s), varied sentence lengths and mostly short sentences, with a little warmth and rhythm. Avoid headings, ' +
+  'tables, bullet lists, parenthetical asides, URLs and symbols that sound odd read out; turn a list into a sentence. ' +
+  'Requested deliverables and evidence rules are unchanged: content he needs to read can still be written normally.';
 
 const NO_OUTPUTS_PANEL_NOTE = [
   '## Where he is reading this chat',
@@ -270,7 +278,7 @@ async function smallTalkTurn(
   hooks.signal?.throwIfAborted();
   const excludedHistoryNotice = excluded.size > 0
     ? 'Earlier assistant replies and the ordinary rolling summary were withheld because sources are excluded. Older user turns containing embedded documents may also be withheld when the message cannot be separated safely; do not assume you have seen them.' : '';
-  const messages: LlmMessage[] = assembleSmallTalkMessages(safeHistory, userMessage, persona, [standingBlock, skills, excludedHistoryNotice].filter(Boolean).join('\n\n'), `Current UK date: ${ukClock().day}.`)
+  const messages: LlmMessage[] = assembleSmallTalkMessages(safeHistory, userMessage, persona, [standingBlock, skills, excludedHistoryNotice, hooks.spokenReply === true ? SPOKEN_REPLY_NOTE : ''].filter(Boolean).join('\n\n'), `Current UK date: ${ukClock().day}.`)
     .map((m) => ({ role: m.role, content: m.content }) as LlmMessage);
   const client = getFoundryClient('chat').scoped({ persona, sessionId });
   const maxTokens = model === 'reasoning' ? AI_REASONING_MODEL_MAX_TOKENS : AI_CHAT_MAX_TOKENS;
@@ -515,7 +523,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     : '';
   const excludedHistoryNotice = excluded.size > 0 || routingExcluded.size > 0
     ? 'Earlier assistant replies and the ordinary rolling summary were withheld because sources are excluded. Older user turns containing embedded documents may also be withheld when the message cannot be separated safely; do not assume you have seen them.' : '';
-  const systemExtras = [RETRIEVAL_DICTIONARY, topicShift, reviewBlock, pageExcluded ? '' : designBlock, pageExcluded ? '' : podcastBlock, pageExcluded ? '' : actionBlock, pageIdentity, hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? NO_OUTPUTS_PANEL_NOTE : '', hooks.referenceBlock ?? '', standingBlock, skillContext, peopleBlock, dateBlock, mapBlock, insightsBlock, decisionsBlock, outputsBlock, screensBlock, sheetsBlock, localFilesPrompt(localFolders), excludedHistoryNotice].filter((b) => b !== '').join('\n\n---\n\n');
+  const systemExtras = [RETRIEVAL_DICTIONARY, topicShift, reviewBlock, pageExcluded ? '' : designBlock, pageExcluded ? '' : podcastBlock, pageExcluded ? '' : actionBlock, pageIdentity, hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? NO_OUTPUTS_PANEL_NOTE : '', hooks.spokenReply === true ? SPOKEN_REPLY_NOTE : '', hooks.referenceBlock ?? '', standingBlock, skillContext, peopleBlock, dateBlock, mapBlock, insightsBlock, decisionsBlock, outputsBlock, screensBlock, sheetsBlock, localFilesPrompt(localFolders), excludedHistoryNotice].filter((b) => b !== '').join('\n\n---\n\n');
   const safeHistory = await scrubExcludedHistory(db, history, excluded);
   const baseMessages = await assembleMessages(context, safeHistory, userMessage, persona, pageExcluded ? undefined : pageContext, systemExtras);
   hooks.signal?.throwIfAborted();

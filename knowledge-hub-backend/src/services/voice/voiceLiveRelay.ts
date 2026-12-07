@@ -71,10 +71,12 @@ export function voiceLiveSession(mode: VoiceLiveMode): Record<string, unknown> {
     ...(listening ? {
       input_audio_transcription: { model: 'azure-speech', language: env.VOICE_LIVE_LANGUAGE },
       input_audio_noise_reduction: { type: 'azure_deep_noise_suppression' },
-      input_audio_echo_cancellation: { type: 'server_echo_cancellation' },
+      // Echo cancellation needs audio output; Voice Live rejects it for text-only dictation.
+      ...(mode === 'conversation' ? { input_audio_echo_cancellation: { type: 'server_echo_cancellation' } } : {}),
       turn_detection: {
         type: 'azure_semantic_vad',
-        silence_duration_ms: 600,
+        // Conversation allows a thinking pause before ending his turn; dictation stays snappy.
+        silence_duration_ms: mode === 'conversation' ? 1000 : 600,
         remove_filler_words: true,
         create_response: false,
         interrupt_response: mode === 'conversation',
