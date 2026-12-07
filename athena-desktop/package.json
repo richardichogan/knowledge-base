@@ -1,7 +1,7 @@
 {
   "name": "athena-desktop",
   "productName": "Athena",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "private": true,
   "description": "Athena desktop app: the Athena web app plus access to folders on this PC.",
   "main": "build/src/main.js",
@@ -40,6 +40,10 @@
       "build/src/**/*.js",
       "assets/**/*",
       "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/koffi/**",
+      "node_modules/@koromix/**"
     ],
     "win": {
       "target": [
