@@ -391,7 +391,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
       importedAt: reflectionStatus.importedAt,
       dailyInsightsImported: reflectionStatus.dailyInsightsImported,
       meetingInProgress: reflectionStatus.meetingInProgress,
-      morningPlan: reflectionStatus.plan,
+      todayBackground: reflectionStatus.plan,
       previousReflection: reflectionStatus.previousReflection,
       savedReflectionNoteId: reflectionStatus.reflectionNoteId,
     }) : `Daily Insights status for ${reflectionDate} is still loading or unavailable.`,
@@ -2050,7 +2050,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     // In Think the chat is about the open note, so send it with every message
     // — otherwise follow-up questions reached Athena without the note (or its
     // images) at all, since history only keeps a short "[Viewing …]" marker.
-    // An evening reflection likewise needs its morning plan, previous
+    // An evening reflection likewise needs its background, previous
     // reflection and reflection rules on every turn, including the summary.
     const activeImageContext = activeImage !== null && activeImage.chatId === (sessionId ?? pendingSessionIdRef.current) ? activeImage.context : null;
     const sendsContextEveryTurn = isNoteLinkedPanel || pageContext?.type === 'daily reflection' || pageContext?.watchlistDraft !== undefined;
@@ -2533,7 +2533,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     stopVoice();
     setReflectionStage('finishing');
     void submitMessage(
-      `I’m finished with my evening reflection for ${reflectionDate}. Please create one dated Think daily summary from this conversation using dailyReflectionDate="${reflectionDate}". Keep my account, the imported morning plan, unresolved items and Athena’s suggestions distinct. Do not create any optional follow-on artifact or task unless I explicitly agreed to it.`,
+      `I’m finished with my evening reflection for ${reflectionDate}. Please create one dated Think daily summary from this conversation using dailyReflectionDate="${reflectionDate}", with the sections What came up, Decisions, Follow-ups, Impact on ongoing projects, Concerns and Next steps. Do not create any task or other artifact unless I explicitly agreed to it.`,
     ).catch((error: unknown) => {
       setReflectionStage('conversation');
       setVoiceError(describeApiError(error));

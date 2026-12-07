@@ -907,22 +907,37 @@ Successful imports remove their staging record and checkpoints; terminal failure
 retain them for recovery.
 Markdown output files use `athena-<run-id>.md` and never overwrite user edits.
 
-The evening reflection closes the Daily Insights diary: on weekdays after 17:00
-London time, Athena offers it once when the current day's import confirms that no
-meeting is in progress and the desktop reports recent keyboard or mouse activity
-(within two minutes). Missing or uncertain diary/meeting status means no prompt.
-The clickable desktop notification opens `/chat` for that date; it never opens
-the microphone. The user explicitly starts the voice brain dump, which Athena
-does not answer until the user chooses **I'm done — let's talk**. That handoff
-sends the opening transcript into the same chat, where Athena can speak, ask
-questions and contribute relevant observations. The user explicitly finishes
-the conversation before Athena creates one dated Think summary; an existing
-summary is never overwritten. The summary distinguishes the imported plan, the
-user's account, unresolved items and Athena's suggestions. Meeting attendance,
+The evening reflection is an end-of-day debrief in which Athena acts as chief of
+staff: what came up today, which items need follow-up, how they affect ongoing
+workstreams, and the concerns and next steps to codify. It is not a comparison
+of the day with a plan. On weekdays after 17:00 London time, Athena offers it
+once when the current day's Daily Insights import confirms that no meeting is in
+progress and the desktop reports recent keyboard or mouse activity (within two
+minutes). Missing or uncertain diary/meeting status means no prompt. The
+clickable desktop notification opens `/chat` for that date; it never opens the
+microphone. The user explicitly starts the voice brain dump, which Athena does
+not answer until the user chooses **I'm done — let's talk**. That handoff sends
+the opening transcript into the same chat. In her first reply Athena briefly
+acknowledges it, then asks once, grouped by workstream, whether any important
+diary meeting the user has not mentioned produced anything worth capturing.
+Important means anything about Imagine, a client project, an opportunity, a
+saved workstream or a decision forum such as a steering committee; routine,
+administrative or broadcast meetings (town halls, large team calls, timesheet
+admin) and private appointments are left out. She follows up only on the
+meetings the user picks, then asks whether items need follow-up, checks
+affected workstreams and their tasks before describing impact, and names
+concerns. Otherwise the day's imported meetings and tasks are background for
+recognising people and topics; Athena never compares the day against them,
+asks about imported tasks or assumes a meeting took place. The user finishes
+with the button or by asking Athena,
+which then creates one dated Think summary (content type **Daily reflection**)
+with What came up, Decisions, Follow-ups, Impact on ongoing projects, Concerns
+and Next steps; an existing summary is never overwritten. Meeting attendance,
 task completion and commitments are never inferred or changed from reflection.
 The user may exclude material from the summary; this does not delete the
-transcript from its linked Athena chat. Optional follow-on notes, posts, podcast
-topics or tasks require explicit agreement or a direct request.
+transcript from its linked Athena chat. Athena proposes every follow-up she
+judges necessary; tasks, notes, posts or podcast topics are created only with
+explicit agreement or a direct request.
 
 Spoken background-work alerts use the same active-PC and confirmed no-meeting
 gates and do not mark the underlying chat replies or job results as read. They
