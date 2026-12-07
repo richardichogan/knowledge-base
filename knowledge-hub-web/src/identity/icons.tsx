@@ -7,7 +7,7 @@ import {
   Chemistry, Microphone, Email, Video, Cloud, PresentationFile, Laptop, Pen, MachineLearningModel,
   Rocket, Diagram, Flow, Queued, HealthCross, Home, Education, User, Folder, Document, Notebook,
   Blog, Task, Lightning, Report, Book, Microscope, Code, Calendar, Chat, Bullhorn, Analytics,
-  Globe, Bot, Gem, Trophy, Compass, Tree, Wallet, Growth, Earth, Headphones, Network_3,
+  Globe, Bot, Gem, Trophy, Compass, Tree, Wallet, Growth, Earth, Headphones, Network_3, Moon,
 } from '@carbon/icons-react';
 
 export const IDENTITY_ICONS: Record<string, { icon: CarbonIconType; label: string }> = {
@@ -77,6 +77,7 @@ const CONTENT_TYPE_ICON: Record<string, CarbonIconType> = {
   spec: Report,
   'use-case': Task,
   definition: Book,
+  'daily-reflection': Moon,
   chat: Chat,
 };
 

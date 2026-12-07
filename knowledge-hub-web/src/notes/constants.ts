@@ -27,7 +27,8 @@ export type ContentType =
   | 'research'
   | 'spec'
   | 'use-case'
-  | 'definition';
+  | 'definition'
+  | 'daily-reflection';
 
 export type ContentTypeGroup = 'Work' | 'Publishing' | 'Thinking';
 
@@ -37,6 +38,13 @@ export interface ContentTypeOption {
   group: ContentTypeGroup;
   /** Kept only so existing notes still show their type; not offered when choosing a type. */
   legacy?: boolean;
+  /** Set only by the feature that creates the note; shown and filterable, but not offered when choosing a type. */
+  systemAssigned?: boolean;
+}
+
+/** Whether the content-type picker should list an option for a note currently of type `current`. */
+export function offeredInTypePicker(option: ContentTypeOption, current: ContentType): boolean {
+  return (!option.legacy && !option.systemAssigned) || option.id === current;
 }
 
 /** Stored ids never change — other features key off them. Only labels and grouping are presentational. */
@@ -59,6 +67,7 @@ export const CONTENT_TYPE_OPTIONS: ContentTypeOption[] = [
   { id: 'note',                 label: 'General note',       group: 'Thinking' },
   { id: 'research',             label: 'Research brief',     group: 'Thinking' },
   { id: 'definition',           label: 'Definition',         group: 'Thinking' },
+  { id: 'daily-reflection',     label: 'Daily reflection',   group: 'Thinking', systemAssigned: true },
 ];
 
 export const CONTENT_TYPE_GROUPS: { label: ContentTypeGroup; options: ContentTypeOption[] }[] =
@@ -88,6 +97,7 @@ export const CONTENT_TYPE_TAG: Record<ContentType, 'green' | 'teal' | 'purple' |
   spec:                'magenta',
   'use-case':          'teal',
   definition:          'gray',
+  'daily-reflection':  'purple',
 };
 
 // ── Use case template ─────────────────────────────────────────────────────────

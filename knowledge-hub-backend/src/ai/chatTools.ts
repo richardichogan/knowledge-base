@@ -3348,7 +3348,7 @@ async function createNoteDraft(db: Pool, args: Record<string, unknown>): Promise
     : typeof args['title'] === 'string' && args['title'].trim() !== '' ? args['title'].trim() : 'Untitled';
   const content = typeof args['content'] === 'string' ? args['content'] : '';
   if (content.trim() === '') return { error: 'content is required' };
-  const contentType = dailyReflection ? 'note'
+  const contentType = dailyReflection ? 'daily-reflection'
     : NOTE_CONTENT_TYPES.includes(args['contentType'] as typeof NOTE_CONTENT_TYPES[number])
       ? args['contentType'] as string
       : inferAthenaDraftContentType(title, content) ?? 'note';
@@ -3357,7 +3357,7 @@ async function createNoteDraft(db: Pool, args: Record<string, unknown>): Promise
     return {
       success: true,
       alreadyExists: true,
-      note: { id: stableId, title, contentType: 'note', url: `${env.FRONTEND_BASE_URL}/think?noteId=${stableId}` },
+      note: { id: stableId, title, contentType, url: `${env.FRONTEND_BASE_URL}/think?noteId=${stableId}` },
       message: 'A daily summary already exists for this date. It was not overwritten.',
     };
   }

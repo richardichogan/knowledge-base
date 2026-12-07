@@ -6,7 +6,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { ChevronDown, SidePanelClose } from '@carbon/icons-react';
-import { CONTENT_TYPE_GROUPS, CONTENT_TYPE_OPTIONS } from './constants';
+import { CONTENT_TYPE_GROUPS, CONTENT_TYPE_OPTIONS, offeredInTypePicker } from './constants';
 import type { ContentType } from './constants';
 import type { NoteDocument } from './types';
 import { TagPicker } from '../components/TagPicker';
@@ -357,7 +357,7 @@ export const MetadataPanel: React.FC<MetadataPanelProps> = ({
                   >
                     {CONTENT_TYPE_GROUPS.map((group) => (
                       <optgroup key={group.label} label={group.label}>
-                        {group.options.filter((o) => !o.legacy || o.id === contentType).map((o) => (
+                        {group.options.filter((o) => offeredInTypePicker(o, contentType)).map((o) => (
                           <option key={o.id} value={o.id}>{o.label}</option>
                         ))}
                       </optgroup>

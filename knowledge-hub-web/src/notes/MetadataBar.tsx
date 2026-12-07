@@ -6,7 +6,7 @@
 import React from 'react';
 import { ComboBox, Button, Tag } from '@carbon/react';
 import { LogoGithub, Tag as TagIcon } from '@carbon/icons-react';
-import { CONTENT_TYPE_OPTIONS, GITHUB_MODAL_HEADING } from './constants';
+import { CONTENT_TYPE_OPTIONS, GITHUB_MODAL_HEADING, offeredInTypePicker } from './constants';
 import type { ContentType, ContentTypeOption } from './constants';
 import { TagPicker } from '../components/TagPicker';
 import { useFlatTags } from '../hooks/useTaxonomy';
@@ -38,7 +38,7 @@ export const MetadataBar: React.FC<MetadataBarProps> = ({
         <div className="notes-meta-field">
           <ComboBox<ContentTypeOption>
             id="note-content-type"
-            items={CONTENT_TYPE_OPTIONS.filter((o) => !o.legacy || o.id === contentType)}
+            items={CONTENT_TYPE_OPTIONS.filter((o) => offeredInTypePicker(o, contentType))}
             itemToString={(item) => item?.label ?? ''}
             titleText="Content type"
             selectedItem={selectedTypeOption}
