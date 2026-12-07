@@ -42,6 +42,7 @@ export const TOOL_GROUPS: NavigationGroup[] = [
     { id: 'skills', path: '/skills', label: 'Skills', icon: MachineLearningModel, description: 'Athena skill catalogue' },
   ] },
   { label: 'Management', items: [
+    { id: 'discovery-sources', path: '/discover?sources=1', label: 'Discovery sources', icon: Compass, description: 'Manage feeds and video sources used in Discover' },
     { id: 'jobs', path: '/jobs', label: 'Jobs', icon: CalendarTools, description: 'Scheduled prompts, imports, publishing and audit history' },
     { id: 'publishing', path: '/publishing', label: 'Publishing', icon: Book, description: 'Drafts, approvals, post scheduling and delivery history' },
     { id: 'projects', path: '/projects', label: 'Workstreams', icon: Portfolio, description: 'Workstream setup, goals and cockpit' },
@@ -61,6 +62,9 @@ export function selectedTool(pathname: string, search: string): NavigationDestin
   const items = TOOL_GROUPS.flatMap((group) => group.items);
   if (pathname === '/my-work' && new URLSearchParams(search).get('sync') === '1') {
     return items.find((item) => item.id === 'sync');
+  }
+  if (pathname === '/discover' && new URLSearchParams(search).get('sources') === '1') {
+    return items.find((item) => item.id === 'discovery-sources');
   }
   return items.find((item) => item.path !== undefined && !item.path.includes('?') && matchesDestination(pathname, item.path));
 }

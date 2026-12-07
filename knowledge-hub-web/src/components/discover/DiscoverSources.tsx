@@ -87,7 +87,7 @@ export const DiscoverSources: React.FC<{ onClose: () => void }> = ({ onClose }) 
   }
 
   return (
-    <section className="dc-sources" aria-label="Discovery sources">
+    <section className="dc-sources" aria-label="Discovery sources" tabIndex={0}>
       <div className="dc-sources__head">
         <h2 className="dc-sources__title">Where Athena looks for articles and videos</h2>
         <button type="button" className="dc-sources__btn" disabled={checking} onClick={() => { void checkNow(); }}>

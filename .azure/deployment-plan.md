@@ -2,6 +2,58 @@
 
 **Status:** Validated
 
+## Current release — Athena chief-of-staff evening reflection (target v384)
+
+- Rework the evening reflection as a chief-of-staff debrief, with a grouped
+  question about important diary meetings not mentioned in the brain dump.
+  Remove plan-versus-day comparison language. Add the Daily reflection note
+  type and migration 193. Also make Discover Sources internally scrollable
+  and add a Settings-menu shortcut to the same panel while retaining the
+  existing Discover button. Deploy the backend and updated frontend to the
+  existing production targets. No infrastructure, dependency, identity or RBAC
+  changes.
+
+**Release validation checklist (AZCLI):**
+- [x] Synced with `origin/main`; both TypeScript checks and production builds
+  passed.
+- [x] Full isolated backend suite passed 1,174/1,174.
+- [x] Frontend isolated suite passed except for the expected content-type list
+  missing the newly added Daily reflection ID; after correcting the expectation,
+  the affected project-options test passed 5/5.
+- [x] `az bicep build --file infra/main.bicep --stdout` passed. No infrastructure
+  changes, so template deployment validation and what-if are not applicable.
+- [x] `git diff --check` passed; active production image was v383 in Alliance
+  Tenant Reporting.
+- [x] Frontend and backend `npx tsc --noEmit` passed; frontend production build
+  passed; focused navigation tests passed 5/5.
+
+**Section 7: Validation Proof — chief-of-staff evening reflection
+(2026-12-07T21:08:04Z):**
+- `git fetch origin && git merge --no-edit origin/main` reported already
+  current. Backend and frontend `npx tsc --noEmit`, backend and frontend
+  production builds, and `git diff --check` passed.
+- `node ../scripts/run-isolated-tests.mjs` passed all 1,174 backend tests.
+  `node ../scripts/run-isolated-tests.mjs --frontend` reported 313/314 tests
+  passing; the sole failure was a stale expected list in
+  `tests/projectOptions.test.ts`. After adding `daily-reflection` in commit
+  `f356d290`, `node ../scripts/run-isolated-tests.mjs --frontend
+  --test-file=projectOptions.test.ts` passed 5/5. Other frontend tests passed.
+- Azure CLI confirmed Alliance Tenant Reporting, backend v383, the existing
+  `kh-prod-api-vnet` and `kh-prod-web` targets, and the ACR tag sequence through
+  v383. Bicep compilation passed; infrastructure and role assignments are
+  unchanged. The new release target is backend v384.
+
+**Section 7: Validation Proof — Discover Sources access
+(2026-12-07T21:18:35Z):**
+- Frontend and backend `npx tsc --noEmit`, frontend `npm run build`, and
+  `git diff --check` passed. The focused
+  `node ../scripts/run-isolated-tests.mjs --frontend
+  --test-file=navigation.test.ts` run passed 5/5.
+- Azure CLI confirmed the Alliance Tenant Reporting subscription, the existing
+  `kh-prod-web` target in West Europe, and backend revision
+  `kh-prod-api-vnet--0000384` as Healthy / RunningAtMaxScale. Bicep compilation
+  passed; no infrastructure, dependency, identity or RBAC changes are included.
+
 ## Current release — Athena conversational persona (v381)
 
 - Give Athena a consistent, warmer conversational voice across all personas.
