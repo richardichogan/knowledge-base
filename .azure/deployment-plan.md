@@ -54,6 +54,15 @@
   `kh-prod-api-vnet--0000384` as Healthy / RunningAtMaxScale. Bicep compilation
   passed; no infrastructure, dependency, identity or RBAC changes are included.
 
+**Section 7: Deployment Proof — Discover Sources access
+(2026-12-07T21:20:28Z):**
+- The production frontend deployed successfully to
+  https://nice-mud-0f780fb03.7.azurestaticapps.net. Backend revision
+  `kh-prod-api-vnet--0000384` remains Healthy / RunningAtMaxScale.
+- The production app loaded to the Microsoft sign-in screen in the desktop
+  browser. Authenticated Discover Sources behavior could not be visually
+  verified without signing in.
+
 ## Current release — Athena conversational persona (v381)
 
 - Give Athena a consistent, warmer conversational voice across all personas.
