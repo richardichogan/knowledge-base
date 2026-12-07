@@ -32,11 +32,13 @@ test('publishing availability distinguishes destinations and requires evidence',
     const available = async () => (await db.query<{ value: string[] }>(
       `SELECT ${availableDestinationsSql('ci')} AS value FROM content_items ci WHERE id=$1`, [item])).rows[0]!.value;
     assert.deepEqual(await available(), ['blog', 'linkedin', 'bluesky'], 'ambiguous legacy Published state is not evidence');
+    let picks = await getDiscoverPicks(db as unknown as Pool);
+    assert.deepEqual(picks?.picks[0]?.availableDestinations, ['blog', 'linkedin', 'bluesky'], 'unused social destinations keep the pick');
     await db.query("INSERT INTO publishing_sources VALUES ($1,$2)", [item, topic]);
     await db.query("INSERT INTO publishing_drafts VALUES ($1,'linkedin','approved'), ($1,'blog','pending')", [topic]);
     assert.deepEqual(await available(), ['blog', 'bluesky'], 'approval removes only its destination');
-    let picks = await getDiscoverPicks(db as unknown as Pool);
-    assert.deepEqual(picks?.picks[0]?.availableDestinations, ['blog', 'bluesky'], 'saved Today picks reflect current availability');
+    picks = await getDiscoverPicks(db as unknown as Pool);
+    assert.equal(picks?.picks.length, 0, 'Today drops a pick once either social destination is scheduled');
     await db.query("INSERT INTO publishing_deliveries VALUES ($1,'draft','bluesky','sent')", [topic]);
     assert.deepEqual(await available(), ['blog'], 'sent delivery removes only its destination');
     picks = await getDiscoverPicks(db as unknown as Pool);
