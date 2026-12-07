@@ -21,7 +21,8 @@ export class ToolCatalog {
     this.loaded = new Set(tools.filter(tool => CORE_TOOLS.has(tool.function.name)).map(tool => tool.function.name));
   }
 
-  describe(): string {
+  /** `descriptionChars` shortens each entry (spoken turns); every capability stays listed and loadable. */
+  describe(descriptionChars = DESCRIPTION_CHARS): string {
     return [
       '## Available capability catalogue',
       'Interpret the request from its meaning, conversation history and application state, including negation and corrections. No keyword selects a tool for you.',
@@ -32,7 +33,7 @@ export class ToolCatalog {
       'Preserve explicit constraints on retries. Use per-query filters for intermediate lookups in a broader comparison. Do not silently widen an explicit boundary after an empty result.',
       ...[...this.available.values()].map(tool => {
         const description = tool.function.description.replace(/\s+/g, ' ');
-        return `${tool.function.name}${this.loaded.has(tool.function.name) ? ' [loaded]' : ''}: ${description.slice(0, DESCRIPTION_CHARS)}${description.length > DESCRIPTION_CHARS ? '...' : ''}`;
+        return `${tool.function.name}${this.loaded.has(tool.function.name) ? ' [loaded]' : ''}: ${description.slice(0, descriptionChars)}${description.length > descriptionChars ? '...' : ''}`;
       }),
     ].join('\n');
   }

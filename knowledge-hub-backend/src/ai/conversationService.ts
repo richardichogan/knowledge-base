@@ -182,6 +182,8 @@ const SPOKEN_REPLY_NOTE = '## This reply will be spoken aloud (this governs its 
   'genuine change of thought. Evidence rules are unchanged: never present something unverified as fact, and content ' +
   'he needs to read (a requested draft, spec or list) can still be written normally.';
 
+const SPOKEN_CATALOGUE_DESCRIPTION_CHARS = 90;
+
 const NO_OUTPUTS_PANEL_NOTE = [
   '## Where he is reading this chat',
   'He is in a compact Athena panel (Think, the floating chat, or his phone) that has NO Outputs panel, Decisions ' +
@@ -646,7 +648,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     'A permitted capability may need load_tools; not being loaded is not being unavailable. Never claim editing is unavailable just because the schema has not been loaded. Report diagram changes only from successful save results, not proposed specifications or earlier conversation claims.',
     `Outputs panel: ${design && !pageExcluded ? 'Design documents belong in their Design tabs, using save_design_documents' : hooks.noOutputsPanel === true ? 'not visible here; deliver content in the reply' : 'use supplied output tools if available'}.`,
     `Connected local folders: ${localFolders.length > 0 ? 'user-selected folders only, through supplied local-file tools' : 'none supplied; no local filesystem access'}.`,
-    catalog.describe(),
+    catalog.describe(hooks.spokenReply === true ? SPOKEN_CATALOGUE_DESCRIPTION_CHARS : undefined),
     'The loaded function schemas describe exact inputs. No external search is needed to explain this runtime context.',
   ].join('\n');
   const systemMessage = messages.find(message => message.role === 'system');
