@@ -15,7 +15,7 @@ export interface PersonaDefinition {
 
 export const PERSONAS: readonly PersonaDefinition[] = [
   { id: 'general', label: 'General', description: 'General assistant across your notes, tasks and library', Icon: Notebook },
-  { id: 'brainstorming', label: 'Brainstorm', description: 'Ideas sounding board — stress-tests and sharpens early-stage thinking', Icon: Idea },
+  { id: 'brainstorming', label: 'Brainstorm', description: 'Collaborative brainstorming partner — builds on and stress-tests early-stage thinking', Icon: Idea },
   { id: 'copilot_coach', label: 'Copilot Coach', description: 'Expert guide on GitHub Copilot agents, skills and workflows', Icon: Compass },
   { id: 'blog_post', label: 'Blog Post', description: 'Produces a full CMS-ready package for The Microsoft Cloud Blog', Icon: Blog },
   { id: 'demo_designer', label: 'Demo Designer', description: 'Shapes demos and creates evidence-led IMAGINE business briefs for GHCP', Icon: Screen },
