@@ -70,6 +70,7 @@ export interface EveningReflectionStatus {
     learning: string | null;
   } | null;
   previousReflection: { date: string; noteId: string; summary: string; truncated: boolean } | null;
+  reflectionNoteId: string | null;
 }
 import type { BacklinkPage, EntityLinkTarget, EntityLinkType } from '../notes/entityLinks';
 import type { Person, PersonInput } from '../types/people';

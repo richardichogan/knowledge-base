@@ -393,8 +393,21 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
       meetingInProgress: reflectionStatus.meetingInProgress,
       morningPlan: reflectionStatus.plan,
       previousReflection: reflectionStatus.previousReflection,
+      savedReflectionNoteId: reflectionStatus.reflectionNoteId,
     }) : `Daily Insights status for ${reflectionDate} is still loading or unavailable.`,
   };
+  // He can close the reflection by asking Athena as well as with the Finish button.
+  useEffect(() => {
+    if (reflectionStatus?.date === reflectionDate && reflectionStatus.reflectionNoteId !== null
+      && reflectionPhaseRef.current === 'conversation') setReflectionStage('complete');
+  }, [reflectionStatus, reflectionDate, setReflectionStage]);
+  /** Quietly rechecks whether today's reflection note now exists, without the loading state. */
+  function checkReflectionSaved(): void {
+    if (reflectionDate === null || reflectionPhaseRef.current !== 'conversation') return;
+    void api.getEveningReflectionStatus().then(response => {
+      if (response.success && response.data.date === reflectionDate) setReflectionStatus(response.data);
+    }).catch(() => { /* The next reply checks again. */ });
+  }
   const pageContext = reflectionContext ?? pageContextProp ?? mobileTaskContext;
   // The Think-embedded panel manages its own per-note session (see the
   // note-linking effect below) instead of sharing localStorage-persisted
@@ -1141,6 +1154,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
       appendMessage('assistant', `Error: ${result.error.message}`);
       return;
     }
+    checkReflectionSaved();
     if (sessionId === null) persistSessionId(result.data.sessionId, true);
     if (!result.data.reply.trim()) {
       appendMessage('assistant', 'Error: Athena returned no answer. Please try again.');
@@ -1461,12 +1475,14 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
       if (!result.success) setReplyArrival(null);
       acceptTurnResult(result, text, false);
     },
-    onError: (err: unknown) => {
+    onError: (err: unknown, { pageContext: sentContext }) => {
       pendingTurnTextRef.current = null;
       cancelStreamedSpeech();
       if (reflectionPhaseRef.current === 'finishing') setReflectionStage('conversation');
       // This view let go of the turn (switched chats) — it finishes in its own chat.
       if (err instanceof TurnDetachedError) return;
+      // A stopped or failed turn is never saved, so its page context never reached Athena: send it again next time.
+      if (sentContext !== undefined) lastInjectedContextKeyRef.current = null;
       setLiveTurn(null);
       setReplyArrival(null);
       // User pressed Stop — the request was deliberately aborted client-side. Not a real
@@ -2034,10 +2050,13 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     // In Think the chat is about the open note, so send it with every message
     // — otherwise follow-up questions reached Athena without the note (or its
     // images) at all, since history only keeps a short "[Viewing …]" marker.
+    // An evening reflection likewise needs its morning plan, previous
+    // reflection and reflection rules on every turn, including the summary.
     const activeImageContext = activeImage !== null && activeImage.chatId === (sessionId ?? pendingSessionIdRef.current) ? activeImage.context : null;
+    const sendsContextEveryTurn = isNoteLinkedPanel || pageContext?.type === 'daily reflection' || pageContext?.watchlistDraft !== undefined;
     if (activeImageContext !== null) {
       chatMutation.mutate({ text: outgoing, composerDraft, pageContext: activeImageContext });
-    } else if ((isFirstMessage || contextChanged || isNoteLinkedPanel || pageContext?.watchlistDraft !== undefined) && pageContext && !isContextDismissed) {
+    } else if ((isFirstMessage || contextChanged || sendsContextEveryTurn) && pageContext && !isContextDismissed) {
       lastInjectedContextKeyRef.current = contextKey;
       chatMutation.mutate({ text: outgoing, composerDraft, pageContext });
     } else {

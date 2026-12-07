@@ -26,6 +26,8 @@ export interface DailyReflectionStatus {
     learning: string | null;
   } | null;
   previousReflection: { date: string; noteId: string; summary: string; truncated: boolean } | null;
+  /** Today's saved reflection note, however it was created (Finish button or asking Athena). */
+  reflectionNoteId: string | null;
 }
 
 export async function getDailyReflectionStatus(db: Pool, now = new Date()): Promise<DailyReflectionStatus> {
@@ -45,7 +47,10 @@ export async function getDailyReflectionStatus(db: Pool, now = new Date()): Prom
     date: previousDateKey, noteId: previousReflectionId,
     summary: previousText.slice(0, 8_000), truncated: previousText.length > 8_000,
   } : null;
-  if (!report) return { date, dailyInsightsImported: false, meetingInProgress: null, importedAt: null, plan: null, previousReflection };
+  const todayReflectionId = dailyReflectionNoteId(date);
+  const reflectionNoteId = (await db.query('SELECT 1 FROM notes WHERE id=$1 AND status=$2',
+    [todayReflectionId, 'active'])).rows.length > 0 ? todayReflectionId : null;
+  if (!report) return { date, dailyInsightsImported: false, meetingInProgress: null, importedAt: null, plan: null, previousReflection, reflectionNoteId };
 
   const [meetings, tasks, learning] = await Promise.all([
     db.query<{ title: string; start: string | null; end: string | null }>(`SELECT title,metadata->>'start' AS start,metadata->>'end' AS end
@@ -84,5 +89,6 @@ export async function getDailyReflectionStatus(db: Pool, now = new Date()): Prom
       learning: learning.rows[0]?.body ?? null,
     },
     previousReflection,
+    reflectionNoteId,
   };
 }
