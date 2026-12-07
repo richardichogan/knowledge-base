@@ -2,7 +2,53 @@
 
 **Status:** Validated
 
-## Current release — Athena spoken voice and Brainstorm pacing (v380)
+## Current release — Athena conversational persona (v381)
+
+- Give Athena a consistent, warmer conversational voice across all personas.
+  Remove fixed word/sentence ceilings and automatic rewrites that made
+  exploratory replies follow the same interview pattern. No schema,
+  infrastructure or frontend changes. Deploy backend v381; retain the current
+  Static Web App bundle. Roll back to backend v380 if verification fails.
+
+**Release validation checklist (AZCLI):**
+- [x] Azure CLI authenticated to Alliance Tenant Reporting; existing production
+  targets confirmed, with backend v380 before deployment.
+- [x] Bicep compilation passed. Template validation and what-if were not run:
+  no infrastructure changes are included.
+- [x] Backend and frontend `npx tsc --noEmit` and production builds passed.
+- [x] Backend isolated suite passed 1,227/1,227 tests.
+- [x] Docker build uses Node.js 22 for both build and runtime stages. ACR
+  production build passed.
+- [x] Infrastructure and role assignments are unchanged; `git diff --check`
+  passed.
+- [x] Backend revision v381 is active, Healthy and RunningAtMaxScale;
+  startup/migration logs and the existing storage role were verified.
+
+**Section 7: Validation proof — Athena conversational persona (2026-12-07):**
+
+- Commit `0a431d87` was pushed to the release branch and `main`. The local
+  `.impeccable/hook.cache.json` metadata was excluded from the release.
+- Backend `npx tsc --noEmit`, backend build and the isolated backend suite
+  passed; all 1,227 tests passed. Frontend type-check and production build also
+  passed; frontend source is unchanged. `git diff --check` passed.
+- `az bicep build --file infra\\main.bicep --stdout` passed. No infrastructure
+  changes were made, so template deployment validation and what-if were not
+  applicable. The generic validation helper remains incompatible with the
+  installed Windows PowerShell 5.1; deployment used the repository's manual
+  Azure CLI runbook.
+- Azure CLI confirmed Alliance Tenant Reporting and backend v380 before the
+  release. ACR build `cacg` succeeded from `main`, producing
+  `cad79107555facr.azurecr.io/kh-prod-api:v381`
+  (`sha256:be659ff2c5c18a96028c48e19b5683a13d6a0bcb3bd4d5f1b6b0119cd796f073`).
+- Backend revision `kh-prod-api-vnet--0000381` is active, Healthy and
+  RunningAtMaxScale. Startup logs recorded `Migration complete.` and the
+  Container App returned its expected `GET /` 404. Live role verification
+  confirmed `Storage Blob Data Contributor` for the active identity at
+  `khprodr6mgdnys`; the registry configuration is unchanged.
+- The frontend was not redeployed because no frontend files changed; the
+  current Static Web App bundle remains in place.
+
+## Previous release — Athena spoken voice and Brainstorm pacing (v380)
 
 - Deploy the voice-turn reply style, two-to-three-sentence speech chunks,
   DragonHD temperature default of 0.8, Brainstorm pacing, interrupted-turn
