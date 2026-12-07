@@ -1095,8 +1095,8 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   function startStreamedSpeech(): StreamedSpeech {
     streamedSpeechRef.current?.cancel();
     const speech = new StreamedSpeech({
-      speak: (text, id) => {
-        void speechTarget()?.then(session => { session.speak(text, id); }).catch((error: unknown) => {
+      speak: (text, id, pauseMs) => {
+        void speechTarget()?.then(session => { session.speak(text, id, pauseMs); }).catch((error: unknown) => {
           setVoiceError(`Spoken reply stopped. The full reply is still available as text. ${describeApiError(error)}`);
         });
       },
@@ -1104,6 +1104,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
         voiceSessionRef.current?.cancelFrom(id);
         speakSessionRef.current?.cancelFrom(id);
       },
+      heard: (id) => Boolean(voiceSessionRef.current?.hasHeard(id) || speakSessionRef.current?.hasHeard(id)),
     });
     streamedSpeechRef.current = speech;
     return speech;
@@ -1117,17 +1118,11 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
 
   /** Speaks Athena's finished reply in a conversation, or when voice replies are on; finishes any streamed speech. */
   function playReply(text: string, approvalsWaiting = 0): void {
-    const spoken = spokenReply(speechText(text), approvalsWaiting);
-    const streamed = streamedSpeechRef.current;
+    const note = spokenReply('', approvalsWaiting);
+    const markdown = [text, note].filter(part => part.trim() !== '').join('\n\n');
+    const streamed = streamedSpeechRef.current ?? (speaksReplies() && speechText(markdown) !== '' ? startStreamedSpeech() : null);
     streamedSpeechRef.current = null;
-    if (streamed) {
-      streamed.finish(spoken);
-      return;
-    }
-    if (spoken === '') return;
-    void speechTarget()?.then(session => { session.speak(spoken); }).catch((error: unknown) => {
-      setVoiceError(`Spoken reply stopped. The full reply is still available as text. ${describeApiError(error)}`);
-    });
+    streamed?.finish(markdown);
   }
 
   /** Shows a finished turn's reply (live, or a background task that just finished) and refreshes what it touched. */

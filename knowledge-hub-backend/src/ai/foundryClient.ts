@@ -791,6 +791,8 @@ function responsesBody(
     input,
     max_output_tokens: maxTokens,
     store: false,
+    // Routes requests sharing the long stable instruction prefix to the same cache (verified on this deployment).
+    prompt_cache_key: 'athena-chat',
     ...(allTools.length > 0 && {
       tools: allTools,
       tool_choice: toolChoice === 'auto' || toolChoice === 'none' || functionTools.length === 0 ? toolChoice === 'none' ? 'none' : 'auto' : { type: 'function', name: toolChoice.function.name },

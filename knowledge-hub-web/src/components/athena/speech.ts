@@ -41,9 +41,11 @@ export function stripMarkdownForSpeech(md: string): string {
     .replace(/[—–]/g, ', ')
     .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2190}-\u{21FF}]/gu, '')
     .replace(/[!?]{2,}/g, (m) => m.charAt(0))
-    .replace(/\n{2,}/g, '. ')
-    .replace(/\n/g, '. ')
-    .replace(/\.\s*\.\s*/g, '. ')
+    // Ellipses are kept: the HD voice gives them a trailing, thoughtful delivery.
+    .replace(/\.{3,}/g, '…')
+    // A line break ends a sentence, without doubling punctuation the line already has.
+    .replace(/([.!?:;…])?[ \t]*\n+\s*/g, (_m, end: string | undefined) => (end ? `${end} ` : '. '))
+    .replace(/\.\s*\.(?!\.)\s*/g, '. ')
     .replace(/\s{2,}/g, ' ')
     .trim();
 }

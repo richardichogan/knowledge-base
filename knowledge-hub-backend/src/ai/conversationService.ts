@@ -171,11 +171,16 @@ export interface TurnHooks {
   turnId?: string;
 }
 
-const SPOKEN_REPLY_NOTE = '## This reply will be spoken aloud\n' +
-  'He is listening to your reply, so write it the way you would say it. Use natural contractions (it\'s, you\'d, ' +
-  'that\'s), varied sentence lengths and mostly short sentences, with a little warmth and rhythm. Avoid headings, ' +
-  'tables, bullet lists, parenthetical asides, URLs and symbols that sound odd read out; turn a list into a sentence. ' +
-  'Requested deliverables and evidence rules are unchanged: content he needs to read can still be written normally.';
+const SPOKEN_REPLY_NOTE = '## This reply will be spoken aloud (this governs its shape)\n' +
+  'He is talking with you by voice, so this is a conversation, not a written answer. Reply the way you would ' +
+  'speak across a table: usually two to four sentences, roughly 40 to 90 words, unless he asks for depth or a deliverable. ' +
+  'Open with your actual reaction or view in the first sentence: no preamble, no restating what he just said. Use ' +
+  'contractions, plain words and varied rhythm, and let your personality show where it fits: curiosity, enthusiasm, ' +
+  'a dry aside, a firm opinion. No bold, headings, bullet points, numbered options or memo structure, and no menu of ' +
+  'choices: pick one and say why, or ask one question. A caveat earns one short mention, only when it changes what he ' +
+  'should do; do not repeat qualifications already established in this conversation. Start a new paragraph only for a ' +
+  'genuine change of thought. Evidence rules are unchanged: never present something unverified as fact, and content ' +
+  'he needs to read (a requested draft, spec or list) can still be written normally.';
 
 const NO_OUTPUTS_PANEL_NOTE = [
   '## Where he is reading this chat',
@@ -523,7 +528,10 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     : '';
   const excludedHistoryNotice = excluded.size > 0 || routingExcluded.size > 0
     ? 'Earlier assistant replies and the ordinary rolling summary were withheld because sources are excluded. Older user turns containing embedded documents may also be withheld when the message cannot be separated safely; do not assume you have seen them.' : '';
-  const systemExtras = [RETRIEVAL_DICTIONARY, topicShift, reviewBlock, pageExcluded ? '' : designBlock, pageExcluded ? '' : podcastBlock, pageExcluded ? '' : actionBlock, pageIdentity, hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? NO_OUTPUTS_PANEL_NOTE : '', hooks.spokenReply === true ? SPOKEN_REPLY_NOTE : '', hooks.referenceBlock ?? '', standingBlock, skillContext, peopleBlock, dateBlock, mapBlock, insightsBlock, decisionsBlock, outputsBlock, screensBlock, sheetsBlock, localFilesPrompt(localFolders), excludedHistoryNotice].filter((b) => b !== '').join('\n\n---\n\n');
+  // Per-turn sections go after the stable instructions and capability catalogue (appended below), so the long
+  // stable prefix can be served from the prompt cache; the spoken-reply note goes last, where it carries most weight.
+  const volatileExtras = [hooks.referenceBlock ?? '', dateBlock, decisionsBlock, hooks.spokenReply === true ? SPOKEN_REPLY_NOTE : ''].filter((b) => b !== '').join('\n\n---\n\n');
+  const systemExtras = [RETRIEVAL_DICTIONARY, topicShift, reviewBlock, pageExcluded ? '' : designBlock, pageExcluded ? '' : podcastBlock, pageExcluded ? '' : actionBlock, pageIdentity, hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? NO_OUTPUTS_PANEL_NOTE : '', standingBlock, skillContext, peopleBlock, mapBlock, insightsBlock, outputsBlock, screensBlock, sheetsBlock, localFilesPrompt(localFolders), excludedHistoryNotice].filter((b) => b !== '').join('\n\n---\n\n');
   const safeHistory = await scrubExcludedHistory(db, history, excluded);
   const baseMessages = await assembleMessages(context, safeHistory, userMessage, persona, pageExcluded ? undefined : pageContext, systemExtras);
   hooks.signal?.throwIfAborted();
@@ -643,7 +651,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   ].join('\n');
   const systemMessage = messages.find(message => message.role === 'system');
   if (systemMessage !== undefined && typeof systemMessage.content === 'string') {
-    systemMessage.content += `\n\n${runtimeCapabilities}`;
+    systemMessage.content += `\n\n${runtimeCapabilities}${volatileExtras === '' ? '' : `\n\n---\n\n${volatileExtras}`}`;
   }
   if (used !== undefined) used.initialSize = {
     systemChars: typeof systemMessage?.content === 'string' ? systemMessage.content.length : 0,

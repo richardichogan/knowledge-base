@@ -63,7 +63,16 @@ export class VoiceLiveSession {
   /** Audio being played, with the spoken piece it belongs to and when it ends. */
   private sources = new Map<AudioBufferSourceNode, { id: number; end: number }>();
   /** Pieces waiting to be spoken; Voice Live speaks one response at a time. */
-  private queue: Array<{ text: string; id: number }> = [];
+  private queue: Array<{ text: string; id: number; pauseMs: number }> = [];
+  /** Silence still owed before the active piece's first audio (a sentence or paragraph gap). */
+  private pendingPauseMs = 0;
+  /** Pieces with audio already scheduled or played, so a rewrite never cuts or repeats them. */
+  private readonly heardIds = new Set<number>();
+
+  /** Whether any audio of this piece has started (or is scheduled to). */
+  hasHeard(id: number): boolean {
+    return this.heardIds.has(id);
+  }
   /** The piece Voice Live is generating now. */
   private active: number | null = null;
   /** Audio for this piece is dropped (it was cancelled while generating). */
@@ -205,10 +214,14 @@ export class VoiceLiveSession {
     const source = context.createBufferSource();
     source.buffer = buffer;
     source.connect(this.gain);
-    this.playhead = Math.max(this.playhead, context.currentTime + 0.05);
+    // The gap follows the end of what is already audible, so it is heard even if this audio arrived late.
+    const pause = this.pendingPauseMs / 1000;
+    this.pendingPauseMs = 0;
+    this.playhead = Math.max(this.playhead + pause, context.currentTime + 0.05);
     source.start(this.playhead);
     this.playhead += buffer.duration;
     this.sources.set(source, { id, end: this.playhead });
+    this.heardIds.add(id);
     this.setSpeaking(true);
     source.onended = () => {
       this.sources.delete(source);
@@ -222,11 +235,11 @@ export class VoiceLiveSession {
     this.handlers.onSpeakingChange?.(speaking);
   }
 
-  /** Speaks `text` word for word in Athena's voice, after anything already queued. */
-  speak(text: string, id = nextSpeechId()): void {
+  /** Speaks `text` word for word in Athena's voice, after anything already queued and `pauseMs` of silence. */
+  speak(text: string, id = nextSpeechId(), pauseMs = 0): void {
     const clean = text.trim();
     if (clean === '' || this.mode === 'dictation' || this.closed) return;
-    this.queue.push({ text: clean, id });
+    this.queue.push({ text: clean, id, pauseMs });
     this.pump();
   }
 
@@ -257,6 +270,8 @@ export class VoiceLiveSession {
     const next = this.queue.shift();
     if (!next) return;
     this.active = next.id;
+    // Only a gap after audio still playing; a piece starting from silence starts at once.
+    this.pendingPauseMs = this.sources.size > 0 ? next.pauseMs : 0;
     this.socket.send(JSON.stringify({ type: 'relay.speak', text: next.text }));
   }
 

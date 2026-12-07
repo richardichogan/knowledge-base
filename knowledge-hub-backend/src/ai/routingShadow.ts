@@ -7,7 +7,8 @@ import { deferredTurnTraceRecorder } from './turnTrace.js';
  * Capability and edit predictions remain observational; topic changes control active history.
  */
 const SHADOW_VERSION = 'decision-1-shadow-v5';
-const TIMEOUT_MS = 8_000;
+// Normally answers in under a second; a stalled call falls back to the defaults rather than delaying the reply.
+const TIMEOUT_MS = 2_500;
 const PREDICT_THRESHOLD = 0.5;
 /** Confidence above which a turn is moved to the background straight away. */
 const LONG_TASK_THRESHOLD = 0.7;
