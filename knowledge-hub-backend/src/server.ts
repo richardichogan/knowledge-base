@@ -36,7 +36,7 @@ const runtime = createRuntime({
     } else {
       await runMigrations();
     }
-    if (env.ATHENA_WORKFORCE_MANUAL_BLOG) await assertWorkforceSchemaReady(getDb());
+    await assertWorkforceSchemaReady(getDb());
     await loadConnectionCredentials(getDb());
     await getDb().query('SELECT 1');
     if (!sharedProductionDatabase) await recoverInterruptedWork(getDb());
@@ -44,7 +44,7 @@ const runtime = createRuntime({
     if (env.NODE_ENV === 'production') stopTraceRetention = startTraceRetention(getDb());
   },
   startJobs: () => {
-    if (env.ATHENA_WORKFORCE_MANUAL_BLOG) registerManualBlogExecutor(createManualBlogExecutor(getDb(), manualBlogSourceCapabilities()));
+    registerManualBlogExecutor(createManualBlogExecutor(getDb(), manualBlogSourceCapabilities()));
     credentialTimer = setInterval(() => {
       if (refreshingCredentials) return;
       refreshingCredentials = true;

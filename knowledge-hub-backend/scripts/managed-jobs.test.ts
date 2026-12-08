@@ -12,13 +12,16 @@ process.env.DATABASE_URL = 'postgresql://isolated.invalid/jobs';
 process.env.BLOG_POSTS_API_KEY = 'fixture-not-a-secret';
 process.env.BLOG_POSTS_URL = 'https://blog.fixture.invalid/posts';
 const store = await import('../src/jobs/store.js');
-const { executeRun, step, UnconfirmedDelivery, completedSyncWithSourceErrors } = await import('../src/jobs/runner.js');
+const { executeRun, step, UnconfirmedDelivery, completedSyncWithSourceErrors, writeScheduledMarkdown } = await import('../src/jobs/runner.js');
 const { reviewWeeklyJob } = await import('../src/jobs/editorial.js');
 const { materializeWeeklyPackage, parseWeeklyPackage } = await import('../src/jobs/weeklyPackage.js');
 const { blogLinkForCopyBudget } = await import('../src/services/blogPublisher.js');
 const { blueskyCopyAllowance, composeBlueskyText } = await import('../src/integrations/social/bluesky.js');
 const { applyEditorialEdits } = await import('../src/publishing/editorial.js');
 const { env } = await import('../src/config/env.js');
+const { getFoundryClient } = await import('../src/ai/foundryClient.js');
+const { articleReaderServices } = await import('../src/ai/sourceReader.js');
+const { editorialAgent } = await import('../src/agents/agentIdentity.js');
 const migration = readFileSync(new URL('../src/db/migrations/099_managed_jobs.sql', import.meta.url), 'utf8');
 const definition = (overrides: Partial<JobDefinition> = {}): JobDefinition => ({
   name: 'Fixture', kind: 'prompt', prompt: 'Summarise the saved evidence', schedule: { timezone: 'Europe/London', days: [0, 1, 2, 3, 4, 5, 6], times: ['06:00', '13:00'] },
@@ -38,6 +41,37 @@ async function fixture(): Promise<{ pg: PGlite; db: Pool }> {
   const db = { query, connect: async () => client } as unknown as Pool;
   return { pg, db };
 }
+
+test('scheduled public writing requires the selected original; ordinary internal summaries do not commission an author', async t => {
+  const url = 'https://www.microsoft.com/microsoft-365/roadmap?id=582559';
+  const text = 'Purview protects Cowork. GA date: January CY2027.';
+  let scoped = false;
+  const read = t.mock.method(articleReaderServices, 'read', async (selectedUrl: string) => {
+    assert.equal(selectedUrl, url);
+    return { title: 'Cowork', text, ...(scoped && { roadmapItemId: '582559' }) };
+  });
+  const author = t.mock.method(getFoundryClient('content-draft-author'), 'chat', async (_model, messages) => {
+    assert.equal(editorialAgent.getStore(), 'calliope');
+    assert.deepEqual(JSON.parse(messages.at(-1)!.content).sources, [{ id: '582559', title: 'Cowork', url, excerpt: text }]);
+    return 'Cowork gains Purview controls.';
+  });
+  const critic = t.mock.method(getFoundryClient('discover-editorial'), 'chat', async () => {
+    assert.equal(editorialAgent.getStore(), 'momus');
+    return JSON.stringify({ pass: true, reason: 'Correct subject.' });
+  });
+  const general = t.mock.method(getFoundryClient('scheduled-prompt'), 'chat', async () => 'Internal summary.');
+  const time = { scheduledAt: '2026-12-08T03:00:00Z' };
+  const run = { ...time, definition: definition({ prompt: `Write a newsletter about ${url} and include a link to https://example.org/register.` }) };
+  assert.equal((await writeScheduledMarkdown({ ...time, definition: definition() }, [])).markdown, 'Internal summary.');
+  assert.equal(read.mock.callCount(), 0);
+  await assert.rejects(writeScheduledMarkdown(run, []), /582559/);
+  assert.equal(author.mock.callCount(), 0);
+  scoped = true;
+  assert.equal((await writeScheduledMarkdown(run, [])).markdown, 'Cowork gains Purview controls.');
+  assert.equal(author.mock.callCount(), 1);
+  assert.equal(critic.mock.callCount(), 1);
+  assert.equal(general.mock.callCount(), 1);
+});
 
 test('sync completion preserves partial source success but not a total outage', () => {
   const result = { totalIndexed: 1799, totalErrors: 11, totalDurationMs: 100,

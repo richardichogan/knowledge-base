@@ -101,6 +101,7 @@ const tests = frontend ? [
   'scripts/share-email.test.ts',
   'scripts/linkedin.test.ts',
   'scripts/linkedin-draft.test.ts',
+  'scripts/content-drafting.test.ts',
   'scripts/bluesky.test.ts',
   'scripts/bluesky-discovery.test.ts',
   'scripts/bluesky-replies.test.ts',
@@ -188,7 +189,7 @@ Object.assign(env, {
 const only = process.argv.find(arg => arg.startsWith('--test-file='))?.slice('--test-file='.length);
 const selectedTests = only ? tests.filter(entry => entry.endsWith(only)) : tests;
 const bundledTests = frontend
-  ? ['tests/presentation.test.ts', 'tests/note-list.test.tsx', 'tests/discoverParking.test.tsx', 'tests/watchlistFailure.test.tsx', 'tests/knowledgeSources.test.tsx', 'tests/linkedinPublishing.test.tsx', 'tests/jobsReview.test.tsx', 'tests/publishingFeeds.test.tsx', 'tests/design-artifact.test.tsx', 'tests/document-review.test.tsx', 'tests/podcast-campaign.test.tsx', 'tests/wordExport.test.ts'].filter(entry => !only || entry.endsWith(only))
+  ? ['tests/presentation.test.ts', 'tests/note-list.test.tsx', 'tests/discoverParking.test.tsx', 'tests/watchlistFailure.test.tsx', 'tests/knowledgeSources.test.tsx', 'tests/linkedinPublishing.test.tsx', 'tests/jobsReview.test.tsx', 'tests/publishingFeeds.test.tsx', 'tests/design-artifact.test.tsx', 'tests/document-review.test.tsx', 'tests/podcast-campaign.test.tsx', 'tests/wordExport.test.ts', 'tests/blogDraftReview.test.tsx'].filter(entry => !only || entry.endsWith(only))
   : [];
 if (only !== undefined && !selectedTests.length && !bundledTests.length) throw new Error(`No isolated test matches "${only}".`);
 if (selectedTests.length) {

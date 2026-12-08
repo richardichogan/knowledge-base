@@ -1,4 +1,4 @@
-import { decodeEntities, fetchPublic } from '../integrations/discovery/feedReader.js';
+import { decodeEntities, fetchPublic, readRoadmapItem, roadmapItemId } from '../integrations/discovery/feedReader.js';
 
 const MAX_PAGE_BYTES = 2_000_000;
 const PAGE_TIMEOUT_MS = 10_000;
@@ -82,11 +82,18 @@ export function readingExcerpt(text: string, maxChars = MAX_READING_CHARS): { te
 }
 
 /** Shared public-page read for article Sparks and chat; redirects and byte buffering are bounded. */
-export async function readPublicPage(url: string): Promise<{ title: string; text: string; sections: ArticleSection[]; finalUrl?: string }> {
+export async function readPublicPage(url: string): Promise<{ title: string; text: string; sections: ArticleSection[]; finalUrl?: string; roadmapItemId?: string }> {
+  const itemId = roadmapItemId(url);
+  if (itemId) return { ...await readRoadmapItem(itemId), roadmapItemId: itemId, sections: [], finalUrl: url };
   const response = await fetchPublic(url, {
     headers: { 'User-Agent': 'AthenaArticleReader/1.0', Accept: 'text/html, text/plain, application/json, application/xml, text/xml' }, timeoutMs: PAGE_TIMEOUT_MS,
   });
   if (!response.ok || !response.body) throw new Error(`Page returned HTTP ${response.status}`);
+  const redirectedItem = response.url && roadmapItemId(response.url);
+  if (redirectedItem) {
+    await response.body.cancel();
+    return { ...await readRoadmapItem(redirectedItem), roadmapItemId: redirectedItem, sections: [], finalUrl: response.url };
+  }
   const type = response.headers.get('content-type') ?? '';
   if (!/text\/(?:html|plain|xml)|application\/(?:json|xml)/i.test(type)) throw new Error('Page is not readable text');
   const reader = response.body.getReader();

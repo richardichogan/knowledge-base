@@ -10,7 +10,6 @@ import { getAgentJob, handOff, listAgentJobs, listSpecialists, getSpecialist, wo
 import { KnowledgeHubError, ValidationError } from '../types/errors.js';
 import type { BackgroundWorkContext } from '../types/aiContext.js';
 import { getAssignmentSummary, listAssignmentSummaries } from '../agents/workforce/status.js';
-import { hasManualBlogExecutor } from '../agents/workforce/dispatcher.js';
 import { startChatManualBlogCommission, type TrustedChatBlogAction } from '../agents/workforce/blogCommission.js';
 import { applyDiagramCandidate, captureDiagramRequest, type DiagramAccess } from '../services/diagramCandidates.js';
 import type { RetrievalScope } from './knowledge/retrievalScope.js';
@@ -234,7 +233,7 @@ export async function executeAgentTool(
     const instruction = typeof args['instruction'] === 'string' && args['instruction'].trim() ? args['instruction'].trim() : undefined;
     const diagramInput = specialist.id === 'daedalus'
       ? await captureDiagramRequest(db, subjectId, args, diagramAccess, turn.userMessage ?? '', turn.routing, turn.hasReferenceContext) : undefined;
-    if (specialist.id === 'blog-writer' && hasManualBlogExecutor()) {
+    if (specialist.id === 'blog-writer') {
       const commissioned = await startChatManualBlogCommission(db, workerPool(), { subjectId, length: args['length'], instruction }, turn);
       return {
         status: commissioned.existing ? 'already_running' : 'started',

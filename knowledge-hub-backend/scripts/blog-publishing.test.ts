@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { randomUUID } from 'node:crypto';
+import express from 'express';
+import { PGlite } from '@electric-sql/pglite';
 import { BLOG_CATEGORIES, BLOG_CATEGORY_RULES, BLOG_PACKAGE_RULES } from '../src/ai/blogHouseStyle.js';
 
 process.env['BLOG_POSTS_API_KEY'] = 'isolated-fixture-key';
@@ -65,6 +68,64 @@ test('a CMS request timeout remains uncertain rather than enabling a duplicate r
   const result = await sendToBlog(parsePublishBody(fields));
   assert.equal(result.httpStatus, 502);
   assert.equal(result.payload.success, false);
+});
+
+test('Discover sends the reviewed draft directly; changed copy, a different item or a different owner never reach the CMS', async t => {
+  const { getDb } = await import('../src/db/db.js');
+  const { discoverRouter } = await import('../src/routes/discover.js');
+  const { errorHandler } = await import('../src/middleware/errorHandler.js');
+  const { critiqueBlogCandidate } = await import('../src/ai/blogEditorial.js');
+  const { jobData, verifiedPost } = await import('../src/services/blogJobs.js');
+  const pg = new PGlite();
+  t.after(() => pg.close());
+  const item = randomUUID(), other = randomUUID(), job = randomUUID(), assignment = randomUUID();
+  const subject = `discover:${item}`;
+  const draft = { ...fields, postType: 'quick' as const, sourceUrl: null };
+  const signature = verifiedPost(draft);
+  const critique = await critiqueBlogCandidate(draft, draft, JSON.stringify({ text: 'A grounded view.' }), signature, {
+    chat: async (_model, _messages, _tokens, _ms, _signal, schema) => JSON.stringify(schema?.name === 'blog_paragraph_review'
+      ? { action: 'keep', after: '', findings: [] } : schema?.name === 'blog_editorial_review' ? { findings: [], majorRisks: [] } : { findings: [] }),
+  });
+  assert.equal(critique.complete && critique.verification.verified, true);
+  await pg.exec(`CREATE TABLE agent_assignments(id UUID PRIMARY KEY, owner_id TEXT);
+    CREATE TABLE content_items(id UUID PRIMARY KEY, source TEXT, workflow_state TEXT, metadata JSONB);
+    CREATE TABLE agent_jobs(id UUID PRIMARY KEY, assignment_id UUID, specialist TEXT, subject_id TEXT, status TEXT, input JSONB, result JSONB);
+    CREATE TABLE ai_workflow_runs(id UUID PRIMARY KEY,job_id UUID,status TEXT,outcome TEXT,started_at TIMESTAMPTZ);`);
+  await pg.query('INSERT INTO agent_assignments VALUES($1,$2)', [assignment, 'owner']);
+  await pg.query("INSERT INTO content_items VALUES ($1,'discovered-article','saved','{}'),($2,'discovered-article','saved','{}')", [item, other]);
+  await pg.query("INSERT INTO agent_jobs VALUES ($1,$2,'blog-writer',$3,'done',$4,$5)", [job, assignment, subject,
+    JSON.stringify({ blogCheckpoint: { draft, originalDraft: draft, stages: critique.stages } }),
+    JSON.stringify({ data: { ...jobData(job, subject, draft, critique.verification), verifiedSignature: signature } })]);
+  t.mock.method(getDb(), 'query', (sql: string, values?: unknown[]) => pg.query(sql, values));
+  const app = express(); app.use(express.json());
+  let owner = 'owner';
+  app.use((req, _res, next) => { Object.assign(req, { userId: owner }); next(); });
+  app.use('/discover', discoverRouter); app.use(errorHandler);
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve())));
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const localFetch = globalThis.fetch;
+  const cms = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(String(url), 'https://blog.fixture.test/api/v2/posts/');
+    assert.equal(init?.method, 'POST');
+    assert.deepEqual(JSON.parse(String(init?.body)), parsePublishBody({ ...draft, status: 'published' }));
+    return Response.json({ url: 'https://blog.fixture.test/posted' }, { status: 201 });
+  });
+  const publish = (id: string, content = draft.content) => localFetch(`http://127.0.0.1:${address.port}/discover/${id}/blog-publish`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...draft, content, status: 'published', jobId: job }) });
+  assert.equal((await publish(item, '<p>Unreviewed copy.</p>')).status, 409);
+  assert.equal((await publish(other)).status, 404);
+  owner = 'other-owner';
+  assert.equal((await publish(item)).status, 404);
+  assert.equal(cms.mock.callCount(), 0);
+  owner = 'owner';
+  const sent = await publish(item);
+  assert.equal(sent.status, 200);
+  assert.equal((await sent.json()).data.status, 'published');
+  assert.equal(cms.mock.callCount(), 1);
+  assert.equal((await pg.query('SELECT workflow_state FROM content_items WHERE id=$1', [item])).rows[0]?.workflow_state, 'published');
 });
 
 test('a post with a dead link is not sent, and the verified replacement is named', async t => {

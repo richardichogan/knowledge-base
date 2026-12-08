@@ -112,13 +112,13 @@ function nearLines(text: string, url: string): string {
 }
 
 /** Every distinct web link in the text, with the words around it that say what it is for. */
-export function extractLinks(text: string): LinkTarget[] {
+export function extractLinks(text: string, includeOccurrence?: (start: number, end: number) => boolean): LinkTarget[] {
   const targets = new Map<string, LinkTarget>();
   for (const match of text.matchAll(URL_PATTERN)) {
     const url = tidyUrl(match[0]);
-    if (targets.has(url)) continue;
-    try { new URL(decodeEntities(url)); } catch { continue; }
     const start = match.index ?? 0;
+    if (targets.has(url) || includeOccurrence && !includeOccurrence(start, start + url.length)) continue;
+    try { new URL(decodeEntities(url)); } catch { continue; }
     const markdownLabel = /\[([^\]]{1,200})\]\($/.exec(text.slice(Math.max(0, start - 210), start))?.[1];
     const htmlLabel = new RegExp(`href=["']${url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["'][^>]*>([^<]{1,200})<`, 'i').exec(text)?.[1];
     targets.set(url, { url, label: (markdownLabel ?? htmlLabel ?? '').trim(), context: linkContext(text, start) });

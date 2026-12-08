@@ -1015,7 +1015,8 @@ test('chat drafting binds owner, turn identity, project and exclusions without u
   const turn = { userId: context.ownerId, sessionId, userMessage: request.instruction, workforceRequestId: randomUUID(),
     excludedIds: new Set<string>(), strictProjectId: context.projectId, readOnly: false, exclusionsFailed: false };
   const input = { subjectId: request.subjectId, length: 'long', ownerId: 'forged-owner', confirmed: true };
-  const first = await startChatManualBlogCommission(db, options.workerPool, input, turn);
+  await assert.rejects(async () => startChatManualBlogCommission(db, options.workerPool, input, { ...turn, blogPage: { type: 'discover', id: randomUUID() } }), /selected Discover/);
+  const first = await startChatManualBlogCommission(db, options.workerPool, input, { ...turn, blogPage: { type: 'discover', id: request.subjectId.split(':')[1]! } });
   const retry = await startChatManualBlogCommission(db, options.workerPool, input, turn);
   assert.equal(first.assignment.id, retry.assignment.id);
   assert.equal(retry.existing, true);
@@ -1025,10 +1026,40 @@ test('chat drafting binds owner, turn identity, project and exclusions without u
   assert.ok(first.assignment.brief.scope.sources.some(source => source.type === 'chat-scope' && source.id === sessionId));
 });
 
+test('a chat blog from a selected Spark commissions its actual theme in the blog editor', async t => {
+  const { db, pg, context, profileId, options } = await sourceFixture(t);
+  const [theme, spark, chat] = [randomUUID(), randomUUID(), randomUUID()] as const;
+  await pg.exec(`CREATE TABLE spark_clusters(id UUID PRIMARY KEY, theme TEXT, dismissed BOOLEAN DEFAULT FALSE);
+    CREATE TABLE sparks(id UUID PRIMARY KEY, cluster_id UUID, body TEXT, source_id TEXT);`);
+  await pg.query('UPDATE agent_budget_profiles SET enabled=TRUE WHERE id=$1', [profileId]);
+  await pg.query('INSERT INTO spark_clusters(id,theme) VALUES ($1,$2)', [theme, 'Policy ownership']);
+  await pg.query('INSERT INTO sparks(id,cluster_id,body) VALUES ($1,$2,$3)', [spark, theme, 'Review who owns Cowork policy.']);
+  await pg.query('INSERT INTO ai_chat_sessions(id) VALUES ($1)', [chat]);
+  const turn = { userId: context.ownerId, sessionId: chat, userMessage: 'Write a quick post from this Spark theme.',
+    workforceRequestId: randomUUID(), excludedIds: new Set<string>(), strictProjectId: null, readOnly: false, exclusionsFailed: false,
+    blogPage: { type: 'spark' as const, id: spark } };
+  const action = { subjectId: `spark-theme:${theme}`, length: 'short' };
+  await assert.rejects(startChatManualBlogCommission(db, options.workerPool, action, { ...turn, blogPage: { type: 'spark', id: randomUUID() } }),
+    /selected Spark does not belong/);
+  assert.equal((await pg.query('SELECT id FROM agent_assignments')).rows.length, 0);
+  const result = await executeToolCall(db, 'hand_off_to_specialist', JSON.stringify({ specialist: 'blog-writer', ...action }), undefined, turn);
+  assert.ok(result && typeof result === 'object' && 'status' in result && result.status === 'started');
+  assert.ok('assignment' in result && result.assignment && typeof result.assignment === 'object'
+    && 'id' in result.assignment && typeof result.assignment.id === 'string');
+  const pending = await getAgentJob(db, result.assignment.id, context.ownerId);
+  assert.equal(pending.specialist, 'blog-writer');
+  assert.equal(pending.subjectId, action.subjectId);
+});
+
 test('explicit edited-draft recheck is independently budgeted, owner-bound, immutable and cannot schedule another rewrite', async t => {
   const { db, pg, context, request, profileId, options, sourceId } = await sourceFixture(t);
   await pg.query('UPDATE agent_budget_profiles SET enabled=TRUE WHERE id=$1', [profileId]);
   const original = await startManualBlogCommission(db, options.workerPool, { subjectId: request.subjectId, length: 'long' }, context);
+  const pendingReceipt = await getAgentJob(db, original.assignment.id, context.ownerId);
+  assert.equal(pendingReceipt.id, original.assignment.id);
+  assert.equal(pendingReceipt.status, 'running');
+  assert.equal(pendingReceipt.result, null);
+  await assert.rejects(getAgentJob(db, pendingReceipt.id, 'different-owner'), /not found/);
   const executor = createManualBlogExecutor(db, manualBlogSourceCapabilities());
   const claim = async () => {
     const result = await claimManualBlogStep(db, options.workerPool, randomUUID(), new AbortController().signal, executor.acceptance.checkCurrent);
@@ -1043,6 +1074,7 @@ test('explicit edited-draft recheck is independently budgeted, owner-bound, immu
     content: '<p>Keep source evidence separate from decisions and record the reason for each decision.</p>',
     keyTakeaways: [], categories: [], tags: [], sourceUrl: null };
   const root = (await claim()).identity;
+  assert.equal(root.jobId, pendingReceipt.id, 'the same polling URL must become the real draft job');
   await completeManualBlogStep(db, root, { ...researched, step: 'draft', original: candidate, draft: candidate }, executor.acceptance);
   await assert.rejects(commissionManualBlogRecheck(db, options.workerPool, root.jobId, 'someone-else', randomUUID(), { ...candidate, sourceUrl: undefined }), /not found/);
   await assert.rejects(commissionManualBlogRecheck(db, options.workerPool, root.jobId, context.ownerId, randomUUID(), { ...candidate, sourceUrl: undefined }), /Stop the team/);

@@ -13,7 +13,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { env } from '../config/env.js';
-import { getFoundryClient } from './foundryClient.js';
+import { createContentDraft, reviewContentDraft, type DraftBrief } from '../agents/workforce/contentDraft.js';
 import { setSessionPinned, renameSession } from './chatSessionStore.js';
 import { getSyncState, upsertSyncState } from '../db/queries.js';
 import { workToday, WORK_TIMEZONE } from '../integrations/ibm/ibmMeetings.js';
@@ -307,6 +307,18 @@ function blogTitle(markdown: string, fallback: string): string {
   return line !== undefined ? line.slice(2).trim() : fallback;
 }
 
+async function writeWeeklyCopy(facts: string, instructions: string, immediate: boolean): Promise<[string, string]> {
+  const evidence = { reporting: facts, savedInstructions: instructions };
+  const write = async (brief: DraftBrief): Promise<string> => {
+    const draft = await createContentDraft(brief);
+    return immediate ? reviewContentDraft(brief, draft) : draft;
+  };
+  return Promise.all([
+    write({ formats: ['weekly'], requirements: BLOG_PROMPT, evidence, tokens: BLOG_MAX_TOKENS }),
+    write({ formats: ['slack'], requirements: SLACK_PROMPT, evidence, tokens: SLACK_MAX_TOKENS }),
+  ]);
+}
+
 /** Generation only: used by previews and approved job delivery without posting or changing live state. */
 export async function prepareWeeklyMicrosoftDigest(db: Pool, now = new Date(), instructions = ''): Promise<{
   blog: string; slackText: string; label: string; articleCount: number; sources: DigestArticle[];
@@ -322,12 +334,7 @@ export async function prepareWeeklyMicrosoftDigest(db: Pool, now = new Date(), i
       && new Date(article.publishedAt) >= window.start && new Date(article.publishedAt) < window.end));
   if (!sources.length) throw new Error('No Microsoft updates found for the reporting period. Check sources before retrying.');
   const facts = formatDigestFacts(sources, label);
-  const client = getFoundryClient('weekly-msft-job');
-  const [blog, slackText] = await Promise.all([
-    client.chatBulk([{ role: 'system', content: BLOG_PROMPT },
-      { role: 'user', content: `${facts}\n\nSaved editorial instructions:\n${instructions}` }], BLOG_MAX_TOKENS),
-    client.chatBulk([{ role: 'system', content: SLACK_PROMPT }, { role: 'user', content: `${facts}\n\nSaved editorial instructions:\n${instructions}` }], SLACK_MAX_TOKENS),
-  ]);
+  const [blog, slackText] = await writeWeeklyCopy(facts, instructions, false);
   return { blog, slackText, label, articleCount: sources.length, sources, sourceGaps };
 }
 
@@ -349,12 +356,11 @@ export async function generateWeeklyMicrosoftDigest(db: Pool, now = new Date()):
   if (articles.length === 0) {
     slackText = `*Microsoft updates, ${label}*\nNothing new from the Microsoft or GitHub feeds or the web this week. Either Redmond took a week off, or the feeds did.`;
   } else {
-    const facts = formatDigestFacts(articles, label);
-    const client = getFoundryClient('weekly-msft-digest');
-    [blog, slackText] = await Promise.all([
-      client.chat('standard', [{ role: 'system', content: BLOG_PROMPT }, { role: 'user', content: facts }], BLOG_MAX_TOKENS),
-      client.chat('standard', [{ role: 'system', content: SLACK_PROMPT }, { role: 'user', content: facts }], SLACK_MAX_TOKENS),
-    ]);
+    const { prepareWeeklyEvidence } = await import('./weeklyEvidence.js');
+    const selected = articles.filter(article => article.publishedAt && new Date(article.publishedAt) >= window.start && new Date(article.publishedAt) < window.end);
+    const { sources } = await prepareWeeklyEvidence(db, selected);
+    const facts = formatDigestFacts(sources, label);
+    [blog, slackText] = await writeWeeklyCopy(facts, '', true);
     const title = blogTitle(blog, `Microsoft this week: ${label}`);
     const body = blog.replace(/^# .*\n+/, '');
     const wrapper = { title, contentType: 'blog', contentJson: JSON.stringify(textToBlocks(body)) };

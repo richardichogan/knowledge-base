@@ -4,7 +4,11 @@ import { PGlite } from '@electric-sql/pglite';
 import type { Pool } from 'pg';
 import { blogEvidence, findBlogVoiceSamples, findEarlierPosts, generateBlogDraft, keepAllowedLinks, readBlogSource } from '../src/ai/blogDraft.js';
 import { findTropes, fixDashes } from '../src/ai/styleCheck.js';
-import { AiOutputLimitError } from '../src/types/errors.js';
+import { AiOutputLimitError, KnowledgeHubError } from '../src/types/errors.js';
+import { hasDraftableSource, readArticle, SourceUnreadableError, type ArticleReaderServices } from '../src/ai/sourceReader.js';
+import { classifyFailure } from '../src/agents/workforce/dispatcher.js';
+import { aiFailureCode } from '../src/ai/aiWorkflow.js';
+import { readRoadmapItem } from '../src/integrations/discovery/feedReader.js';
 
 const source = { title: 'Copilot plugin registry', body: 'Microsoft announced a plugin registry for Copilot.', source: 'discovered-article', url: 'https://example.com/news' } as const;
 const words = (n: number) => Array.from({ length: n }, (_, index) => index % 20 === 19 ? 'word.' : index % 20 === 0 ? 'Word' : 'word').join(' ');
@@ -147,14 +151,113 @@ test('long posts keep the article format with no regeneration', async () => {
 
 test('manual article drafting reads source evidence and never silently falls back to a feed description', async () => {
   const full = 'Full source evidence describing preview availability.';
+  const noExtract = async (): Promise<null> => null;
   assert.equal((await readBlogSource(source, async url => {
     assert.equal(url, source.url);
     return { title: source.title, text: full };
-  })).body, full);
-  await assert.rejects(readBlogSource(source, async () => { throw new Error('Source unavailable'); }), /Source unavailable/);
-  await assert.rejects(readBlogSource(source, async () => ({ title: '', text: 'Verify you are human' })), /could not be read/);
+  }, async () => { throw new Error('A readable page must not be extracted'); })).body, full);
+  assert.equal((await readBlogSource(source, async () => { throw new Error('Page returned HTTP 403'); },
+    async url => { assert.equal(url, source.url); return 'Extracted full article.'; })).body, 'Extracted full article.');
+  await assert.rejects(readBlogSource(source, async () => { throw new Error('Page returned HTTP 403'); }, noExtract),
+    /could not be read \(Page returned HTTP 403\).*No draft was written/);
+  await assert.rejects(readBlogSource(source, async () => ({ title: '', text: 'Verify you are human' }), noExtract), /could not be read/);
   const email = { ...source, source: 'email' as const };
   assert.equal(await readBlogSource(email, async () => { throw new Error('Email must not trigger a page read'); }), email);
+});
+
+const reading = (read: ArticleReaderServices['read'], extract: ArticleReaderServices['extract']): ArticleReaderServices => ({ read, extract });
+const neverExtract: ArticleReaderServices['extract'] = async () => { throw new Error('A readable page must not be extracted'); };
+const long = 'Full article text. '.repeat(60);
+
+test('roadmap authorship reads only the entry with the selected Microsoft link and GUID, never the listing or a cached teaser', async () => {
+  const id = '582559';
+  const url = `https://www.microsoft.com/en-gb/microsoft-365/roadmap?id=${id}`;
+  const item = (guid: string, linked: string, title: string, description: string) => `<item><guid isPermaLink="false">${guid}</guid>
+    <link>https://www.microsoft.com/microsoft-365/roadmap?id=${linked}</link><title>${title}</title><description>${description}</description></item>`;
+  const xml = (entries: string) => async () => `<rss><channel>${entries}</channel></rss>`;
+  const selected = item(id, id, 'Purview DLP for Cowork', `&lt;p&gt;${'Complete policy detail. '.repeat(35)}&lt;/p&gt;&lt;br&gt;GA date: January CY2027`);
+  const adjacent = item('12', '12', 'Copilot Autopilot', 'An unrelated feature.');
+  const page = await readRoadmapItem(id, xml(adjacent + selected));
+  const read = await readBlogSource({ ...source, url }, async () => ({ ...page, roadmapItemId: id }), neverExtract);
+  assert.equal(read.title, 'Purview DLP for Cowork');
+  assert.equal(read.roadmapItemId, id);
+  assert.match(read.body, /GA date: January CY2027$/);
+  assert.doesNotMatch(read.body, /Autopilot|unrelated|&lt;/);
+  for (const entries of [adjacent, selected + selected, item('12', id, 'Wrong', 'Wrong source')]) {
+    await assert.rejects(readRoadmapItem(id, xml(entries)), /unique entry.*582559/);
+  }
+  await assert.rejects(readBlogSource({ ...source, url }, async () => ({ title: 'Microsoft Copilot Roadmap', text: long }), neverExtract),
+    /roadmap item 582559.*No draft was written/);
+  await assert.rejects(generateBlogDraft({ ...source, url, title: 'Microsoft Copilot Roadmap', body: 'News about Autopilot.' }, url,
+    'short', [], { chat: async () => assert.fail('Unscoped evidence must never reach authoring or verification') }), /new draft from the selected item/);
+});
+
+test('PROOF single source reader: a readable page is used and reports how it was read', async () => {
+  const article = await readArticle(source.url, source.title, reading(async () => ({ title: 'Page title', text: long, finalUrl: 'https://example.com/final' }), neverExtract));
+  assert.deepEqual(article, { title: 'Page title', text: long, finalUrl: 'https://example.com/final', method: 'page' });
+});
+
+test('PROOF single source reader: a refused page (403) is read through extraction and says so', async () => {
+  const article = await readArticle(source.url, source.title, reading(async () => { throw new Error('Page returned HTTP 403'); }, async (url, title) => {
+    assert.equal(url, source.url);
+    assert.equal(title, source.title);
+    return long;
+  }));
+  assert.equal(article.method, 'extract');
+  assert.equal(article.text, long);
+  assert.equal(article.finalUrl, source.url);
+});
+
+test('PROOF single source reader: sign-in and bot-check pages are never treated as the article', async () => {
+  for (const wall of ['Please verify you are human', 'Checking your browser before accessing', 'Enable JavaScript and cookies to continue', 'Subscribe to continue reading']) {
+    const article = await readArticle(source.url, source.title, reading(async () => ({ title: '', text: `${wall} ${long}` }), async () => long));
+    assert.equal(article.method, 'extract', wall);
+  }
+});
+
+test('PROOF single source reader: when nothing can read the article the real reason is reported and nothing is drafted from a summary', async () => {
+  const services = reading(async () => { throw new Error('Page returned HTTP 403'); }, async () => null);
+  await assert.rejects(readArticle(source.url, source.title, services), (error: unknown) => {
+    assert.ok(error instanceof SourceUnreadableError);
+    assert.equal(error.message, 'The source article on example.com could not be read (Page returned HTTP 403), and the extraction service could not read it either, so its claims cannot be verified. No draft was written.');
+    assert.equal(error.denied, true);
+    assert.equal(aiFailureCode(error), 'source-forbidden');
+    return true;
+  });
+  const timeout = reading(async () => { throw new Error('connect ETIMEDOUT'); }, async () => null);
+  await assert.rejects(readArticle(source.url, source.title, timeout), (error: unknown) => error instanceof SourceUnreadableError && error.denied === false && /connect ETIMEDOUT/.test(error.message));
+});
+
+test('PROOF single source reader: the minimum text length applies to both page and extraction', async () => {
+  const thin = reading(async () => ({ title: 'T', text: 'too short' }), async () => 'also short');
+  await assert.rejects(readArticle(source.url, source.title, thin, 500), /could not be read \(the page held only 9 characters of text\)/);
+  assert.equal((await readArticle(source.url, source.title, reading(async () => ({ title: 'T', text: 'too short' }), async () => long), 500)).method, 'extract');
+});
+
+test('PROOF unreadable sources reach the user with their real reason, not "unexpected error"', () => {
+  const error = new SourceUnreadableError('https://www.computerweekly.com/news/x', 'Page returned HTTP 403', true);
+  assert.ok(error instanceof KnowledgeHubError);
+  const failure = classifyFailure(error, new AbortController().signal);
+  assert.equal(failure.kind, 'failed');
+  assert.match(failure.reason, /computerweekly\.com could not be read \(Page returned HTTP 403\)/);
+  assert.doesNotMatch(failure.reason, /unexpected error/);
+  assert.match(classifyFailure(new Error('boom'), new AbortController().signal).reason, /unexpected error/, 'unknown faults stay masked');
+});
+
+test('PROOF a website article with no stored text is draftable by its address; a textless addressless item is not', () => {
+  assert.equal(hasDraftableSource({ body: '', source: 'discovered-article', url: 'https://example.com/a' }), true);
+  assert.equal(hasDraftableSource({ body: '  ', source: 'discovered-article', url: null }), false);
+  assert.equal(hasDraftableSource({ body: '', source: 'email', url: 'https://outlook.office.com/m' }), false, 'an email cannot be read from a link');
+  assert.equal(hasDraftableSource({ body: 'Has its own text', source: 'email', url: null }), true);
+});
+
+test('PROOF an empty-body website article is read from its address when drafting, never from the feed summary', async () => {
+  const empty = { ...source, body: '' };
+  const read = await readBlogSource(empty, async () => ({ title: 'Read title', text: long, finalUrl: 'https://example.com/final' }), neverExtract);
+  assert.equal(read.body, long);
+  assert.equal(read.url, 'https://example.com/final');
+  assert.equal(read.title, 'Read title');
+  await assert.rejects(readBlogSource(empty, async () => { throw new Error('Page returned HTTP 403'); }, async () => null), /No draft was written/);
 });
 
 test('earlier posts are ranked by overlap with the source and limited to blog posts', async () => {

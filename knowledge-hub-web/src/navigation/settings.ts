@@ -1,9 +1,10 @@
 import type { Location } from 'react-router-dom';
 
-export type SettingsView = 'memory' | 'instructions' | 'rules' | 'skills' | 'agents' | 'sync' | 'repo-projects' | 'jobs' | 'learning' | 'publishing';
+export type SettingsView = 'memory' | 'instructions' | 'rules' | 'skills' | 'agents' | 'sync' | 'repo-projects' | 'jobs' | 'learning' | 'publishing' | 'discovery-sources';
 
 export function settingsView(pathname: string, search = ''): SettingsView | undefined {
   if (pathname === '/learn') return 'learning';
+  if (pathname === '/discovery-sources') return 'discovery-sources';
   if (pathname === '/memory') return 'memory';
   if (pathname === '/instructions') return 'instructions';
   if (pathname === '/rules') return 'rules';

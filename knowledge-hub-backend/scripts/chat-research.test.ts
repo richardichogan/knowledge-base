@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { commissionChatResearch, parseChatResearchInput, parseResearchBrief, parseResearchCheckpoint, researchPassDisposition, researchSearchUrls, runChatResearch, selectPageSections } from '../src/work/chatResearch.js';
 import { FoundryClient } from '../src/ai/foundryClient.js';
+import { editorialAgent } from '../src/agents/agentIdentity.js';
 import { modelReadingSteps } from '../src/ai/knowledge/documentReading.js';
 import { articleDocument } from '../src/utils/articleReading.js';
 import { listAgentJobs } from '../src/agents/engine.js';
@@ -180,10 +181,49 @@ test('completed research waits without generating a draft while an editor is ope
       attempt: 2, signal: new AbortController().signal, progress: () => {},
       input: { ...input, draft: { noteId, instructions: 'Draft the newsletter', excludedIds: [] } },
     });
+
     assert.equal(outcome.data['phase'], 'waiting_for_editor');
     assert.equal(outcome.continueAfterMs, 60_000);
     assert.equal(chat.mock.callCount(), 0);
   } finally { await db.end(); }
+});
+
+test('a Think newsletter uses the saved research and leaves the original alone if the independent critic rejects it', async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  const noteId = '33333333-3333-4333-8333-333333333333';
+  const jobId = '11111111-1111-4111-8111-111111111111';
+  const note = (contentType: string, value: string) => JSON.stringify({ title: 'Edition', contentType,
+    contentJson: JSON.stringify([{ type: 'paragraph', content: [{ type: 'text', text: value, styles: {} }] }]) });
+  const rows = [{ id: noteId, revision: 3, content: note('newsletter', 'Existing opening.') },
+    { id: jobId, revision: 1, content: note('research', 'The policy applies to Cowork.') }];
+  const queries: string[] = [];
+  t.mock.method(db, 'query', async (sql: string) => {
+    queries.push(sql);
+    if (sql.includes('excluded_sources')) return { rows: [{ excluded_sources: [] }], rowCount: 1 };
+    if (sql === 'SELECT id FROM notes WHERE id=$1') return { rows: [{ id: jobId }], rowCount: 1 };
+    if (sql.includes('SELECT id,content,revision FROM notes')) return { rows, rowCount: rows.length };
+    assert.fail(sql);
+  });
+  t.mock.method(db, 'connect', async () => ({ release() {}, query: async (sql: string) => {
+    queries.push(sql); assert.match(sql, /FROM note_editor_presence/);
+    return { rows: [], rowCount: 0 };
+  } }));
+  const stages: string[] = [];
+  t.mock.method(FoundryClient.prototype, 'chat', async (_model, messages, _tokens, _ms, _signal, schema) => {
+    stages.push(String(editorialAgent.getStore()));
+    assert.match(messages.at(-1)!.content, /The policy applies to Cowork/);
+    if (schema?.name === 'research_draft_edits') return JSON.stringify({ edits: [
+      { action: 'append', summary: 'Complete edition', markdown: 'A new policy applies elsewhere.', heading: '', find: '' },
+    ] });
+    assert.equal(schema?.name, 'research_draft_readiness');
+    return JSON.stringify({ complete: false, reason: 'Wrong subject.' });
+  });
+  await assert.rejects(runChatResearch({ db, jobId, subjectId: '22222222-2222-4222-8222-222222222222',
+    attempt: 1, signal: new AbortController().signal, progress() {}, input: { ...input, request: 'Finish the newsletter.',
+      draft: { noteId, instructions: 'Complete the edition from the saved research.', excludedIds: [] } } }), /Wrong subject/);
+  assert.deepEqual(stages, ['calliope', 'momus', 'calliope', 'momus']);
+  assert.ok(queries.every(sql => !/^\s*(INSERT|UPDATE|DELETE)/i.test(sql)));
 });
 
 test('editor release requires the exact user confirmation and only releases the captured registrations', async t => {

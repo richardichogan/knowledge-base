@@ -10,7 +10,7 @@
  */
 
 import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
 import { usePageTitle } from '../navigation/PageTitle';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { InlineLoading } from '@carbon/react';
@@ -366,15 +366,6 @@ const DiscoverCard: React.FC<CardProps> = ({ item, onStateChange, isUpdating, on
 
 export const DiscoverPage: React.FC = () => {
   const location = useLocation();
-  const navigate = useNavigate();
-  const sourcesOpen = new URLSearchParams(location.search).get('sources') === '1';
-  const setSourcesOpen = (open: boolean): void => {
-    const params = new URLSearchParams(window.location.search);
-    if (open) params.set('sources', '1');
-    else params.delete('sources');
-    const search = params.toString();
-    navigate({ pathname: location.pathname, search: search ? `?${search}` : '', hash: location.hash }, { replace: true });
-  };
   const linkedWatchlist = useMemo(() => new URLSearchParams(location.search).get('watchlistId'), [location.search]);
   const [restored] = useState(() => {
     try {
@@ -404,6 +395,7 @@ export const DiscoverPage: React.FC = () => {
   };
   useEffect(() => { setSelectedIds(new Set()); setBatchMessage(''); }, [activeTab, page]);
   const [activeItemId, setActiveItemId] = useState<string | null>(null);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
   const [blogItem, setBlogItem] = useState<{ id: string; title: string; length?: 'short' | 'long' } | null>(null);
   const [linkedInItem, setLinkedInItem] = useState<{ id: string; title: string; format?: 'linkedin' | 'short' } | null>(() => {
     const params = new URLSearchParams(window.location.search);
@@ -593,7 +585,7 @@ export const DiscoverPage: React.FC = () => {
                   : `${emailTotal} email${emailTotal !== 1 ? 's' : ''} · Inbox`
                 : feedQuery.isLoading ? 'Loading…' : `${total} article${total !== 1 ? 's' : ''} · ${activeTabDef?.label ?? ''}`} actions={
         <><button type="button" className="dc-sources-toggle" onClick={() => setInterestsOpen(true)}>Interests</button>
-        <button type="button" className="dc-sources-toggle" aria-expanded={sourcesOpen} onClick={() => { setSourcesOpen(!sourcesOpen); }}>
+        <button type="button" className="dc-sources-toggle" aria-expanded={sourcesOpen} onClick={() => { setSourcesOpen((o) => !o); }}>
           {sourcesOpen ? 'Hide sources' : 'Sources'}
         </button></>
       } />

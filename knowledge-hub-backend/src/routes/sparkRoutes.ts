@@ -14,7 +14,6 @@
  * PATCH  /api/spark-clusters/:id  — rename, status, surfaced, output (what it became), markSparksUsed
  * POST   /api/spark-clusters/:id/merge — merge this theme into body.intoId
  * POST   /api/spark-clusters/:id/graduate — turn the theme into a note | canvas | project | tasks (body.target), recording the output
- * POST   /api/spark-clusters/:id/blog-draft — AI blog draft from the theme's sparks (body.length short|long)
  * POST   /api/spark-clusters/:id/blog-publish — send to the blog; records the output on success
  */
 import { Router, type Request, type Response, type NextFunction } from 'express';
@@ -24,7 +23,7 @@ import { ValidationError } from '../types/errors.js';
 import { createSpark, listSparks, deleteSpark, updateSpark, relatedSparks, listThemes, updateTheme, mergeThemes, createTheme } from '../services/sparkService.js';
 import { MIN_THEME_SIZE } from '../jobs/clusteringJob.js';
 import { graduateTheme, getTheme, type GraduationTarget } from '../services/sparkGraduation.js';
-import { handOff } from '../agents/index.js';
+import { legacyBlogDraftStart } from './agentJobs.js';
 import { parsePublishBody, sendToBlog } from '../services/blogPublisher.js';
 import { assertVerifiedBlogJob } from '../services/blogJobs.js';
 import { recordBlogDelivery } from '../ai/aiWorkflow.js';
@@ -260,18 +259,7 @@ sparkClusterRouter.post('/:id/graduate', (req: Request, res: Response, next: Nex
   })();
 });
 
-// ── POST /api/spark-clusters/:id/blog-draft ──────────────────────────────────
-
-sparkClusterRouter.post('/:id/blog-draft', (req: Request, res: Response, next: NextFunction): void => {
-  void (async (): Promise<void> => {
-    try {
-      const length = (req.body as { length?: unknown } | undefined)?.length;
-      if (length !== 'short' && length !== 'long') throw new ValidationError('Choose Quick take or Article before starting.');
-      const data = await handOff(getDb(), { specialist: 'blog-writer', subjectId: `spark-theme:${req.params['id'] ?? ''}`, input: { length }, requestedBy: 'app' });
-      res.status(HTTP_STATUS.ACCEPTED).json({ success: true, data });
-    } catch (err) { next(err); }
-  })();
-});
+sparkClusterRouter.post('/:id/blog-draft', legacyBlogDraftStart('spark-theme'));
 
 // ── POST /api/spark-clusters/:id/blog-publish ────────────────────────────────
 
@@ -283,7 +271,7 @@ sparkClusterRouter.post('/:id/blog-publish', (req: Request, res: Response, next:
       await getTheme(db, id);
       const post = parsePublishBody(req.body);
       const jobId = (req.body as { jobId?: unknown } | undefined)?.jobId;
-      await assertVerifiedBlogJob(db, jobId, `spark-theme:${id.toLowerCase()}`, post);
+      await assertVerifiedBlogJob(db, jobId, `spark-theme:${id.toLowerCase()}`, post, 'userId' in req && typeof req.userId === 'string' ? req.userId : undefined);
       const sent = await sendToBlog(post);
       if (sent.payload.success && typeof jobId === 'string') await recordBlogDelivery(db, jobId, post.status);
       if (sent.payload.success) {

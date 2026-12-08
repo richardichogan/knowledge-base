@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { LlmJsonSchema } from '../ai/foundryClient.js';
+import { createStructuredDraft } from '../agents/workforce/contentDraft.js';
 import { MS_PER_MINUTE } from '../config/constants.js';
 import { blueskyCopyAllowance, composeBlueskyText, graphemeLength } from '../integrations/social/bluesky.js';
 import { composeLinkedInText, LINKEDIN_POST_LIMIT } from '../integrations/social/linkedin.js';
@@ -53,8 +54,8 @@ function socialValid(post: PodcastPost): boolean {
 }
 
 export async function repairPodcastCopy(
-  plan: PodcastPlan, previous: PodcastPlan | null, links: EpisodeLinks, repair: PodcastCopyRepair,
-  sameSourceRevision = false,
+  plan: PodcastPlan, previous: PodcastPlan | null, links: EpisodeLinks, repair?: PodcastCopyRepair,
+  sameSourceRevision = false, signal?: AbortSignal,
 ): Promise<void> {
   const reusable = previous?.reviewRequired && (previous.review?.status !== 'pass'
     || previous.review.fingerprint !== podcastReviewFingerprint(previous)) ? null : previous;
@@ -90,15 +91,15 @@ export async function repairPodcastCopy(
     }
     let target = Math.max(1, Math.floor(allowance * COPY_TARGET_RATIO));
     for (let attempt = 0; attempt < REPAIR_ATTEMPTS; attempt++) {
-      const output = await repair(repairInstructions, {
+      const output = await createStructuredDraft({ formats: ['podcast', post.destination], requirements: repairInstructions, evidence: {
         source: original, destination: post.destination, copyAllowance: allowance, listeningUrl: post.url,
         targetCharacters: target, previousDraft,
         counting: post.destination === 'bluesky' ? 'Unicode graphemes' : 'UTF-16 code units',
         previousProblem: problem,
-      }, REPAIR_TOKENS, { name: 'podcast_shortened_copy', schema: {
+      }, tokens: REPAIR_TOKENS, schema: { name: 'podcast_shortened_copy', schema: {
         type: 'object', additionalProperties: false, required: ['copy'],
         properties: { copy: { type: 'string' } },
-      } });
+      } }, signal, retryOutputLimit: !repair }, repair ? { model: 'structured', complete: repair } : undefined);
       const copy = text(object(output).copy, 'shortened podcast copy', PODCAST_LIMITS.copy).trim();
       const length = post.destination === 'bluesky' ? graphemeLength(copy) : copy.length;
       if (!copy || /https?:\/\//i.test(copy) || /#\s*$/.test(copy) || length > allowance) {

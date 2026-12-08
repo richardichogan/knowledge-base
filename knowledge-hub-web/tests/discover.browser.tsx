@@ -164,6 +164,8 @@ export async function runDiscoverChecks(): Promise<string[]> {
   await waitFor(() => document.querySelector('.dc-explore__panel') !== null);
   const trigger = [...document.querySelectorAll<HTMLButtonElement>('.dc-explore__action')].find(b => b.textContent?.includes('Social post'))!;
   check(trigger !== undefined, 'Explore offers a social post action');
+  const dismiss = [...document.querySelectorAll<HTMLButtonElement>('.dc-article-toolbar__triage button')].find(b => b.textContent?.trim() === 'Dismiss');
+  check(dismiss !== undefined && !dismiss.disabled && dismiss.getBoundingClientRect().width > 0, 'A For you article offers a visible Dismiss beside Save');
   trigger.focus();
   trigger.click();
   await waitFor(() => document.querySelector('dialog[open]') !== null);

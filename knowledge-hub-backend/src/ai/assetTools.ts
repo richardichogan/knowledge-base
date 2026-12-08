@@ -7,7 +7,7 @@
  * feed, shelving/archiving an article, archiving a project, or removing shapes from a diagram
  * (which keeps its revision history).
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import type { LlmToolDefinition } from './foundryClient.js';
 import { textToBlocks } from './markdownToNoteBlocks.js';
@@ -391,6 +391,7 @@ export async function executeAssetTool(db: Pool, name: AssetToolName, args: Reco
         const pageChars = 3200;
         return { sparks: (await listSparks(db, { limit: 6, ...(id && { id }), ...(search && { search }) }, { sessionId }))
           .map(s => ({ ...s, body: s.body.slice(offset, offset + pageChars), totalChars: s.body.length,
+            version: createHash('sha256').update(s.body).digest('hex'),
             nextOffset: s.body.length > offset + pageChars ? offset + pageChars : null })) };
       }
       case 'update_spark': return await updateSpark(db, args, sessionId);
@@ -616,9 +617,10 @@ async function updateNote(db: Pool, args: Record<string, unknown>, openNoteId?: 
 
   const { writeNote } = await import('../services/noteVersionService.js');
   const { scheduleNoteIndexing } = await import('../routes/notes.js');
-  const { rows } = await db.query<{ content: string; revision: number }>(`SELECT content, revision FROM notes WHERE id::text = $1 AND status = 'active'`, [id]);
+  const { rows } = await db.query<{ content: string; revision: number; updated_at: Date }>(`SELECT content, revision, updated_at FROM notes WHERE id::text = $1 AND status = 'active'`, [id]);
   const row = rows[0];
   if (row === undefined) return { error: 'Note not found or archived.' };
+  if (args.expectedUpdatedAt !== undefined && args.expectedUpdatedAt !== row.updated_at.toISOString()) return { error: 'The note changed since it was read. The draft was not saved.' };
   let wrapper: Record<string, unknown> = {};
   try { wrapper = JSON.parse(row.content) as Record<string, unknown>; } catch { wrapper = {}; }
 

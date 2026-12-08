@@ -127,8 +127,21 @@ export async function getAgentJob(db: Pool, id: string, ownerId?: string): Promi
     `SELECT * FROM agent_jobs j WHERE j.id=$1 AND (j.assignment_id IS NULL
       OR EXISTS(SELECT 1 FROM agent_assignments a WHERE a.id=j.assignment_id AND a.owner_id=$2))`, [id, ownerId ?? null],
   );
-  if (!rows[0]) throw new NotFoundError('Specialist job');
-  return toJob(rows[0]);
+  if (rows[0]) return toJob(rows[0]);
+  if (ownerId) {
+    const receipt = await db.query<JobRow & { assignment_status: string; reason: string | null }>(
+      `SELECT j.*,a.status AS assignment_status,a.reason FROM agent_assignments a JOIN agent_jobs j ON j.assignment_id=a.id
+        WHERE a.id=$1 AND a.owner_id=$2 AND a.workflow='manual-blog' AND j.step_key IN ('research','draft')
+        ORDER BY (j.step_key='draft') DESC LIMIT 1`, [id, ownerId]);
+    const row = receipt.rows[0];
+    if (row) {
+      if (row.id === id || row.input['blogCheckpoint']) return toJob(row);
+      const active = row.assignment_status === 'queued' || row.assignment_status === 'running';
+      return { ...toJob(row), id, status: active ? 'running' : 'failed', result: null, summary: null, finishedAt: null,
+        error: active ? null : row.reason ?? `The blog assignment is ${row.assignment_status}; no draft is available.` };
+    }
+  }
+  throw new NotFoundError('Specialist job');
 }
 
 /** Jobs still running anywhere plus finished ones the app has not shown yet. */

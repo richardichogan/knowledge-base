@@ -8,6 +8,7 @@ import { currentAgent, recordAiAuthored, recordUserEdit } from './aiLedger.js';
 import { getFoundryClient } from './foundryClient.js';
 import { validateImagineDemoBrief } from './imagineDemoBriefSkill.js';
 import { getSkill } from './skills.js';
+import { ConflictError } from '../types/errors.js';
 
 export type OutputFormat = 'markdown' | 'text' | 'html';
 
@@ -52,9 +53,21 @@ const SUMMARY_SQL = `
          (SELECT MAX(v.version) FROM chat_output_versions v WHERE v.output_id = o.id) AS version
   FROM chat_outputs o`;
 
-export async function listOutputs(db: Pool, sessionId: string): Promise<ChatOutputSummary[]> {
+export async function listOutputs(db: Pool | PoolClient, sessionId: string): Promise<ChatOutputSummary[]> {
   const { rows } = await db.query(`${SUMMARY_SQL} WHERE o.session_id = $1 ORDER BY o.updated_at DESC`, [sessionId]);
   return rows.map(toSummary);
+}
+
+/** Hold the session against inserts and all current Outputs against edits until the batch commits. */
+export async function lockShowNotesSnapshot(tx: PoolClient, sessionId: string, expected: readonly Pick<ChatOutputSummary, 'id' | 'version' | 'title'>[]): Promise<void> {
+  const session = await tx.query(`SELECT id FROM ai_chat_sessions WHERE id=$1
+    AND COALESCE(jsonb_array_length(excluded_sources),0)=0 FOR UPDATE`, [sessionId]);
+  if (!session.rowCount) throw new ConflictError('The Show Notes session or its source scope changed.', 'PODCAST_SHOW_NOTES_CHANGED');
+  await tx.query('SELECT id FROM chat_outputs WHERE session_id=$1 ORDER BY id FOR UPDATE', [sessionId]);
+  const current = await listOutputs(tx, sessionId);
+  if (current.length !== expected.length || expected.some(item => !current.some(other => other.id === item.id && other.version === item.version && other.title === item.title))) {
+    throw new ConflictError('The Show Notes outputs changed during drafting. No batch was saved.', 'PODCAST_SHOW_NOTES_CHANGED');
+  }
 }
 
 export async function getOutput(db: Pool, outputId: string): Promise<ChatOutput | null> {
@@ -77,8 +90,8 @@ export async function getOutput(db: Pool, outputId: string): Promise<ChatOutput 
 export async function saveOutputVersion(
   db: Pool,
   sessionId: string,
-  input: { outputId?: string | undefined; title?: string | undefined; kind?: string | undefined; format?: string | undefined; content: string; author: 'athena' | 'user'; note?: string | undefined },
-  transactionClient?: PoolClient,
+  input: { outputId?: string | undefined; expectedVersion?: number | undefined; title?: string | undefined; kind?: string | undefined; format?: string | undefined; content: string; author: 'athena' | 'user'; note?: string | undefined },
+  transaction?: { client: PoolClient; afterCommit: Array<() => void> },
 ): Promise<{ id: string; version: number; title: string }> {
   let content = input.content.trim();
   if (content === '') throw new Error('content is empty');
@@ -87,9 +100,9 @@ export async function saveOutputVersion(
     if (!contract) throw new Error('The IMAGINE skill output contract is unavailable.');
     validateImagineDemoBrief(content, contract);
   }
-  const client = transactionClient ?? await db.connect();
+  const client = transaction?.client ?? await db.connect();
   try {
-    if (!transactionClient) await client.query('BEGIN');
+    if (!transaction) await client.query('BEGIN');
     let id = input.outputId;
     let title = input.title?.trim() ?? '';
     if (id !== undefined && id !== '') {
@@ -99,6 +112,10 @@ export async function saveOutputVersion(
         title !== '' ? [id, sessionId, title] : [id, sessionId],
       );
       if (existing.rows[0] === undefined) throw new Error(`No output ${id} in this chat`);
+      if (input.expectedVersion !== undefined) {
+        const latest = await client.query<{ version: number }>('SELECT MAX(version) AS version FROM chat_output_versions WHERE output_id=$1', [id]);
+        if (latest.rows[0]?.version !== input.expectedVersion) throw new ConflictError('The Output changed since it was read. The draft was not saved.', 'CHAT_OUTPUT_CHANGED');
+      }
       title = existing.rows[0].title;
       if (existing.rows[0].format !== 'markdown') content = unwrapFence(content);
     } else {
@@ -119,15 +136,18 @@ export async function saveOutputVersion(
        RETURNING version`,
       [id, content, input.author, input.note?.trim() || null],
     );
-    if (!transactionClient) await client.query('COMMIT');
-    if (input.author === 'athena') recordAiAuthored(db, 'chat-output', id, content, currentAgent() ?? 'athena');
-    else recordUserEdit(db, 'chat-output', id, content);
+    if (!transaction) await client.query('COMMIT');
+    const savedId = id;
+    const who = currentAgent() ?? 'athena';
+    const record = () => input.author === 'athena' ? recordAiAuthored(db, 'chat-output', savedId, content, who) : recordUserEdit(db, 'chat-output', savedId, content);
+    if (transaction) transaction.afterCommit.push(record);
+    else record();
     return { id, version: next.rows[0]!.version, title };
   } catch (err) {
-    if (!transactionClient) await client.query('ROLLBACK');
+    if (!transaction) await client.query('ROLLBACK');
     throw err;
   } finally {
-    if (!transactionClient) client.release();
+    if (!transaction) client.release();
   }
 }
 

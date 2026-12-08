@@ -1,4 +1,4 @@
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import type { OutputFormat } from './chatOutputs.js';
 import { spotifyShowNotesSource } from './spotifyShowNotes.js';
 
@@ -54,7 +54,7 @@ export function combineOutputsForThink(
 }
 
 export async function getOutputsForThink(
-  db: Pool,
+  db: Pool | PoolClient,
   sessionId: string,
   persona: string,
 ): Promise<{ title: string; bodyMarkdown: string } | null> {

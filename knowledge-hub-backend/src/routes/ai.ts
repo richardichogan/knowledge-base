@@ -19,7 +19,7 @@ import { getOutputsForThink } from '../ai/thinkOutputExport.js';
 import { outputsChangedSince, moveDeliverableToOutputs, removeSavedCopiesFromReply } from '../ai/chatOutputs.js';
 import { emptyContextUsed, getExcludedSources, type ContextUsed } from '../ai/contextUsage.js';
 import { suggestNextSteps } from '../ai/nextSteps.js';
-import { isConversationalTurn } from '../ai/dialoguePolicy.js';
+import { draftRequestedInChat, isConversationalTurn } from '../ai/dialoguePolicy.js';
 import { considerEditorialExchange, editorialInput, saveEditorialExchange } from '../ai/editorialSparks.js';
 import { resolveRetrievalScope } from '../ai/knowledge/retrievalScope.js';
 import { noteChatNextStepChoice, proposalEnabled, recordChatNextSteps } from '../goals/proposals.js';
@@ -351,7 +351,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   // Deliverables live in Outputs, never also in the reply: if Athena saved one this turn, any pasted
   // copy is taken out of the reply; if she didn't but wrote one he asked for, it's moved to Outputs.
   // (Only where the Outputs panel is shown.)
-  const deliveredReply = outputsPanel === false || designOwner !== undefined || podcastOwner !== undefined
+  const deliveredReply = outputsPanel === false || designOwner !== undefined || podcastOwner !== undefined || draftRequestedInChat(message) || toolsUsed.has('draft_public_content')
     ? modelReply
     : await (toolsUsed.has('save_output')
       ? removeSavedCopiesFromReply(db, effectiveSessionId, turnStartedAt, modelReply)

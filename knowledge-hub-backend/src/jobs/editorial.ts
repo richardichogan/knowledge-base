@@ -1,5 +1,6 @@
 import type { Pool } from 'pg';
 import { getFoundryClient, type LlmJsonSchema } from '../ai/foundryClient.js';
+import { createStructuredDraft } from '../agents/workforce/contentDraft.js';
 import { BLOG_WRITING_RULES } from '../ai/blogHouseStyle.js';
 import { findWeeklyTropes } from '../ai/styleCheck.js';
 import { editorialServices, EDITORIAL_SCHEMAS, requestEditorialJson } from '../publishing/editorial.js';
@@ -45,10 +46,12 @@ const weeklyReviewSchema: LlmJsonSchema = {
 export interface JobEditorialServices {
   preferences: typeof editorialServices.preferences;
   chat(system: string, input: unknown, tokens: number, schema: LlmJsonSchema): Promise<Record<string, unknown>>;
+  author?: JobEditorialServices['chat'];
 }
 const services: JobEditorialServices = {
   preferences: db => editorialServices.preferences(db),
   chat: (system, input, tokens, schema) => requestEditorialJson(getFoundryClient('weekly-job-editorial'), system, input, tokens, schema, WEEKLY_LIMITS.timeoutMs),
+  author: (system, input, tokens, schema) => requestEditorialJson(getFoundryClient('content-draft-author'), system, input, tokens, schema, WEEKLY_LIMITS.timeoutMs),
 };
 export interface JobEditorialPass {
   at: string; outcome: 'pass' | 'revise' | 'hold';
@@ -161,8 +164,7 @@ Revise or hold requires at least one substantive blocker.`;
     await save(artifacts.blog ? materializeWeeklyPackage(content) : content, review);
     if (outcome === 'pass') return true;
     if (outcome === 'hold' || attempt === WEEKLY_LIMITS.revisions) return false;
-    const repairSystem = `${SAFETY}
-Repair only the exact phrases or single sentences identified by the findings. Never rewrite a paragraph or the whole article.
+    const repairSystem = `Repair only the exact phrases or single sentences identified by the findings. Never rewrite a paragraph or the whole article.
 Repair ONLY substantive blockers and publishing-platform validation errors. Cosmetic/advisory findings do not need repairs
 and must never cause another attempt. Do not alter source-title punctuation or dash style just to satisfy preferences.
 Return edits with field, before and after; before must exactly match one unique saved passage.
@@ -177,8 +179,10 @@ Edit bodyMarkdown for article prose; never edit derived HTML or the rendered CMS
 Keep all unaffected fields intact. Address every concrete finding in this batch, including deterministic validation and style findings.
 ${blueskyAllowance === undefined ? '' : `Bluesky copy must fit within ${blueskyAllowance} graphemes including spaces, with no URL. The full blog URL and two line breaks are reserved separately within the 300-grapheme total.`}
 ${BLOG_WRITING_RULES}\n${preferences}\nSaved editorial guidance:\n${guidance}`;
-    let edits = await service.chat(repairSystem,
-      { sources: artifacts.sources, content, findings: { ...review, style: [], advisory: [] } }, WEEKLY_LIMITS.editTokens, editsSchema);
+    const repair = (evidence: Record<string, unknown>) => createStructuredDraft({
+      formats: ['weekly'], operation: 'edit', requirements: repairSystem, evidence, tokens: WEEKLY_LIMITS.editTokens, schema: editsSchema,
+    }, { model: 'structured', complete: service.author ?? service.chat });
+    let edits = await repair({ sources: artifacts.sources, content, findings: { ...review, style: [], advisory: [] } });
     const editableFields = ['title', 'slug', 'excerpt', 'summary', 'content', 'keyTakeaways', ...REVIEW_FIELDS];
     let result = applyWeeklyRepairs(content, edits, editableFields, artifacts.sources);
     repairedPassages = [...result.applied];
@@ -187,10 +191,8 @@ ${BLOG_WRITING_RULES}\n${preferences}\nSaved editorial guidance:\n${guidance}`;
       await save(artifacts.blog ? materializeWeeklyPackage(content) : content, {
         ...review, repairErrors: result.rejected.map(item => item.error), rejectedEdits: result.rejected.map(item => item.edit),
       });
-      edits = await service.chat(repairSystem,
-        { sources: artifacts.sources, content, rejectedEdits: result.rejected,
-          instruction: 'Valid edits are already applied. Correct ONLY these rejected replacements against the current saved text. Never regenerate accepted edits or the article.' },
-        WEEKLY_LIMITS.editTokens, editsSchema);
+      edits = await repair({ sources: artifacts.sources, content, rejectedEdits: result.rejected,
+        instruction: 'Valid edits are already applied. Correct ONLY these rejected replacements against the current saved text. Never regenerate accepted edits or the article.' });
       result = applyWeeklyRepairs(content, edits, editableFields, artifacts.sources);
       repairedPassages.push(...result.applied);
       content = result.content;

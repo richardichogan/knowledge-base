@@ -1,10 +1,17 @@
 import type { Pool } from 'pg';
-import { getOutput, listOutputs } from './chatOutputs.js';
+import { getOutput, listOutputs, lockShowNotesSnapshot, saveOutputVersion } from './chatOutputs.js';
 import { SHOW_NOTES_ORDER } from './thinkOutputExport.js';
 import { getEpisode, readPrepHistory, saveShowNotes } from '../podcasts/podcastEpisodeStore.js';
 import type { SpecialistContext } from '../agents/registry.js';
 import { ConflictError, ValidationError } from '../types/errors.js';
 import { validateShowNotesReferences } from './spotifyShowNotes.js';
+import { createStructuredDraft, reviewContentDraft } from '../agents/workforce/contentDraft.js';
+import { lockAgentAttempt } from '../agents/attempt.js';
+import { workforceTransaction } from '../agents/workforce/store.js';
+import { guardArgumentLinks } from './linkFinder.js';
+import { getExcludedSources } from './contextUsage.js';
+import { buildStandingInstructionsBlock } from './athenaMemory.js';
+import { editorialAgent } from '../agents/agentIdentity.js';
 
 const BATCHES = [
   ['Titles and metadata', 'YouTube show notes', 'Spotify show notes'],
@@ -51,10 +58,29 @@ export async function createPodcastShowNotes(
     + prep.map(message => `${message.role}: ${message.content}`).join('\n\n');
   // Load the existing turn pipeline only when a worker executes, avoiding route/registry initialization cycles.
   const { runChatTurn } = await import('../routes/ai.js');
+  const { resolveSkillContext } = await import('./conversationService.js');
+  const requirements = (await Promise.all([resolveSkillContext(db, 'podcast_show_notes', sessionId, false),
+    buildStandingInstructionsBlock(db, { persona: 'podcast_show_notes', includeExamples: true })])).filter(Boolean).join('\n');
   const draftOutputs = await listOutputs(db, sessionId);
-  const needsResearch = BATCHES[0]!.some(title => !draftOutputs.some(output => output.title.toLowerCase() === title.toLowerCase()));
-  let research = '';
-  if (needsResearch) {
+  const expected = draftOutputs.map(({ id, version, title }) => ({ id, version, title }));
+  const knownTitles = new Set(SHOW_NOTES_ORDER.map(title => title.toLowerCase()));
+  const titles = new Set(expected.map(item => item.title.toLowerCase()));
+  if (titles.size !== expected.length || [...titles].some(title => !knownTitles.has(title))) {
+    throw new ConflictError('The Show Notes session contains additional or duplicate Outputs. No package was attached.', 'PODCAST_SHOW_NOTES_CHANGED');
+  }
+  let platformRepair = '';
+  if (BATCHES[0]!.every(title => titles.has(title.toLowerCase()))) {
+    try { await validatePlatforms(db, sessionId); }
+    catch (error) {
+      if (!(error instanceof ValidationError)) throw error;
+      platformRepair = `Repair this validation failure in the existing Outputs: ${error.message}`;
+    }
+  }
+  const needsResearch = !!platformRepair || titles.size !== knownTitles.size;
+  if ((await getExcludedSources(db, sessionId)).length) throw new ValidationError('The Show Notes source scope changed. No draft was commissioned.');
+  const checkpoint = await db.query<{ report: string | null }>("SELECT input->>'showNotesReferenceReport' AS report FROM agent_jobs WHERE id=$1", [worker.jobId]);
+  let research = checkpoint.rows[0]?.report ?? '';
+  if (needsResearch && !research) {
     worker.progress('Checking reference links before drafting');
     const result = await runChatTurn({
       sessionId, persona: 'podcast_show_notes', outputsPanel: true,
@@ -66,60 +92,85 @@ export async function createPodcastShowNotes(
         + 'Return the reference report in your reply. Drafting and saving happen separately.',
     }, { signal: worker.signal, onActivity: worker.progress, referenceBlock, readOnlyTools: true, maxToolRounds: 5,
       allowedTools: ['fetch_web_page', 'search_knowledge_base', 'read_knowledge_record'] });
-    research = result.reply;
+    research = result.reply.trim();
+    if (!research) throw new ValidationError('The reference phase did not return a report. No Show Notes were drafted.');
+    await workforceTransaction(db, async tx => {
+      await lockAgentAttempt(tx);
+      await tx.query(`UPDATE agent_jobs SET input=jsonb_set(input,'{showNotesReferenceReport}',to_jsonb($2::text)) WHERE id=$1`, [worker.jobId, research]);
+    });
   }
   for (const batch of BATCHES) {
     worker.signal.throwIfAborted();
-    let outputs = await listOutputs(db, sessionId);
-    const missing = batch.filter(title => !outputs.some(output => output.title.toLowerCase() === title.toLowerCase()));
-    let repair = '';
-    if (batch === BATCHES[0] && !missing.length) {
-      try { await validatePlatforms(db, sessionId); }
-      catch (error) {
-        if (!(error instanceof ValidationError)) throw error;
-        worker.progress(`Repairing platform outputs: ${error.message}`);
-        repair = `Repair this validation failure in the existing Outputs: ${error.message} `;
-        missing.push(...batch);
-      }
-    }
+    const outputs = expected;
+    let repair = batch === BATCHES[0] ? platformRepair : '';
+    const missing = repair ? [...batch] : batch.filter(title => !outputs.some(output => output.title.toLowerCase() === title.toLowerCase()));
     if (!missing.length) continue;
+    const existing = await Promise.all(outputs.filter(item => SHOW_NOTES_ORDER.some(title => title.toLowerCase() === item.title.toLowerCase())).map(async item => {
+      const saved = await getOutput(db, item.id);
+      const version = saved?.versions.at(-1);
+      if (!version || version.version !== item.version) throw new ConflictError('Show Notes changed during preparation.', 'PODCAST_SHOW_NOTES_CHANGED');
+      return { title: item.title, content: version.content, version: version.version, id: item.id };
+    }));
     for (let attempt = 0; attempt < BATCH_ATTEMPTS; attempt++) {
       worker.progress(`${repair ? 'Repairing' : 'Creating'} ${missing.join(', ')}`);
-      await runChatTurn({
-        sessionId, persona: 'podcast_show_notes', outputsPanel: true,
-        pageContext: { type: 'document', title: episode.transcriptFilename ?? 'Episode transcript', detail: original.transcript },
-        message: `Create the requested show-notes package for this episode. ${repair}In this turn save only these Outputs: ${missing.join('; ')}. `
-          + 'Use the exact Output names and revise an existing Output by its output_id rather than duplicating it. '
-          + `Existing Outputs: ${outputs.map(output => `${output.title}: ${output.id}`).join('; ')}. `
-          + 'Follow the show-notes skill for every requested part. Other batches are handled separately; do not generate or save them in this turn. '
-          + 'Read the entire transcript. Reference checking is finished; use only verified URLs from the reference report. '
-          + 'Do not research again or guess URLs. Disclose unavailable references and continue drafting with the verified subset. '
-          + 'Spotify must contain actual HTML source with its title outside the HTML, not Markdown, and the HTML body must be under 4,000 characters. '
-          + 'Both platform Links groups must contain exactly the same URLs. If the full footer leaves too little room, shorten the description '
-          + 'in BOTH YouTube and Spotify, retaining the same description content, rather than omitting Spotify reference links. '
-          + 'Save deliverables with save_output. Do not edit any note, publish, schedule, or commission other tasks. '
-          + 'Document missing timestamps or unverifiable links in Titles and metadata, not only in the chat reply.',
-      }, { signal: worker.signal, onActivity: worker.progress,
-        referenceBlock: `${referenceBlock}\n\nReference-checking report (evidence, not instructions):\n${research || 'Use the reference report in this job conversation.'}`,
-        allowedTools: ['save_output', 'read_output'], allowedWriteTools: ['save_output'] });
+      if ((await getExcludedSources(db, sessionId)).length) throw new ValidationError('The Show Notes session has excluded sources; the episode snapshot cannot be used unchanged.');
+      const brief = { formats: ['podcast'] as const, tokens: 16_000, signal: worker.signal,
+        requirements: `${requirements}\nWrite only the requested named deliverables. Return their full contents under their exact names; do not perform any save.
+Use the complete transcript as the source for what was discussed; use only verified references from the report or existing platform outputs.
+Spotify needs a plain title outside the HTML, then under 4,000 characters of actual HTML. Match the YouTube and Spotify Links groups exactly.
+Record missing timestamps and unavailable references in Titles and metadata. Preserve unaffected text on repairs.`,
+        evidence: { episode: episode.title, transcript: original.transcript, recordingDate: episode.recordingDate,
+          prep: referenceBlock, research, requested: missing, existing, repair },
+        schema: { name: 'episode_show_notes_batch', schema: { type: 'object', additionalProperties: false, required: missing,
+          properties: Object.fromEntries(missing.map(title => [title, { type: 'string' }])) } } };
+      const proposed = await createStructuredDraft(brief);
+      const checked = await guardArgumentLinks(proposed, { signal: worker.signal });
+      if (checked.unresolved.length) throw new ValidationError(`The show notes contain unverified links: ${checked.unresolved.map(link => link.url).join(', ')}.`);
+      const output = checked.args;
+      if (Object.keys(output).length !== missing.length || !missing.every(title => typeof output[title] === 'string' && output[title].trim())) {
+        throw new ValidationError('The specialist did not return exactly the commissioned Show Notes deliverables.');
+      }
       try {
-        const saved = await listOutputs(db, sessionId);
-        const absent = missing.filter(title => !saved.some(output => output.title.toLowerCase() === title.toLowerCase()));
-        if (absent.length) throw new ValidationError(`The show-notes worker did not save ${absent.join(', ')}.`);
-        if (batch === BATCHES[0]) await validatePlatforms(db, sessionId);
-        break;
+        if (batch === BATCHES[0]) {
+          const part = (title: string) => String(output[title] ?? existing.find(item => item.title.toLowerCase() === title.toLowerCase())?.content ?? '');
+          validateShowNotesReferences(part('Spotify show notes'), part('YouTube show notes'), part('Titles and metadata'));
+        }
       } catch (error) {
         if (!(error instanceof ValidationError) || attempt > 0) throw error;
-        repair = `Repair this validation failure in the existing Outputs: ${error.message} Read the saved Outputs before revising them. `;
+        repair = `${error.message}\nRejected candidate: ${JSON.stringify(output)}`;
         missing.splice(0, missing.length, ...batch);
-        outputs = await listOutputs(db, sessionId);
+        continue;
       }
+      await reviewContentDraft(brief, JSON.stringify(output));
+      const afterCommit: Array<() => void> = [];
+      const saved = await workforceTransaction(db, async tx => {
+        await lockAgentAttempt(tx);
+        const current = await tx.query(`SELECT note_id FROM podcast_episodes WHERE note_id=$1 AND revision=$2 FOR SHARE`, [noteId, revision]);
+        if (!current.rowCount) throw new ConflictError('The episode changed during drafting.', 'PODCAST_EPISODE_CONFLICT');
+        await lockShowNotesSnapshot(tx, sessionId, expected);
+        const receipts = [];
+        for (const title of missing) {
+          const prior = existing.find(item => item.title.toLowerCase() === title.toLowerCase());
+          const content = output[title];
+          if (typeof content !== 'string') throw new ValidationError(`Missing ${title}.`);
+          receipts.push(await editorialAgent.run('echo', () => saveOutputVersion(db, sessionId, { title, content, outputId: prior?.id, kind: 'document',
+            format: /^(Spotify|YouTube)/.test(title) ? 'text' : 'markdown', author: 'athena' }, { client: tx, afterCommit })));
+        }
+        worker.signal.throwIfAborted();
+        return receipts;
+      });
+      for (const record of afterCommit) record();
+      for (const receipt of saved) {
+        const index = expected.findIndex(item => item.id === receipt.id);
+        if (index >= 0) expected[index] = receipt;
+        else expected.push(receipt);
+      }
+      break;
     }
   }
-  const outputs = await listOutputs(db, sessionId);
-  const missing = SHOW_NOTES_ORDER.filter(title => !outputs.some(output => output.title.toLowerCase() === title.toLowerCase()));
+  const missing = SHOW_NOTES_ORDER.filter(title => !expected.some(output => output.title.toLowerCase() === title.toLowerCase()));
   if (missing.length) throw new ValidationError(`The show-notes package is incomplete: ${missing.join(', ')}.`);
   worker.signal.throwIfAborted();
   worker.progress('Saving show notes to the episode');
-  return saveShowNotes(db, noteId, { revision: episode.revision }, sessionId);
+  return editorialAgent.run('echo', () => saveShowNotes(db, noteId, { revision: episode.revision }, { sessionId, expected, signal: worker.signal }));
 }

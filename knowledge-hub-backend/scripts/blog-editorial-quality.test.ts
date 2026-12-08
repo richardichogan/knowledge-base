@@ -89,6 +89,37 @@ test('a later invalid team edit rejects the entire candidate instead of partiall
   assert.equal(JSON.stringify(teamDraft), before);
 });
 
+test('a linked sentence stays in context; only its own prose can be revised, never the source label', async () => {
+  const anchor = `<a href="${official}">Autopilot overview</a>`;
+  const sentence = `Microsoft’s ${anchor} explain the controls.`;
+  const original = { ...draft, content: `<p>${sentence}</p><p>Keep this paragraph intact.</p>` };
+  const normal = teamCriticClient();
+  const critique = await critiqueBlogCandidate(original, original, evidence, 'linked-version', {
+    chat: async (...args) => {
+      if (args[5]?.name === 'blog_editorial_review') return JSON.stringify({ findings: [
+        { criterion: 'voice', reason: 'Consider rephrasing the link label.', passage: 'Autopilot overview' },
+      ], majorRisks: [] });
+      if (args[5]?.name !== 'blog_review_findings' || !args[1][0]!.content.includes('Review style')) return normal.chat(...args);
+      const request: { passages: Array<{ id: string; before: string }> } = JSON.parse(args[1][1]!.content);
+      assert.ok(!request.passages.some(p => ['Microsoft’s', 'Autopilot overview'].includes(p.before)));
+      const target = request.passages.find(p => p.before === sentence);
+      assert.ok(target);
+      return JSON.stringify({ findings: [{ id: target.id, kind: 'style', reason: 'Correct subject/verb agreement.',
+        claim: '', contradiction: '', sourceIds: [] }] });
+    },
+  });
+  assert.deepEqual(critique.findings.filter(f => f.usable).map(f => f.before), [sentence]);
+  const edit = (after: string): Pick<FoundryClient, 'chat'> => ({ chat: async (_model, messages) => {
+    const { finding } = JSON.parse(messages[1]!.content) as { finding: { id: string } };
+    return JSON.stringify({ edits: [{ id: finding.id, after, remove: '' }] });
+  } });
+  const revised = await reviseBlogCandidate(original, evidence, critique, edit(sentence.replace(' explain ', ' explains ')));
+  assert.deepEqual(revised, { ...original, content: `<p>Microsoft’s ${anchor} explains the controls.</p><p>Keep this paragraph intact.</p>` });
+  await assert.rejects(reviseBlogCandidate(original, evidence, critique, edit(sentence.replace('Autopilot overview', 'Different label'))),
+    /rejected in full/);
+  assert.equal(original.content, `<p>${sentence}</p><p>Keep this paragraph intact.</p>`);
+});
+
 test('team revision refuses changed draft or evidence before making a model call', async () => {
   const critique = await critiqueBlogCandidate(teamDraft, teamDraft, evidence, 'editor-signature', teamCriticClient());
   const forbidden: Pick<FoundryClient, 'chat'> = { chat: async () => { throw new Error('A stale review must never dispatch authoring.'); } };
@@ -112,6 +143,23 @@ test('a critic that attempts paragraph edits cannot certify complete coverage or
   await assert.rejects(reviseBlogCandidate(teamDraft, evidence, critique, {
     chat: async () => { throw new Error('An incomplete critique must not dispatch the author.'); },
   }), /review is incomplete/);
+});
+
+test('a roadmap citation does not make an article about a different subject ready', async () => {
+  const url = 'https://www.microsoft.com/microsoft-365/roadmap?id=582559';
+  const title = 'Purview DLP for Cowork';
+  const candidate = { ...draft, title: 'Copilot Autopilot needs an owner', sourceUrl: url,
+    content: withSourceReference('<p>Check who owns each recurring task.</p>', title, url) };
+  const facts = { url, title, text: 'Purview DLP restricts Cowork grounding on sensitive data.', roadmapItemId: '582559' };
+  const result = await reviewBlogArgument(candidate, JSON.stringify(facts), { chat: async (_model, _messages, _tokens, _ms, _signal, schema) => {
+    assert.ok(Array.isArray(schema?.schema.required) && schema.schema.required.includes('subjectMismatch'));
+    return JSON.stringify({ findings: [], majorRisks: [], subjectMismatch: 'The body discusses recurring work, not the Purview control.' });
+  } });
+  assert.equal(result.verified, false);
+  assert.match(result.issues.join(' '), /commissioned roadmap item 582559/);
+  await assert.rejects(reviewBlogArgument(candidate, JSON.stringify({ url, title: 'Microsoft Copilot Roadmap' }), {
+    chat: async () => assert.fail('Unscoped evidence must not reach the reviewer'),
+  }), /Generate a new draft/);
 });
 
 test('separated author finalisation retains allowed links and the established exact source footer', () => {

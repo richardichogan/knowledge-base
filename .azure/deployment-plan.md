@@ -2,7 +2,47 @@
 
 **Status:** Validated
 
-## Current release — Athena chief-of-staff evening reflection (target v384)
+## Current release — Consolidated specialist-led public-content drafting (target v385)
+
+- Route public-content drafts from Discover, Athena chat, Think research editing,
+  scheduled content, and podcast campaign/Show Notes entry points through one
+  specialist-owned authoring and independent-review process. Callers retain their
+  existing editor, persistence, approval, scheduling and delivery workflows.
+- Preserve exact selected-source identity and provenance, evidence and link
+  checks, owner/revision boundaries, and transactional rollback. Discover
+  publishing remains blocked until workforce review is complete.
+- Deploy the updated backend and frontend to the existing production targets.
+  No database migration, dependency, infrastructure or RBAC changes.
+
+**Release validation checklist (AZCLI):**
+- [x] Synced with `origin/main` at `361d33b0`; no merge conflicts.
+- [x] Backend isolated suite passed 1,211/1,211.
+- [x] Frontend isolated suite's 307 unaffected tests passed. The new
+  `blogDraftReview.test.tsx` proof was moved into the Vite-compatible bundle;
+  after correcting completed-assignment review gating, it passed 7/7.
+- [x] Backend and frontend `npx tsc --noEmit` and production builds passed.
+- [x] `az bicep build --file infra/main.bicep --stdout` and
+  `git diff --check` passed.
+- [x] Infrastructure, dependency manifests, migrations and role assignments
+  are unchanged. Existing Container App, Static Web App and subscription
+  confirmed; backend v384 was active and v385 was not already tagged.
+
+**Section 7: Validation Proof — Consolidated public-content drafting
+(2026-12-08T04:46:15Z):**
+- `git fetch origin && git merge --no-edit origin/main` reported already
+  current. Backend isolated suite passed 1,211/1,211. The frontend isolated
+  suite passed all unaffected tests; the affected review proof passed 7/7
+  after its Vite-compatible bundling and completed-assignment fix.
+- Backend and frontend `npx tsc --noEmit` and production builds passed.
+  `az bicep build --file infra/main.bicep --stdout` and `git diff --check`
+  passed. No infrastructure, dependency, database or RBAC changes are
+  included.
+- Azure CLI confirmed Alliance Tenant Reporting, active backend image
+  `kh-prod-api:v384`, the existing `kh-prod-api-vnet` and `kh-prod-web`
+  targets, and no existing `v385` ACR tag. Local Docker daemon was unavailable;
+  the repository's remote ACR build will validate and produce the release image.
+
+## Previous release — Athena chief-of-staff evening reflection (v384)
 
 - Rework the evening reflection as a chief-of-staff debrief, with a grouped
   question about important diary meetings not mentioned in the brain dump.

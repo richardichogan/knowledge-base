@@ -270,9 +270,7 @@ export async function preparePodcastCampaign(db: Pool, noteId: string, revision:
     const plan = parsePodcastPlan(selected, links, accountMap, member.name, { authored: true, window, episodeNumber: parent?.episode_number ?? null });
     if (campaign.state === 'paused') plan.resumeRequired = true;
     await repairPodcastCopy({ ...plan, posts: plan.posts.filter(post => post.destination === 'bluesky') },
-      campaign.plan, links, (system, input, tokens, schema) =>
-        requestEditorialJson(getFoundryClient('podcast-copy-fitting'), system, input, tokens, schema),
-      campaign.sourceRevision === note.revision);
+      campaign.plan, links, undefined, campaign.sourceRevision === note.revision);
     await formatPlanBlog(plan);
     await generatePodcastAssets(db, plan);
     plan.assetsRequired = true;
@@ -426,8 +424,7 @@ export async function repairReviewedPodcastCopy(db: Pool, noteId: string, revisi
     && plan.review?.findings.some(finding => finding.postId === post.id));
   if (!affected.length) throw new ValidationError('This review has no adapted Bluesky copy to repair.');
   for (const post of affected) post.copy = post.sourceCopy!;
-  await repairPodcastCopy({ ...plan, posts: affected }, campaign.plan, campaign.links,
-    (system, input, tokens, schema) => requestEditorialJson(getFoundryClient('podcast-copy-fitting'), system, input, tokens, schema));
+  await repairPodcastCopy({ ...plan, posts: affected }, campaign.plan, campaign.links);
   proposePodcastTimes(plan);
   requirePodcastCreationReview(plan);
   await transaction(db, async client => {

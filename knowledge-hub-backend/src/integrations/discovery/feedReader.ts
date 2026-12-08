@@ -8,6 +8,7 @@ import { isIPv4, isIPv6 } from 'node:net';
 import { fetch as undiciFetch } from 'undici';
 import { rethrowAssignmentControl, withAssignmentResearch } from '../../agents/workforce/modelBudget.js';
 import { agentForHost, isMissingIssuerError } from '../../utils/aiaTls.js';
+import { ValidationError } from '../../types/errors.js';
 
 export interface FeedArticle {
   title: string;
@@ -171,18 +172,32 @@ export async function fetchPublic(raw: string, init: { headers: Record<string, s
   throw new Error('too many redirects');
 }
 
-export async function readFeed(feedUrl: string): Promise<FeedArticle[]> {
+async function readFeedXml(feedUrl: string): Promise<string> {
   const response = await fetchPublic(feedUrl, {
     headers: { 'User-Agent': USER_AGENT, Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.5' },
     timeoutMs: FEED_TIMEOUT_MS,
   });
-  if (!response.ok) throw new Error(`HTTP ${response.status.toString()}`);
-  const xml = await response.text();
-  if (xml.length > MAX_FEED_BYTES) throw new Error('feed is too large');
-  return parseFeedXml(xml);
+  if (!response.ok || !response.body) throw new Error(`Feed returned HTTP ${response.status}`);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let xml = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return xml + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > MAX_FEED_BYTES) throw new Error('feed is too large');
+      xml += decoder.decode(value, { stream: true });
+    }
+  } finally { await reader.cancel(); }
 }
 
-export function parseFeedXml(xml: string): FeedArticle[] {
+export async function readFeed(feedUrl: string): Promise<FeedArticle[]> {
+  return parseFeedXml(await readFeedXml(feedUrl));
+}
+
+function feedEntries(xml: string): Array<Record<string, unknown>> {
   if (!/<(rss|feed|rdf:RDF)\b/i.test(xml.slice(0, 2_000))) throw new Error('not an RSS or Atom feed');
 
   const doc = parser.parse(xml) as Record<string, unknown>;
@@ -191,10 +206,46 @@ export function parseFeedXml(xml: string): FeedArticle[] {
   const atom = doc['feed'] as Record<string, unknown> | undefined;
   const rdf = doc['rdf:RDF'] as Record<string, unknown> | undefined;
   const rawItems = channel?.['item'] ?? atom?.['entry'] ?? rdf?.['item'] ?? [];
-  const items = (Array.isArray(rawItems) ? rawItems : [rawItems]) as Array<Record<string, unknown>>;
+  return (Array.isArray(rawItems) ? rawItems : [rawItems]) as Array<Record<string, unknown>>;
+}
 
+export function roadmapItemId(raw: string): string | null {
+  let url: URL;
+  try { url = new URL(raw); } catch { return null; }
+  if (!['http:', 'https:'].includes(url.protocol) || !/^(?:www\.)?microsoft\.com$/i.test(url.hostname)
+    || url.port || url.username || url.password || !/^\/(?:[a-z]{2}-[a-z]{2}\/)?microsoft-365\/roadmap\/?$/i.test(url.pathname)
+    || !url.searchParams.has('id')) return null;
+  const ids = url.searchParams.getAll('id');
+  if (ids.length !== 1 || !/^\d+$/.test(ids[0]!)) throw new ValidationError('An exact numeric Microsoft 365 roadmap item ID is required.');
+  return ids[0]!;
+}
+
+/** Microsoft's interactive landing page does not serve the selected entry as article prose. */
+export async function readRoadmapItem(id: string, read = readFeedXml): Promise<{ title: string; text: string }> {
+  try {
+    const entries = feedEntries(await read('https://www.microsoft.com/releasecommunications/api/v2/m365/rss'))
+      .filter(item => textOf(item['guid']) === id && roadmapItemId(linkOf(item)) === id);
+    const entry = entries.length === 1 ? entries[0] : undefined;
+    const title = entry && decodeEntities(textOf(entry['title'])).trim();
+    const body = entry && decodeEntities(decodeEntities(textOf(entry['description'])).replace(/<br\s*\/?>|<\/p>/gi, '\n')
+      .replace(/<[^>]*>/g, '')).trim();
+    if (!title || !body) throw new Error('Microsoft did not return a complete, unique entry.');
+    return { title, text: `Microsoft 365 roadmap item ${id}\n${title}\n\n${body}` };
+  } catch (error) {
+    rethrowAssignmentControl(error);
+    throw new RoadmapReadError(id, error);
+  }
+}
+
+export class RoadmapReadError extends Error {
+  constructor(readonly itemId: string, cause: unknown) {
+    super(`${cause instanceof Error ? cause.message : String(cause)} (Microsoft 365 roadmap item ${itemId})`, { cause });
+  }
+}
+
+export function parseFeedXml(xml: string): FeedArticle[] {
   const articles: FeedArticle[] = [];
-  for (const item of items) {
+  for (const item of feedEntries(xml)) {
     const url = cleanUrl(linkOf(item));
     const title = decodeEntities(textOf(item['title'])).replace(/\s+/g, ' ').trim();
     if (url === '' || !/^https?:\/\//i.test(url) || title === '') continue;

@@ -4,7 +4,7 @@
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Close, Launch, Link, Checkmark, Diagram, Edit, Chat, Bookmark, Archive, Rocket, Renew, ArrowRight, OverflowMenuHorizontal } from '@carbon/icons-react';
+import { Close, Launch, Link, Checkmark, Diagram, Edit, Chat, Bookmark, Archive, Rocket, Renew, ArrowRight, OverflowMenuHorizontal, ViewOff } from '@carbon/icons-react';
 import { DISCOVER_FORMATS, type DiscoverItem, type DiscoverWorkflowState } from '../../services/api';
 import { SparkCaptureButton } from '../sparks/SparkCaptureButton';
 import { ConnectionsPanel } from '../connections/ConnectionsPanel';
@@ -112,6 +112,11 @@ export const DiscoverExplore: React.FC<DiscoverExploreProps> = ({ item, tagNames
               <button type="button" className="dc-explore__primary" disabled={isUpdating}
                 onClick={() => { onStateChange(item.id, 'saved'); }}>
                 <Bookmark size={16} /> Save
+              </button>
+              <button type="button" className="dc-explore__action" disabled={isUpdating}
+                title="Remove this article from For you without changing what Athena learns about your interests"
+                onClick={() => { onStateChange(item.id, 'archived'); }}>
+                <ViewOff size={16} /> Dismiss
               </button>
             </>}
             {(item.workflowState === 'saved' || item.workflowState === 'blog') && <>

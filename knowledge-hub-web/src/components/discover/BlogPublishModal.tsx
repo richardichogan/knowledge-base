@@ -10,7 +10,8 @@ import { AppDialog } from '../AppDialog';
 import { BlockingProgress } from '../BlockingProgress';
 import { BlogPostEditor } from './BlogPostEditor';
 import { rememberAgentJob } from '../../services/agentJobStore';
-
+import type { AssignmentSummary } from '../../types/agentJobs';
+import { blogTeamNotice, blogTeamWorking } from './blogReviewState';
 interface Edits { excerpt?: string; postType?: BlogDraft['postType']; title?: string; summary?: string; content?: string; takeaways?: string; categories?: string; tags?: string }
 
 const lines = (value: string): string[] => value.split('\n').map(v => v.trim()).filter(Boolean);
@@ -98,16 +99,8 @@ export interface BlogPublishSource {
 type Props = { itemId?: string; source?: BlogPublishSource; title: string; onClose: () => void; initialLength?: 'short' | 'long' };
 
 async function startBlogJob(subjectId: string, length: 'short' | 'long', requestId: string): Promise<void> {
-  if (requireApiData(await api.workforceCapabilities()).manualBlog) {
-    const result = requireApiData(await api.startWorkforceBlog(subjectId, length, requestId));
-    window.dispatchEvent(new CustomEvent('athena-assignment-updated', { detail: { assignmentId: result.assignment.id } }));
-    return;
-  }
-  const response = await api.handOffToSpecialist('blog-writer', subjectId, { length });
-  if (!response.success) throw new Error(response.error?.message ?? 'Could not start the blog specialist.');
-  if (response.data.status === 'needs_confirmation') throw new Error(response.data.message);
-  if (response.data.status === 'already_running') throw new Error('A blog draft is already being written for this source. You will be notified when it is ready.');
-  rememberAgentJob(response.data.job);
+  const result = requireApiData(await api.createContentDraft(subjectId, length, requestId));
+  window.dispatchEvent(new CustomEvent('athena-assignment-updated', { detail: { assignmentId: result.assignment.id } }));
 }
 
 const BlogDraftStartedDialog: React.FC<{ title: string; onClose: () => void }> = ({ title, onClose }) =>
@@ -167,7 +160,7 @@ export const BlogPublishModal: React.FC<Props> = ({ itemId, source, title, onClo
   </AppDialog>;
 };
 
-export const BlogDraftEditor: React.FC<Props & { jobId: string; initial: BlogJobResult }> = ({ itemId, source, title, onClose, jobId, initial }) => {
+export const BlogDraftEditor: React.FC<Props & { jobId: string; initial: BlogJobResult; team?: AssignmentSummary | null }> = ({ itemId, source, title, onClose, jobId, initial, team = null }) => {
   const target: BlogPublishSource = source ?? {
     key: `discover:${itemId ?? ''}`,
     publish: (post) => api.publishBlogPost(itemId ?? '', post),
@@ -179,8 +172,9 @@ export const BlogDraftEditor: React.FC<Props & { jobId: string; initial: BlogJob
   const recheckRequest = useRef<{ signature: string; id: string } | null>(null);
   const editingAcknowledged = useRef(false);
   const editingPromise = useRef<Promise<void> | null>(null);
-  const [workforceSnapshot] = useState(() => initial.workforceAssignmentId ? initial : null);
-  const job = workforceSnapshot ?? initial;
+  // Follow the team's saves until the user edits; their first edit stops the team, so the draft is then fixed.
+  const [editedFrom, setEditedFrom] = useState<BlogJobResult | null>(null);
+  const job = editedFrom ?? initial;
   const [publishing, setPublishing] = useState(false);
   const [checking, setChecking] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -211,6 +205,7 @@ export const BlogDraftEditor: React.FC<Props & { jobId: string; initial: BlogJob
   }
   function changeEdits(patch: Partial<Edits>): void {
     setEdits(current => ({ ...current, ...patch }));
+    setEditedFrom(current => current ?? job);
     void stopTeamOnEdit().catch((error: unknown) => {
       setError(`Background editing could not be stopped: ${describeApiError(error)}. Your edits remain local. Recheck will retry before starting.`);
     });
@@ -304,6 +299,9 @@ export const BlogDraftEditor: React.FC<Props & { jobId: string; initial: BlogJob
     !categories.data?.some(accepted => accepted.toLowerCase() === category.toLowerCase()));
   const ready = !!(value.title.trim() && value.summary.trim() && value.content.trim() && categories.data && invalidCategories.length === 0);
   const busy = publishing || checking || starting;
+  // After the user's first edit the team has been stopped, so only an untouched draft is still under review.
+  const workingTeam = blogTeamWorking(team);
+  const reviewing = workingTeam !== null && editedFrom === null;
   const reviewStages = job.workflow?.stages.filter(stage => stageLabels[stage.stage]) ?? [];
   if (started) return <BlogDraftStartedDialog title={title} onClose={onClose} />;
   if (result) return <AppDialog key="blog-send-success" title={result.status === 'published' ? 'Post published' : 'Draft saved'} tone="success"
@@ -324,15 +322,15 @@ export const BlogDraftEditor: React.FC<Props & { jobId: string; initial: BlogJob
         <button type="button" className="kh-dialog__button" disabled={busy} onClick={() => { void generateAgain(); }}>
           <Renew size={16} /> {starting ? 'Starting...' : 'Generate again'}
         </button>
-        <button type="button" className="kh-dialog__button" disabled={busy || verified || !ready} onClick={() => { void recheck(); }}>
+        <button type="button" className="kh-dialog__button" disabled={busy || verified || !ready || reviewing} onClick={() => { void recheck(); }}>
           <Renew size={16} /> {checking ? 'Checking...' : 'Recheck draft'}
         </button>
         <button type="button" className="kh-dialog__button"
-          disabled={!ready || !verified || busy} onClick={() => { void publish('draft'); }}>
+          disabled={!ready || !verified || busy || reviewing} onClick={() => { void publish('draft'); }}>
           <Upload size={16} /> {publishing ? 'Sending...' : 'Save as draft'}
         </button>
         <button type="button" className="kh-dialog__button kh-dialog__button--primary"
-          disabled={!ready || !verified || busy} onClick={() => { void publish('published'); }}>
+          disabled={!ready || !verified || busy || reviewing} onClick={() => { void publish('published'); }}>
           <Launch size={16} /> Publish live
         </button>
     </>}>
@@ -340,7 +338,10 @@ export const BlogDraftEditor: React.FC<Props & { jobId: string; initial: BlogJob
     <div className="dc-blog-review">
     <p className="dc-blog-review__source">Source: {title}</p>
     {checking && <div className="dc-loading" role="status"><InlineLoading description="Starting the draft recheck..." /></div>}
-    {!verified && <div className="dc-blog-verification" role="status">
+    {reviewing && workingTeam && <div className="dc-blog-verification" role="status">
+      <InlineLoading description={blogTeamNotice(workingTeam)} />
+    </div>}
+    {!verified && !reviewing && <div className="dc-blog-verification" role="status">
       <p>{job.verifiedSignature && job.verifiedSignature !== signature
         ? 'Draft changed. Recheck before sending.'
         : 'Review required before sending. Only major reputational risks or an incomplete review block publication.'}</p>

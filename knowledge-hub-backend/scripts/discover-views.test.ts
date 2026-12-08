@@ -170,7 +170,7 @@ test('saved-source boost uses one-time lookups, preserves self-exclusion and nev
   } finally { await db.close(); }
 });
 
-test('learned source factor rewards kept sources, penalises archived and down-voted ones, neutral otherwise', async () => {
+test('learned source factor rewards kept sources, penalises only down-voted ones, neutral otherwise', async () => {
   const db = new PGlite();
   try {
     await db.exec(`CREATE TABLE content_items(id INTEGER PRIMARY KEY, source TEXT, workflow_state TEXT, published_at TIMESTAMPTZ, metadata JSONB);
@@ -179,15 +179,17 @@ test('learned source factor rewards kept sources, penalises archived and down-vo
       (2,'discovered-article','to-review',NOW(),'{"sourceTitle":"Good","feedbackVote":"up"}'),
       (3,'discovered-article','archived',NOW(),'{"sourceTitle":"Bad","feedbackVote":"down"}'),
       (4,'discovered-article','archived',NOW(),'{"sourceTitle":"Bad"}'),
-      (5,'discovered-article','archived',NOW()-INTERVAL '200 days','{"sourceTitle":"Stale"}'),
+      (5,'discovered-article','archived',NOW()-INTERVAL '200 days','{"sourceTitle":"Stale","feedbackVote":"down"}'),
       (6,'discovered-article','to-review',NOW(),'{"sourceTitle":"Stale"}'),
-      (7,'discovered-article','to-review',NOW(),'{}');`);
+      (7,'discovered-article','to-review',NOW(),'{}'),
+      (8,'discovered-article','archived',NOW(),'{"sourceTitle":"Dismissed"}');`);
     const rows = (await db.query<{ id: number; f: string }>(`SELECT id, ${learnedSourceSql('ci')} AS f FROM content_items ci ORDER BY id`)).rows;
     const f = (id: number): number => Number(rows.find(r => r.id === id)?.f);
     assert.equal(f(1), 1.13, 'Good: 3 positive, 0 negative');
-    assert.equal(f(3), 0.9, 'Bad: 0 positive, 2 negative; thumbs down counts once');
+    assert.equal(f(3), 0.94, 'Bad: only the thumbs down counts; the plain archive is neutral');
     assert.equal(f(6), 1, 'History older than 180 days is ignored');
     assert.equal(f(7), 1, 'No source title stays neutral');
+    assert.equal(f(8), 1, 'Dismissing or archiving never lowers a source');
     assert.ok(interestSql('ci').factor.includes(learnedSourceSql('ci')), 'Learned factor feeds the ranking');
     assert.ok(!interestSql('ci').eligible.includes('feedbackVote'), 'Feedback never hides articles from eligibility');
   } finally { await db.close(); }

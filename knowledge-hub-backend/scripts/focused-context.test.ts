@@ -6,7 +6,7 @@ import { buildAiContext, assembleMessages } from '../src/ai/contextBuilder.js';
 import { buildOutputsBlock, readOutputForChat } from '../src/ai/chatOutputs.js';
 import { executeToolCall, getToolDefinitions } from '../src/ai/chatTools.js';
 import { handleConversationTurn } from '../src/ai/conversationService.js';
-import { FoundryClient, type LlmMessage, type LlmToolDefinition } from '../src/ai/foundryClient.js';
+import { FoundryClient, getFoundryClient, type LlmMessage, type LlmToolDefinition } from '../src/ai/foundryClient.js';
 import { emptyContextUsed } from '../src/ai/contextUsage.js';
 import { focusTools, selectRequiredToolChoice, selectKnowledgeRetrievalChoice } from '../src/ai/toolRouting.js';
 import type { NoteEditProposal } from '../src/ai/noteEdits.js';
@@ -20,6 +20,56 @@ import { READING_BATCH_TOKENS, REVIEW_CONTEXT_RESERVE, textTokens } from '../src
 const sessionId = '11111111-1111-4111-8111-111111111111';
 const otherSession = '22222222-2222-4222-8222-222222222222';
 const outputId = '33333333-3333-4333-8333-333333333333';
+
+for (const outcome of ['reviewed', 'author failed', 'critic rejected', 'unrelated handoff', 'different Discover item'] as const) test(`public copy cannot be replaced by general chat or saved without a receipt: ${outcome}`, async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  const queries: string[] = [];
+  t.mock.method(db, 'query', async (sql: string) => { queries.push(sql); return { rows: [] }; });
+  const idea = 'Teams should name an owner for every recurring task.';
+  const copy = 'Give recurring work a named owner.';
+  const writer = t.mock.method(getFoundryClient('content-draft-author'), 'chatBulk', async () => {
+    if (outcome === 'author failed') throw new Error('Author unavailable.');
+    return copy;
+  });
+  const critic = t.mock.method(getFoundryClient('discover-editorial'), 'chat', async () => JSON.stringify({ pass: outcome === 'reviewed', reason: 'Unsupported claim.' }));
+  let rounds = 0;
+  const deltas: string[] = [];
+  t.mock.method(FoundryClient.prototype, 'chatWithToolsStream', async (_m, messages, tools, _t, _choice, _ms, onDelta) => {
+    onDelta?.('Unreviewed copy must not be streamed');
+    if (++rounds === 1) {
+      assert.ok(tools.some(tool => tool.function.name === 'draft_public_content'));
+      if (outcome === 'unrelated handoff') return { content: null, finishReason: 'tool_calls', toolCalls: [{ id: 'wrong', type: 'function', function: {
+        name: 'hand_off_to_specialist', arguments: JSON.stringify({ specialist: 'blueprint-designer', subjectId: outputId }),
+      } }] };
+      if (outcome === 'different Discover item') return { content: null, finishReason: 'tool_calls', toolCalls: [{ id: 'wrong-item', type: 'function', function: {
+        name: 'hand_off_to_specialist', arguments: JSON.stringify({ specialist: 'blog-writer', subjectId: `discover:${otherSession}`, length: 'short' }),
+      } }] };
+      return { content: null, finishReason: 'tool_calls', toolCalls: [{ id: 'author', type: 'function', function: {
+        name: 'draft_public_content', arguments: JSON.stringify({ format: 'linkedin', sources: [], userMaterial: idea, instruction: 'Write the post.' }),
+      } }] };
+    }
+    const result = JSON.parse(String(messages.filter(message => message.role === 'tool').at(-1)?.content));
+    return { content: outcome === 'reviewed' ? result.draftRef : 'A substitute post from general chat.', finishReason: 'stop', toolCalls: [] };
+  });
+  const message = outcome === 'different Discover item' ? 'Write a quick post from this Discover item.'
+    : `Write a LinkedIn post${outcome === 'unrelated handoff' ? '' : ' in chat'}. My view: ${idea}`;
+  const page = outcome === 'different Discover item' ? { type: 'discover item', title: 'Selected Purview entry', id: outputId } : undefined;
+  const reply = await handleConversationTurn(db, [], message, 'standard', 'blog_post', sessionId, page, undefined, { userId: 'owner' },
+    { allowedTools: ['draft_public_content', 'hand_off_to_specialist'], initialTools: ['hand_off_to_specialist'],
+      routing: { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false, workstreamUnrelated: false },
+      onDelta: text => deltas.push(text), onAudit() {} });
+  if (outcome === 'reviewed') assert.equal(reply, copy);
+  else {
+    assert.match(reply, outcome === 'author failed' ? /Author unavailable/ : outcome === 'critic rejected' ? /Unsupported claim/
+      : outcome === 'different Discover item' ? /selected Discover/ : /does not fulfil the public draft/);
+    assert.doesNotMatch(reply, /substitute post/);
+  }
+  assert.equal(writer.mock.callCount(), outcome === 'unrelated handoff' || outcome === 'different Discover item' ? 0 : 1);
+  assert.equal(critic.mock.callCount(), outcome === 'reviewed' || outcome === 'critic rejected' ? 1 : 0);
+  assert.deepEqual(deltas, []);
+  assert.ok(!queries.some(sql => /\bINSERT INTO (?:notes|chat_outputs|chat_output_versions|agent_assignments|agent_jobs)\b/i.test(sql)));
+});
 
 test('external integrations respect mixed collection and strict project scopes', async t => {
   const db = new Pool();

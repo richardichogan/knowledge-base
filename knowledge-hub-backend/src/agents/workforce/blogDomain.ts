@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { getFoundryClient } from '../../ai/foundryClient.js';
 import type { BlogDraft } from '../../ai/blogDraft.js';
+import { requireRoadmapEvidence } from '../../ai/sourceReader.js';
 import { critiqueInputSignature, hasArticleContent, hasCurrentBlogEditorialReview, paragraphReviewCoverage, sourceReferenceIssues, type BlogCritique } from '../../ai/blogEditorial.js';
 import { jobData, reviewedDraftSignature, verifiedPost } from '../../services/blogJobs.js';
 import { parseBlogReviewBody } from '../../services/blogPublisher.js';
@@ -103,9 +104,9 @@ function research(value: unknown): BlogResearchPackage {
   if (!Array.isArray(input['voiceSamples'])) throw new ValidationError('Explicit voice samples are required.');
   const samples: unknown[] = input['voiceSamples'];
   const evidence = text(input['evidence'], 'Research evidence');
-  record(JSON.parse(evidence), 'Research evidence');
+  requireRoadmapEvidence(sourceUrl, record(JSON.parse(evidence), 'Research evidence')['roadmapItemId']);
   const user = text(prepared['user'], 'Prepared user context');
-  record(JSON.parse(user), 'Prepared user context');
+  requireRoadmapEvidence(sourceUrl, record(JSON.parse(user), 'Prepared user context')['roadmapItemId']);
   return {
     prepared: {
       system: text(prepared['system'], 'Prepared system prompt'), user, quick: prepared['quick'], sourceUrl,

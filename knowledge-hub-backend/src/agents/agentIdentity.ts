@@ -4,8 +4,11 @@
  * use these names, so every lesson reaches the agent whose work it came from.
  */
 import { WORKFORCE_ROLES, type RoleId } from './workforce/contracts.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 export type AgentId = RoleId | 'system';
+// Attribution only: never changes the enclosing worker, lease, or model-call allowance.
+export const editorialAgent = new AsyncLocalStorage<'calliope' | 'echo' | 'momus'>();
 
 const OWNERS: Record<RoleId, readonly string[]> = {
   athena: [
@@ -18,7 +21,7 @@ const OWNERS: Record<RoleId, readonly string[]> = {
   iris: ['task-researcher', 'chat-researcher', 'document-compiler', 'document-reading', 'document-review', 'deep-dive', 'blog-research', 'manual-blog-research'],
   calliope: [
     'blog-specialist', 'blog-writer', 'manual-blog-draft', 'manual-blog-revision', 'spark-blog', 'discover-blog',
-    'discover-linkedin', 'discover-social', 'discovery-draft-refresh', 'job-publish-package', 'weekly-msft-social', 'weekly-msft-digest',
+    'discover-linkedin', 'discover-social', 'content-draft-author', 'bluesky-replies', 'discovery-draft-refresh', 'job-publish-package', 'weekly-msft-social', 'weekly-msft-digest',
     'podcast-copy-fitting', 'podcast-blog-formatting', 'publishing',
   ],
   momus: [

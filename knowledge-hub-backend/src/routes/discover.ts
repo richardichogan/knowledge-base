@@ -13,8 +13,9 @@ import { interestSql } from '../services/discoverInterests.js';
 import { workflowStateSql } from '../services/discoverWorkflow.js';
 import { availableDestinationsSql, discoverPublishingAvailability, type DiscoverDestination } from '../services/discoverPublishingAvailability.js';
 import { generateLinkedInDraft, generateShortSocialDraft, sourceUrl, type LinkedInSource } from '../ai/linkedInDraft.js';
+import { hasDraftableSource, NO_SOURCE_TEXT_MESSAGE, readArticle } from '../ai/sourceReader.js';
 import { effectiveOperationalGuidance } from '../ai/operationalGuidance.js';
-import { handOff } from '../agents/index.js';
+import { legacyBlogDraftStart } from './agentJobs.js';
 import { BLOG_CATEGORIES } from '../ai/blogHouseStyle.js';
 import { parsePublishBody, sendToBlog } from '../services/blogPublisher.js';
 import { assertVerifiedBlogJob } from '../services/blogJobs.js';
@@ -160,13 +161,17 @@ discoverRouter.post('/:id/linkedin-draft', (req: Request, res: Response, next: N
         res.status(HTTP_STATUS.NOT_FOUND).json({ success: false, error: { code: 'NOT_FOUND', message: 'Discover item not found' } });
         return;
       }
-      if (!source.body.trim()) {
-        res.status(HTTP_STATUS.BAD_REQUEST).json({ success: false, error: { code: 'BAD_REQUEST', message: 'This source has no content to draft from.' } });
+      const readableSource = source.source === 'discovered-article' && source.url
+        ? await readArticle(source.url, source.title).then(article => ({ ...source, title: article.title, body: article.text, url: article.finalUrl,
+          ...(article.roadmapItemId ? { roadmapItemId: article.roadmapItemId } : {}) }))
+        : source;
+      if (!hasDraftableSource(readableSource)) {
+        res.status(HTTP_STATUS.BAD_REQUEST).json({ success: false, error: { code: 'BAD_REQUEST', message: NO_SOURCE_TEXT_MESSAGE } });
         return;
       }
       const draft = await (format === 'short'
-        ? generateShortSocialDraft(source, undefined, await effectiveOperationalGuidance(getDb(), 'short-social-drafting'))
-        : generateLinkedInDraft(source));
+        ? generateShortSocialDraft(readableSource, undefined, await effectiveOperationalGuidance(getDb(), 'short-social-drafting'))
+        : generateLinkedInDraft(readableSource));
       res.json({ success: true, data: { ...draft, blueskyConfigured: blueskyConfigured(), blueskyPostUrl: source.bluesky_post_url,
         linkedinConfigured: linkedinConfigured(), linkedinPostUrl: source.linkedin_post_url ?? null, linkedinPostStatus: source.linkedin_post_status ?? null } });
     } catch (err) { next(err); }
@@ -317,18 +322,7 @@ discoverRouter.post('/:id/bluesky-post', (req: Request, res: Response, next: Nex
   })();
 });
 
-discoverRouter.post('/:id/blog-draft', (req: Request, res: Response, next: NextFunction): void => {
-  void (async (): Promise<void> => {
-    try {
-      const id = req.params['id'];
-      if (!id || !UUID.test(id)) throw new ValidationError('Invalid Discover item ID');
-      const length = (req.body as { length?: unknown } | undefined)?.length;
-      if (length !== 'short' && length !== 'long') throw new ValidationError('Choose Quick take or Article before starting.');
-      const data = await handOff(getDb(), { specialist: 'blog-writer', subjectId: `discover:${id}`, input: { length }, requestedBy: 'app' });
-      res.status(HTTP_STATUS.ACCEPTED).json({ success: true, data });
-    } catch (err) { next(err); }
-  })();
-});
+discoverRouter.post('/:id/blog-draft', legacyBlogDraftStart('discover'));
 
 discoverRouter.post('/:id/blog-publish', (req: Request, res: Response, next: NextFunction): void => {
   void (async (): Promise<void> => {
@@ -339,7 +333,7 @@ discoverRouter.post('/:id/blog-publish', (req: Request, res: Response, next: Nex
       const jobId = (req.body as { jobId?: unknown } | undefined)?.jobId;
       const item = await getDb().query(`SELECT id FROM content_items WHERE id=$1 AND source IN ('email','discovered-article')`, [id]);
       if (item.rows.length === 0) throw new NotFoundError('Discover item');
-      await assertVerifiedBlogJob(getDb(), jobId, `discover:${id.toLowerCase()}`, post);
+      await assertVerifiedBlogJob(getDb(), jobId, `discover:${id.toLowerCase()}`, post, 'userId' in req && typeof req.userId === 'string' ? req.userId : undefined);
       const sent = await sendToBlog(post);
       if (sent.payload.success && typeof jobId === 'string') await recordBlogDelivery(getDb(), jobId, post.status);
       if (sent.payload.success && post.status === 'published') {
@@ -527,7 +521,7 @@ const serveDiscoverFeed = (req: Request, res: Response, next: NextFunction): voi
           `Source weight ×${Number(row.interest_source)}; recency ×${Number(row.recency_factor ?? 0).toFixed(RANK_FACTOR_PRECISION)}.`,
           ...(row.interest_topics ? [`Matched topics: ${row.interest_topics}.`] : []),
           ...(Number(row.saved_factor) > 1 ? ['You previously saved articles from this source (×1.1).'] : []),
-          ...(Number(row.learned_factor) !== 1 ? [`Learned from what you kept or archived from this source (×${Number(row.learned_factor)}).`] : []),
+          ...(Number(row.learned_factor) !== 1 ? [`Learned from your saves and thumbs on this source (×${Number(row.learned_factor)}).`] : []),
           ...(Number(row.diversity_factor) < 1 ? ['Balanced with other sources to avoid a feed dominated by one publisher family.'] : []),
         ],
         filteredReason: filtered ? (Number(row.interest_source) === 0 ? 'Source weight is zero.'
@@ -603,7 +597,7 @@ discoverRouter.get('/sources', (req: Request, res: Response, next: NextFunction)
 
 // ── PUT /api/discover/:id/feedback ───────────────────────────────────────────
 // Thumbs up/down teaches source ranking (learnedSourceSql); a down-vote also archives
-// a To review article. vote=null clears it.
+// a To review article. vote=null clears it. Dismiss/Archive change state only and never teach ranking.
 discoverRouter.put('/:id/feedback', (req: Request, res: Response, next: NextFunction): void => {
   void (async (): Promise<void> => {
     try {

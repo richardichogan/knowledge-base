@@ -47,7 +47,7 @@ export async function claimConfiguredAssignment(
 
 const MAX_TIMER_MS = 2_147_483_647;
 
-function classifyFailure(error: unknown, signal: AbortSignal): StepFailure {
+export function classifyFailure(error: unknown, signal: AbortSignal): StepFailure {
   if (error instanceof ConflictError && error.code === 'ASSIGNMENT_SOURCE_CHANGED') return { kind: 'stale', reason: error.message };
   if (error instanceof KnowledgeHubError && (error.code.startsWith('ASSIGNMENT_BUDGET')
     || error.code === 'ASSIGNMENT_DEADLINE_EXCEEDED' || error.code === 'ASSIGNMENT_STOPPED')) return { kind: 'wait', reason: error.message };

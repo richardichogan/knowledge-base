@@ -46,11 +46,13 @@ export function jobData(id: string, subjectId: string, draft: BlogDraft, verific
   return { url: blogJobUrl(id), subjectId, draft, verification };
 }
 
-export async function assertVerifiedBlogJob(db: Pool, jobId: unknown, subjectId: string, post: BlogPublishBody): Promise<void> {
+export async function assertVerifiedBlogJob(db: Pool, jobId: unknown, subjectId: string, post: BlogPublishBody, owner?: string): Promise<void> {
   if (typeof jobId !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(jobId)) {
     throw new ValidationError('A verified blog draft is required before sending.');
   }
-  const { rows } = await db.query<BlogJobRow>('SELECT * FROM agent_jobs WHERE id = $1 AND specialist = $2', [jobId, BLOG_SPECIALIST]);
+  const { rows } = await db.query<BlogJobRow>(`SELECT j.* FROM agent_jobs j WHERE j.id=$1 AND j.specialist=$2 AND
+    (j.assignment_id IS NULL OR EXISTS (SELECT 1 FROM agent_assignments a WHERE a.id=j.assignment_id AND a.owner_id=$3))`,
+  [jobId, BLOG_SPECIALIST, owner ?? null]);
   const job = rows[0];
   if (!job || job.subject_id !== subjectId) throw new NotFoundError('Blog draft');
   const data = job.result?.data;

@@ -21,7 +21,7 @@ export function protectedWeeklyText(text: string, sources: unknown): string[] {
   for (const source of Array.isArray(sources) ? sources : []) {
     if (!source || typeof source !== 'object') continue;
     const entry = object(source);
-    if (typeof entry.title === 'string' && text.includes(entry.title)) spans.push(entry.title);
+    if (typeof entry.title === 'string' && entry.title && text.includes(entry.title)) spans.push(entry.title);
     for (const { segment } of sentences.segment(text)) {
       const passage = segment.trim();
       if (passage.split(/\s+/).length >= MIN_ECHO_WORDS

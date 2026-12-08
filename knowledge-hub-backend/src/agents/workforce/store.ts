@@ -131,7 +131,8 @@ interface NewStep {
 
 /** The fixed workflow controller supplies the definition, never a model tool argument. */
 export async function insertAssignmentStep(client: PoolClient, step: NewStep): Promise<string> {
-  const id = randomUUID();
+  // The old job-shaped start response must name the future editor job even while Iris is still researching.
+  const id = step.brief.workflow === 'manual-blog' && step.definition.key === 'draft' ? step.assignmentId : randomUUID();
   await client.query(
     `INSERT INTO agent_jobs(id,specialist,subject_type,subject_id,subject_title,subject_url,input,worker_pool,
       requested_by,conversation_id,is_step,protocol_version,assignment_id,step_key,role_id,task_profile,prompt_version,output_type,depends_on)

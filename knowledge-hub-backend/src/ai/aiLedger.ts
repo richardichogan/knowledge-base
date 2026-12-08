@@ -9,7 +9,7 @@ import { getDb } from '../db/db.js';
 import { env } from '../config/env.js';
 import { aiWorkflowAttribution } from './aiWorkflow.js';
 import { redactTrace } from './turnTrace.js';
-import { resolveAgent, type AgentId } from '../agents/agentIdentity.js';
+import { editorialAgent, resolveAgent, type AgentId } from '../agents/agentIdentity.js';
 
 const MAX_ERROR_CHARS = 2_000;
 const MAX_DIFF_CHARS = 40_000;
@@ -24,6 +24,8 @@ const environment = (): string => env.isDevelopment ? 'dev' : 'prod';
  * workflow that started it. Undefined outside a workflow when no feature is given.
  */
 export function currentAgent(feature?: string): AgentId | undefined {
+  const specialist = editorialAgent.getStore();
+  if (specialist) return specialist;
   const root = aiWorkflowAttribution()?.feature;
   if (root === undefined && feature === undefined) return undefined;
   return resolveAgent(feature, root);

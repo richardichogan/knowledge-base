@@ -829,6 +829,7 @@ export async function createNoteRecord(
   input: Partial<CreateNoteInput>,
   stableId?: string,
   automaticReferences = true,
+  transaction?: { client: PoolClient; afterCommit: Array<() => void> },
 ): Promise<Note> {
   if (typeof input.content !== 'string' || input.content.trim() === '') {
     throw new ValidationError('content is required', { content: 'must be a non-empty string' });
@@ -842,7 +843,7 @@ export async function createNoteRecord(
     ? await linkNamedReferences(db, input.content.trim(), stableId)
     : input.content.trim();
 
-  const result = await db.query<{
+  const result = await (transaction?.client ?? db).query<{
     id: string;
     content: string;
     created_at: string;
@@ -874,6 +875,12 @@ export async function createNoteRecord(
     ...(row.project_id !== null && { projectId: row.project_id }),
   };
 
+  if (transaction) transaction.afterCommit.push(() => recordCreatedNote(db, note));
+  else recordCreatedNote(db, note);
+  return note;
+}
+
+function recordCreatedNote(db: ReturnType<typeof getDb>, note: Note): void {
   // Mirror note into content_items for timeline visibility (fire-and-forget)
   syncNoteToTimeline(db, note).catch((e: unknown) => {
     console.error('[notes] Failed to sync new note to timeline:', e);
@@ -892,7 +899,6 @@ export async function createNoteRecord(
     }
   })();
 
-  return note;
 }
 
 router.post('/', (req: Request, res: Response, next: NextFunction): void => {

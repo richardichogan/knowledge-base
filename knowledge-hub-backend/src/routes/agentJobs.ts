@@ -6,6 +6,7 @@
  * local development share a database) still update.
  */
 import { Router, type Request, type Response, type NextFunction } from 'express';
+import { randomUUID } from 'node:crypto';
 import { getDb } from '../db/db.js';
 import { ForbiddenError, UnauthorisedError, ValidationError } from '../types/errors.js';
 import { acknowledgeAgentJob, agentJobEvents, getAgentJob, handOff, listAgentJobs, listLiveAgentJobs, listSpecialists, type AgentJob } from '../agents/index.js';
@@ -13,7 +14,7 @@ import { queueBlogRecheck } from '../services/blogJobs.js';
 import { acknowledgeAssignmentNotice, getAssignmentSummary, listAssignmentNotices, listAssignmentSummaries } from '../agents/workforce/status.js';
 import { cancelAssignment } from '../agents/workforce/store.js';
 import { hasManualBlogExecutor, resumeConfiguredAssignment } from '../agents/workforce/dispatcher.js';
-import { commissionManualBlogRecheck, commissionPreparedManualBlog, prepareManualBlogCommission, startManualBlogCommission, type TrustedBlogCommissionContext } from '../agents/workforce/blogCommission.js';
+import { commissionManualBlogRecheck, commissionPreparedManualBlog, commissionBlogDraft, prepareManualBlogCommission, type TrustedBlogCommissionContext } from '../agents/workforce/blogCommission.js';
 import { workerPool } from '../agents/engine.js';
 import { beginManualBlogEdit } from '../agents/workforce/blogDomain.js';
 import { record } from '../agents/workforce/contracts.js';
@@ -51,7 +52,7 @@ const assignmentRevision = (body: Record<string, unknown>): number => {
 };
 
 function appCommissionContext(req: Request, scopeValue: unknown, requestId: unknown): TrustedBlogCommissionContext {
-  if (!hasManualBlogExecutor()) throw new ForbiddenError('The manual blog workforce pilot has not been enabled.');
+  if (!hasManualBlogExecutor()) throw new ForbiddenError('The blog draft worker is unavailable. No assignment was started.');
   const scope = record(scopeValue, 'Commission scope');
   if (scope['projectId'] !== null && typeof scope['projectId'] !== 'string') throw new ValidationError('The exact workstream boundary is required.');
   if (scope['readOnly'] !== false || !Array.isArray(scope['excludedSourceIds'])
@@ -76,13 +77,31 @@ agentJobsRouter.get('/workforce-capabilities', wrap(req => {
   ownerId(req);
   return Promise.resolve({ manualBlog: hasManualBlogExecutor() });
 }));
-agentJobsRouter.post('/assignments/manual-blog/start', wrap(async req => {
-  const body = record(req.body, 'Manual blog action');
+const startContentDraft = (legacyBlog: boolean) => wrap(async req => {
+  const body = record(req.body, 'Content draft request');
   const context = appCommissionContext(req, { projectId: null, excludedSourceIds: [], readOnly: false }, body['requestId']);
-  const result = await startManualBlogCommission(getDb(), workerPool(), body, context);
+  const result = await commissionBlogDraft(getDb(), workerPool(), legacyBlog ? { ...body, destination: 'blog' } : body, context);
   agentJobEvents.emit('assignment', result.assignment.id);
   return { assignment: await getAssignmentSummary(getDb(), result.assignment.id, context.ownerId), existing: result.existing };
-}));
+});
+agentJobsRouter.post('/assignments/content-draft/start', startContentDraft(false));
+agentJobsRouter.post('/assignments/manual-blog/start', startContentDraft(true));
+
+/** Older Discover/Sparks clients expect a job receipt rather than an assignment summary. */
+export const legacyBlogDraftStart = (source: 'discover' | 'spark-theme') =>
+  (req: Request, res: Response, next: NextFunction): void => {
+    void (async () => {
+      const body = record(req.body, 'Blog draft request');
+      const context = appCommissionContext(req, { projectId: null, excludedSourceIds: [], readOnly: false }, body['requestId'] ?? randomUUID());
+      const db = getDb();
+      const { assignment, existing } = await commissionBlogDraft(db, workerPool(), {
+        destination: 'blog', subjectId: `${source}:${jobId(req)}`, length: body['length'],
+      }, context);
+      const job = await getAgentJob(db, assignment.id, context.ownerId);
+      agentJobEvents.emit('assignment', assignment.id);
+      res.status(202).json({ success: true, data: existing ? { status: 'already_running', job } : { status: 'queued', job, steps: [] } });
+    })().catch(next);
+  };
 agentJobsRouter.post('/assignments/manual-blog/preview', wrap(req => {
   const body = record(req.body, 'Manual blog request');
   return prepareManualBlogCommission(getDb(), body, appCommissionContext(req, body['scope'], body['requestId']));
@@ -130,8 +149,8 @@ agentJobsRouter.post('/', wrap((req) => {
   if (body['specialist'] === 'script-visual-designer') {
     throw new ValidationError('Use the script visual request endpoint to capture the saved source safely.');
   }
-  if (body['specialist'] === 'blog-writer' && hasManualBlogExecutor()) {
-    throw new ForbiddenError('Use the explicit manual-blog workforce action. The enabled pilot cannot fall back to a legacy manual writer.');
+  if (body['specialist'] === 'blog-writer') {
+    throw new ForbiddenError('Blog drafts must use the shared workforce content-creation process.');
   }
   const input = body['input'];
   if (input !== undefined && (typeof input !== 'object' || input === null || Array.isArray(input))) throw new ValidationError('Job input must be an object.');
@@ -196,7 +215,7 @@ agentJobsRouter.post('/:id/blog-recheck', wrap(async req => {
 }));
 
 agentJobsRouter.post('/:id/workforce-blog-recheck', wrap(async req => {
-  if (!hasManualBlogExecutor()) throw new ForbiddenError('The manual blog workforce pilot has not been enabled. No legacy recheck was started.');
+  if (!hasManualBlogExecutor()) throw new ForbiddenError('The blog draft worker is unavailable. No recheck was started.');
   const body = record(req.body, 'Workforce recheck action');
   const result = await commissionManualBlogRecheck(getDb(), workerPool(), jobId(req), ownerId(req),
     text(body['requestId'], 'Recheck action ID'), body['post']);

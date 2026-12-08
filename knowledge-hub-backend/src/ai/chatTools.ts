@@ -101,6 +101,7 @@ import { patchSharedWatchlistDraft, readNewWatchlistDraft, readSharedWatchlistDr
 import { getAssetToolDefinitions, isAssetTool, executeAssetTool } from './assetTools.js';
 import { searchKnowledgeGraph as searchGraph } from './graphInference.js';
 import { readPublicPage, readingExcerpt } from '../utils/articleReading.js';
+import { readArticle } from './sourceReader.js';
 import { REVIEW_DECISIONS_DEFINITION, REVIEW_DECISIONS_TOOL, executeReviewDecisions } from './semanticDecisionReview.js';
 import { searchPastChats, readPastChat, PAST_CHAT_SEARCH_DEFAULT_LIMIT, PAST_CHAT_SEARCH_MAX_LIMIT, PAST_CHAT_READ_DEFAULT_MESSAGES } from './chatSessionStore.js';
 
@@ -1231,6 +1232,7 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
           type: 'object',
           properties: {
             url: { type: 'string', description: 'Full http(s) URL of the page to fetch.' },
+            fullDocument: { type: 'boolean', description: 'For public drafting, read the complete original, including the identified item on a roadmap. Returns an error rather than an excerpt if too large.' },
           },
           required: ['url'],
         },
@@ -1276,6 +1278,7 @@ export async function executeToolCall(
     userId?: string | undefined;
     browserOrigin?: string | undefined;
     workforceRequestId?: string | undefined;
+    blogPage?: import('../agents/workforce/blogCommission.js').TrustedChatBlogAction['blogPage'];
     readOnly?: boolean | undefined;
     userMessage?: string | undefined;
     routing?: import('./routingShadow.js').RoutingPrediction | undefined;
@@ -1904,6 +1907,7 @@ export async function executeToolCall(
       try {
         const saved = await saveOutputVersion(db, turn.sessionId, {
           outputId: typeof args['output_id'] === 'string' && args['output_id'] !== '' ? args['output_id'] : undefined,
+          expectedVersion: typeof args.expected_version === 'number' ? args.expected_version : undefined,
           title: typeof args['title'] === 'string' ? args['title'] : undefined,
           kind: typeof args['kind'] === 'string' ? args['kind'] : undefined,
           format: typeof args['format'] === 'string' ? args['format'] : undefined,
@@ -3443,11 +3447,18 @@ export async function fetchWebPage(args: Record<string, unknown>): Promise<unkno
   if (rawUrl === '') return { error: 'url is required' };
 
   try {
-    const { title, text } = await readPublicPage(rawUrl);
+    if (args['fullDocument'] === true) {
+      const article = await readArticle(rawUrl, '');
+      if (article.text.length > 120_000) return { error: 'The complete article exceeds the drafting context; select a smaller original.', url: rawUrl };
+      return { success: true, url: rawUrl, title: article.title, content: article.text, truncated: false, roadmapItemId: article.roadmapItemId,
+        coverage: 'Complete article', method: article.method };
+    }
+    const { title, text, roadmapItemId } = await readPublicPage(rawUrl);
     const excerpt = readingExcerpt(text);
     return {
       success: true,
       url: rawUrl,
+      ...(roadmapItemId && { roadmapItemId }),
       title,
       content: excerpt.text,
       truncated: excerpt.truncated,

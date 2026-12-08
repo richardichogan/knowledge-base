@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Pool } from 'pg';
+import { PGlite } from '@electric-sql/pglite';
+import { readFile } from 'node:fs/promises';
+import { editorialAgent } from '../src/agents/agentIdentity.js';
 
 process.env.DATABASE_URL = 'postgresql://isolated.invalid/podcast-script';
 process.env.NODE_ENV = 'development';
 const { getSpecialist } = await import('../src/agents/index.js');
 const { getFoundryClient } = await import('../src/ai/foundryClient.js');
+const { createPodcastShowNotes } = await import('../src/ai/podcastShowNotes.js');
 const specialist = getSpecialist('podcast-script-writer')!;
 const noteId = '00000000-0000-0000-0000-000000000001';
 const jobId = '00000000-0000-0000-0000-000000000002';
@@ -27,6 +31,90 @@ test('show-notes specialist is available to Athena and requires the current epis
     assert.throws(() => showNotes.parseInput!({ revision }), /revision/);
   }
   assert.deepEqual(showNotes.parseInput!({ revision: 1 }), { revision: 1 });
+});
+
+test('Show Notes retry reuses original platform versions and research; conflicts and cancellation never attach a partial package', async t => {
+  const pg = new PGlite();
+  const db = new Pool({ connectionString: 'postgresql://isolated.invalid/show-notes' });
+  t.after(async () => { await db.end(); await pg.close(); });
+  await pg.exec(`CREATE TABLE ai_chat_sessions(id UUID PRIMARY KEY, title TEXT, persona TEXT, selected_skill_id TEXT, excluded_sources JSONB);
+    CREATE TABLE podcast_episodes(note_id UUID PRIMARY KEY, revision INT, show_notes_note_id UUID, show_notes_session_id UUID, updated_at TIMESTAMPTZ);
+    CREATE TABLE notes(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), content TEXT, project_id TEXT, created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW(), linked_items TEXT[] DEFAULT '{}', status TEXT DEFAULT 'active');
+    CREATE TABLE agent_jobs(id UUID PRIMARY KEY, input JSONB);`);
+  await pg.exec(await readFile(new URL('../src/db/migrations/043_chat_outputs_decisions.sql', import.meta.url), 'utf8'));
+  const report = 'Reference limitations: no URLs were verified in the transcript.';
+  await pg.query('INSERT INTO agent_jobs VALUES ($1,$2)', [jobId, { showNotesReferenceReport: report }]);
+  await pg.query('INSERT INTO ai_chat_sessions(id) VALUES ($1)', [jobId]);
+  await pg.query('INSERT INTO podcast_episodes VALUES ($1,1)', [noteId]);
+  const savedTitles = ['TITLES AND METADATA', 'YouTube show notes', 'Spotify show notes', 'Social campaign', 'Bluesky daily posts'];
+  for (const [index, title] of savedTitles.entries()) {
+    const output = await pg.query<{ id: string }>('INSERT INTO chat_outputs(session_id,title) VALUES ($1,$2) RETURNING id', [jobId, title]);
+    await pg.query(`INSERT INTO chat_output_versions(output_id,version,content,author) VALUES ($1,1,$2,'user')`,
+      [output.rows[0]!.id, [report, 'Episode title\nDiscussion.', 'Episode title\n<p>Discussion.</p>'][index] ?? 'Saved campaign copy.']);
+  }
+  const changeDependency = () => pg.query(`INSERT INTO chat_output_versions(output_id,version,content,author)
+    SELECT o.id,MAX(v.version)+1,'Edited by user','user' FROM chat_outputs o JOIN chat_output_versions v ON v.output_id=o.id
+    WHERE o.title='Social campaign' GROUP BY o.id`);
+  let mode: 'conflict' | 'cancel' | 'attachment' | 'cancel-attachment' = 'conflict';
+  let controller = new AbortController();
+  const authored: string[] = [];
+  let attachments = 0;
+  const query = async (sql: string, values?: unknown[]) => {
+    if (sql.includes('FROM podcast_episodes e JOIN notes')) return { rows: [{ note_id: noteId, revision: 1, content: '{"title":"Episode"}',
+      transcript: 'Original episode transcript.', prep_session_id: null, show_notes_note_id: null, script_cards: [] }], rowCount: 1 };
+    if (sql.includes('FROM athena_memories')) return { rows: [], rowCount: 0 };
+    if (sql.includes('INSERT INTO ai_authored_content')) { authored.push(String(values?.[1])); return { rows: [], rowCount: 1 }; }
+    if (sql.includes('INSERT INTO notes ') || sql.includes('SET show_notes_note_id=')) attachments++;
+    const r = await pg.query(sql, values);
+    if (mode === 'cancel' && sql.includes('INSERT INTO chat_output_versions')) controller.abort();
+    if (mode === 'cancel-attachment' && sql.includes('SET show_notes_note_id=')) controller.abort();
+    return { ...r, rowCount: r.affectedRows || r.rows.length };
+  };
+  t.mock.method(db, 'query', query);
+  let editBeforeAttach = false;
+  t.mock.method(db, 'connect', async () => {
+    if (editBeforeAttach) { editBeforeAttach = false; await changeDependency(); }
+    return { query, release() {} };
+  });
+  t.mock.method(globalThis, 'fetch', async () => assert.fail('A retry must not repeat live research'));
+  const writer = t.mock.method(getFoundryClient('podcast-script'), 'chatBulk', async messages => {
+    assert.equal(editorialAgent.getStore(), 'echo');
+    const evidence = JSON.parse(messages.at(-1)!.content);
+    assert.equal(evidence.research, report);
+    assert.equal(evidence.transcript, 'Original episode transcript.');
+    assert.deepEqual(evidence.requested, ['Blog show notes', 'Companion blog post']);
+    assert.ok(evidence.existing.some((item: { title: string }) => item.title === 'TITLES AND METADATA'));
+    return JSON.stringify({ 'Blog show notes': 'Episode notes.', 'Companion blog post': 'Episode article.' });
+  });
+  t.mock.method(getFoundryClient('discover-editorial'), 'chat', async () => {
+    assert.equal(editorialAgent.getStore(), 'momus');
+    if (mode === 'conflict') await changeDependency();
+    return JSON.stringify({ pass: true, reason: 'Uses the transcript.' });
+  });
+  const run = () => createPodcastShowNotes(db, noteId, 1, { jobId, signal: controller.signal, progress: message => {
+    if (mode === 'attachment' && message === 'Saving show notes to the episode') editBeforeAttach = true;
+  } });
+  await assert.rejects(run(), /outputs changed/);
+  mode = 'cancel';
+  await assert.rejects(run(), { name: 'AbortError' });
+  assert.deepEqual(authored, []);
+  assert.equal((await pg.query('SELECT id FROM chat_outputs')).rows.length, 5);
+  mode = 'attachment';
+  controller = new AbortController();
+  await assert.rejects(run(), /outputs changed/);
+  assert.equal((await pg.query('SELECT id FROM chat_outputs')).rows.length, 7);
+  assert.deepEqual(authored, ['echo', 'echo']);
+  assert.equal(writer.mock.callCount(), 3);
+  assert.equal(attachments, 0);
+  mode = 'cancel-attachment';
+  await assert.rejects(run(), { name: 'AbortError' });
+  assert.equal(attachments, 2, 'The note insert and episode update were attempted before cancellation');
+  assert.equal((await pg.query('SELECT id FROM notes')).rows.length, 0);
+  assert.deepEqual((await pg.query('SELECT revision,show_notes_note_id,show_notes_session_id FROM podcast_episodes')).rows,
+    [{ revision: 1, show_notes_note_id: null, show_notes_session_id: null }]);
+  assert.deepEqual(authored, ['echo', 'echo'], 'Only the two earlier committed Output versions have an authorship receipt');
+  assert.equal(writer.mock.callCount(), 3, 'Completed batches are not rewritten on the attachment retry');
 });
 
 for (const mode of ['save', 'changed-before-run', 'changed-during-run', 'changed-prep-during-run', 'stale-attempt', 'abort'] as const) {

@@ -1,11 +1,13 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { InlineLoading } from '@carbon/react';
 import { api, type BlogJobResult } from '../../services/api';
-import { describeApiError } from '../../services/apiError';
+import type { AssignmentSummary } from '../../types/agentJobs';
+import { describeApiError, requireApiData } from '../../services/apiError';
 import { AppDialog } from '../AppDialog';
 import { BlogDraftEditor, type BlogPublishSource } from './BlogPublishModal';
+import { blogJobPollInterval, blogTeamWorking, TEAM_POLL_MS } from './blogReviewState';
 
 function isBlogJobResult(value: unknown): value is BlogJobResult {
   if (!value || typeof value !== 'object') return false;
@@ -37,6 +39,7 @@ export const BlogJobHost: React.FC = () => {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const id = new URLSearchParams(location.search).get('blogJob');
+  const assignmentRef = useRef<AssignmentSummary | null>(null);
   const query = useQuery({
     queryKey: ['blog-job', id],
     queryFn: async () => {
@@ -47,8 +50,24 @@ export const BlogJobHost: React.FC = () => {
       return response.data;
     },
     enabled: !!id, retry: false, refetchOnWindowFocus: false,
-    refetchInterval: state => state.state.data?.status === 'queued' || state.state.data?.status === 'running' ? 5000 : false,
+    refetchInterval: state => blogJobPollInterval(state.state.data?.status, assignmentRef.current),
   });
+  const assignmentId = isBlogJobResult(query.data?.result) ? query.data.result.workforceAssignmentId : undefined;
+  const assignmentQuery = useQuery({
+    queryKey: ['blog-job-assignment', assignmentId],
+    queryFn: async () => requireApiData(await api.getWorkforceAssignment(assignmentId ?? '')),
+    enabled: !!assignmentId, retry: false, refetchOnWindowFocus: false,
+    refetchInterval: state => blogTeamWorking(state.state.data) ? TEAM_POLL_MS : false,
+  });
+  const team = blogTeamWorking(assignmentQuery.data);
+  assignmentRef.current = assignmentQuery.data ?? null;
+  const teamWasWorking = useRef(false);
+  const { refetch: refetchJob } = query;
+  useEffect(() => {
+    // The team's last save lands just before the assignment completes, so read the finished draft once more.
+    if (teamWasWorking.current && !team) void refetchJob();
+    teamWasWorking.current = !!team;
+  }, [team, refetchJob]);
   if (!id) return null;
   const close = (): void => {
     const params = new URLSearchParams(location.search);
@@ -72,7 +91,7 @@ export const BlogJobHost: React.FC = () => {
     } : undefined;
     const itemId = result.subjectId.startsWith('discover:') ? result.subjectId.slice('discover:'.length) : undefined;
     if (source || itemId) return <BlogDraftEditor key={id} jobId={id} initial={result} title={job.subjectTitle}
-      {...(source ? { source } : itemId ? { itemId } : {})} onClose={close} />;
+      team={team} {...(source ? { source } : itemId ? { itemId } : {})} onClose={close} />;
   }
   const error = query.error ?? (job?.status === 'failed'
     ? new Error(job.error ?? 'The blog specialist could not start a draft.')

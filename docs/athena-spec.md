@@ -1696,10 +1696,10 @@ in place; selecting an item never generates an assessment or approves an action.
 Today keeps its existing work groups and selectable meeting/podcast preparation.
 Discover retains article views, CFPs, mailbox filters and Watchlist evidence and
 history. Article selection opens the details directly, without an Explore
-button. Thumbs down is the single dismissal control for For you and Shelved:
-it archives the article and counts as one negative source-ranking point,
-matching an ordinary manual archive, rather than the former two points.
-There is no separate Not interested button. Thumbs up still counts as two
+button. Dismiss (beside Save in For you and Shelved) removes an article from
+the list and is neutral: it never changes source ranking, and neither does
+Archive. Thumbs down also archives the article and is the only negative
+source-ranking signal, counting as one point. Thumbs up counts as two
 positive points; saved/blog items retain their Archive action.
 Article controls, including feedback votes, Save, state changes and creation
 actions, remain available in the reading pane's compact article toolbar. Left cards use a
@@ -1781,6 +1781,46 @@ rejects the entire protected passage patch set. Ambiguous quotations and
 whole-piece omissions are not converted into unrestricted rewrites. A revision
 does not certify itself; the fixed controller still requires independent recheck.
 
+For Microsoft 365 roadmap item links, Iris reads the complete entry in
+Microsoft's release-communications feed, requiring both the GUID and the item
+link to match the requested ID. A locale-specific roadmap landing page, an
+adjacent feature, the cached Discover snippet and generic extraction are not
+substitutes. The selected ID travels with the research and author input.
+An older checkpoint without that identity needs new research, not a revision
+of the old prose. Momus checks the body against the selected item, not just
+its source footer; a subject mismatch blocks readiness.
+
+Passage review keeps a linked sentence intact. Link labels and quotations
+are context, not independent revision targets. The editor may correct the
+surrounding prose but cannot change the protected bytes. A rejected edit
+invalidates the entire proposed revision; nothing is published or approved.
+
+Public copy has one authoring entry point, `createContentDraft`: Calliope writes
+blogs, social copy and newsletters; Echo writes podcast products. A commission
+returns copy, not a saved draft, approval, schedule or delivery receipt. The
+caller supplies the selected originals and retains its own editor, version
+checks and delivery action. Chat passes a turn-local reference rather than
+rewriting reviewed copy. Discover can send a reviewed quick post directly to
+the CMS; it does not need a Publishing slot.
+
+The following cases specify observable behaviour. They are regression cases
+in the repository, not a report of test execution or production delivery.
+
+| Requirement | Regression proof (backend `scripts/`) |
+|---|---|
+| Read item 582559, not the roadmap landing page; refuse missing, duplicate or mismatched entries before authoring | `blog-quick-take.test.ts`: “roadmap authorship reads only the entry with the selected Microsoft link and GUID” |
+| A source footer alone does not establish that the draft covers the commissioned subject | `blog-editorial-quality.test.ts`: “a roadmap citation does not make an article about a different subject ready” |
+| Fix surrounding prose, retain the exact anchor and reject a changed label | `blog-editorial-quality.test.ts`: “a linked sentence stays in context” |
+| Reject an invalid batch without applying earlier valid edits | `blog-editorial-quality.test.ts`: “a later invalid team edit rejects the entire candidate” |
+| Discover and chat use the same specialist roles; a failed critique releases no copy | `content-drafting.test.ts`: “Discover and chat commission Calliope” |
+| Keep the selected website or Spark as the original; a different article, a cached teaser, mixed Spark versions or a link requested only for readers cannot stand in for it | `content-drafting.test.ts`: “the selected article must be read” and “a selected Spark needs its own complete version” |
+| Return the reviewed copy unchanged in chat; never stream substitute prose, save it after rejection, or commission a different Discover item | `focused-context.test.ts`: “public copy cannot be replaced by general chat or saved without a receipt” |
+| Bind a chat commission to its selected Discover item or the selected Spark's actual theme; only the owner can poll its draft receipt | `agent-workforce.test.ts`: “chat drafting binds owner”, “a chat blog from a selected Spark” and “explicit edited-draft recheck” |
+| Send the exact reviewed quick post from Discover without scheduling; changing the copy, item or owner makes no CMS call | `blog-publishing.test.ts`: “Discover sends the reviewed draft directly” (HTTP route with a fixture CMS) |
+| Use the selected original for scheduled public writing, not an adjacent roadmap entry; ordinary internal summaries keep their existing writer | `managed-jobs.test.ts`: “scheduled public writing requires the selected original” |
+| Use saved research for a Think newsletter; a rejected candidate must leave the original note unchanged | `chat-research.test.ts`: “a Think newsletter uses the saved research” |
+| Resume Show Notes without repeating research or rewriting completed Outputs. A changed dependency or cancellation rolls back the active batch or attachment, not earlier committed batches | `podcast-script-worker.test.ts`: “Show Notes retry reuses original platform versions and research” |
+
 Assignment chat notices use a transactional outbox: the assistant message,
 conversation timestamp and event receipt commit together. Retries do not
 duplicate a notice, superseded events do not announce stale states, and a
@@ -1845,11 +1885,11 @@ theme membership and the originating conversation's exclusion/project snapshot.
 It does not give a specialist a database or unrestricted private search.
 The agreed format and instruction are retained. The app-facing prepare/commission
 API binds source versions, owner, originating action and the approved numeric
-profile; preparation does not call a model. The existing explicit Start drafting
-and Generate again actions now check the server's workforce capability. Disabled
-pilot installations keep their legacy writer; enabled installations use the
-bounded team and surface missing-profile/source failures without a legacy
-fallback. These convenience actions retain automatic author/voice grounding
+profile; preparation does not call a model. Start drafting and Generate again
+commission the bounded team. An unavailable worker, missing profile or
+unreadable source is an error, not permission to use a legacy writer. Direct
+publication in Discover remains a separate explicit action, not a scheduler
+handoff. These convenience actions retain automatic author/voice grounding
 through a trusted bounded selector: up to 12 applicable active memories, three
 voice samples, three related authored posts, up to five earlier links for a
 Quick take, and six relevant user-authored messages from each of at most two
@@ -1889,8 +1929,7 @@ unchanged saved evidence and original draft. It does not resume/refill the old
 assignment, conduct fresh research, invoke an author or grant another automatic
 revision. Retries reuse their request identity. Original source, conversation and
 checkpoint versions are revalidated; changed evidence is not silently refreshed.
-Legacy recheck cannot accept workforce drafts, including when the pilot is
-disabled. The submitted candidate and its explicitly unverified editor projection
+Legacy recheck cannot accept workforce drafts. The submitted candidate and its explicitly unverified editor projection
 are saved in the commissioning transaction, before a reviewer can claim the job.
 A failed save rolls back both the assignment and job. The saved candidate remains
 accessible if review has not started, fails, is cancelled or waits for attention;
@@ -1899,9 +1938,11 @@ follow a cancelled pre-review checkpoint back through its version-bound lineage
 to real accepted evidence/original-draft provenance. This does not fabricate an
 accepted review or weaken the publishing gate.
 
-`ATHENA_WORKFORCE_MANUAL_BLOG` defaults to disabled. Only an explicit enablement
-registers the concrete executor, and that flag cannot supply a missing
-owner-approved numeric budget. No numeric profile is seeded by the migrations.
+At the initial pilot rollout, `ATHENA_WORKFORCE_MANUAL_BLOG` defaulted to
+disabled and explicitly gated executor registration. The flag has since been
+removed: the executor and workforce readiness checks now register at startup.
+No numeric profile is seeded by migrations, and startup does not invent an
+owner-approved budget.
 The adapter/API
 code is not proof of SQL race correctness, editorial quality, full existing-UI
 integration or accepted operational pilot evidence. Those remain rollout gates,
@@ -1922,9 +1963,9 @@ The backend includes `npm run workforce:setup -- --help`. Setup is explicit,
 does not generate content or publish, and never starts a worker. From
 `knowledge-hub-backend`, use `npm run workforce:setup -- --check --owner <id>`
 for read-only configuration readiness. The owner is the actual authenticated
-application ID, not a display name; existing development authentication uses
-`dev-user`. Missing migrations/profile or an unset executor flag produces a
-nonzero readiness result with the next required step.
+application ID, not a display name; development against shared production data
+uses the same Microsoft sign-in and owner identity. Missing migrations/profile produces a nonzero readiness result
+with the next required step.
 
 After draining incompatible workers, run
 `npm run workforce:setup -- --apply --owner <id> --calls <approved-count> --tokens <approved-total> --minutes <approved-duration> --approve --workers-drained`.
@@ -1936,18 +1977,18 @@ an immutable owner-approved budget version. Repeating the current limits reuses
 the current enabled profile; changing limits creates a version rather than
 altering a running assignment's allowance. Existing profiles are not disabled.
 
-Start the local backend with `ATHENA_WORKFORCE_MANUAL_BLOG=true` after setup;
-keep its development mode and local worker-pool isolation. In Discover or Spark,
+Start the local backend after setup; keep its development mode and local
+worker-pool isolation. In Discover or Spark,
 use the existing Start drafting action, choose Quick take/Article and inspect
 the named stages in Background work. Open the saved candidate through its result
 link. Editing stops automatic application; Recheck saves the submitted candidate
 and commissions a separate Momus-only review. Publishing remains gated by the
 exact reviewed content and the existing explicit send action. A configuration
 readiness result is not operational or editorial acceptance evidence.
-When the executor flag is enabled, startup also checks the tracked workforce
-migrations and required runtime columns before starting any jobs. Incomplete
-setup keeps readiness failed with a setup-specific error, rather than admitting
-requests to a worker that cannot run them. The setup command uses the same check.
+Startup checks the tracked workforce migrations and required runtime columns
+before starting any jobs. Incomplete setup keeps readiness failed with a
+setup-specific error, rather than admitting requests to a worker that cannot
+run them. The setup command uses the same check.
 
 Specialist execution uses owned, renewable leases. Startup does not requeue
 another worker's unexpired attempt; recovery only claims expired work in the

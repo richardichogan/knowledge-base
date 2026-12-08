@@ -146,6 +146,7 @@ export function requestsOpenNoteEdit(history: ConversationMessage[], userMessage
 
 const IN_CHAT_ONLY = /\b(?:in (?:the |this )?chat|here in (?:the )?chat|in your reply|just (?:tell|show) me|(?:don['’]?t|do not|without) (?:edit(?:ing)?|chang(?:e|ing)|updat(?:e|ing)|touch(?:ing)?|sav(?:e|ing)|overwrit(?:e|ing)|add(?:ing)? (?:it )?to) (?:the |my |this )?(?:note|document|article|post))\b/i;
 const OTHER_DESTINATION = /\b(?:sparks?|tasks?|plan\s+board|to-?do|calendar|remember|from\s+now\s+on)\b/i;
+export const draftRequestedInChat = (message: string): boolean => IN_CHAT_ONLY.test(dialogueRequestText(message));
 const CONTENT_VERB = /\b(?:draft|write|rewrite|re-write|redraft|regenerate|redo|create|produce|generate|compose|add|include|incorporate|integrate|insert|append|put|weave|expand|extend|shorten|condense|tighten|trim|polish|improve|rework|restructure|reorder|rephrase|reword|amend|update|edit|change|fix|correct|replace|remove|delete|apply|merge|make)\b/i;
 const CONTENT_NEED = /\b(?:needs? to (?:be|go|include|mention|say|cover)|should (?:be (?:included|added|mentioned)|include|mention|say|cover)|i need (?:a|an|the)\b)/i;
 const POLITE_REQUEST = /^(?:please\s+)?(?:can|could|would|will) you\b/i;

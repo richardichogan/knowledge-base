@@ -45,6 +45,8 @@ import type { LlmMessage, LlmToolChoice } from './foundryClient.js';
 import type { ToolImages } from './chatTools.js';
 import { buildAiContext, assembleMessages, assembleSmallTalkMessages } from './contextBuilder.js';
 import { getToolDefinitions, executeToolCall } from './chatTools.js';
+import { CHAT_DRAFT_TOOL, ChatContentDrafts, chatDraftTool, requestsPublicDraft } from './chatContentDraft.js';
+import { editorialAgent } from '../agents/agentIdentity.js';
 import { scrubExcludedHistory } from '../services/knowledge/historyScrub.js';
 import { pageHasExcludedSource } from '../services/knowledge/pageExclusions.js';
 import { AI_MAX_TOOL_ITERATIONS, AI_WRAP_UP_ROUND_MIN_MS, SHOW_NOTES_MAX_TOOL_ITERATIONS, AI_CHAT_MAX_TOKENS, AI_REASONING_MODEL_MAX_TOKENS, AI_CONVERSATION_TURN_BUDGET_MS, AI_MIN_TOOL_ROUND_BUDGET_MS } from '../config/constants.js';
@@ -76,7 +78,7 @@ import { deferredTurnTraceRecorder, recordTurnTrace, setTraceProject, withTurnTr
 import { guardArgumentLinks, guardLinks, linkBlockedMessage, linkFixNote, linkRepairInstruction, toolEvidence, type LinkFix } from './linkFinder.js';
 import { activeTopicHistory, excludeUnrelatedPage, excludeUnrelatedWorkstream, startRoutingShadow, type RoutingPrediction } from './routingShadow.js';
 import { readStructuredResult } from './knowledge/structuredReading.js';
-import { chatDraftNoteAction, executionFollowThroughRepair, isConversationalTurn, isDiscussionOnlyTurn, requestsOpenNoteEdit, requestsWholePieceRewrite, requestsWrittenContent, unconfirmedNoteEditClaim, workingDraftNoteId } from './dialoguePolicy.js';
+import { chatDraftNoteAction, draftRequestedInChat, executionFollowThroughRepair, isConversationalTurn, isDiscussionOnlyTurn, requestsOpenNoteEdit, requestsWholePieceRewrite, requestsWrittenContent, unconfirmedNoteEditClaim, workingDraftNoteId } from './dialoguePolicy.js';
 
 const RAG_USED_LIMIT = 10;
 const TOOL_ERROR_LOG_CHARS = 400;
@@ -225,6 +227,7 @@ async function finalLinkCheck(reply: string, userMessage: string, history: Conve
   await recordTurnTrace('links.final_check', { checked: guard.checked, fixed: guard.fixed, unresolved: guard.unresolved });
   hooks?.onReset?.();
   if (guard.unresolved.length > 0) return linkBlockedMessage(guard.unresolved);
+  if (draftRequestedInChat(userMessage)) return 'A link needs correcting before the reviewed copy can be returned unchanged.';
   return `${guard.text}\n\n${linkFixNote(guard.fixed)}`;
 }
 
@@ -296,7 +299,7 @@ async function smallTalkTurn(
   return response.content ?? '';
 }
 
-async function resolveSkillContext(db: Pool, persona: string | undefined, sessionId: string | undefined, allowAutomatic: boolean): Promise<string> {
+export async function resolveSkillContext(db: Pool, persona: string | undefined, sessionId: string | undefined, allowAutomatic: boolean): Promise<string> {
   const [skills, selectedId] = await Promise.all([listSkills(db), sessionId ? getSessionSkill(db, sessionId) : Promise.resolve(null)]);
   const selected = selectedId ? skills.find(skill => skill.id === selectedId) : undefined;
   if (selectedId && (!selected || selected.status !== 'active')) {
@@ -346,7 +349,8 @@ async function conversationTurn(
   const recordDeferred = deferredTurnTraceRecorder();
   if (recordDeferred) hooks.traceBackground?.(event => { void recordDeferred('turn.background', event); });
   hooks.signal?.throwIfAborted();
-  if (isLightSmallTalk(userMessage, hooks)) return smallTalkTurn(db, history, userMessage, model, persona, sessionId, hooks);
+  const editorialPersona = persona === 'blog_post' || persona === 'podcast_show_notes';
+  if (isLightSmallTalk(userMessage, hooks) && !requestsPublicDraft(userMessage, history, editorialPersona)) return smallTalkTurn(db, history, userMessage, model, persona, sessionId, hooks);
   const routingExcluded = new Set(sessionId !== undefined
     ? (await getExcludedSources(db, sessionId)).map(source => source.id) : []);
   if (hooks.referenceExclusionIds && [...routingExcluded].some(id => !hooks.referenceExclusionIds!.includes(id))) {
@@ -556,7 +560,12 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
 
   const client = getFoundryClient('chat').scoped({ persona, sessionId });
   hooks.onActivity?.('Loading tools');
-  const allTools = [...await getToolDefinitions(), ...(design ? DESIGN_CHAT_TOOLS : []),
+  const publicDrafts = new ChatContentDrafts();
+  // The Documents page sends a bounded preview, not an original. A supplied Show Notes transcript has no record ID.
+  if (!pageExcluded && persona === 'podcast_show_notes' && pageContext?.type === 'document' && !pageContext.id && pageContext.detail) {
+    publicDrafts.add('open', pageContext.detail);
+  }
+  const allTools = [...await getToolDefinitions(), chatDraftTool, ...(design ? DESIGN_CHAT_TOOLS : []),
     ...(toolContext.buildSpecId ? BUILD_CHAT_TOOLS : []),
     ...(toolContext.useCaseId ? USE_CASE_CHAT_TOOLS : []),
     ...(toolContext.podcastOwner ? PODCAST_CHAT_TOOLS : []), ...(localFolders.length > 0 ? LOCAL_FILE_TOOLS : [])];
@@ -588,7 +597,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   const supportsScope = (name: string, scope = retrievalScope, projectId = strictProjectId): boolean => {
     const filtered = scope !== undefined && Object.keys(scope.filter).length > 0;
     if (!filtered && projectId === null) return true;
-    if (name === LOAD_TOOLS || WRITE_TOOLS.has(name)) return true;
+    if (name === LOAD_TOOLS || name === CHAT_DRAFT_TOOL || WRITE_TOOLS.has(name)) return true;
     if (name === 'search_knowledge_base' || name === 'read_knowledge_record' || name === 'read_note_tags') return true;
     if (name === 'fetch_web_page') return filtered && projectId === null;
     // Other readers do not enforce content filters. Structured queries and Design reads enforce project IDs only.
@@ -620,6 +629,27 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     ? noteOpen && !pageExcluded ? toolContext.noteId : chatDraft?.tool === 'update_note' ? chatDraft.noteId
       : requestsOpenNoteEdit(safeHistory, userMessage) ? workingDraftNoteId(safeHistory) ?? undefined : undefined : undefined;
   const researchDraftInstructions = JSON.stringify({ history: safeHistory.slice(-12), request: userMessage });
+  const publicCommission = !discussionOnly && !design && !toolContext.buildSpecId && !toolContext.useCaseId
+    && requestsPublicDraft(userMessage, safeHistory, editorialPersona || routing.editorialExchange === true);
+  const inChat = draftRequestedInChat(userMessage);
+  const isDraftHandoff = (args: Record<string, unknown>): boolean => args.specialist === 'blog-writer'
+    || args.specialist === 'chat-researcher' && args.updateDraftAfterResearch === true
+    || (args.specialist === 'podcast-script-writer' || args.specialist === 'podcast-show-notes-writer' || args.specialist === 'podcast-recording-teaser-writer')
+      && (!toolContext.podcastOwner || args.subjectId === toolContext.podcastOwner);
+  const blogPage = !pageExcluded && pageContext?.id
+    ? pageContext.type === 'discover item' || pageContext.type === 'email' ? { type: 'discover' as const, id: pageContext.id }
+      : pageContext.type === 'spark' || pageContext.type === 'spark-theme' ? { type: pageContext.type, id: pageContext.id } as const : undefined
+    : undefined;
+  let draftFailure = '';
+  let draftReceipt = '';
+  const canDraft = permittedTools.some(tool => tool.function.name === CHAT_DRAFT_TOOL);
+  if (publicCommission && canDraft) catalog.load([CHAT_DRAFT_TOOL]);
+  const checkDraftScope = async (): Promise<void> => {
+    if (sessionId && (await getExcludedSources(db, sessionId)).some(source => !excluded.has(source.id))) {
+      publicDrafts.clear();
+      throw new ConflictError('The source exclusions changed; draft again using the current scope.', 'CHAT_EXCLUSIONS_CHANGED');
+    }
+  };
   if (chatDraft) catalog.load([chatDraft.tool]);
   if (/^I confirm all editors are saved and closed: [0-9a-f-]{36}$/i.test(userMessage.trim())) {
     catalog.loadPermitted(['hand_off_to_specialist']);
@@ -631,6 +661,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   if (priorDiagramSave) await recordTurnTrace('action.prior', priorDiagramSave);
   const runtimeCapabilities = [
     '## Current chat runtime capabilities (authoritative for this turn)',
+    ...(canDraft ? ['Public copy (newsletters, blog, social or podcast): use draft_public_content, not your own prose. Read the selected sources first. Its draftRef stands for the exact reviewed copy. Use that reference alone as content/markdown in the normal authorised note, edit or Output tool, or as the entire reply for an explicit chat-only draft. A ref is not a save. Continue using the blog-writer handoff for a Discover item or Spark theme blog, which has its own draft editor. Do not commission public copy for a discussion, a formatting-only change or to save text the user already supplied.'] : []),
     `Persona: ${persona ?? 'general'}. ${hooks.readOnlyTools === true ? 'Read-only turn: mutation tools are withheld.' : 'Only the supplied tools can perform actions.'}`,
     `Protected live-note editing: ${permittedTools.some(tool => tool.function.name === 'propose_note_edit') ? 'available; explicitly requested edits apply and save automatically through the live editor. delivery=preview only for an explicitly requested preview. The tool acceptance is not a save receipt: the editor reports save success or failure. Do not tell Richard to click Apply for ordinary edits.' : 'unavailable in this turn'}.`,
     'When Iris is researching for an explicitly requested Think draft, create the draft first if needed, then set updateDraftAfterResearch on the Iris handoff. If the user asks for a new or separate draft, create it rather than using the open note. Athena will use the saved research to update that same draft after every editor has saved and closed. Do not enable this for research-only requests or chat-only answers. A queued handoff is not a completed draft.',
@@ -785,7 +816,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     const roundTimeoutMs = Math.max(remainingBudgetMs, AI_MIN_TOOL_ROUND_BUDGET_MS);
     // Streams when someone is following live, or when a specific deployment is chosen (only the streaming call takes one).
     const response = hooks.onDelta !== undefined || hooks.modelRoute !== undefined
-        ? await client.chatWithToolsStream(model, messages, tools, maxTokens, roundToolChoice, roundTimeoutMs, hooks.onDelta ?? NOT_FOLLOWED_LIVE, hooks.signal, hooks.modelRoute, {
+        ? await client.chatWithToolsStream(model, messages, tools, maxTokens, roundToolChoice, roundTimeoutMs, publicCommission || publicDrafts.size ? NOT_FOLLOWED_LIVE : hooks.onDelta ?? NOT_FOLLOWED_LIVE, hooks.signal, hooks.modelRoute, {
         ...(hooks.codeFiles !== undefined && hooks.codeFiles.ids.length > 0 && {
           builtInTools: [{ type: 'code_interpreter', container: { type: 'auto', file_ids: hooks.codeFiles.ids } }],
         }),
@@ -797,7 +828,33 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       return incomplete('I ran out of road before I could finish this one. Some of it got done, but not all of it. Want me to pick up where I left off?');
     }
     if (response.toolCalls.length === 0) {
-      const reply = response.content ?? '';
+      let reply = response.content ?? '';
+      if (draftReceipt) return draftReceipt;
+      const reviewedCopy = inChat ? publicDrafts.resolve(reply) : undefined;
+      if (reviewedCopy !== undefined) {
+        await checkDraftScope();
+        const constraint = hooks.beforeReply?.();
+        if (constraint) throw new Error(`The required evidence could not be established: ${constraint}`);
+        const checked = await guardLinks(reviewedCopy, linkOptions());
+        if (checked.unresolved.length) return linkBlockedMessage(checked.unresolved);
+        if (checked.fixed.length) return 'A link needs correcting before the reviewed copy can be returned unchanged.';
+        hooks.onReset?.();
+        return reviewedCopy;
+      } else if (reply.includes('[[draft:')) {
+        if (inChat || !publicDrafts.resolve(reply)) throw new Error('Only the unchanged reviewed draft can be returned in chat.');
+        if (wrapUp) return 'The reviewed draft was not saved to its destination.';
+        messages.push({ role: 'user', content: '[Use the authorised editor or Output tool with the unchanged draftRef. A reply is not a save.]' });
+        continue;
+      } else if (publicCommission || publicDrafts.size || draftFailure) {
+        if (draftFailure) return draftFailure;
+        if (!canDraft) return 'The specialist author is not available in this turn. No public draft was produced.';
+        if (wrapUp) return publicDrafts.size ? 'The reviewed draft was not delivered to its destination.' : 'No specialist draft was produced.';
+        messages.push({ role: 'user', content: publicDrafts.size
+          ? '[Use the exact reviewed draftRef in the requested destination, not your own prose.]'
+          : '[Authoring boundary: read the selected originals and call draft_public_content, or commission the source-specific blog writer. A search result is not the original.]' });
+        hooks.onReset?.();
+        continue;
+      }
       if (activitySurveyNeedsSources && !originalSourceRead) {
         if (activitySourceRepair || wrapUp) throw new Error('The activity survey finished, but original-source evidence was not retrieved. No unsupported synthesis was accepted.');
         activitySourceRepair = true;
@@ -993,6 +1050,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       let result: unknown;
       let directRead = false;
       const requestedArgs = parseToolArgs(call.function.arguments);
+      let usedReviewedCopy = false;
       await recordTurnTrace('tool.request', { callId: call.id, name: call.function.name, arguments: requestedArgs });
       const diagramRead = call.function.name === 'read_diagram';
       const wholeReadRequested = (call.function.name === 'read_knowledge_record' || diagramRead) && sessionId !== undefined
@@ -1018,6 +1076,12 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
             ? 'This permitted capability is not loaded. Use load_tools first; no action was executed.'
             : hooks.readOnlyTools === true ? READ_ONLY_REFUSAL : 'This capability is prohibited by the current permission or retrieval scope; no action was executed.');
         }
+        if (publicCommission && inChat && WRITE_TOOLS.has(call.function.name)) {
+          throw new Error('This draft was requested in chat. No save or handoff was made.');
+        }
+        if (call.function.name === 'hand_off_to_specialist' && publicCommission && !isDraftHandoff(requestedArgs)) {
+          throw new Error('This specialist handoff does not fulfil the public draft request. No work was commissioned.');
+        }
         if (call.function.name === LOAD_TOOLS) {
           const names = catalog.requestedNames(requestedArgs['names']);
           const declaration = requestedArgs['retrievalScope'] === undefined ? undefined : declaredRetrievalScope(requestedArgs['retrievalScope']);
@@ -1030,6 +1094,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
               const project = await db.query('SELECT id FROM projects WHERE id=$1', [declaration.projectId]);
               if (project.rows.length === 0) throw new Error('The declared workstream ID does not exist.');
             }
+            if (declaredScopeKey !== key) publicDrafts.clear();
             declaredScopeKey = key;
             retrievalScope = declaration.scope;
             strictProjectId = declaration.projectId;
@@ -1074,19 +1139,49 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
               toolArguments = JSON.stringify(args);
             }
           }
+          let authoredBy: 'calliope' | 'echo' | undefined;
+          if ((canDraft || publicCommission) && ['create_note_draft', 'update_note', 'save_output', 'propose_note_edit', 'update_podcast_recording_teaser', 'update_podcast_script'].includes(call.function.name)) {
+            const rawArgs = parseToolArgs(toolArguments);
+            if (inChat && (publicCommission || publicDrafts.size)) throw new Error('The requested draft belongs in the chat reply, not in a saved document.');
+            const resolved = publicDrafts.materialize(call.function.name, rawArgs,
+              publicCommission || rawArgs.contentType === 'blog' && requestsWrittenContent(userMessage));
+            if (JSON.stringify(resolved) !== JSON.stringify(rawArgs)) {
+              await checkDraftScope();
+              authoredBy = publicDrafts.ownerOf(rawArgs);
+              usedReviewedCopy = true;
+              toolArguments = JSON.stringify(resolved);
+            }
+          }
           if (LINK_CHECKED_TOOLS.has(call.function.name) && hooks.readOnlyTools !== true) {
-            toolArguments = await checkToolLinks(call.function.name, toolArguments);
+            const checked = await checkToolLinks(call.function.name, toolArguments);
+            if (authoredBy && checked !== toolArguments) throw new Error('A link in the reviewed draft needs correcting. The changed copy must be reviewed before saving.');
+            toolArguments = checked;
           }
           const execute = async (argumentsJson: string): Promise<unknown> => {
             return withTurnSpan(call.function.name, 'tool', async () => {
             await recordTurnTrace('tool.execution', { callId: call.id, name: call.function.name, arguments: parseToolArgs(argumentsJson),
               retrievalScope, strictProjectId, excludedIds: [...excluded] });
             hooks.validateToolCall?.(call.function.name, parseToolArgs(argumentsJson));
-            return filterExcluded(
-              await executeToolCall(db, call.function.name, argumentsJson, activeProjectId ?? undefined, { sessionId, userMessage, ...toolContext, routing, hasReferenceContext: hooks.hasExplicitReferenceContext, workforceRequestId, retrievalScope, retrievalAudit, excludedIds: excluded, exclusionsFailed, strictProjectId, signal: hooks.signal, mapAliases: mapOutlineResult?.aliases, mapCanvas: openMap ?? undefined, readOnly: hooks.readOnlyTools === true,
+            if (call.function.name === CHAT_DRAFT_TOOL) {
+              await checkDraftScope();
+              const args = parseToolArgs(argumentsJson);
+              if (blogPage && (args.format === 'quick-blog' || args.format === 'article')) {
+                throw new Error(inChat ? 'This source uses its own reviewed blog editor; no background job was started or draft saved.'
+                  : 'Use the blog-writer handoff with the exact Discover item or Spark theme ID, not an individual Spark ID. The reviewed draft belongs in the blog editor.');
+              }
+              const draft = await publicDrafts.author(args, { request: userMessage,
+                userText: retrievalScope || strictProjectId ? [] : userLinkText(userMessage, safeHistory),
+                ...(blogPage && (blogPage.type === 'discover' || blogPage.type === 'spark' && blogPage.id !== 'sparks') && { selectedSourceId: blogPage.id }),
+                guidance: [skillContext, standingBlock].filter(Boolean).join('\n'), tokens: NOTE_EDIT_MAX_TOKENS, signal: hooks.signal });
+              draftFailure = '';
+              await checkDraftScope();
+              return draft;
+            }
+            const invoke = () => executeToolCall(db, call.function.name, argumentsJson, activeProjectId ?? undefined, { sessionId, userMessage, ...toolContext, routing, hasReferenceContext: hooks.hasExplicitReferenceContext, workforceRequestId, retrievalScope, retrievalAudit, excludedIds: excluded, exclusionsFailed, strictProjectId, signal: hooks.signal, mapAliases: mapOutlineResult?.aliases, mapCanvas: openMap ?? undefined, readOnly: hooks.readOnlyTools === true,
+                ...(blogPage && { blogPage }),
                 ...(pageContext?.type === 'watchlist' ? { watchlistDraft: pageContext.watchlistDraft, openWatchlistId: pageContext.id } : {}),
-                ...(researchDraftId ? { researchDraft: { noteId: researchDraftId, instructions: researchDraftInstructions } } : {}) }),
-              excluded);
+                ...(researchDraftId ? { researchDraft: { noteId: researchDraftId, instructions: researchDraftInstructions } } : {}) });
+            return filterExcluded(await (authoredBy ? editorialAgent.run(authoredBy, invoke) : invoke()), excluded);
             }, { callId: call.id });
           };
           const args = parseToolArgs(toolArguments);
@@ -1195,6 +1290,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
             note: 'The full read did not finish. Any committed page checkpoints remain saved; no unvalidated page was counted as read. Do not retry this source again in this turn. Report the actual incomplete coverage. On a later turn, resumeReading:true can continue saved checkpoints. Do not describe this as an empty or missing body, and do not claim a complete review.' }) };
       }
       if (result !== null && typeof result === 'object' && 'error' in result) {
+        if (call.function.name === CHAT_DRAFT_TOOL || publicCommission && (call.function.name === 'hand_off_to_specialist' || publicDrafts.size)) draftFailure = String(result.error);
         if (call.function.name === 'propose_note_edit') {
           noteEditFailures++;
           noteEditRejectedAfterQueue ||= (toolContext.noteEdits?.length ?? 0) > 0;
@@ -1241,6 +1337,26 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         else incompleteQueries.add(key);
         deterministicComplete = incompleteQueries.size === 0;
       }
+      if (canDraft) publicDrafts.admit(call.function.name, requestedArgs, result);
+      if (publicCommission && result !== null && typeof result === 'object' && !failedRead) {
+        if (call.function.name === 'hand_off_to_specialist' && isDraftHandoff(requestedArgs) && 'status' in result) {
+          if (['started', 'already_running'].includes(String(result.status)) && 'note' in result) {
+            draftReceipt = String(result.note);
+          } else if (result.status === 'needs_confirmation' && 'message' in result) draftReceipt = String(result.message);
+        }
+        if (usedReviewedCopy) {
+          if (['create_note_draft', 'update_note'].includes(call.function.name) && 'success' in result && result.success === true
+            && 'note' in result && result.note && typeof result.note === 'object' && 'url' in result.note) {
+            draftReceipt = `The reviewed draft is saved in Think.\n\nLink: ${String(result.note.url)}`;
+          } else if (call.function.name === 'save_output' && 'saved' in result && result.saved === true && 'version' in result) {
+            draftReceipt = `The reviewed draft is saved in Outputs as version ${String(result.version)}.`;
+          } else if (call.function.name === 'propose_note_edit' && 'proposed' in result && typeof result.proposed === 'number' && result.proposed > 0) {
+            draftReceipt = 'delivery' in result && result.delivery === 'preview' ? 'The reviewed edit is ready to preview; it has not been saved.' : NOTE_EDITS_ON_THEIR_WAY;
+          } else if (call.function.name.startsWith('update_podcast_') && 'saved' in result && result.saved === true) {
+            draftReceipt = 'The reviewed edit is saved on the episode. Nothing was published.';
+          }
+        }
+      }
       if (!failedRead && typeof result === 'object' && result !== null && !('partial' in result && result.partial === true)) {
         if (call.function.name === 'read_knowledge_record' && 'status' in result && result.status === 'ok'
           && ('record' in result && typeof result.record === 'object' && result.record !== null
@@ -1265,6 +1381,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       }
       messages.push({ role: 'tool', tool_call_id: call.id, content: toolContent });
     }
+    if (draftReceipt && !toolContext.noteEdits?.length) return draftReceipt;
     if ((toolContext.noteEdits?.length ?? 0) > 0) {
       if (noteEditRejectedAfterQueue) {
         hooks.onReset?.();

@@ -8,6 +8,8 @@ import { generateShortSocialDraft, parseLinkedInDraft, socialLength, sourceUrl }
 import { socialLength as uiSocialLength } from '../../knowledge-hub-web/src/components/discover/socialLength.js';
 import { discoverRouter } from '../src/routes/discover.js';
 import { errorHandler } from '../src/middleware/errorHandler.js';
+import { articleReaderServices } from '../src/ai/sourceReader.js';
+import { editorialAgent } from '../src/agents/agentIdentity.js';
 
 const summary = 'Microsoft has announced a new management capability for cloud environments.';
 const observation = 'For enterprise IT, this could simplify governance across teams.';
@@ -30,7 +32,11 @@ test('short social counting includes full URLs, breaks and conservative X weight
   assert.equal(socialLength('a'.repeat(256), 'https://x.co'), 281);
 });
 
-test('short generator reserves link budget, retries oversized copy and never truncates', async () => {
+test('short generator reserves link budget, retries oversized copy and never truncates', async t => {
+  const critic = t.mock.method(getFoundryClient('discover-editorial'), 'chat', async () => {
+    assert.equal(editorialAgent.getStore(), 'momus');
+    return JSON.stringify({ pass: true, reason: 'Fits the verified announcement.' });
+  });
   const source = { title: 'News', body: 'A public announcement.', source: 'discovered-article' as const, url: 'https://example.com/' + 'a'.repeat(90) };
   let calls = 0;
   let alwaysOversized = false;
@@ -47,6 +53,7 @@ test('short generator reserves link budget, retries oversized copy and never tru
   try {
     const result = await generateShortSocialDraft(source);
     assert.equal(calls, 2);
+    assert.equal(critic.mock.callCount(), 1);
     assert.equal(result.sourceUrl, source.url);
     assert.equal(result.post, 'Microsoft announced a cloud management update.');
     assert.ok(!result.post.includes('\n'));
@@ -80,12 +87,15 @@ test('original source URL is never invented and unsafe protocols are excluded', 
   }
 });
 
-test('draft endpoint handles article/email, missing content, invalid IDs and AI failure without writes or live calls', async () => {
+test('draft endpoint handles article/email, missing content, invalid IDs and AI failure without writes or live calls', async t => {
   const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
   let source = { title: 'Source', body: 'A public product announcement.', source: 'email', url: 'https://outlook.office.com/mail/id/example' };
   let found = true;
   let invalidReply = false;
   let sawCustomGuidance = false;
+  const articleText = 'Full public announcement from the page, not the stored feed excerpt.';
+  t.mock.method(articleReaderServices, 'read', async (url: string) => ({ title: source.title, text: articleText, finalUrl: url }));
+  t.mock.method(getFoundryClient('discover-editorial'), 'chat', async () => JSON.stringify({ pass: true, reason: 'Grounded in the source.' }));
   const queries: string[] = [];
   const query = mock.method(getDb(), 'query', async (sql: string, values: unknown[]) => {
     queries.push(sql);
@@ -107,7 +117,8 @@ test('draft endpoint handles article/email, missing content, invalid IDs and AI 
       assert.match(messages[0].content, /Use a measured, practical voice/);
       sawCustomGuidance = true;
     }
-    assert.equal(JSON.parse(messages[1].content).content, source.body.slice(0, 16000));
+    assert.equal(editorialAgent.getStore(), 'calliope');
+    assert.equal(JSON.parse(messages[1].content).content, source.source === 'email' ? source.body : articleText);
     return invalidReply ? 'not JSON' : raw;
   });
   const app = express();
@@ -156,6 +167,8 @@ test('draft endpoint handles article/email, missing content, invalid IDs and AI 
     assert.equal((await fetch(`${url}/${id}/linkedin-draft`, { method: 'POST' })).status, 404);
     found = true;
     source.body = '';
+    assert.equal((await fetch(`${url}/${id}/linkedin-draft`, { method: 'POST' })).status, 200);
+    source.source = 'email';
     assert.equal((await fetch(`${url}/${id}/linkedin-draft`, { method: 'POST' })).status, 400);
     source.body = 'A public announcement.';
     invalidReply = true;

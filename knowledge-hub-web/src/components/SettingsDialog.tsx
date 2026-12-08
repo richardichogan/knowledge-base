@@ -12,9 +12,10 @@ const Learning = deferredView('Quick learning', async () => ({ default: (await i
 const Publishing = deferredView('Publishing', async () => ({ default: (await import('./discover/DiscoverPublishing')).DiscoverPublishing }));
 const Skills = deferredView('Skills', async () => ({ default: (await import('../pages/SkillsPage')).SkillsPage }));
 const Agents = deferredView('Agents', async () => ({ default: (await import('../pages/AgentsPage')).AgentsPage }));
+const Sources = deferredView('Discovery sources', async () => ({ default: (await import('./discover/DiscoverSources')).DiscoverSources }));
 
 const TITLES: Record<SettingsView, string> = {
-  memory: 'Memory', instructions: 'Instructions', rules: 'Rules', skills: 'Skills', agents: 'Agents', sync: 'Sync history', 'repo-projects': 'Repository mappings', jobs: 'Jobs', learning: 'Quick learning', publishing: 'Publishing',
+  memory: 'Memory', instructions: 'Instructions', rules: 'Rules', skills: 'Skills', agents: 'Agents', sync: 'Sync history', 'repo-projects': 'Repository mappings', jobs: 'Jobs', learning: 'Quick learning', publishing: 'Publishing', 'discovery-sources': 'Discovery sources',
 };
 
 export function SettingsDialog({ view, onClose }: { view: SettingsView; onClose: () => void }): React.ReactElement {
@@ -30,5 +31,6 @@ export function SettingsDialog({ view, onClose }: { view: SettingsView; onClose:
     {view === 'sync' && <Connections settingsOnly />}
     {view === 'jobs' && <Jobs onClose={onClose} />}
     {view === 'learning' && <Learning />}
+    {view === 'discovery-sources' && <Sources embedded />}
   </AppDialog>;
 }

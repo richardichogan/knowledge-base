@@ -22,7 +22,7 @@ function ago(iso: string | null): string {
   return hours < 36 ? `${hours.toString()} h ago` : `${Math.round(hours / 24).toString()} days ago`;
 }
 
-export const DiscoverSources: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+export const DiscoverSources: React.FC<{ onClose?: () => void; embedded?: boolean }> = ({ onClose, embedded = false }) => {
   const queryClient = useQueryClient();
   const [title, setTitle] = useState('');
   const [feedUrl, setFeedUrl] = useState('');
@@ -86,16 +86,18 @@ export const DiscoverSources: React.FC<{ onClose: () => void }> = ({ onClose }) 
     finally { setAddingVideo(false); }
   }
 
+  const Title = embedded ? 'p' : 'h2';
   return (
-    <section className="dc-sources" aria-label="Discovery sources" tabIndex={0}>
+    <section className={`dc-sources${embedded ? ' dc-sources--embedded' : ''}`} aria-label="Discovery sources">
       <div className="dc-sources__head">
-        <h2 className="dc-sources__title">Where Athena looks for articles and videos</h2>
+        <Title className="dc-sources__title">Where Athena looks for articles and videos</Title>
         <button type="button" className="dc-sources__btn" disabled={checking} onClick={() => { void checkNow(); }}>
           <Renew size={14} aria-hidden="true" /> {checking ? 'Starting…' : 'Check now'}
         </button>
-        <button type="button" className="dc-sources__close" onClick={onClose} aria-label="Close sources"><Close size={16} /></button>
+        {onClose !== undefined && <button type="button" className="dc-sources__close" onClick={onClose} aria-label="Close sources"><Close size={16} /></button>}
       </div>
 
+      <div className="dc-sources__body" tabIndex={embedded ? undefined : 0}>
       {feeds.isLoading && <InlineLoading description="Loading sources…" />}
       {feeds.isError && <p className="dc-sources__msg dc-sources__msg--error" role="alert">{feeds.error instanceof Error ? feeds.error.message : 'Could not load discovery sources.'}</p>}
       {!feeds.isLoading && !feeds.isError && feeds.data?.length === 0 && <p className="dc-sources__help">No sources configured. Add a feed or blog listing below.</p>}
@@ -143,6 +145,7 @@ export const DiscoverSources: React.FC<{ onClose: () => void }> = ({ onClose }) 
         <button type="submit" className="dc-sources__btn dc-sources__btn--primary" disabled={addingVideo || !videoUrl.trim()}>{addingVideo ? 'Importing…' : 'Add video'}</button>
       </form>
       {message !== null && <p className={`dc-sources__msg${message.error ? ' dc-sources__msg--error' : ''}`} role="status">{message.text}</p>}
+      </div>
     </section>
   );
 };

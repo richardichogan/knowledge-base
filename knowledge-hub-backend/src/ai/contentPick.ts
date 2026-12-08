@@ -14,7 +14,7 @@ import type { Pool } from 'pg';
 import { CANONICAL_UUID_PARAM_SQL } from '../db/uuidSql.js';
 import { getFoundryClient } from './foundryClient.js';
 import { fetchWebPage } from './chatTools.js';
-import { isTavilyEnabled, getTavilyMcpTools, callTavilyMcpTool } from './tavilyMcpClient.js';
+import { extractArticleText, MIN_FULL_TEXT_CHARS } from './articleExtract.js';
 import { getSchedule, describeSchedule, TOO_LATE_DAYS, type ScheduledFormat } from './contentSchedule.js';
 import { STRONG_SCORE } from '../integrations/discovery/feedSync.js';
 import { readingExcerpt } from '../utils/articleReading.js';
@@ -151,35 +151,13 @@ function parseDive(raw: string): DeepDive {
   };
 }
 
-/** Extraction output carries site navigation and markdown links; keep the readable article. */
-function cleanExtract(raw: string, title: string): string {
-  let t = raw.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
-  const at = t.indexOf(title);
-  if (at > 0 && at < t.length * 0.6) t = t.slice(at);
-  return t.replace(/^[\s*\-]*$/gm, '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
-}
-
-const MIN_FULL_TEXT_CHARS = 800;
-
 /** The article's text: read the page; if that fails or is thin, use the extraction service; else the feed summary. */
 async function readArticleText(url: string | null, title: string, summary: string): Promise<{ text: string; source: 'page' | 'extract' | 'summary' }> {
   if (url !== null) {
     const page = (await fetchWebPage({ url })) as { success?: boolean; content?: string };
     if (page.success === true && typeof page.content === 'string' && page.content.length >= MIN_FULL_TEXT_CHARS) return { text: page.content, source: 'page' };
-    if (isTavilyEnabled()) {
-      try {
-        await getTavilyMcpTools();
-        const r = (await callTavilyMcpTool('tavily_extract', { urls: [url], extract_depth: 'basic' })) as { result?: unknown };
-        const parsed = typeof r.result === 'string' ? (JSON.parse(r.result) as { results?: Array<{ raw_content?: string }> }) : {};
-        const raw = parsed.results?.[0]?.raw_content;
-        if (typeof raw === 'string') {
-          const cleaned = cleanExtract(raw, title);
-          if (cleaned.length >= MIN_FULL_TEXT_CHARS) return { text: cleaned, source: 'extract' };
-        }
-      } catch (err) {
-        console.warn(`[ContentPick] extraction failed for ${url}: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
+    const extracted = await extractArticleText(url, title);
+    if (extracted !== null) return { text: extracted, source: 'extract' };
   }
   return { text: summary, source: 'summary' };
 }

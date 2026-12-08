@@ -103,6 +103,29 @@ export const BLOG_PACKAGE_RULES = [
 /** The universal writing rules only, without the CMS field contract. */
 export const BLOG_WRITING_RULES = BLOG_PACKAGE_RULES.split('### CMS output package')[0] ?? '';
 
+export function quickTakeRules(opening: string): string {
+  return [
+    'This is a QUICK TAKE. Follow these rules exactly:',
+    '- content is 300 to 450 words, never more than 600.',
+    `- ${opening} No scene-setting.`,
+    '- One point only. If there is a second argument, leave it out (that belongs in a full article).',
+    '- Structure, as plain paragraphs: one short paragraph on what happened; one or two paragraphs on the practical consequence for enterprise IT teams; one short paragraph on what to do or watch. Never announce the structure ("why it matters", "this matters", "my read is", "that is useful for").',
+    '- No subheadings (no h2 or h3), no lists, no "In short" or summary box inside content.',
+    '- Never start with a URL and never write a bare URL anywhere. Link text is always words, never the URL itself.',
+    '- Never link the primary source in the text: the source link is shown separately. Name the source in plain words only. If one of the earlierPosts supplied is obviously related, link exactly one of them inline using its exact URL; otherwise link none. Official documentation in the supplied research may also be linked to support a specific product claim. Never invent or link any other URL.',
+    '- title is 60 characters or fewer and states the claim. summary is one or two sentences stating the point.',
+    '- keyTakeaways: 0 to 2, only if genuinely useful; an empty array is fine.',
+  ].join('\n');
+}
+
+export function quickTakeIssues(title: string, prose: string, takeaways: readonly unknown[]): string[] {
+  const issues: string[] = [];
+  if (title.length > 60) issues.push('The quick take title exceeds 60 characters.');
+  if (prose.replace(/<[^>]*>/g, ' ').split(/\s+/).filter(Boolean).length > 600) issues.push('The quick take exceeds 600 words.');
+  if (takeaways.length > 2 || /<(?:h[1-6]|ul|ol)\b/i.test(prose)) issues.push('A quick take must use paragraphs and at most two takeaways.');
+  return issues;
+}
+
 export const BLOG_ARGUMENT_RULES = [
   'Write a practitioner argument, not a competent news summary or a section-by-section paraphrase of the source.',
   'Make a specific, defensible recommendation and explain the consequence for a real design or operating decision. A title expressing a view is not enough if the body only summarises.',

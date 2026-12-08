@@ -16,15 +16,15 @@ Explicit setup:
   npm run workforce:setup -- --apply --owner <authenticated-user-id> --calls <integer> --tokens <integer> --minutes <integer> --approve --workers-drained
 
 For a shared production database, also pass --shared-database.
-The owner must match the application's authenticated user ID (dev-user only
-when using the existing development authentication).
+The owner must match the application's authenticated user ID, including
+local development against shared production data.
 
 --apply installs only migrations 123-126 and creates/reuses an immutable,
 owner-approved manual-blog budget profile. Earlier migrations must already be
 applied. Stop incompatible workers first. Repeating the same setup does not
 refill assignments, alter existing profiles or start work.
 
-After setup, start the local backend with ATHENA_WORKFORCE_MANUAL_BLOG=true.
+After setup, start the local backend normally; the source-authorised workforce executor is registered at startup.
 Use Start drafting in Discover/Spark, inspect Background work, then open the
 saved draft in the existing editor. Recheck uses Momus without rewriting.
 No automatic publishing is enabled; local scheduled delivery remains disabled.
@@ -108,12 +108,11 @@ async function main(): Promise<void> {
       [WORKFORCE_VERSION, ownerId],
     )).rows[0];
     if (profile) parseBudgetLimits(profile.limits);
-    const ready = Boolean(profile) && env.ATHENA_WORKFORCE_MANUAL_BLOG;
+    const ready = Boolean(profile);
     console.log(JSON.stringify({
       ready, ownerId, profileId: profile?.id ?? null, limits: profile?.limits ?? null,
-      executorConfigured: env.ATHENA_WORKFORCE_MANUAL_BLOG,
-      next: !profile ? 'Run setup with explicit approved limits.' : !env.ATHENA_WORKFORCE_MANUAL_BLOG
-        ? 'Start/restart the local backend with ATHENA_WORKFORCE_MANUAL_BLOG=true.'
+      executorConfigured: true,
+      next: !profile ? 'Run setup with explicit approved limits.'
         : 'Start/restart the local backend, then use the existing Start drafting action. This check is configuration readiness, not a live editorial acceptance result.',
     }, null, 2));
     if (values.check && !ready) process.exitCode = 1;

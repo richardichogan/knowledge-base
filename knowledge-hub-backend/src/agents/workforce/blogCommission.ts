@@ -15,6 +15,7 @@ export interface TrustedBlogCommissionContext {
   projectId: string | null;
   excludedSourceIds: string[];
   readOnly: boolean;
+  selectedSparkId?: string;
 }
 
 export interface PreparedBlogCommission {
@@ -34,6 +35,17 @@ export interface TrustedChatBlogAction {
   exclusionsFailed?: boolean | undefined;
   strictProjectId?: string | null | undefined;
   retrievalScope?: RetrievalScope | undefined;
+  blogPage?: { type: 'discover' | 'spark' | 'spark-theme'; id: string } | undefined;
+}
+
+export function commissionBlogDraft(
+  db: Pool, workerPool: string, value: unknown, context: TrustedBlogCommissionContext,
+): Promise<{ assignment: Assignment; existing: boolean }> {
+  const input = record(value, 'Content draft request');
+  if (input['destination'] !== 'blog') {
+    throw new ValidationError('This content-draft request has no registered destination handler.');
+  }
+  return startManualBlogCommission(db, workerPool, input, context);
 }
 
 export function startChatManualBlogCommission(
@@ -49,12 +61,19 @@ export function startChatManualBlogCommission(
     throw new ForbiddenError('The manual blog pilot does not yet support this collection/date/state retrieval boundary. It will not widen it or use the legacy writer.');
   }
   const input = record(value, 'Chat blog action');
+  const primary = primaryBlogSelection(input['subjectId']);
+  const page = turn.blogPage;
+  if (page && (page.type === 'spark' ? primary.type !== 'spark-theme'
+    : primary.type !== page.type || primary.id !== page.id.toLowerCase())) {
+    throw new ValidationError('Commission the selected Discover item or Spark theme, not a different subject.');
+  }
   const instruction = typeof input['instruction'] === 'string' && input['instruction'].trim() ? input['instruction'].trim() : turn.userMessage;
   const action = { subjectId: input['subjectId'], length: input['length'], instruction };
-  return startManualBlogCommission(db, workerPool, action, {
+  return commissionBlogDraft(db, workerPool, { ...action, destination: 'blog' }, {
     ownerId: turn.userId, origin: { kind: 'chat', conversationId: turn.sessionId,
       requestId: `${turn.workforceRequestId}:${contentSignature(action)}` },
     projectId: turn.strictProjectId ?? null, excludedSourceIds: [...turn.excludedIds].sort(), readOnly: false,
+    ...(page?.type === 'spark' && page.id !== 'sparks' && { selectedSparkId: page.id.toLowerCase() }),
   });
 }
 
@@ -222,7 +241,7 @@ export function prepareManualBlogCommission(db: Pool, value: unknown, context: T
       [WORKFORCE_VERSION, context.ownerId],
     );
     if (!profile.rows[0]) throw new ForbiddenError('The blog team remains disabled until its owner approves finite numeric call, token and deadline limits.');
-    let captured = await captureManualBlogSources(client, brief);
+    let captured = await captureManualBlogSources(client, brief, context.selectedSparkId);
     if (input['autoContext'] === true) {
       const additional = await selectManualBlogContext(client, brief, captured.title, format);
       const combined = new Map(brief.scope.sources.map(source => [`${source.type}:${source.id}`, source]));

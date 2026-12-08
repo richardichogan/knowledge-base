@@ -66,8 +66,9 @@ test('supporting records, configuration and management are separated without los
   assert.equal(selectedTool('/projects', '')?.label, 'Workstreams');
   assert.equal(selectedTool('/jobs', '')?.label, 'Jobs');
   assert.equal(selectedTool('/publishing', '')?.label, 'Publishing');
-  assert.equal(selectedTool('/discover', '?sources=1')?.label, 'Discovery sources');
-  assert.equal(TOOL_GROUPS[2]!.items.find(item => item.id === 'discovery-sources')?.path, '/discover?sources=1');
+  assert.equal(selectedTool('/discovery-sources', '')?.label, 'Discovery sources');
+  assert.equal(TOOL_GROUPS[2]!.items.find(item => item.id === 'discovery-sources')?.path, '/discovery-sources');
+  assert.equal(settingsView('/discovery-sources'), 'discovery-sources', 'Discovery sources opens as a settings dialog, not the Discover page');
   assert.equal(TOOL_GROUPS[2]!.items.find(item => item.id === 'publishing')?.path, '/publishing');
   assert.equal(settingsView('/jobs'), 'jobs', 'Jobs opens over the current workspace');
   assert.equal(settingsView('/jobs', '?jobId=job-1&runId=run-1'), 'jobs', 'run deep links retain the modal');

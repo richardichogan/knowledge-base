@@ -2,7 +2,8 @@ import type { Pool } from 'pg';
 import { CANONICAL_UUID_PARAM_SQL } from '../db/uuidSql.js';
 import { getFoundryClient, type LlmJsonSchema } from './foundryClient.js';
 import type { DigestArticle } from './weeklyMicrosoftDigest.js';
-import { readPublicPage, readingExcerpt } from '../utils/articleReading.js';
+import { readingExcerpt } from '../utils/articleReading.js';
+import { readArticle } from './sourceReader.js';
 import { isMicrosoftRelevant } from '../utils/microsoftRelevance.js';
 import { ValidationError } from '../types/errors.js';
 import { object } from '../jobs/contracts.js';
@@ -22,7 +23,7 @@ const schema: LlmJsonSchema = {
 export interface WeeklyEvidenceServices {
   select(articles: DigestArticle[]): Promise<string>;
   validate(articles: DigestArticle[]): Promise<string>;
-  read: typeof readPublicPage;
+  read: (url: string) => Promise<{ title: string; text: string }>;
 }
 const services: WeeklyEvidenceServices = {
   select: articles => getFoundryClient('weekly-msft-selection').chatBulk([
@@ -39,7 +40,7 @@ const services: WeeklyEvidenceServices = {
           claims: { type: 'array', items: { type: 'string' } }, reason: { type: 'string' } } } },
     } },
   }),
-  read: readPublicPage,
+  read: url => readArticle(url, '', undefined, LIMITS.minimumBody),
 };
 
 /** Read selected sources before writing; failures are explicit evidence gaps, never invented facts. */

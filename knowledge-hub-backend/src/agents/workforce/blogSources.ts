@@ -5,6 +5,7 @@ import type { BlogDomainCapabilities } from './blogDomain.js';
 import { contentSignature, record, type AssignmentBrief, type AssignmentScope, type SourceVersion } from './contracts.js';
 import { ConflictError, ValidationError } from '../../types/errors.js';
 import { USER_PROFESSIONAL_PROFILE } from '../../ai/userProfile.js';
+import { hasDraftableSource, NO_SOURCE_TEXT_MESSAGE } from '../../ai/sourceReader.js';
 import { queryTerms } from '../../services/knowledge/search.js';
 
 const MAX_SOURCE_CHARS = 60_000;
@@ -183,9 +184,13 @@ async function loadSources(client: PoolClient, brief: AssignmentBrief, compare: 
 }
 
 /** Snapshot exact selections inside the same trusted commissioning transaction; this does not broaden retrieval. */
-export async function captureManualBlogSources(client: PoolClient, brief: AssignmentBrief): Promise<{ sources: SourceVersion[]; title: string }> {
+export async function captureManualBlogSources(client: PoolClient, brief: AssignmentBrief, selectedSparkId?: string): Promise<{ sources: SourceVersion[]; title: string }> {
   const loaded = await loadSources(client, brief, false);
   const primary = loaded.find(source => source.selection.type === 'discover' || source.selection.type === 'spark-theme')!;
+  if (selectedSparkId && (primary.selection.type !== 'spark-theme' || !Array.isArray(primary.data['sparks'])
+    || !primary.data['sparks'].some((spark: unknown) => record(spark, 'Spark')['id'] === selectedSparkId))) {
+    throw new ValidationError('The selected Spark does not belong to this theme. No draft was commissioned.');
+  }
   const title = primary.selection.type === 'discover' ? text(primary.data['title'], 'Article title')
     : text(record(primary.data['header'], 'Theme header')['theme'], 'Theme title');
   return { sources: loaded.map(source => ({ ...source.selection, version: source.version })), title };
@@ -269,10 +274,13 @@ export function manualBlogSourceCapabilities(): BlogDomainCapabilities {
         const body = text(data['body'], 'Article body');
         const collection = data['source'];
         if (collection !== 'email' && collection !== 'discovered-article') throw new ValidationError('The commissioned article collection is invalid.');
-        if (!body.trim() || body.length > MAX_SOURCE_CHARS) throw new ValidationError('The commissioned article must contain a bounded, non-empty body.');
+        const url = nullableText(data['url'], 'Article URL');
+        if (body.length > MAX_SOURCE_CHARS) throw new ValidationError('The commissioned article body is too large.');
+        // A website article stored without its body is read from its address when the draft is written.
+        if (!hasDraftableSource({ body, source: collection, url })) throw new ValidationError(NO_SOURCE_TEXT_MESSAGE);
         source = { kind: 'discover', article: {
           title: text(data['title'], 'Article title'), body, source: collection,
-          url: nullableText(data['url'], 'Article URL'), publishedAt: metadata['originalPublishedAt'] === undefined ? null : nullableText(metadata['originalPublishedAt'], 'Publication date'),
+          url, publishedAt: metadata['originalPublishedAt'] === undefined ? null : nullableText(metadata['originalPublishedAt'], 'Publication date'),
           publicationDateKnown: metadata['publicationDateKnown'] === true,
         } };
       } else {

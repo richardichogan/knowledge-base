@@ -2439,10 +2439,6 @@ export class KnowledgeHubApi {
     return (await this.client.delete<ApiResponse<void>>(`/api/notes/${noteId}/extractions/${extractionId}`)).data;
   }
 
-  async createBlogDraft(id: string, length: 'short' | 'long'): Promise<ApiResponse<AgentHandOffResult>> {
-    return (await this.client.post<ApiResponse<AgentHandOffResult>>(`/api/discover/${id}/blog-draft`, { length })).data;
-  }
-
   async getBlogCategories(): Promise<ApiResponse<string[]>> {
     return (await this.client.get<ApiResponse<string[]>>('/api/discover/blog-categories')).data;
   }
@@ -2667,10 +2663,6 @@ export class KnowledgeHubApi {
   /** Turns a theme into a structured note, a canvas or a project and records what it became. */
   async graduateSparkTheme(id: string, target: 'note' | 'canvas' | 'project' | 'tasks'): Promise<ApiResponse<{ theme: SparkCluster; output: SparkOutput }>> {
     return (await this.client.post<ApiResponse<{ theme: SparkCluster; output: SparkOutput }>>(`/api/spark-clusters/${id}/graduate`, { target }, { timeout: CHAT_TIMEOUT_MS })).data;
-  }
-
-  async createSparkThemeBlogDraft(id: string, length: 'short' | 'long'): Promise<ApiResponse<AgentHandOffResult>> {
-    return (await this.client.post<ApiResponse<AgentHandOffResult>>(`/api/spark-clusters/${id}/blog-draft`, { length })).data;
   }
 
   async publishSparkThemeBlogPost(id: string, post: Omit<BlogDraft, 'sourceUrl'> & { status: 'draft' | 'published'; jobId: string }): Promise<ApiResponse<{ editUrl: string | null; url: string | null; status: 'draft' | 'published' }>> {
@@ -3348,11 +3340,14 @@ export class KnowledgeHubApi {
   async listWorkforceAssignments(): Promise<ApiResponse<AssignmentSummary[]>> {
     return (await this.client.get<ApiResponse<AssignmentSummary[]>>('/api/agent-jobs/assignments')).data;
   }
+  async getWorkforceAssignment(id: string): Promise<ApiResponse<AssignmentSummary>> {
+    return (await this.client.get<ApiResponse<AssignmentSummary>>(`/api/agent-jobs/assignments/${encodeURIComponent(id)}`)).data;
+  }
   async workforceCapabilities(): Promise<ApiResponse<{ manualBlog: boolean }>> {
     return (await this.client.get<ApiResponse<{ manualBlog: boolean }>>('/api/agent-jobs/workforce-capabilities')).data;
   }
-  async startWorkforceBlog(subjectId: string, length: 'short' | 'long', requestId: string): Promise<ApiResponse<{ assignment: AssignmentSummary; existing: boolean }>> {
-    return (await this.client.post<ApiResponse<{ assignment: AssignmentSummary; existing: boolean }>>('/api/agent-jobs/assignments/manual-blog/start', { subjectId, length, requestId })).data;
+  async createContentDraft(subjectId: string, length: 'short' | 'long', requestId: string): Promise<ApiResponse<{ assignment: AssignmentSummary; existing: boolean }>> {
+    return (await this.client.post<ApiResponse<{ assignment: AssignmentSummary; existing: boolean }>>('/api/agent-jobs/assignments/content-draft/start', { destination: 'blog', subjectId, length, requestId })).data;
   }
   async listWorkforceNotices(): Promise<ApiResponse<AssignmentNotice[]>> {
     return (await this.client.get<ApiResponse<AssignmentNotice[]>>('/api/agent-jobs/assignment-notices')).data;

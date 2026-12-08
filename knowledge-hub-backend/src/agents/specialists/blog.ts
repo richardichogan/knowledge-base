@@ -1,11 +1,11 @@
 import type { Pool, PoolClient } from 'pg';
 import { getFoundryClient } from '../../ai/foundryClient.js';
-import { blogEvidence, findBlogVoiceSamples, findEarlierPosts, generateBlogDraft, generateIdeasBlogDraft, readBlogSource, writeBlogCandidate, type BlogDraft, type BlogDraftWriter, type BlogVoiceSample, type BlogSource } from '../../ai/blogDraft.js';
+import type { BlogDraft, BlogVoiceSample, BlogSource } from '../../ai/blogDraft.js';
 import { researchBlogEvidence } from '../../ai/blogResearch.js';
+import { hasDraftableSource, NO_SOURCE_TEXT_MESSAGE } from '../../ai/sourceReader.js';
 import { buildBlogAuthorContext } from '../../ai/blogAuthorContext.js';
 import { hasArticleContent, paragraphReviewCoverage, repairBlogDraft, type BlogVerification } from '../../ai/blogEditorial.js';
 import { setAiWorkflowOutcome, setAiWorkflowStage } from '../../ai/aiWorkflow.js';
-import { sourceUrl } from '../../ai/linkedInDraft.js';
 import { getTheme } from '../../services/sparkGraduation.js';
 import { BLOG_SPECIALIST, evaluateBlogRecheck, jobData, loadBlogRecheckCheckpoint, reviewedDraftSignature, verifiedPost } from '../../services/blogJobs.js';
 import { parseBlogReviewBody } from '../../services/blogPublisher.js';
@@ -15,7 +15,6 @@ import { currentAgentAttempt } from '../attempt.js';
 import { expandBlogExclusions } from '../../services/knowledge/blogExclusions.js';
 
 const SUBJECT = /^(discover|spark-theme):([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i;
-const RELATED_CHARS = 10000;
 type SourceKind = 'discover' | 'spark-theme';
 interface StageResult { stage: string; result: unknown; at: string }
 interface BlogCheckpoint {
@@ -58,7 +57,7 @@ async function discoverSource(db: Pool, id: string): Promise<BlogSource> {
       metadata->'publicationDateKnown' = 'true'::jsonb AS "publicationDateKnown"
       FROM content_items WHERE id = $1 AND source IN ('email', 'discovered-article')`, [id]);
   if (!rows[0]) throw new NotFoundError('Discover item');
-  if (!rows[0].body.trim()) throw new ValidationError('This source has no content to draft from.');
+  if (!hasDraftableSource(rows[0])) throw new ValidationError(NO_SOURCE_TEXT_MESSAGE);
   return rows[0];
 }
 
@@ -88,7 +87,7 @@ registerSpecialist({
       if (post.slug || post.sourceUrl) throw new ValidationError('A blog draft recheck cannot change the source or slug.');
       return { mode: 'recheck', sourceJobId: input['sourceJobId'], post, length: input['length'] };
     }
-    return { length: input['length'] };
+    throw new ValidationError('New blog drafts must be commissioned through the workforce. Only an existing legacy draft can be rechecked here.');
   },
   run: async ({ db, jobId, attempt, subjectId, input, progress, signal }) => {
     const origin = (await db.query<{ requested_by: 'app' | 'chat'; conversation_id: string | null; session_exists: boolean }>(
@@ -119,11 +118,7 @@ registerSpecialist({
     if (initialExclusions.size && (input['mode'] === 'recheck' && !saved
       || saved && (!Array.isArray(saved.sourceExclusionIds)
         || [...initialExclusions].some(id => !saved.sourceExclusionIds!.includes(id))))) {
-      return {
-        data: {}, summary: 'The saved draft is retained; a clean restart is queued separately.',
-        restartInput: { length: input['length'] },
-        beforeCommit: client => checkExclusions(client, true),
-      };
+      throw new ValidationError('The source exclusions changed. The saved draft is retained. Start a new workforce draft with the current source selection.');
     }
     const excluded = await expandBlogExclusions(db, initialExclusions);
     await checkExclusions();
@@ -189,56 +184,7 @@ registerSpecialist({
       progress('Saving the edited draft for recheck');
       await save(candidate, sourceCheckpoint.evidence);
     } else if (!draft || !evidence) {
-      progress('Checking source evidence and official product documentation');
-      voiceSamples = await findBlogVoiceSamples(db, excluded);
-      let capturedEvidence = '';
-      const writer: BlogDraftWriter = async (client, system, user, quick, url) => {
-        progress('Grounding your perspective and anonymising relevant experience');
-        setAiWorkflowStage('author-context');
-        const source = JSON.parse(user) as Record<string, unknown>;
-        const topic = typeof source['title'] === 'string' ? source['title']
-          : typeof source['theme'] === 'string' ? source['theme'] : subjectId;
-        await checkExclusions();
-        const authorContext = await buildBlogAuthorContext(db, topic, client, excluded);
-        capturedEvidence = blogEvidence(JSON.stringify({ ...source, authorContext }));
-        const grounded = JSON.stringify({ ...source, authorContext: {
-          insights: authorContext.insights.map(({ basis, text }) => ({ basis, text })), privacyChecked: true,
-        } });
-        const researched = JSON.parse(capturedEvidence) as Record<string, unknown>;
-        stages = [...stages, { stage: 'sourceResearch', result: researched['research'], at: new Date().toISOString() }];
-        stages = [...stages, { stage: 'authorContext', result: {
-          insightCount: authorContext.insights.length, sourceCount: authorContext.sources.length, privacyChecked: true,
-          withheldInsights: authorContext.withheldInsights,
-        }, at: new Date().toISOString() }];
-        progress('Writing the blog draft');
-        setAiWorkflowStage('draft-generation');
-        return writeBlogCandidate(client, system, grounded, quick, url, voiceSamples);
-      };
-      const length = input['length'] === 'long' ? 'long' : 'short';
-      const client = getFoundryClient('blog-specialist');
-      let candidate: BlogDraft;
-      if (source.kind === 'discover') {
-        const item = await discoverSource(db, source.id);
-        const earlier = length === 'short' ? await findEarlierPosts(db, `${item.title} ${item.body.slice(0, RELATED_CHARS)}`, undefined, excluded) : [];
-        const readable = await readBlogSource(item);
-        await checkExclusions();
-        candidate = await generateBlogDraft(readable, sourceUrl(readable.url), length, earlier, client, writer);
-      } else {
-        const theme = await getTheme(db, source.id);
-        const sparks = theme.sparks.filter(spark => !excluded.has(spark.id)
-          && (!spark.sourceId || !excluded.has(spark.sourceId)));
-        if (sparks.length !== theme.sparks.length) {
-          throw new ValidationError('This theme includes an excluded source. Use it again or choose a different source before drafting.');
-        }
-        if (!sparks.length) throw new ValidationError('This theme has no available sparks to draft from under the current source exclusions.');
-        const earlier = length === 'short' ? await findEarlierPosts(db, [theme.theme, ...sparks.map(s => s.body)].join(' '), undefined, excluded) : [];
-        await checkExclusions();
-        candidate = await generateIdeasBlogDraft(theme.theme, sparks, length, earlier, client, writer);
-      }
-      if (signal.aborted) throw new Error('The blog job is stopping.');
-      originalDraft = candidate;
-      stages = [...stages, { stage: 'draftGeneration', result: { draft: candidate }, at: new Date().toISOString() }];
-      await save(candidate, capturedEvidence);
+      throw new ValidationError('There is no saved draft to resume. Start a new draft through the workforce.');
     } else {
       progress('Resuming review of the saved draft');
     }

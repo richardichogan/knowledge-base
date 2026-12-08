@@ -2,14 +2,17 @@ import type { Pool, PoolClient } from 'pg';
 import { isDeepStrictEqual } from 'node:util';
 import { getFoundryClient, type FoundryClient, type LlmJsonSchema } from '../ai/foundryClient.js';
 import { buildStandingInstructionsBlock } from '../ai/athenaMemory.js';
-import { BLOG_WRITING_RULES } from '../ai/blogHouseStyle.js';
-import { quickTakeRules } from '../ai/blogDraft.js';
+import { BLOG_WRITING_RULES, quickTakeIssues, quickTakeRules } from '../ai/blogHouseStyle.js';
+import { createStructuredDraft, SOURCE_COMMENT, writeEditorialDestinations, type DraftTransport } from '../agents/workforce/contentDraft.js';
 import { BLOG_PASSAGE_EDITS_SCHEMA, editablePassages, indexSource } from '../ai/blogEditorial.js';
 import { findTropes } from '../ai/styleCheck.js';
 import { blogLinkForCopyBudget, parsePublishBody } from '../services/blogPublisher.js';
 import { blueskyCopyAllowance, composeBlueskyText, graphemeLength, hasBlueskyInlineHashtag } from '../integrations/social/bluesky.js';
 import { composeLinkedInText } from '../integrations/social/linkedin.js';
 import { readPublicPage } from '../utils/articleReading.js';
+import { extractArticleText } from '../ai/articleExtract.js';
+import { readArticle } from '../ai/sourceReader.js';
+import { roadmapItemId } from '../integrations/discovery/feedReader.js';
 import { isMicrosoftRelevant } from '../utils/microsoftRelevance.js';
 import { object, text } from '../jobs/contracts.js';
 import { ValidationError, ConflictError, NotFoundError, IntegrationError, AiOutputLimitError } from '../types/errors.js';
@@ -47,12 +50,6 @@ const SECOND_CAPTURE_GROUP = 2;
 const SINGLE_OCCURRENCE_PARTS = 2;
 const MAX_PASSAGE_REPAIR_ATTEMPTS = 2;
 const PASSAGE_REPAIR_OUTPUT_TOKENS = 4000;
-class EditorialSourceAccessError extends IntegrationError {
-  readonly aiFailureCode = 'source-forbidden';
-  constructor() {
-    super('editorial', 'The source website denied automated reading. Open the original article to check access, or provide an accessible source before requesting reassessment. No source content was inferred.');
-  }
-}
 const MIN_LINKEDIN_WORDS = 120;
 const MAX_LINKEDIN_WORDS = 150;
 const MIN_LINKEDIN_HASHTAGS = 2;
@@ -79,13 +76,6 @@ const blogSchema = jsonObject({
   sourceUrl: stringField,
   keyTakeaways: { type: 'array', items: stringField, maxItems: 2 }, categories: stringList, tags: stringList, postType: { type: 'string', enum: ['quick'] },
 });
-const QUICK_PACKAGE_RULES = `${quickTakeRules('Open with the news in one sentence, then give RichardÃ¢â‚¬â„¢s proposed view in the next sentence.')}
-For this delivery API, content is HTML paragraphs rather than Markdown; preserve the same quick-take structure.
-Set postType to "quick". Include a lowercase hyphenated slug, distinct excerpt, summary, at most two takeaways, approved categories and specific tags.
-Set sourceUrl to the exact original source URL; keep it out of body prose. No featured image URL or image prompt.
-LinkedIn copy is 120 to 150 words, grounded with subtle wit where appropriate, ending with an engagement question and two or three hashtags.
-LinkedIn contains no URLs; the verified blog URL is appended separately. Use Microsoft-owned source evidence verified within seven days.
-Do not pad the quick take with a second argument or turn it into a long article.`;
 function quickDestinationRules(destination: Draft['destination']): string {
   if (destination === 'blog') return `${quickTakeRules('Open with the news in one sentence, then give the proposed editorial view.')}
 This destination is only the blog object: title, slug, excerpt, summary, HTML paragraph content, keyTakeaways, categories, tags, postType:"quick" and sourceUrl.
@@ -203,17 +193,9 @@ Preserve source qualifiers such as fictional examples, previews and limited avai
 Output only the requested JSON. You cannot approve, enable, send or change permissions.`;
 const CRITIC = `You are Momus, Athena's independent editorial critic. Review the supplied draft; do not write or publish it.`;
 const AUTHOR = `You are Calliope, Athena's author. Write or repair only the requested draft, using the supplied evidence and editorial findings.`;
-const BLUESKY_COMMENTARY = `For a standard source-linked Bluesky post, combine the essential announcement with one brief Richard-style editorial comment.
-Use Richard's supplied standing preferences and saved feed guidance to shape a practical judgement, caveat or implication for the Microsoft enterprise audience.
-The comment must add something beyond paraphrasing the headline or saying "worth a look". Reserve space for it by shortening the announcement.
-Present interpretation as interpretation, not a new reported fact. Do not invent Richard's personal experience, private beliefs, client work or prior endorsement.
-Draft the proposed comment for Richard to approve; no forced "I think", "my take" or other stock opinion label is needed.
-For blog-linked Bluesky posts, use the supplied blog argument as the basis for the comment instead of inventing a separate position.
-Do not add hashtags: the application applies the central Bluesky hashtag word list at delivery.`;
-function destinationRules(destination: Draft['destination']): string {
-  if (destination === 'blog') return `Return only the blog fields in the supplied schema.\n${QUICK_PACKAGE_RULES}`;
-  if (destination === 'bluesky') return `Return only {"copy":string}. The entire copy must be at most 240 graphemes including spaces. Use one clear claim, not every source detail. Plain text only; no URLs. The source or verified blog URL is appended separately. Do not generate a blog, LinkedIn copy or a CMS package.\n${BLUESKY_COMMENTARY}`;
-  return 'Return only {"copy":string}. Write a 120 to 150 word plain-text hook for the supplied quick take, not a standalone article. End with an engagement question and two or three hashtags. No URLs; the verified blog URL is appended separately. Do not generate blog content or image briefs.';
+function authorTransport(service: EditorialServices, blog: boolean): DraftTransport {
+  return { model: 'structured', complete: (system, evidence, tokens, schema) =>
+    service.chat(system, evidence, tokens, schema, blog ? 'blog-author' : 'social-author') };
 }
 
 export function parseDraftContent(destination: Draft['destination'], value: unknown): Record<string, unknown> {
@@ -237,10 +219,10 @@ export async function shortenApprovedBlueskyCopy(copy: string, url: string | nul
   const hasHashtag = hasBlueskyInlineHashtag(copy);
   let feedback = '';
   for (let attempt = 0; attempt < MAX_PASSAGE_REPAIR_ATTEMPTS; attempt++) {
-    const result = await service.chat(`Shorten the approved Bluesky copy to fit the supplied limit. Preserve its central claim, qualifiers and editorial meaning.
+    const result = await createStructuredDraft({ formats: ['bluesky'], requirements: `Shorten the approved Bluesky copy to fit the supplied limit. Preserve its central claim, qualifiers and editorial meaning.
 Remove or tighten wording only; do not introduce facts, claims, links or hashtags. If the original has inline hashtags, retain at least one. Return only the revised copy.`,
-    { copy, maximumGraphemes: allowance, feedback }, PASSAGE_REPAIR_OUTPUT_TOKENS,
-    { name: 'shortened_bluesky_copy', schema: jsonObject({ copy: { ...stringField, maxLength: allowance } }) }, 'social-author');
+    evidence: { copy, maximumGraphemes: allowance, feedback }, tokens: PASSAGE_REPAIR_OUTPUT_TOKENS,
+    schema: { name: 'shortened_bluesky_copy', schema: jsonObject({ copy: { ...stringField, maxLength: allowance } }) } }, authorTransport(service, false));
     try {
       const shortened = String(parseDraftContent('bluesky', result).copy).trim();
       composeBlueskyText(shortened, url);
@@ -273,6 +255,8 @@ function prepareContent(destination: Draft['destination'], value: unknown): Reco
 function validateQuickPackage(draft: Draft, sources: Source[]): void {
   if (draft.destination === 'blog') {
     if (draft.content.postType !== 'quick') throw new ValidationError('Publishing blog packages must use the quick-take post type.');
+    const shape = quickTakeIssues(String(draft.content.title), String(draft.content.content), Array.isArray(draft.content.keyTakeaways) ? draft.content.keyTakeaways : []);
+    if (shape.length) throw new ValidationError(shape.join(' '));
     if (typeof draft.content.slug !== 'string' || !draft.content.slug.trim()
       || typeof draft.content.excerpt !== 'string' || !draft.content.excerpt.trim()
       || !sources.some(source => source.url === draft.content.sourceUrl)) {
@@ -297,18 +281,11 @@ export async function readSources(db: Pool, topicId: string, service = editorial
   if (!sources.length) throw new Error('No source evidence is available.');
   const fresh = new Map<Source, string>();
   for (const source of sources) {
-    if (source.readAt && Date.now() - new Date(source.readAt).getTime() < PUBLISH_LIMITS.staleHours * MS_PER_HOUR) continue;
-    let page: Awaited<ReturnType<EditorialServices['read']>>;
-    try { page = await service.read(source.url); }
-    catch (error) {
-      if (error instanceof Error && (error.message === 'Page returned HTTP 403' || error.message === 'Page returned HTTP 401')) {
-        throw new EditorialSourceAccessError();
-      }
-      throw error;
-    }
-    if (page.text.length < PUBLISH_LIMITS.minimumSource
-      || /verify you are human|enable javascript and cookies|checking your browser|sign in to continue reading|subscribe to continue reading/i.test(page.text)) throw new Error('Source cannot be fully read. Hold for human review.');
-    fresh.set(source, page.text);
+    const itemId = roadmapItemId(source.url);
+    if ((!itemId || source.body.startsWith(`Microsoft 365 roadmap item ${itemId}\n`))
+      && source.readAt && Date.now() - new Date(source.readAt).getTime() < PUBLISH_LIMITS.staleHours * MS_PER_HOUR) continue;
+    const article = await readArticle(source.url, source.title, { read: service.read, extract: extractArticleText }, PUBLISH_LIMITS.minimumSource);
+    fresh.set(source, article.text);
   }
   // Every review receives the complete originals, so their combined tokens must fit the model's context.
   const sourceTokens = sources.reduce((total, source) => total + textTokens(fresh.get(source) ?? source.body), 0);
@@ -409,23 +386,13 @@ async function regenerateDraft(db: Pool, draft: Draft, sources: Source[], servic
   const feed = (await feeds(db)).find(f => f.id === (current.destination === 'bluesky' ? 'bluesky' : 'blog-linkedin'))!;
   const preferences = await service.preferences(db);
   const blog = current.destination === 'blog' ? undefined : companion?.content;
-  const generated = await service.chat(`${AUTHOR}\n${SAFETY}
-Write this ${current.destination} draft again from the supplied sources. An earlier version failed editorial review and could not be repaired.
-Do not reuse its wording. Avoid every problem listed in problemsToAvoid. This is generation, not a review.
-Return only this destination's content JSON. Do not return a package or review findings.
-Social copy is plain text without URLs. Bluesky copy must fit within 240 graphemes.
-Bluesky copy must stand alone with the original source when the blog is not published; never claim that a blog is live.
-For LinkedIn, write a hook for the supplied companion blog, not a separate article.
-Preserved hooks have already passed or been approved. Do not rewrite them. A replacement blog must remain factually consistent with them and the sources; do not invent facts to accommodate a hook.
-${BLOG_WRITING_RULES}\n${destinationRules(current.destination)}
-${current.variant === 'blog' ? quickDestinationRules(current.destination) : ''}
-${current.destination === 'bluesky' ? `Copy allowance including spaces: ${blueskyAllowance(current.variant, sources, blog)} graphemes; the full destination URL and two line breaks use the rest.` : ''}
-${preferences}\nSaved editorial guidance:\n${feed.policy.guidance}`,
-  { sources, destination: current.destination, variant: current.variant, blog: blog ? editorialContent(blog) : undefined, problemsToAvoid: notes,
+  const generated = await writeEditorialDestinations({ destinations: [current.destination], package: false, mode: 'regenerate',
+    sources, ...(current.destination === 'bluesky' && { copyAllowance: blueskyAllowance(current.variant, sources, blog) }), guidance: `${preferences}\n${feed.policy.guidance}`,
+    context: { destination: current.destination, variant: current.variant, blog: blog ? editorialContent(blog) : undefined, problemsToAvoid: notes,
     preservedHooks: current.destination === 'blog' ? members.filter(member => member.destination !== 'blog'
       && (member.review === 'pass' || member.approval === 'approved')).map(member => ({ id: member.id, content: editorialContent(member.content) })) : [] },
-  PUBLISH_LIMITS.draftTokens, destinationSchema(current.destination, current.variant, sources, blog),
-  current.destination === 'blog' ? 'blog-author' : 'social-author');
+    tokens: PUBLISH_LIMITS.draftTokens, schema: destinationSchema(current.destination, current.variant, sources, blog) },
+  authorTransport(service, current.destination === 'blog'));
   const prepared = prepareContent(current.destination, generated);
   const consistency = current.destination === 'blog'
     ? await checkPassedHookConsistency(db, current, prepared, sources, service) : undefined;
@@ -472,18 +439,11 @@ async function reviewDraftContent(db: Pool, draft: Draft, sources: Source[], ser
       throw new ValidationError('Generate the missing blog draft before creating its LinkedIn hook.');
     }
     const feed = (await feeds(db)).find(f => f.id === (draft.destination === 'bluesky' ? 'bluesky' : 'blog-linkedin'))!;
-    const generated = await service.chat(`${AUTHOR}\n${SAFETY}
-Write the missing ${draft.destination} draft using the supplied sources. This is generation, not a review.
-Return only this destination's content JSON. Do not return a package or review findings.
-Social copy is plain text without URLs. Bluesky copy must fit within 240 graphemes.
-For LinkedIn, write a hook for the supplied companion blog, not a separate article.
-${BLOG_WRITING_RULES}\n${destinationRules(draft.destination)}
-${draft.variant === 'blog' ? quickDestinationRules(draft.destination) : ''}
-${draft.destination === 'bluesky' ? `Copy allowance including spaces: ${blueskyAllowance(draft.variant, sources, companion?.content)} graphemes; the full destination URL and two line breaks use the rest.` : ''}
-${preferences}\nSaved editorial guidance:\n${feed.policy.guidance}`,
-    { sources, destination: draft.destination, variant: draft.variant, blog: companion?.content }, PUBLISH_LIMITS.draftTokens,
-    destinationSchema(draft.destination, draft.variant, sources, companion?.content),
-    draft.destination === 'blog' ? 'blog-author' : 'social-author');
+    const generated = await writeEditorialDestinations({ destinations: [draft.destination], package: false, mode: 'missing', sources,
+      ...(draft.destination === 'bluesky' && { copyAllowance: blueskyAllowance(draft.variant, sources, companion?.content) }), guidance: `${preferences}\n${feed.policy.guidance}`,
+      context: { destination: draft.destination, variant: draft.variant, blog: companion?.content },
+      tokens: PUBLISH_LIMITS.draftTokens, schema: destinationSchema(draft.destination, draft.variant, sources, companion?.content) },
+    authorTransport(service, draft.destination === 'blog'));
     await editDraft(db, draft.id, draft.version, generated, 'editorial-recovery', undefined, true);
     draft = (await drafts(db, draft.topicId)).find(d => d.id === draft.id)!;
   }
@@ -517,10 +477,17 @@ ${preferences}\nSaved editorial guidance:\n${feed.policy.guidance}`,
     }
     catch (error) { if (!(error instanceof ValidationError)) throw error; validation.push(error.message); }
     const reviews: Record<string, { outcome: 'pass' | 'revise' | 'hold'; findings: PassageFinding[]; ignored: string[] }> = {};
+    let subjectProblem = '';
+    const roadmapId = sources[0] && roadmapItemId(sources[0].url);
     const checks = await Promise.allSettled(['accuracy', 'voice'].map(async check => {
       const accepted = acceptedPassages.get(check) ?? new Set<string>();
+      const subjectCheck = check === 'accuracy' && roadmapId;
+      const schema = subjectCheck ? { ...EDITORIAL_SCHEMAS.review, schema: jsonObject({
+        ...object(EDITORIAL_SCHEMAS.review.schema.properties), subjectMismatch: stringField,
+      }) } : EDITORIAL_SCHEMAS.review;
       const result = await service.chat(`${CRITIC}\n${SAFETY}
 Perform the ${check} review only, using the saved passages and indexed sources.
+${subjectCheck ? `Compare the actual title and reader-facing prose with the selected roadmap item ${roadmapId}. Ignore the source footer and link labels. Return subjectMismatch as an empty string for a grounded angle on this item, or the concrete mismatch if the prose is about something else.` : ''}
 Return a finding for each genuine defect with the exact supplied passage id, a reason, kind, claim, contradiction and sourceIds.
 Use kind accuracy or unsupported for factual issues, and style, coherence or length for other issues.
 For factual findings claim must be an exact substring of the saved passage. For accuracy provide a contradiction and relevant source passage IDs; for unsupported use no source IDs.
@@ -534,7 +501,7 @@ Do not reject a grounded editorial interpretation merely because it is not a quo
 For source-linked posts, no companion blog is needed. For a blog-linked hook, check consistency with the supplied companion blog when available. Bluesky can stand alone against its sources; do not require a completed or published companion blog.
 ${draft.variant === 'blog' ? quickDestinationRules(draft.destination) : ''}
 ${draft.destination === 'bluesky' ? check === 'voice'
-    ? `${BLUESKY_COMMENTARY}\nA bare announcement without an added editorial comment needs a targeted revision.`
+    ? `${SOURCE_COMMENT}\nA bare announcement without an added editorial comment needs a targeted revision.`
     : 'A clearly framed practical judgement or recommendation may be editorial interpretation rather than a quoted source claim. Check its factual premise and preserve that distinction; reject invented personal experience or unsupported factual assertions.' : ''}
 ${check === 'accuracy' ? 'Check claims, dates, numbers, quotations, availability, links, inference limits and hook consistency. Syndicated coverage is not independent corroboration. A model review is not corroboration.' : `Check standing preferences, house style, British English, invented personal authority and generic promotional tropes.\n${BLOG_WRITING_RULES}\n${preferences}\nSaved editorial guidance:\n${feed.policy.guidance}`}
 Pass requires findings: []; revise or hold requires at least one unresolved defect. Do not list positive notes as findings.
@@ -546,7 +513,11 @@ Return {outcome:"pass"|"revise"|"hold",findings:[structured findings]}.`, {
         blog: companionBlog ? editorialContent(companionBlog.content) : undefined,
         previousReview, repairedPassages, changedPassageIds: [...changedPassageIds],
         acceptedPassageIds: saved.passages.filter(passage => accepted.has(passageKey(passage))).map(passage => passage.id),
-      }, PUBLISH_LIMITS.reviewTokens, EDITORIAL_SCHEMAS.review, 'critic');
+      }, PUBLISH_LIMITS.reviewTokens, schema, 'critic');
+      if (subjectCheck) {
+        if (typeof result.subjectMismatch !== 'string') throw new ValidationError('The selected roadmap item was not checked against the draft.');
+        if (result.subjectMismatch.trim()) subjectProblem = `The draft does not cover roadmap item ${roadmapId}: ${result.subjectMismatch.trim()}`;
+      }
       if ((result.outcome !== 'pass' && result.outcome !== 'revise' && result.outcome !== 'hold')
         || !Array.isArray(result.findings)) throw new Error('Editorial review returned an invalid result.');
       if ((result.outcome === 'pass') !== (result.findings.length === 0)) throw new Error('Editorial outcome contradicts its findings.');
@@ -563,8 +534,8 @@ Return {outcome:"pass"|"revise"|"hold",findings:[structured findings]}.`, {
     const outcomes = Object.values(reviews).map(r => r.outcome);
     const findings = [...reviews.accuracy!.findings, ...reviews.voice!.findings];
     const describe = (finding: PassageFinding): string => `${finding.passage.field}: ${finding.reason} (${finding.passage.before})`;
-    const review = { outcome: outcomes.includes('hold') ? 'hold' : outcomes.includes('revise') ? 'revise' : 'pass',
-      accuracy: reviews.accuracy!.findings.map(describe), voice: reviews.voice!.findings.map(describe),
+    const review = { outcome: subjectProblem || outcomes.includes('hold') ? 'hold' : outcomes.includes('revise') ? 'revise' : 'pass',
+      accuracy: [...(subjectProblem ? [subjectProblem] : []), ...reviews.accuracy!.findings.map(describe)], voice: reviews.voice!.findings.map(describe),
       ignoredPreviouslyAccepted: [...reviews.accuracy!.ignored, ...reviews.voice!.ignored] };
     const outcome = review.outcome === 'pass' && (style.length || validation.length) ? 'revise' : String(review.outcome);
     const blogVersion = companions.find(d => d.destination === 'blog')?.version ?? null;
@@ -574,7 +545,7 @@ Return {outcome:"pass"|"revise"|"hold",findings:[structured findings]}.`, {
     ]);
     const stalled = outcome !== 'pass' && seenFindings.has(findingsKey);
     if (outcome !== 'pass') seenFindings.add(findingsKey);
-    const stop = outcome === 'pass' || !allowRevisions || stalled;
+    const stop = outcome === 'pass' || !!subjectProblem || !allowRevisions || stalled;
     const recorded = await transaction(db, async c => {
       if (draftsOnly) {
         await c.query('SELECT id FROM publishing_topics WHERE id=$1 FOR NO KEY UPDATE', [draft.topicId]);
@@ -708,8 +679,9 @@ ${BLOG_WRITING_RULES}\n${preferences}`;
           maximumReplacementCodeUnits: Math.max(0, target.before.length - codeUnitExcess) } : {}) } };
       let repairError: string | undefined;
       for (let attempt = 0; attempt < MAX_PASSAGE_REPAIR_ATTEMPTS; attempt++) {
-        const response = await service.chat(repairInstructions,
-          repairError ? { ...input, repairError } : input, PASSAGE_REPAIR_OUTPUT_TOKENS, BLOG_PASSAGE_EDITS_SCHEMA, authorRole);
+        const response = await createStructuredDraft({ formats: [draft.destination === 'blog' ? 'quick-blog' : draft.destination],
+          operation: 'edit', requirements: repairInstructions, evidence: repairError ? { ...input, repairError } : input,
+          tokens: PASSAGE_REPAIR_OUTPUT_TOKENS, schema: BLOG_PASSAGE_EDITS_SCHEMA }, authorTransport(service, authorRole === 'blog-author'));
         try {
           if (!Array.isArray(response.edits) || response.edits.length !== 1) {
             throw new ValidationError('The passage editor did not return one correction.');
@@ -1099,18 +1071,12 @@ ${preferences}`, { sources, related, feeds: settings.map(f => ({ id: f.id, guida
     }),
   };
   setAiWorkflowStage('package-generation');
-  const packageData = await service.chat(`${AUTHOR}\n${SAFETY}\n${BLOG_WRITING_RULES}\n${preferences}
-Saved guidance for each destination: ${JSON.stringify(settings.map(f => ({ feed: f.id, guidance: f.policy.guidance })))}
-Create ONLY selected destinations. Return {blog:{title,slug,excerpt,summary,content,keyTakeaways,categories,tags,postType:"quick",sourceUrl},linkedin:{copy},bluesky:{copy}}.
-Set blog/linkedin to null unless selected.blog=true; set bluesky to null unless selected.bluesky=true.
-${QUICK_PACKAGE_RULES}
-LinkedIn is a hook for the blog argument, never a standalone article. Do not include a URL: the verified blog URL is appended later.
-Bluesky copy must be at most ${copyAllowance} graphemes including spaces, with no URL in copy.
-The full destination URL and two line breaks must fit in its 300-grapheme total. Reserve space for the original source and, for a blog hook, the blog site's origin plus /YYYY/MM/slug/ using the generated blog slug. The exact allowance is checked during review.
-${BLUESKY_COMMENTARY}
-If blog selected, Bluesky (if selected) promotes its distinct argument, not a second announcement. Otherwise Bluesky links to the first original source.
-Bluesky must also stand alone with the original source when the blog is not published; never claim that a blog is live.
-Never manufacture personal authority.`, { selected: selection, sources, blogOrigin: `https://${destinationAccount('blog')}` }, PUBLISH_LIMITS.draftTokens, packageSchema, selection.blog ? 'blog-author' : 'social-author');
+  const destinations: Draft['destination'][] = selection.blog ? ['blog', 'linkedin'] : [];
+  if (selection.bluesky) destinations.push('bluesky');
+  const packageData = await writeEditorialDestinations({ destinations, sources, mode: 'initial', package: true, copyAllowance,
+    guidance: `${preferences}\nSaved guidance: ${JSON.stringify(settings.map(f => ({ feed: f.id, guidance: f.policy.guidance })))}`,
+    context: { selected: selection, blogOrigin: `https://${destinationAccount('blog')}` },
+    tokens: PUBLISH_LIMITS.draftTokens, schema: packageSchema }, authorTransport(service, selection.blog === true));
   const blogContent = selection.blog ? prepareContent('blog', packageData.blog) : null;
   const linkedInContent = selection.blog ? prepareContent('linkedin', packageData.linkedin) : null;
   const blueskyContent = selection.bluesky ? prepareContent('bluesky', packageData.bluesky) : null;
