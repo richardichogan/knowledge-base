@@ -18,7 +18,7 @@ function localDateKey(date: Date): string {
   return `${part('year')}-${part('month')}-${part('day')}`;
 }
 
-function isReflectionTime(date: Date): boolean {
+export function isReflectionTime(date: Date): boolean {
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Europe/London', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   }).formatToParts(date);
