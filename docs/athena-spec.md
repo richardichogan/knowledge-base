@@ -931,13 +931,19 @@ recognising people and topics; Athena never compares the day against them,
 asks about imported tasks or assumes a meeting took place. The user finishes
 with the button or by asking Athena,
 which then creates one dated Think summary (content type **Daily reflection**)
+titled "Daily reflection - <date>" (e.g. "Daily reflection - 21 May 2026") and
+filed under the IBM / MSFT practice workstream,
 with What came up, Decisions, Follow-ups, Impact on ongoing projects, Concerns
 and Next steps; an existing summary is never overwritten. Meeting attendance,
 task completion and commitments are never inferred or changed from reflection.
 The user may exclude material from the summary; this does not delete the
 transcript from its linked Athena chat. Athena proposes every follow-up she
-judges necessary; tasks, notes, posts or podcast topics are created only with
-explicit agreement or a direct request.
+judges necessary and offers to create a Plan task for anything she judges to be
+a task, both during the conversation and in a list after saving the summary;
+tasks, notes, posts or podcast topics are created only with explicit agreement
+or a direct request. A reflection is also available from the Today banner from
+reflection time. In Athena Desktop, Athena page links from the chat window open
+in the main app window, and **Open full app** brings that window to the front.
 
 Spoken background-work alerts use the same active-PC and confirmed no-meeting
 gates and do not mark the underlying chat replies or job results as read. They

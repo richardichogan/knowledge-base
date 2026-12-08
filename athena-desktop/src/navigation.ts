@@ -26,6 +26,21 @@ export function chatLinkPath(url: string, athenaOrigin: string): string | null {
   return `${parsed.pathname}${parsed.search}`;
 }
 
+const APP_PAGES = ['/plan', '/think', '/today', '/discover', '/library', '/projects', '/my-work'];
+
+/** A page of the full Athena app (Think, Plan, Today…), as a path to show in the main window; otherwise null. */
+export function appLinkPath(url: string, athenaOrigin: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.origin !== athenaOrigin) return null;
+  const page = parsed.pathname === '/' || APP_PAGES.some(p => parsed.pathname === p || parsed.pathname.startsWith(`${p}/`));
+  return page ? `${parsed.pathname}${parsed.search}${parsed.hash}` : null;
+}
+
 export function classifyUrl(url: string, athenaOrigin: string): WindowOpenDecision {
   if (url === '' || url === 'about:blank') return 'blank';
   let parsed: URL;

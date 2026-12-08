@@ -128,6 +128,14 @@ const NOTE_CONTENT_TYPES = [
   'deliverable-brief', 'email-draft', 'deal-desk',
 ] as const;
 const DEFAULT_ATHENA_NOTE_PROJECT_ID = 'ibm-thought-leadership';
+/** Daily reflections are general work, filed under the IBM / MSFT practice workstream. */
+const DAILY_REFLECTION_PROJECT_ID = 'ibm-msft-practice';
+
+/** e.g. "Daily reflection - 21 May 2026". */
+export function dailyReflectionTitle(date: string): string {
+  const long = new Date(`${date}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+  return `Daily reflection - ${long}`;
+}
 
 export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
   const learnTools = await getLearnMcpTools();
@@ -1202,7 +1210,7 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
             contentType: { type: 'string', enum: [...NOTE_CONTENT_TYPES], description: 'Defaults to "note".' },
             dailyReflectionDate: {
               type: 'string',
-              description: 'For the explicitly requested end-of-day summary only: YYYY-MM-DD. Creates one stable daily summary note without duplicating or overwriting an existing note.',
+              description: 'For the explicitly requested end-of-day summary only: YYYY-MM-DD. Creates one stable daily summary note titled "Daily reflection - <date>" in the IBM / MSFT practice workstream (title and projectId are set automatically), without duplicating or overwriting an existing note.',
             },
             projectId: {
               type: 'string',
@@ -3348,10 +3356,12 @@ async function createNoteDraft(db: Pool, args: Record<string, unknown>): Promise
     catch { return { error: 'dailyReflectionDate must be a valid YYYY-MM-DD date.' }; }
   }
   const dailyReflection = typeof reflectionDate === 'string';
-  const title = dailyReflection ? `Daily summary - ${reflectionDate}`
+  const title = dailyReflection ? dailyReflectionTitle(reflectionDate)
     : typeof args['title'] === 'string' && args['title'].trim() !== '' ? args['title'].trim() : 'Untitled';
-  const content = typeof args['content'] === 'string' ? args['content'] : '';
-  if (content.trim() === '') return { error: 'content is required' };
+  const rawContent = typeof args['content'] === 'string' ? args['content'] : '';
+  if (rawContent.trim() === '') return { error: 'content is required' };
+  // The editor takes a note's title from its first H1 on autosave, so the reflection title must be that H1.
+  const content = dailyReflection ? `# ${title}\n\n${rawContent.trimStart().replace(/^#[ \t]+[^\n]*\n*/, '')}` : rawContent;
   const contentType = dailyReflection ? 'daily-reflection'
     : NOTE_CONTENT_TYPES.includes(args['contentType'] as typeof NOTE_CONTENT_TYPES[number])
       ? args['contentType'] as string
@@ -3366,7 +3376,7 @@ async function createNoteDraft(db: Pool, args: Record<string, unknown>): Promise
     };
   }
   const requested = typeof args['projectId'] === 'string' && args['projectId'].trim() !== '' ? args['projectId'].trim() : null;
-  const projectId = dailyReflection ? null : await resolveNoteProject(db, requested, title, content, contentType);
+  const projectId = dailyReflection ? DAILY_REFLECTION_PROJECT_ID : await resolveNoteProject(db, requested, title, content, contentType);
 
   let blocks: unknown[] = textToBlocks(content);
   if (contentType === 'script') {
@@ -3379,7 +3389,7 @@ async function createNoteDraft(db: Pool, args: Record<string, unknown>): Promise
     content: JSON.stringify(wrapper),
     ...(projectId !== null ? { projectId } : {}),
   }, stableId);
-  const linkedArticles = projectId === null
+  const linkedArticles = projectId === null || dailyReflection
     ? 0
     : await linkNoteToDiscoveredArticles(db, note.id, projectId, content).catch(() => 0);
   return {

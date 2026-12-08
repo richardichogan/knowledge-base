@@ -96,6 +96,8 @@ export interface AthenaDesktopBridge {
   onFilesChanged(listener: () => void): () => void;
   /** Desktop 0.1.3+: an Athena `/chat?…` link opened elsewhere, to show in this chat window. */
   onOpenChat?(listener: (path: string) => void): () => void;
+  /** Desktop 0.1.29+: an Athena page link (Think, Plan…) opened from the chat window, to show in this main window. */
+  onOpenPath?(listener: (path: string) => void): () => void;
 }
 
 declare global {

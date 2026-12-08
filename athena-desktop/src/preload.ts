@@ -106,5 +106,12 @@ if (process.isMainFrame && athenaOrigin !== '' && window.location.origin === ath
       ipcRenderer.on('athena:open-chat', handler);
       return () => { ipcRenderer.removeListener('athena:open-chat', handler); };
     },
+    onOpenPath: (listener: (path: string) => void) => {
+      const handler = (_event: IpcRendererEvent, path: unknown): void => {
+        if (typeof path === 'string' && path.startsWith('/') && !path.startsWith('//')) listener(path);
+      };
+      ipcRenderer.on('athena:open-path', handler);
+      return () => { ipcRenderer.removeListener('athena:open-path', handler); };
+    },
   });
 }

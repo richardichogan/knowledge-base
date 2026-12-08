@@ -6,7 +6,7 @@ import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { FolderRegistry, guardPath, type LocalFolder } from './folders';
 import { readFileBytes, readText, writeText } from './fileAccess';
-import { chatLinkPath, classifyUrl, isAthenaFrame, launchMode, type LaunchMode } from './navigation';
+import { appLinkPath, chatLinkPath, classifyUrl, isAthenaFrame, launchMode, type LaunchMode } from './navigation';
 import { isIndexable, Scanner } from './scanner';
 import { installElgato } from './elgato';
 import { createClipboardSourceReader } from './clipboardSource';
@@ -70,16 +70,26 @@ async function start(): Promise<void> {
   }
 }
 
-function openExperience(mode: LaunchMode, chatPath?: string): BrowserWindow {
+/** Windows ignores a plain focus() from another window, so the window is shown and raised explicitly. */
+function bringToFront(win: BrowserWindow): void {
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.setAlwaysOnTop(true);
+  win.moveTop();
+  win.focus();
+  win.setAlwaysOnTop(false);
+}
+
+function openExperience(mode: LaunchMode, path?: string): BrowserWindow {
   const existing = mode === 'chat' ? chatWindow : mainWindow;
   if (existing !== null && !existing.isDestroyed()) {
-    if (existing.isMinimized()) existing.restore();
-    existing.focus();
-    // Navigates inside the open chat (no reload), so the chat's state and unsent drafts are kept.
-    if (chatPath !== undefined) existing.webContents.send('athena:open-chat', chatPath);
+    bringToFront(existing);
+    // Navigates inside the open window (no reload), so its state and unsent drafts are kept.
+    if (path !== undefined) existing.webContents.send(mode === 'chat' ? 'athena:open-chat' : 'athena:open-path', path);
     return existing;
   }
-  const win = createWindow(mode === 'chat' ? new URL(chatPath ?? '/chat', ATHENA_ORIGIN).href : ATHENA_URL);
+  const win = createWindow(mode === 'chat' ? new URL(path ?? '/chat', ATHENA_ORIGIN).href
+    : path === undefined ? ATHENA_URL : new URL(path, ATHENA_ORIGIN).href);
   if (mode === 'chat') {
     chatWindow = win;
     win.on('closed', () => { chatWindow = null; });
@@ -122,6 +132,11 @@ function guardContents(contents: WebContents): void {
     const chatPath = chatLinkPath(url, ATHENA_ORIGIN);
     if (chatPath !== null) {
       openExperience('chat', chatPath);
+      return { action: 'deny' };
+    }
+    const appPath = appLinkPath(url, ATHENA_ORIGIN);
+    if (appPath !== null) {
+      openExperience('workspace', appPath);
       return { action: 'deny' };
     }
     switch (classifyUrl(url, ATHENA_ORIGIN)) {

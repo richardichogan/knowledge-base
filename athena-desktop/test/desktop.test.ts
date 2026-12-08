@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { FolderRegistry, folderContaining, guardPath, localKey, type LocalFolder } from '../src/folders';
 import { readText, writeText } from '../src/fileAccess';
-import { chatLinkPath, classifyUrl, isAthenaFrame, launchMode } from '../src/navigation';
+import { appLinkPath, chatLinkPath, classifyUrl, isAthenaFrame, launchMode } from '../src/navigation';
 import { Scanner } from '../src/scanner';
 
 const ORIGIN = 'https://athena.example.com';
@@ -26,6 +26,14 @@ describe('navigation', () => {
     assert.equal(chatLinkPath(`${origin}/chat/other`, origin), null);
     assert.equal(chatLinkPath('https://evil.example.com/chat?session=abc', origin), null);
     assert.equal(chatLinkPath('not a url', origin), null);
+  });
+
+  it('sends Athena page links from chat to the main app window', () => {
+    assert.equal(appLinkPath(`${ORIGIN}/think?noteId=n1`, ORIGIN), '/think?noteId=n1');
+    assert.equal(appLinkPath(`${ORIGIN}/`, ORIGIN), '/');
+    assert.equal(appLinkPath(`${ORIGIN}/chat?session=a`, ORIGIN), null);
+    assert.equal(appLinkPath(`${ORIGIN}/present/deck`, ORIGIN), null);
+    assert.equal(appLinkPath('https://evil.example.com/think', ORIGIN), null);
   });
   it('keeps Athena pages in the app and sends other sites to the browser', () => {
     assert.equal(classifyUrl('https://athena.example.com/chat?x=1', ORIGIN), 'athena');

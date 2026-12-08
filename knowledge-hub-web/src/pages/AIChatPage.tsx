@@ -2533,7 +2533,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     stopVoice();
     setReflectionStage('finishing');
     void submitMessage(
-      `I’m finished with my evening reflection for ${reflectionDate}. Please create one dated Think daily summary from this conversation using dailyReflectionDate="${reflectionDate}", with the sections What came up, Decisions, Follow-ups, Impact on ongoing projects, Concerns and Next steps. Do not create any task or other artifact unless I explicitly agreed to it.`,
+      `I’m finished with my evening reflection for ${reflectionDate}. Please create one dated Think daily summary from this conversation using dailyReflectionDate="${reflectionDate}", with the sections What came up, Decisions, Follow-ups, Impact on ongoing projects, Concerns and Next steps. Then list anything you judge to be a task that is not already in Plan and offer to create those tasks for me. Do not create any task or other artifact unless I explicitly agree to it.`,
     ).catch((error: unknown) => {
       setReflectionStage('conversation');
       setVoiceError(describeApiError(error));

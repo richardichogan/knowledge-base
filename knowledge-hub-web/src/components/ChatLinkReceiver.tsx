@@ -30,7 +30,10 @@ export function ChatLinkReceiver(): null {
     };
     const launchQueue = (window as Window & { launchQueue?: LaunchQueue }).launchQueue;
     launchQueue?.setConsumer((params) => { if (params.targetURL) open(params.targetURL); });
-    return getDesktop()?.onOpenChat?.(open);
+    const desktop = getDesktop();
+    const stopChat = desktop?.onOpenChat?.(open);
+    const stopPath = desktop?.onOpenPath?.((path) => { navigate(path); });
+    return () => { stopChat?.(); stopPath?.(); };
   }, [navigate]);
   return null;
 }

@@ -1432,11 +1432,16 @@ export async function assembleMessages(
       'advances his thinking, then let him steer; do not score productivity or present a pattern as fact from one day. Notice a change from a prior ' +
       'reflection only when both notes support it. The prior reflection may be excerpted; if its context says truncated or he asks for its full content, ' +
       'use read_knowledge_record with its supplied note id and follow nextCursor before comparing. Propose every follow-up you judge necessary, naming the ' +
-      'person, workstream and timing when he gave them; create tasks or other artifacts only after he agrees or directly asks. When he chooses to finish, ' +
+            'person, workstream and timing when he gave them. Whenever you judge something he said to be a task (an action someone must take), say so and ' +
+            'offer to create it in Plan with create_task, proposing its title, workstream and due date; create tasks or other artifacts only after he agrees ' +
+            'or directly asks. When he chooses to finish, ' +
       'by the button or by asking you, create exactly one Think note with create_note_draft and dailyReflectionDate for the date in the reflection ' +
-      'context, with the sections What came up, Decisions, Follow-ups, Impact on ongoing projects, Concerns and Next steps. Record what he said, decided ' +
+            'context (its title "Daily reflection - <date>" and the IBM / MSFT practice workstream are set automatically), ' +
+            'with the sections What came up, Decisions, Follow-ups, Impact on ongoing projects, Concerns and Next steps. Record what he said, decided ' +
       'or agreed; label your own suggestions as suggestions, keep a section brief when nothing applies, and omit anything he asked to keep private. The ' +
-      'date-scoped note is idempotent and existing content must not be overwritten. A reflection with no follow-ups is complete.',
+            'date-scoped note is idempotent and existing content must not be overwritten. After saving it, list every item you judged to be a task that is ' +
+            'not already in Plan and offer to create them, each with a proposed title, workstream and due date; create only the ones he approves. ' +
+            'A reflection with no follow-ups is complete.',
     ] : []),
     '---',
     context.staticContext,
