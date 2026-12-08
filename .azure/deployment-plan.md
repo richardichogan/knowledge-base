@@ -42,6 +42,23 @@
   targets, and no existing `v385` ACR tag. Local Docker daemon was unavailable;
   the repository's remote ACR build will validate and produce the release image.
 
+**Deployment proof — Consolidated public-content drafting
+(2026-12-08T04:53Z):**
+- Commit `a4ab167b` was pushed to
+  `richardichogan-athena-editorial-judgment` and `main`. ACR build `cacm`
+  succeeded from `main`, producing `kh-prod-api:v385` with digest
+  `sha256:bc9c0cd54bcd224a7728a40e37cfe67b782daee69f9fb2ae73bfbce4b1bdea85`.
+- Container App revision `kh-prod-api-vnet--0000385` is active, Healthy and
+  RunningAtMaxScale. The live app reports image `v385`; recent logs show
+  successful API traffic and the expected `GET /` 404. No migrations were
+  included. Live role verification confirmed `Storage Blob Data Contributor`
+  for the app identity on `khprodr6mgdnys`.
+- Static Web Apps deployment succeeded at
+  https://nice-mud-0f780fb03.7.azurestaticapps.net. Reloading the production
+  page showed the Microsoft sign-in screen and the served JavaScript bundle
+  matched the locally built `index-BX7E2obD.js`. Authenticated Discover flows
+  were not exercised.
+
 ## Previous release — Athena chief-of-staff evening reflection (v384)
 
 - Rework the evening reflection as a chief-of-staff debrief, with a grouped
