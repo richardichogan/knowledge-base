@@ -25,7 +25,7 @@ import { MIN_THEME_SIZE } from '../jobs/clusteringJob.js';
 import { graduateTheme, getTheme, type GraduationTarget } from '../services/sparkGraduation.js';
 import { legacyBlogDraftStart } from './agentJobs.js';
 import { parsePublishBody, sendToBlog } from '../services/blogPublisher.js';
-import { assertVerifiedBlogJob } from '../services/blogJobs.js';
+import { withVerifiedBlogPublication } from '../services/blogJobs.js';
 import { recordBlogDelivery } from '../ai/aiWorkflow.js';
 import type { ApiSuccess } from '../types/apiResponse.js';
 import type { Spark, SparkOutput, ThemeStatus, UpdateSparkInput, UpdateThemeInput } from '../services/sparkService.js';
@@ -271,8 +271,8 @@ sparkClusterRouter.post('/:id/blog-publish', (req: Request, res: Response, next:
       await getTheme(db, id);
       const post = parsePublishBody(req.body);
       const jobId = (req.body as { jobId?: unknown } | undefined)?.jobId;
-      await assertVerifiedBlogJob(db, jobId, `spark-theme:${id.toLowerCase()}`, post, 'userId' in req && typeof req.userId === 'string' ? req.userId : undefined);
-      const sent = await sendToBlog(post);
+      const sent = await withVerifiedBlogPublication(db, jobId, `spark-theme:${id.toLowerCase()}`, post,
+        'userId' in req && typeof req.userId === 'string' ? req.userId : undefined, () => sendToBlog(post));
       if (sent.payload.success && typeof jobId === 'string') await recordBlogDelivery(db, jobId, post.status);
       if (sent.payload.success) {
         const url = sent.payload.data.url ?? sent.payload.data.editUrl;

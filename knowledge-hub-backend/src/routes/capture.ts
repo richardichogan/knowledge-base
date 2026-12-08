@@ -181,6 +181,8 @@ router.post('/ibm-calendar', (req: Request, res: Response, next: NextFunction): 
           projectContext: 'ibm-thought-leadership',
           metadata: {
             isAllDay: event.isAllDay ?? false,
+            start: event.start,
+            end: event.end,
             ...(event.location !== undefined && { location: event.location }),
             ...(event.organiser !== undefined && { organiser: event.organiser }),
             importedManually: true,

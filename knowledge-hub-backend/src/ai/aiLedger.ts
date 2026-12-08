@@ -60,7 +60,13 @@ export function recordAiInteraction(r: InteractionRecord): void {
     void getDb().query(
       `INSERT INTO ai_interactions (environment, agent, feature, persona, session_id, workflow_run_id, stage, purpose,
          deployment, api, request, response, ok, error, duration_ms)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13,$14,$15)`,
+       SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13,$14,$15
+       WHERE $6::uuid IS NULL OR NOT EXISTS (
+         SELECT 1 FROM ai_workflow_runs w WHERE w.id=$6 AND w.job_id IS NOT NULL
+       ) OR EXISTS (
+         SELECT 1 FROM ai_workflow_runs w JOIN agent_jobs j ON j.id=w.job_id
+          WHERE w.id=$6 AND j.input->>'blogDraftDeletedAt' IS NULL FOR SHARE OF j
+       )`,
       [environment(), currentAgent(r.feature) ?? 'athena', r.feature, r.persona ?? null, r.sessionId ?? null,
         attribution?.workflowRunId ?? null, attribution?.stage ?? null, attribution?.purpose ?? null,
         r.deployment, r.api, safeJson(r.request), safeJson(r.response), error === null, error, Math.round(r.durationMs)],

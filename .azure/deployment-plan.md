@@ -2,6 +2,32 @@
 
 **Status:** Validated
 
+## Current release — blog draft deletion and completion notifications (target v386)
+
+Deploy the existing backend and frontend changes to the established production targets.
+
+**Release validation checklist (AZCLI, application-only):**
+- [x] Synced with `origin/main` at `0689a21a`; no merge conflicts.
+- [x] Backend and frontend `npx tsc --noEmit` and production builds passed.
+- [x] Frontend isolated suite passed. Backend isolated suite passed 1,253/1,254;
+  the single failure was a publishing test mock lacking `db.connect`. After the
+  mock fix, `blog-publishing.test.ts` passed 15/15.
+- [x] `az bicep build --file infra/main.bicep` passed. Infrastructure, RBAC and
+  dependency manifests are unchanged; the template is not applied by this
+  release. Docker build runs remotely in ACR (no local Docker).
+- [x] Backend Dockerfile uses `node:22-slim` for build and runtime; package
+  engines require Node >=22.
+- Includes migration 194 (`blog_draft_editor_presence` table and
+  immutable-output trigger exception for deletion tombstones).
+
+**Section 7: Validation Proof — blog draft deletion and completion notifications
+(2026-12-08T13:17Z):**
+- Checks above were run in this session; logs are in the session files
+  (`backend-release-tests.log`, `blog-publishing-retest.log`,
+  `frontend-release-tests.log`, `frontend-release-build.log`).
+- Deletion, migration execution and diary-gated voice were not exercised
+  against a real database before release.
+
 ## Current release — Consolidated specialist-led public-content drafting (target v385)
 
 - Route public-content drafts from Discover, Athena chat, Think research editing,

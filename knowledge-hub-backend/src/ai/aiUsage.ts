@@ -56,7 +56,13 @@ export function recordAiUsage(r: UsageRecord): void {
          (environment, feature, persona, session_id, slot, deployment, api,
           prompt_tokens, cached_tokens, completion_tokens, reasoning_tokens, duration_ms, ok, error, usage_known,
           workflow_run_id,stage,purpose,failure_code)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+       SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19
+       WHERE $16::uuid IS NULL OR NOT EXISTS (
+         SELECT 1 FROM ai_workflow_runs w WHERE w.id=$16 AND w.job_id IS NOT NULL
+       ) OR EXISTS (
+         SELECT 1 FROM ai_workflow_runs w JOIN agent_jobs j ON j.id=w.job_id
+          WHERE w.id=$16 AND j.input->>'blogDraftDeletedAt' IS NULL FOR SHARE OF j
+       )`,
       [
         env.isDevelopment ? 'dev' : 'prod', r.feature, r.persona ?? null, r.sessionId ?? null, r.slot, r.deployment, r.api,
         r.promptTokens ?? 0, r.cachedTokens ?? 0, r.completionTokens ?? 0, r.reasoningTokens ?? 0,

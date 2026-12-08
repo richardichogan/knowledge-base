@@ -102,7 +102,8 @@ test('the editor keeps blockers visible and collapses secondary fields, advice a
     assert.ok(html.indexOf('A claim needs review') < html.indexOf('<details'));
     assert.match(html, /Rich text/);
     assert.match(html, />HTML</);
-    for (const action of ['Generate again', 'Recheck draft', 'Save as draft', 'Publish live']) assert.ok(html.includes(action));
+    for (const action of ['Generate again', 'Recheck draft', 'Delete', 'Publish live']) assert.ok(html.includes(action));
+    assert.doesNotMatch(html, /Save as draft/);
   } finally {
     portal.mock.restore(); client.clear();
     if (document) Object.defineProperty(globalThis, 'document', document);

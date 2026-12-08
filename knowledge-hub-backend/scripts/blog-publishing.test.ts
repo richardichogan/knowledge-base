@@ -97,6 +97,12 @@ test('Discover sends the reviewed draft directly; changed copy, a different item
     JSON.stringify({ blogCheckpoint: { draft, originalDraft: draft, stages: critique.stages } }),
     JSON.stringify({ data: { ...jobData(job, subject, draft, critique.verification), verifiedSignature: signature } })]);
   t.mock.method(getDb(), 'query', (sql: string, values?: unknown[]) => pg.query(sql, values));
+  t.mock.method(getDb(), 'connect', async () => ({
+    query: (sql: string, values?: unknown[]) => sql.startsWith('SELECT pg_advisory_')
+      ? Promise.resolve({ rows: [{}], rowCount: 1 })
+      : pg.query(sql, values),
+    release() {},
+  }));
   const app = express(); app.use(express.json());
   let owner = 'owner';
   app.use((req, _res, next) => { Object.assign(req, { userId: owner }); next(); });

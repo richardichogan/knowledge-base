@@ -56,4 +56,17 @@ test('job results persist unread, acknowledge selectively and follow cross-tab u
     'explicit information events retain their category across tabs');
   assert.equal(second.api.useJobUpdates().find(update => update.id === 'three')?.kind, undefined,
     'existing completions are not relabelled as information');
+
+  const result = (id: string, ok: boolean) => ({
+    id, ok, subject: `Subject ${id}`, title: 'Specialist', body: 'Details', url: '/', tag: id, at: '', seen: false,
+  });
+  const single = first.api.completionAnnouncement([result('one', true)], []);
+  assert.match(single, /Completed: Specialist: Subject one/);
+  const multiple = first.api.completionAnnouncement(
+    [result('one', true), result('two', true), result('three', true), result('four', true), result('five', true),
+      result('failed', false)], []);
+  assert.match(multiple, /5 tasks completed, including/);
+  assert.match(multiple, /Subject one/);
+  assert.doesNotMatch(multiple, /Subject four|Subject five/);
+  assert.match(multiple, /Needs attention: Specialist: Subject failed/);
 });

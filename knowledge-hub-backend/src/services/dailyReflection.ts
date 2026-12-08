@@ -19,6 +19,7 @@ export interface DailyReflectionStatus {
   date: string;
   dailyInsightsImported: boolean;
   meetingInProgress: boolean | null;
+  diaryMeetings: Array<{ title: string; start: string; end: string }> | null;
   importedAt: string | null;
   plan: {
     tasks: Array<{ title: string; status: string; dueDate: string | null }>;
@@ -50,12 +51,21 @@ export async function getDailyReflectionStatus(db: Pool, now = new Date()): Prom
   const todayReflectionId = dailyReflectionNoteId(date);
   const reflectionNoteId = (await db.query('SELECT 1 FROM notes WHERE id=$1 AND status=$2',
     [todayReflectionId, 'active'])).rows.length > 0 ? todayReflectionId : null;
-  if (!report) return { date, dailyInsightsImported: false, meetingInProgress: null, importedAt: null, plan: null, previousReflection, reflectionNoteId };
+  if (!report) return { date, dailyInsightsImported: false, meetingInProgress: null, diaryMeetings: null, importedAt: null, plan: null, previousReflection, reflectionNoteId };
 
-  const [meetings, tasks, learning] = await Promise.all([
+  const [meetings, diary, tasks, learning] = await Promise.all([
     db.query<{ title: string; start: string | null; end: string | null }>(`SELECT title,metadata->>'start' AS start,metadata->>'end' AS end
       FROM content_items WHERE source='graph-calendar' AND metadata->>'capture'='daily-insights'
         AND metadata->>'reportDate'=$1 AND metadata->>'isAllDay' IS DISTINCT FROM 'true'
+        AND metadata->>'isCancelled' IS DISTINCT FROM 'true'
+      ORDER BY published_at`, [date]),
+    db.query<{ title: string; start: string | null; end: string | null }>(`SELECT title,
+      COALESCE(metadata->>'start',published_at::text) AS start,
+      COALESCE(metadata->>'end',NULLIF(split_part(split_part(summary,' – ',2),'  ',1),'')) AS end
+      FROM content_items WHERE source='graph-calendar'
+        AND published_at >= (($1::date - 1)::timestamp AT TIME ZONE 'Europe/London')
+        AND published_at < (($1::date + 1)::timestamp AT TIME ZONE 'Europe/London')
+        AND metadata->>'isAllDay' IS DISTINCT FROM 'true'
         AND metadata->>'isCancelled' IS DISTINCT FROM 'true'
       ORDER BY published_at`, [date]),
     db.query<{ title: string; status: string; due_date: string | null }>(`SELECT t.title,t.status,
@@ -70,7 +80,12 @@ export async function getDailyReflectionStatus(db: Pool, now = new Date()): Prom
     startTime: typeof meeting.start === 'string' ? Date.parse(meeting.start) : Number.NaN,
     endTime: typeof meeting.end === 'string' ? Date.parse(meeting.end) : Number.NaN,
   }));
-  const scheduleIsReliable = parsedMeetings.every(meeting =>
+  const parsedDiary = diary.rows.map(meeting => ({
+    ...meeting,
+    startTime: typeof meeting.start === 'string' ? Date.parse(meeting.start) : Number.NaN,
+    endTime: typeof meeting.end === 'string' ? Date.parse(meeting.end) : Number.NaN,
+  }));
+  const scheduleIsReliable = [...parsedMeetings, ...parsedDiary].every(meeting =>
     Number.isFinite(meeting.startTime) && Number.isFinite(meeting.endTime) && meeting.startTime < meeting.endTime);
   const todaysMeetings = parsedMeetings.filter(
     (meeting): meeting is typeof meeting & { start: string; end: string } =>
@@ -80,8 +95,11 @@ export async function getDailyReflectionStatus(db: Pool, now = new Date()): Prom
   return {
     date, dailyInsightsImported: true,
     meetingInProgress: scheduleIsReliable
-      ? todaysMeetings.some(meeting => meeting.startTime <= now.getTime() && now.getTime() < meeting.endTime)
+      ? parsedDiary.some(meeting => meeting.startTime <= now.getTime() && now.getTime() < meeting.endTime)
       : null,
+    diaryMeetings: scheduleIsReliable ? parsedDiary.map(meeting => ({
+      title: meeting.title, start: meeting.start!, end: meeting.end!,
+    })) : null,
     importedAt: report.processed_at.toISOString(),
     plan: {
       tasks: tasks.rows.map(task => ({ title: task.title, status: task.status, dueDate: task.due_date })),

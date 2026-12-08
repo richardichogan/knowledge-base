@@ -148,7 +148,8 @@ export async function getAgentJob(db: Pool, id: string, ownerId?: string): Promi
 export async function listLiveAgentJobs(db: Pool): Promise<AgentJob[]> {
   const { rows } = await db.query<JobRow>(
     `SELECT * FROM agent_jobs
-      WHERE assignment_id IS NULL AND (status = ANY($1) OR (acknowledged_at IS NULL AND finished_at > NOW() - INTERVAL '1 day'))
+      WHERE assignment_id IS NULL AND (status = ANY($1) OR (acknowledged_at IS NULL AND finished_at > NOW() - INTERVAL '1 day')
+        OR (input->>'blogDraftDeletedAt' IS NOT NULL AND updated_at>NOW()-INTERVAL '1 minute'))
       ORDER BY created_at`,
     [ACTIVE],
   );
@@ -169,7 +170,8 @@ export async function linkChatHandoffs(db: Pool, sessionId: string, messageId: s
 export async function listAgentJobs(db: Pool, filter: { subjectType?: string | undefined; subjectId?: string | undefined; limit?: number | undefined }): Promise<AgentJob[]> {
   const { rows } = await db.query<JobRow>(
     `SELECT * FROM agent_jobs
-      WHERE assignment_id IS NULL AND ($1::text IS NULL OR subject_type = $1) AND ($2::text IS NULL OR subject_id = $2)
+      WHERE assignment_id IS NULL AND input->>'blogDraftDeletedAt' IS NULL
+        AND ($1::text IS NULL OR subject_type = $1) AND ($2::text IS NULL OR subject_id = $2)
       ORDER BY created_at DESC LIMIT $3`,
     [filter.subjectType ?? null, filter.subjectId ?? null, Math.min(Math.max(filter.limit ?? DEFAULT_LIST, 1), MAX_LIST)],
   );
@@ -231,6 +233,14 @@ export async function handOff(db: Pool, request: HandOffRequest): Promise<HandOf
   try {
     await client.query('BEGIN');
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`agent-subject:${specialist.subjectType}:${subject.id}`]);
+    if (specialist.id === 'blog-writer' && input['mode'] === 'recheck') {
+      const source = await client.query(
+        `SELECT id FROM agent_jobs WHERE id=$1 AND specialist='blog-writer' AND subject_type=$2 AND subject_id=$3
+          AND input->'blogCheckpoint'->'draft' IS NOT NULL AND input->>'blogDraftDeletedAt' IS NULL FOR SHARE`,
+        [input['sourceJobId'], specialist.subjectType, subject.id],
+      );
+      if (!source.rowCount) throw new ConflictError('The source draft changed or was deleted before recheck.', 'BLOG_DELETE_CONFLICT');
+    }
     const { rows: active } = await client.query<JobRow>(
       `SELECT * FROM agent_jobs WHERE subject_type = $1 AND subject_id = $2 AND status = ANY($3)
         AND assignment_id IS NULL ORDER BY created_at`,

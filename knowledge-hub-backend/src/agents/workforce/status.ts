@@ -53,7 +53,9 @@ const SUMMARY_SQL = `SELECT a.id,a.brief,a.status,a.readiness,a.revision,a.reaso
     SELECT id FROM agent_jobs WHERE assignment_id=a.id AND (step_key='draft' OR input->>'workforceCanonicalBlog'='true')
       AND input->'blogCheckpoint'->'draft' IS NOT NULL ORDER BY created_at,id LIMIT 1
   ) d ON TRUE
-  WHERE a.owner_id=$1 AND a.workflow='manual-blog' AND a.workflow_version=$2`;
+  WHERE a.owner_id=$1 AND a.workflow='manual-blog' AND a.workflow_version=$2
+    AND NOT EXISTS (SELECT 1 FROM agent_jobs deleted WHERE deleted.assignment_id=a.id
+      AND deleted.input->>'blogDraftDeletedAt' IS NOT NULL)`;
 
 const MAX_LIST = 50;
 

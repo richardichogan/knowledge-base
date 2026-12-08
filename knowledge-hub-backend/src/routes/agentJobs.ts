@@ -11,6 +11,7 @@ import { getDb } from '../db/db.js';
 import { ForbiddenError, UnauthorisedError, ValidationError } from '../types/errors.js';
 import { acknowledgeAgentJob, agentJobEvents, getAgentJob, handOff, listAgentJobs, listLiveAgentJobs, listSpecialists, type AgentJob } from '../agents/index.js';
 import { queueBlogRecheck } from '../services/blogJobs.js';
+import { deleteBlogDraft, previewBlogDraftDeletion, setBlogDraftEditorPresence } from '../services/blogDraftDeletion.js';
 import { acknowledgeAssignmentNotice, getAssignmentSummary, listAssignmentNotices, listAssignmentSummaries } from '../agents/workforce/status.js';
 import { cancelAssignment } from '../agents/workforce/store.js';
 import { hasManualBlogExecutor, resumeConfiguredAssignment } from '../agents/workforce/dispatcher.js';
@@ -204,6 +205,33 @@ agentJobsRouter.get('/stream', (_req, res) => {
 });
 
 agentJobsRouter.get('/:id', wrap((req) => getAgentJob(getDb(), jobId(req), ownerId(req))));
+
+agentJobsRouter.post('/:id/blog-editor-presence', wrap(async req => {
+  const body = record(req.body, 'Blog editor presence');
+  if (typeof body['open'] !== 'boolean') throw new ValidationError('The editor state is required.');
+  await setBlogDraftEditorPresence(getDb(), jobId(req), ownerId(req), text(body['editorId'], 'Editor ID'), body['open']);
+  return { registered: body['open'] };
+}));
+
+agentJobsRouter.post('/:id/blog-delete-preview', wrap(req => {
+  const body = record(req.body, 'Blog deletion preview');
+  const signature = body['draftSignature'];
+  if (typeof signature !== 'string' || !signature || signature.length > MAX_EDITOR_SIGNATURE_CHARS) {
+    throw new ValidationError('The exact editor draft signature is required.');
+  }
+  return previewBlogDraftDeletion(getDb(), jobId(req), ownerId(req), signature);
+}));
+
+agentJobsRouter.post('/:id/blog-delete', wrap(async req => {
+  const body = record(req.body, 'Blog deletion');
+  const owner = ownerId(req);
+  const receipt = await deleteBlogDraft(getDb(), jobId(req), owner,
+    text(body['version'], 'Deletion preview version'), text(body['editorId'], 'Editor ID'));
+  for (const assignmentId of receipt.assignmentIds) agentJobEvents.emit('assignment', assignmentId);
+  void Promise.all(receipt.deletedJobIds.map(id => getAgentJob(getDb(), id, owner).then(job => agentJobEvents.emit('job', job))))
+    .catch((error: unknown) => { console.error('[blog] Deleted draft update could not be broadcast:', error); });
+  return receipt;
+}));
 
 agentJobsRouter.post('/:id/blog-recheck', wrap(async req => {
   const id = jobId(req);

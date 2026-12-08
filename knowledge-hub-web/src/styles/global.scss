@@ -126,6 +126,11 @@
   &__button:focus-visible, &__close:focus-visible { outline: 2px solid var(--kh-accent); outline-offset: 3px; }
 }
 .kh-dialog__intro { margin: 0 0 4px; color: var(--cds-text-secondary); font-size: var(--kh-text-body); line-height: 1.6; overflow-wrap: anywhere; }
+.dc-blog-dialog {
+  width: min(800px, calc(100vw - 32px));
+  .kh-dialog__actions { flex-wrap: nowrap; overflow-x: auto; }
+  .kh-dialog__button { flex: 0 0 auto; white-space: nowrap; }
+}
 .kh-dialog__hint { margin-right: auto; align-self: center; color: var(--cds-text-secondary); font-size: var(--kh-text-meta); }
 .kh-dialog__error { margin: 16px 0 0; color: var(--cds-text-error); font-size: var(--kh-text-body); line-height: 1.5; overflow-wrap: anywhere; }
 .kh-dialog__row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }

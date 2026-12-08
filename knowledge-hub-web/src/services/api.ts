@@ -63,6 +63,7 @@ export interface EveningReflectionStatus {
   date: string;
   dailyInsightsImported: boolean;
   meetingInProgress: boolean | null;
+  diaryMeetings: Array<{ title: string; start: string; end: string }> | null;
   importedAt: string | null;
   plan: {
     tasks: Array<{ title: string; status: string; dueDate: string | null }>;
@@ -844,6 +845,9 @@ export interface BlogJobResult {
   };
   verifiedSignature?: string;
 }
+
+export interface BlogDeletionPreview { version: string; linkedRechecks: number }
+export interface BlogDeletionReceipt { deletedJobIds: string[]; assignmentIds: string[] }
 
 export class KnowledgeHubApi {
   async jobs<T>(path = '', method: 'GET' | 'POST' | 'PUT' = 'GET', data?: unknown, timeoutMs = 120_000): Promise<T> {
@@ -3318,6 +3322,15 @@ export class KnowledgeHubApi {
   }
   async getAgentJob(id: string): Promise<ApiResponse<AgentJob>> {
     return (await this.client.get<ApiResponse<AgentJob>>(`/api/agent-jobs/${encodeURIComponent(id)}`)).data;
+  }
+  async setBlogEditorPresence(id: string, editorId: string, open: boolean): Promise<ApiResponse<{ registered: boolean }>> {
+    return (await this.client.post<ApiResponse<{ registered: boolean }>>(`/api/agent-jobs/${encodeURIComponent(id)}/blog-editor-presence`, { editorId, open })).data;
+  }
+  async previewBlogDeletion(id: string, draftSignature: string): Promise<ApiResponse<BlogDeletionPreview>> {
+    return (await this.client.post<ApiResponse<BlogDeletionPreview>>(`/api/agent-jobs/${encodeURIComponent(id)}/blog-delete-preview`, { draftSignature })).data;
+  }
+  async deleteBlogDraft(id: string, version: string, editorId: string): Promise<ApiResponse<BlogDeletionReceipt>> {
+    return (await this.client.post<ApiResponse<BlogDeletionReceipt>>(`/api/agent-jobs/${encodeURIComponent(id)}/blog-delete`, { version, editorId })).data;
   }
   async recheckBlogJob(id: string, post: Omit<BlogDraft, 'sourceUrl'>): Promise<ApiResponse<AgentJob>> {
     return (await this.client.post<ApiResponse<AgentJob>>(`/api/agent-jobs/${encodeURIComponent(id)}/blog-recheck`, post, { timeout: CHAT_TIMEOUT_MS })).data;

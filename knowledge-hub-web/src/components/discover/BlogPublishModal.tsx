@@ -1,15 +1,15 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { InlineLoading } from '@carbon/react';
 import { alertDialog, confirmDialog } from '../../services/appDialogs';
-import { Launch, Renew, Upload } from '@carbon/icons-react';
+import { Launch, Renew, TrashCan } from '@carbon/icons-react';
 import { api, type BlogDraft, type BlogJobResult } from '../../services/api';
 import type { ApiResponse } from '../../types';
 import { describeApiError, requireApiData } from '../../services/apiError';
 import { AppDialog } from '../AppDialog';
 import { BlockingProgress } from '../BlockingProgress';
 import { BlogPostEditor } from './BlogPostEditor';
-import { rememberAgentJob } from '../../services/agentJobStore';
+import { forgetDeletedBlogJobs, rememberAgentJob } from '../../services/agentJobStore';
 import type { AssignmentSummary } from '../../types/agentJobs';
 import { blogTeamNotice, blogTeamWorking } from './blogReviewState';
 interface Edits { excerpt?: string; postType?: BlogDraft['postType']; title?: string; summary?: string; content?: string; takeaways?: string; categories?: string; tags?: string }
@@ -178,9 +178,49 @@ export const BlogDraftEditor: React.FC<Props & { jobId: string; initial: BlogJob
   const [publishing, setPublishing] = useState(false);
   const [checking, setChecking] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [started, setStarted] = useState(false);
+  const [editorReady, setEditorReady] = useState(false);
+  const [presenceError, setPresenceError] = useState<string | null>(null);
+  const editorId = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<PublishResult | null>(null);
+  useEffect(() => {
+    if (started || result) return;
+    let active = true;
+    let registering = false;
+    const identity = crypto.randomUUID();
+    const register = async (): Promise<void> => {
+      if (registering) return;
+      registering = true;
+      try {
+        requireApiData(await api.setBlogEditorPresence(jobId, identity, true));
+        if (!active) {
+          requireApiData(await api.setBlogEditorPresence(jobId, identity, false));
+          return;
+        }
+        editorId.current = identity;
+        setEditorReady(true);
+        setPresenceError(null);
+      } catch (failure) {
+        if (active) {
+          setEditorReady(false);
+          setPresenceError(`The draft editor could not be protected: ${describeApiError(failure)}. Your current edits remain here; reconnect before continuing.`);
+        } else console.error('[blog] Could not close draft editor:', failure);
+      } finally { registering = false; }
+    };
+    void register();
+    const heartbeat = window.setInterval(() => { void register(); }, 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(heartbeat);
+      if (editorId.current === identity) {
+        editorId.current = null;
+        void api.setBlogEditorPresence(jobId, identity, false).then(requireApiData)
+          .catch((failure: unknown) => { console.error('[blog] Could not close draft editor:', failure); });
+      }
+    };
+  }, [jobId, started, result]);
   const categories = useQuery({
     queryKey: ['blog-categories'],
     queryFn: async () => {
@@ -263,6 +303,34 @@ export const BlogDraftEditor: React.FC<Props & { jobId: string; initial: BlogJob
     finally { setStarting(false); }
   }
 
+  async function removeDraft(): Promise<void> {
+    const identity = editorId.current;
+    if (!identity || !editorReady) return;
+    setDeleting(true);
+    setError(null);
+    try {
+      const originalSignature = JSON.stringify([d.postType, d.title, d.excerpt, d.summary, d.content, d.keyTakeaways, d.categories, d.tags]);
+      const preview = requireApiData(await api.previewBlogDeletion(jobId, originalSignature));
+      const linked = preview.linkedRechecks === 0 ? '' : ` and ${preview.linkedRechecks} linked draft${preview.linkedRechecks === 1 ? '' : 's'}, including their rechecks and edits`;
+      const local = Object.keys(edits).length ? ' Unsaved edits in this editor will also be lost.' : '';
+      const confirmed = await confirmDialog(
+        `Permanently delete this Athena draft${linked}? Related background work will stop. The source and published posts will remain.${local} Backups and unattributed logs may retain copies.`,
+        { title: 'Delete blog draft', confirmLabel: 'Delete draft', tone: 'danger' },
+      );
+      if (!confirmed) return;
+      const receipt = requireApiData(await api.deleteBlogDraft(jobId, preview.version, identity));
+      forgetDeletedBlogJobs(receipt.deletedJobIds, receipt.assignmentIds);
+      for (const assignmentId of receipt.assignmentIds) {
+        window.dispatchEvent(new CustomEvent('athena-assignment-updated', { detail: { assignmentId } }));
+      }
+      for (const deletedId of receipt.deletedJobIds) {
+        void queryClient.invalidateQueries({ queryKey: ['blog-job', deletedId] });
+      }
+      onClose();
+    } catch (failure) { setError(describeApiError(failure)); }
+    finally { setDeleting(false); }
+  }
+
   async function publish(status: 'draft' | 'published'): Promise<void> {
     if (!categories.data || invalidCategories.length > 0) {
       setError('Choose only accepted blog categories before sending. Other topics belong in tags.');
@@ -298,7 +366,7 @@ export const BlogDraftEditor: React.FC<Props & { jobId: string; initial: BlogJob
   const invalidCategories = commas(value.categories).filter(category =>
     !categories.data?.some(accepted => accepted.toLowerCase() === category.toLowerCase()));
   const ready = !!(value.title.trim() && value.summary.trim() && value.content.trim() && categories.data && invalidCategories.length === 0);
-  const busy = publishing || checking || starting;
+  const busy = publishing || checking || starting || deleting;
   // After the user's first edit the team has been stopped, so only an untouched draft is still under review.
   const workingTeam = blogTeamWorking(team);
   const reviewing = workingTeam !== null && editedFrom === null;
@@ -316,27 +384,29 @@ export const BlogDraftEditor: React.FC<Props & { jobId: string; initial: BlogJob
       {result.editUrl && <a href={result.editUrl} target="_blank" rel="noreferrer"><Launch size={16} /> Open in blog admin</a>}
     </p>}
   </AppDialog>;
-  return <AppDialog title="Publish to blog" wide onClose={onClose}
+  return <AppDialog title="Publish to blog" wide className="dc-blog-dialog" onClose={() => { if (!busy) onClose(); }}
     actions={<>
       <button type="button" className="kh-dialog__button" disabled={busy} onClick={onClose}>Close</button>
-        <button type="button" className="kh-dialog__button" disabled={busy} onClick={() => { void generateAgain(); }}>
+        <button type="button" className="kh-dialog__button" disabled={busy || !editorReady} onClick={() => { void generateAgain(); }}>
           <Renew size={16} /> {starting ? 'Starting...' : 'Generate again'}
         </button>
-        <button type="button" className="kh-dialog__button" disabled={busy || verified || !ready || reviewing} onClick={() => { void recheck(); }}>
+        <button type="button" className="kh-dialog__button" disabled={busy || !editorReady || verified || !ready || reviewing} onClick={() => { void recheck(); }}>
           <Renew size={16} /> {checking ? 'Checking...' : 'Recheck draft'}
         </button>
-        <button type="button" className="kh-dialog__button"
-          disabled={!ready || !verified || busy || reviewing} onClick={() => { void publish('draft'); }}>
-          <Upload size={16} /> {publishing ? 'Sending...' : 'Save as draft'}
+        <button type="button" className="kh-dialog__button kh-dialog__button--danger"
+          disabled={busy || !editorReady} onClick={() => { void removeDraft(); }}>
+          <TrashCan size={16} /> {deleting ? 'Deleting...' : 'Delete'}
         </button>
         <button type="button" className="kh-dialog__button kh-dialog__button--primary"
-          disabled={!ready || !verified || busy || reviewing} onClick={() => { void publish('published'); }}>
+          disabled={!ready || !verified || busy || !editorReady || reviewing} onClick={() => { void publish('published'); }}>
           <Launch size={16} /> Publish live
         </button>
     </>}>
     <BlockingProgress message={publishing ? 'Sending to The Microsoft Cloud Blog...' : null} />
     <div className="dc-blog-review">
     <p className="dc-blog-review__source">Source: {title}</p>
+    {!editorReady && !presenceError && <p className="dc-blog-review__status" role="status">Protecting the draft editor...</p>}
+    {presenceError && <p className="dc-linkedin__error" role="alert">{presenceError}</p>}
     {checking && <div className="dc-loading" role="status"><InlineLoading description="Starting the draft recheck..." /></div>}
     {reviewing && workingTeam && <div className="dc-blog-verification" role="status">
       <InlineLoading description={blogTeamNotice(workingTeam)} />
@@ -357,7 +427,7 @@ export const BlogDraftEditor: React.FC<Props & { jobId: string; initial: BlogJob
     {categories.data && invalidCategories.length > 0 && <p className="dc-linkedin__error" role="alert">
       Unsupported categories: {invalidCategories.join(', ')}. Update them in Post details before sending.
     </p>}
-    <fieldset className="dc-blog-fields" disabled={busy}>
+    <fieldset className="dc-blog-fields" disabled={busy || !editorReady}>
       <div className="dc-blog-review__heading-fields">
         <div>
           <label className="dc-linkedin__label" htmlFor="blog-title">Title</label>
@@ -372,7 +442,7 @@ export const BlogDraftEditor: React.FC<Props & { jobId: string; initial: BlogJob
           </select>
         </div>
       </div>
-      <BlogPostEditor value={value.content} disabled={busy}
+      <BlogPostEditor value={value.content} disabled={busy || !editorReady}
         onChange={content => { changeEdits({ content }); }} />
       <details className="dc-blog-section">
       <summary>Post details</summary>

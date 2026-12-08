@@ -7,7 +7,7 @@
  */
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { api } from './api';
-import { announceAthenaJob } from './jobUpdates';
+import { announceAthenaJob, removeDeletedBlogUpdates } from './jobUpdates';
 import { assignmentStatusLabel, isActiveAgentJob, type AgentJob, type AssignmentNotice } from '../types/agentJobs';
 import { requireApiData } from './apiError';
 import { useQueryClient } from '@tanstack/react-query';
@@ -35,6 +35,7 @@ async function receiveAssignmentNotice(notice: AssignmentNotice): Promise<void> 
   if (claim(id)) {
     announceAthenaJob({
       id, always: true, ok: assignment.status === 'completed' && assignment.readiness === 'ready',
+      subject: assignment.title,
       title: `Blog team: ${assignmentStatusLabel(assignment).toLowerCase()}`,
       body: `${assignment.title}. ${assignment.reason ?? (assignment.status === 'completed'
         ? 'The draft and independent review are saved. Publication remains a separate action.'
@@ -79,6 +80,11 @@ function claim(id: string): boolean {
 }
 
 function receive(job: AgentJob): void {
+  if (job.result?.['deleted'] === true) {
+    forgetDeletedBlogJobs([job.id], []);
+    window.dispatchEvent(new CustomEvent('athena-blog-draft-deleted', { detail: { jobId: job.id } }));
+    return;
+  }
   const previous = jobs.get(job.id);
   if (!job.originMessageId && previous?.originMessageId && previous.conversationId === job.conversationId) {
     job = { ...job, originMessageId: previous.originMessageId };
@@ -108,6 +114,7 @@ function receive(job: AgentJob): void {
       const url = typeof job.result?.['url'] === 'string' ? job.result['url'] : job.subjectUrl;
       announceAthenaJob({
         id: job.id, always: true, ok: job.status === 'done', tag: `agent-job-${job.subjectId}`,
+        subject: job.subjectTitle,
         startedAt: Date.parse(job.startedAt ?? job.createdAt),
         title: job.status === 'done' ? `${job.specialistName} finished` : `${job.specialistName} could not finish`,
         body: job.status === 'done'
@@ -158,6 +165,12 @@ export function holdAgentJobFeed(): () => void {
 export function rememberAgentJob(job: AgentJob): void {
   if (jobs.has(job.id)) return;
   jobs.set(job.id, job);
+  changed();
+}
+
+export function forgetDeletedBlogJobs(jobIds: readonly string[], assignmentIds: readonly string[]): void {
+  for (const id of jobIds) jobs.delete(id);
+  removeDeletedBlogUpdates(jobIds, assignmentIds);
   changed();
 }
 

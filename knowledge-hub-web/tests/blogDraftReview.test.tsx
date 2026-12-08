@@ -85,22 +85,24 @@ test('PROOF: a provisional placeholder is never shown as a failed review while t
   assert.match(html, /Athena&#x27;s team is still working on this draft \(Momus: Critic\)/);
   assert.doesNotMatch(html, /Review required before sending/);
   assert.doesNotMatch(html, /Independent verification is not complete/);
-  for (const action of ['Publish live', 'Save as draft', 'Recheck draft']) assert.equal(disabled(html, action), true, action);
+  for (const action of ['Publish live', 'Recheck draft']) assert.equal(disabled(html, action), true, action);
+  assert.doesNotMatch(html, /Save as draft/);
+  assert.match(html, /Delete<\/button>/);
 });
 
-test('PROOF: a draft whose review has finished is publishable straight away', () => {
+test('PROOF: a finished review is ready, but actions wait for editor protection', () => {
   const html = render(finished, null);
   assert.match(html, /Ready to send/);
   assert.doesNotMatch(html, /still working on this draft/);
-  assert.equal(disabled(html, 'Publish live'), false);
-  assert.equal(disabled(html, 'Save as draft'), false);
+  assert.equal(disabled(html, 'Publish live'), true);
+  assert.equal(disabled(html, 'Delete'), true);
 });
 
 test('PROOF: nothing is published while the team is still working, even if an earlier verdict was ready', () => {
   const html = render(finished, assignment('running'));
   assert.match(html, /still working on this draft/);
   assert.equal(disabled(html, 'Publish live'), true);
-  assert.equal(disabled(html, 'Save as draft'), true);
+  assert.equal(disabled(html, 'Delete'), true);
 });
 
 test('PROOF: a finished review that still has issues keeps blocking with its real reasons, not a working notice', () => {
@@ -109,5 +111,5 @@ test('PROOF: a finished review that still has issues keeps blocking with its rea
   assert.match(html, /A claim is unsupported/);
   assert.doesNotMatch(html, /still working on this draft/);
   assert.equal(disabled(html, 'Publish live'), true);
-  assert.equal(disabled(html, 'Recheck draft'), false);
+  assert.equal(disabled(html, 'Recheck draft'), true);
 });

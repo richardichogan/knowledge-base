@@ -1,10 +1,10 @@
 import { useEffect } from 'react';
-import { api } from './api';
+import { api, type EveningReflectionStatus } from './api';
 import { VoiceLiveSession } from '../components/athena/voiceLive';
 import { getVoiceVolume, MAX_VOICE_VOLUME } from '../components/athena/voiceVolume';
 import { getDesktop } from '../types/desktop';
 import { useAthenaReplies } from './athenaReplies';
-import { useJobUpdates } from './jobUpdates';
+import { completionAnnouncement, useJobUpdates } from './jobUpdates';
 
 const SPOKEN_KEY = 'athena-desktop-spoken-updates';
 const REFLECTION_KEY_PREFIX = 'athena-evening-reflection-invited-';
@@ -42,11 +42,25 @@ function rememberSpokenUpdates(ids: readonly string[]): void {
   catch { /* The desktop process still prevents duplicate announcements across windows. */ }
 }
 
-async function speakAsAthena(text: string): Promise<void> {
+function diaryIsClear(status: EveningReflectionStatus): boolean {
+  const now = new Date();
+  return status.date === localDateKey(now) && status.meetingInProgress === false && status.diaryMeetings !== null
+    && status.diaryMeetings.every(meeting => {
+      const start = Date.parse(meeting.start);
+      const end = Date.parse(meeting.end);
+      return Number.isFinite(start) && Number.isFinite(end) && start < end
+        && (now.getTime() < start || now.getTime() >= end);
+    });
+}
+
+async function speakAsAthena(text: string): Promise<boolean> {
   const session = new VoiceLiveSession('speak', {}, getVoiceVolume() / MAX_VOICE_VOLUME);
   try {
     await session.start();
+    const response = await api.getEveningReflectionStatus();
+    if (!response.success || !diaryIsClear(response.data)) return false;
     await session.speakAndWait(text);
+    return true;
   } finally {
     session.close();
   }
@@ -75,53 +89,44 @@ export function DesktopAnnouncements(): null {
       try {
         if (await desktop.idleSeconds() > ACTIVE_WITHIN_SECONDS) return;
         if (cancelled) return;
+        const ids = [
+          ...unreadUpdates.map(update => `job:${update.id}`),
+          ...unreadReplies.map(reply => `reply:${reply.turnId}`),
+        ];
+        let hash = '';
+        const message = completionAnnouncement(unreadUpdates, unreadReplies);
+        if (ids.length) {
+          const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ids.sort().join(',')));
+          hash = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+          if (await desktop.claimNotice(`athena-visual:${hash}`)) {
+            await desktop.notify({ title: 'Athena updates', body: message, path: '/chat' })
+              .catch(error => { console.warn('[Athena background notification]', error); });
+          }
+        }
         const statusResponse = await api.getEveningReflectionStatus();
         if (cancelled) return;
         if (!statusResponse.success) throw new Error('Daily Insights status was unavailable.');
         const status = statusResponse.data;
-        if (!status.dailyInsightsImported || status.meetingInProgress === null || status.plan === null
-          || status.date !== localDateKey(now)) return;
-        const meetingInProgress = status.plan?.meetings.some(meeting => {
-          const start = Date.parse(meeting.start);
-          const end = Date.parse(meeting.end);
-          return Number.isFinite(start) && Number.isFinite(end) && start <= now.getTime() && now.getTime() < end;
-        }) ?? false;
-        if (meetingInProgress) return;
+        if (!status.dailyInsightsImported || status.plan === null || !diaryIsClear(status)) return;
 
         const reflectionKey = `${REFLECTION_KEY_PREFIX}${status.date}`;
         if (reflectionDue && window.localStorage.getItem(reflectionKey) !== '1') {
-          if (!await desktop.claimNotice(reflectionKey)) return;
-          try { window.localStorage.setItem(reflectionKey, '1'); } catch { /* The desktop process retains the claim. */ }
+          if (!await desktop.claimNotice(`${reflectionKey}:${Math.floor(Date.now() / 120_000)}`)) return;
           await desktop.notify({
             title: 'Athena: end-of-day reflection',
             body: 'Your Daily Insights plan is ready. Click to begin a spoken reflection.',
             path: `/chat?reflectionDate=${encodeURIComponent(status.date)}`,
           }).catch(error => { console.warn('[Athena reflection notification]', error); });
-          await speakAsAthena('Your end-of-day reflection is ready when you are. Click the Athena notification to begin.');
+          if (await speakAsAthena('Your end-of-day reflection is ready when you are. Click the Athena notification to begin.')) {
+            try { window.localStorage.setItem(reflectionKey, '1'); } catch { /* The desktop process retains the claim. */ }
+          }
           return;
         }
 
-        const items = [
-          ...unreadUpdates.map(update => ({ id: `job:${update.id}`, kind: 'result' })),
-          ...unreadReplies.map(reply => ({ id: `reply:${reply.turnId}`, kind: 'reply' })),
-        ].slice(0, 5);
-        if (items.length === 0) return;
-        const noticeKey = `athena-unread:${items.map(item => item.id).sort().join(',')}`;
+        if (ids.length === 0) return;
+        const noticeKey = `athena-unread:${hash}:${Math.floor(Date.now() / 120_000)}`;
         if (!await desktop.claimNotice(noticeKey)) return;
-        rememberSpokenUpdates(items.map(item => item.id));
-        const resultCount = items.filter(item => item.kind === 'result').length;
-        const replyCount = items.filter(item => item.kind === 'reply').length;
-        const categories = [
-          resultCount > 0 ? `${resultCount} unread background ${resultCount === 1 ? 'result' : 'results'}` : '',
-          replyCount > 0 ? `${replyCount} unread ${replyCount === 1 ? 'reply' : 'replies'}` : '',
-        ].filter(Boolean);
-        const message = `Athena has ${categories.join(' and ')} ready. Open Athena to review them.`;
-        await desktop.notify({
-          title: 'Athena has finished work',
-          body: 'Unread results are ready in Athena.',
-          path: '/chat',
-        }).catch(error => { console.warn('[Athena background notification]', error); });
-        await speakAsAthena(message);
+        if (await speakAsAthena(message)) rememberSpokenUpdates(ids);
       } catch (error) {
         console.warn('[Athena desktop announcement]', error);
       } finally {

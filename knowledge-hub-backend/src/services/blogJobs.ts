@@ -1,4 +1,4 @@
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { getFoundryClient } from '../ai/foundryClient.js';
 import type { BlogDraft, BlogVoiceSample } from '../ai/blogDraft.js';
 import { hasArticleContent, hasCurrentBlogEditorialReview, paragraphReviewCoverage, recheckParagraphUnits, sourceReferenceIssues, verifyBlogDraft, type BlogVerification } from '../ai/blogEditorial.js';
@@ -46,7 +46,7 @@ export function jobData(id: string, subjectId: string, draft: BlogDraft, verific
   return { url: blogJobUrl(id), subjectId, draft, verification };
 }
 
-export async function assertVerifiedBlogJob(db: Pool, jobId: unknown, subjectId: string, post: BlogPublishBody, owner?: string): Promise<void> {
+export async function assertVerifiedBlogJob(db: Pool | PoolClient, jobId: unknown, subjectId: string, post: BlogPublishBody, owner?: string): Promise<void> {
   if (typeof jobId !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(jobId)) {
     throw new ValidationError('A verified blog draft is required before sending.');
   }
@@ -66,6 +66,32 @@ export async function assertVerifiedBlogJob(db: Pool, jobId: unknown, subjectId:
     || data?.['verifiedSignature'] !== signature(post) || coverage.length
     || !checkpoint?.draft || !hasCurrentBlogEditorialReview({ ...checkpoint.draft, ...post }, checkpoint.stages ?? [])) {
     throw new ConflictError('The current draft has not been verified. Recheck it before sending.', 'BLOG_VERIFICATION_REQUIRED');
+  }
+}
+
+export async function lockBlogSubject(client: PoolClient, subjectType: string, subjectId: string): Promise<void> {
+  await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`agent-subject:${subjectType}:${subjectId}`]);
+}
+
+/** Serialises deletion and recheck commissioning with the verification and external send. */
+export async function withVerifiedBlogPublication<T>(
+  db: Pool, jobId: unknown, subjectId: string, post: BlogPublishBody, owner: string | undefined, send: () => Promise<T>,
+): Promise<T> {
+  const client = await db.connect();
+  const key = `agent-subject:blog-source:${subjectId}`;
+  let locked = false;
+  let discard = false;
+  try {
+    await client.query('SELECT pg_advisory_lock(hashtext($1))', [key]);
+    locked = true;
+    await assertVerifiedBlogJob(client, jobId, subjectId, post, owner);
+    return await send();
+  } finally {
+    if (locked) {
+      try { await client.query('SELECT pg_advisory_unlock(hashtext($1))', [key]); }
+      catch (error) { discard = true; console.error('[blog] Could not release publication lock:', error); }
+    }
+    client.release(discard);
   }
 }
 
