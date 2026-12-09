@@ -1520,6 +1520,9 @@ export async function executeToolCall(
       return { error: 'Sparks are unavailable under this conversation’s source restrictions.' };
     }
   }
+  if (name === 'read_people' && (turn.strictProjectId || turn.retrievalScope || turn.exclusionsFailed || turn.excludedIds?.size)) {
+    return { error: 'People contacts are unavailable under this conversation’s source restrictions.' };
+  }
   if (isAssetTool(name)) return executeAssetTool(db, name, contextualArgs, turn.noteId, turn.sessionId);
   if (LOCAL_FILE_TOOL_NAMES.has(name)) return executeLocalFileTool(db, name, args, turn.localFolders ?? [], turn.localFileWrites);
 

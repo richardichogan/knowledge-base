@@ -12,5 +12,6 @@ export interface MeetingPreparation {
   register: ProjectRegisterItem[];
   registerTruncated: boolean;
   notes: Array<{ id: string; title: string; text: string; updatedAt: string; truncated: boolean }>;
+  reflections: Array<{ date: string; noteId: string; text: string; truncated: boolean }>;
   limitations: string[];
 }

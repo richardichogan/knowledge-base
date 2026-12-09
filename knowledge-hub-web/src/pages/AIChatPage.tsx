@@ -24,7 +24,7 @@ import { confirmDialog, alertDialog } from '../services/appDialogs';
 import { useProjects } from '../hooks/useProjects';
 import { ProjectOptions, type ProjectPickerItem } from '../components/ProjectOptions';
 import { DataNotice } from '../components/DataNotice';
-import { renderAssistantMessage, handleCodeCopyClick, wantsHtmlSource } from '../components/athena/renderReply';
+import { renderAssistantMessage, handleCodeCopyClick, inAppPath, wantsHtmlSource } from '../components/athena/renderReply';
 import { LiveReply, ThinkingReply } from '../components/athena/LiveReply';
 import { BackgroundTaskCard } from '../components/athena/BackgroundTaskCard';
 import { BackgroundWork } from '../components/athena/BackgroundWork';
@@ -368,9 +368,9 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     }
     setReflectionStatusLoading(true);
     let active = true;
-    void api.getEveningReflectionStatus().then(response => {
+    void api.getEveningReflectionStatus(reflectionDate).then(response => {
       if (!response.success) throw new Error('Daily Insights status could not be loaded.');
-      if (response.data.date !== reflectionDate) throw new Error('This reflection link is no longer for today.');
+      if (response.data.date !== reflectionDate) throw new Error('Reflection details for this date could not be loaded.');
       if (active) setReflectionStatus(response.data);
     }).catch((error: unknown) => {
       if (active) setReflectionStatusError(describeApiError(error));
@@ -404,7 +404,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   /** Quietly rechecks whether today's reflection note now exists, without the loading state. */
   function checkReflectionSaved(): void {
     if (reflectionDate === null || reflectionPhaseRef.current !== 'conversation') return;
-    void api.getEveningReflectionStatus().then(response => {
+    void api.getEveningReflectionStatus(reflectionDate).then(response => {
       if (response.success && response.data.date === reflectionDate) setReflectionStatus(response.data);
     }).catch(() => { /* The next reply checks again. */ });
   }
@@ -2552,8 +2552,19 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
 
   const projectNameById = new Map(uploadProjectOptions.map((project) => [project.id, project.name]));
 
-  /** Delegated clicks inside rendered replies: code "Copy" and task-card actions. */
+  /** Delegated clicks inside rendered replies: Athena page links, code "Copy" and task-card actions. */
   function handleThreadClick(e: React.MouseEvent<HTMLElement>): void {
+    const anchor = (e.target as HTMLElement).closest<HTMLAnchorElement>('a[href]');
+    if (anchor && !e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+      const path = inAppPath(anchor.href);
+      if (path !== null) {
+        e.preventDefault();
+        // The chat window keeps the conversation: the page opens in the one main app window (or tab), never a new one each time.
+        if (standalone) window.open(path, 'athena-app');
+        else void navigate(path);
+        return;
+      }
+    }
     handleCodeCopyClick(e);
     const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-task-action]');
     if (!btn || btn.disabled) return;

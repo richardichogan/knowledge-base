@@ -33,6 +33,13 @@ only in the backend database and its migration, not in the website bundle.
   from the current message and recent user turns, providing current contact
   details and the report period to Athena. Existing project `@mentions` still
   work and do not consume person links.
+- Without an `@mention`, Athena can look a contact up with the read-only
+  `read_people` tool: a search by name, organisation, role or email (up to ten
+  results), or one contact by ID with notes, email topics, company and
+  workstream roles. It is unavailable in conversations with source
+  restrictions. Athena cannot create or edit contacts.
+- The People page tells Athena which contact is open (or the current search),
+  so "who is this?" works there. Unsaved form edits are not visible to Athena.
 
 The page is also reachable at `/people?personId=<id>`.
 

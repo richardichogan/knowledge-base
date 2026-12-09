@@ -67,6 +67,8 @@ export const PlanPage: React.FC = () => {
   const [linkedUseCase, setLinkedUseCase] = useState<string | null>(null);
   const [linkedDraft, setLinkedDraft] = useState<string | null>(null);
   useEffect(() => {
+    // "New task" from the command palette needs a task view; TasksPage then opens its Add task form.
+    if (searchParams.get('newTask') === '1' && (view === 'use-cases' || view === 'drafts')) updatePreferences({ view: DEFAULT_PLAN_PREFERENCES.view });
     const linked = searchParams.get('view');
     if (linked !== 'use-cases' && linked !== 'drafts') return;
     updatePreferences({ view: linked });

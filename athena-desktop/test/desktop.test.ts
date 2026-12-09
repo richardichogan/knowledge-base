@@ -31,6 +31,9 @@ describe('navigation', () => {
   it('sends Athena page links from chat to the main app window', () => {
     assert.equal(appLinkPath(`${ORIGIN}/think?noteId=n1`, ORIGIN), '/think?noteId=n1');
     assert.equal(appLinkPath(`${ORIGIN}/`, ORIGIN), '/');
+    assert.equal(appLinkPath(`${ORIGIN}/people?personId=p1`, ORIGIN), '/people?personId=p1');
+    assert.equal(appLinkPath(`${ORIGIN}/think/notes/n1/popout`, ORIGIN), null);
+    assert.equal(appLinkPath(`${ORIGIN}/integrations/mural/callback?code=x`, ORIGIN), null);
     assert.equal(appLinkPath(`${ORIGIN}/chat?session=a`, ORIGIN), null);
     assert.equal(appLinkPath(`${ORIGIN}/present/deck`, ORIGIN), null);
     assert.equal(appLinkPath('https://evil.example.com/think', ORIGIN), null);

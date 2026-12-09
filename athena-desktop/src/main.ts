@@ -180,17 +180,22 @@ function registerIpc(): void {
   });
   handle('desktop:notify', async (value: { title: string; body: string; path: string }) => {
     if (!value || typeof value.title !== 'string' || typeof value.body !== 'string' || typeof value.path !== 'string') {
-      throw new Error('A notification title, body and Athena chat path are required.');
+      throw new Error('A notification title, body and Athena path are required.');
     }
-    const path = chatLinkPath(new URL(value.path, ATHENA_ORIGIN).href, ATHENA_ORIGIN);
-    if (path === null) throw new Error('Notifications can only open Athena chat.');
+    const target = new URL(value.path, ATHENA_ORIGIN).href;
+    const chatPath = chatLinkPath(target, ATHENA_ORIGIN);
+    const appPath = chatPath === null ? appLinkPath(target, ATHENA_ORIGIN) : null;
+    if (chatPath === null && appPath === null) throw new Error('Notifications can only open Athena chat or an Athena page.');
     if (!Notification.isSupported()) return false;
     const notification = new Notification({
       title: value.title.slice(0, 100),
       body: value.body.slice(0, 240),
       silent: true,
     });
-    notification.on('click', () => { openExperience('chat', path); });
+    notification.on('click', () => {
+      if (chatPath !== null) openExperience('chat', chatPath);
+      else if (appPath !== null) openExperience('workspace', appPath);
+    });
     notification.show();
     return true;
   });

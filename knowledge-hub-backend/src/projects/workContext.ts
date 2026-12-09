@@ -4,12 +4,16 @@ import { queryTimeline } from '../db/queries.js';
 import { parseNoteContent } from '../utils/noteContent.js';
 import { renderNoteAsText } from '../services/noteTextService.js';
 import { NotFoundError, ValidationError } from '../types/errors.js';
+import { recentDailyReflections } from '../services/dailyReflection.js';
+import { workToday } from '../integrations/ibm/ibmMeetings.js';
 
 const LIMIT = 30;
 const INVITATION_CHARS = 8000;
 const NOTE_EXCERPT_CHARS = 3000;
 const STALE_NOTE_DAYS = 14;
 const DAY_MS = 86400000;
+const REFLECTION_DAYS = 14;
+const MAX_REFLECTIONS = 5;
 interface Change {
   id: string; kind: string; title: string; at: string; href: string; detail: string;
 }
@@ -70,7 +74,26 @@ export interface MeetingPreparation {
   register: RegisterItem[];
   registerTruncated: boolean;
   notes: Array<{ id: string; title: string; text: string; updatedAt: string; truncated: boolean }>;
+  /** The owner's own daily reflections that mention the workstream or the meeting title: not minutes. */
+  reflections: Array<{ date: string; noteId: string; text: string; truncated: boolean }>;
   limitations: string[];
+}
+
+/** Recent daily reflections whose text mentions one of `terms`, excerpted around the first mention. */
+async function mentionedReflections(db: Pool, terms: string[], now: Date): Promise<MeetingPreparation['reflections']> {
+  const needles = terms.map(term => term.trim().toLowerCase()).filter(term => term.length >= 3);
+  if (!needles.length) return [];
+  const found: MeetingPreparation['reflections'] = [];
+  for (const reflection of await recentDailyReflections(db, workToday(now), REFLECTION_DAYS)) {
+    const lower = reflection.text.toLowerCase();
+    const at = needles.map(needle => lower.indexOf(needle)).filter(index => index >= 0).sort((a, b) => a - b)[0];
+    if (at === undefined) continue;
+    const truncated = reflection.text.length > NOTE_EXCERPT_CHARS;
+    const start = truncated ? Math.max(0, Math.min(at - 500, reflection.text.length - NOTE_EXCERPT_CHARS)) : 0;
+    found.push({ date: reflection.date, noteId: reflection.noteId, text: reflection.text.slice(start, start + NOTE_EXCERPT_CHARS), truncated });
+    if (found.length === MAX_REFLECTIONS) break;
+  }
+  return found;
 }
 export async function prepareMeeting(db: Pool, eventId: string, projectId?: string, now = new Date()): Promise<MeetingPreparation> {
   if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(eventId)) throw new ValidationError('A valid calendar item ID is required.');
@@ -83,11 +106,15 @@ export async function prepareMeeting(db: Pool, eventId: string, projectId?: stri
     meeting: { id: event.id, title: event.title, start: iso(event.published_at), body: event.body.slice(0, INVITATION_CHARS), bodyTruncated: event.body.length > INVITATION_CHARS,
       attendees: Array.isArray(event.metadata.attendees) ? event.metadata.attendees.filter((value): value is string => typeof value === 'string') : [],
       cancelled: event.metadata.isCancelled === true },
-    projectId: projectId ?? null, cockpit: null, register: [], registerTruncated: false, notes: [],
+    projectId: projectId ?? null, cockpit: null, register: [], registerTruncated: false, notes: [], reflections: [],
     limitations: ['This is indexed calendar and saved workstream evidence, not a live mailbox read or a generated account of previous meetings.'],
   };
   if (result.meeting.bodyTruncated) result.limitations.push('The calendar description is excerpted at 8,000 characters.');
   if (result.meeting.cancelled) result.limitations.push('This calendar event is marked cancelled.');
+  const projectName = projectId
+    ? (await db.query<{ name: string }>('SELECT name FROM projects WHERE id=$1', [projectId])).rows[0]?.name : undefined;
+  result.reflections = await mentionedReflections(db, [event.title, ...(projectName ? [projectName] : [])], now);
+  result.limitations.push(`Daily reflections are your own end-of-day notes, not minutes. Only those from the last ${REFLECTION_DAYS} days that mention the meeting title${projectName ? ' or the workstream name' : ''} are included, at most ${MAX_REFLECTIONS}.`);
   if (!projectId) { result.limitations.push('No workstream selected. Workstream decisions, actions and notes have not been assessed.'); return result; }
   result.cockpit = await getProjectCockpit(db, projectId, now);
   const register = await listRegister(db, projectId, { status: 'open', limit: 25 });

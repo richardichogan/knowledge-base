@@ -26,9 +26,12 @@ export function chatLinkPath(url: string, athenaOrigin: string): string | null {
   return `${parsed.pathname}${parsed.search}`;
 }
 
-const APP_PAGES = ['/plan', '/think', '/today', '/discover', '/library', '/projects', '/my-work'];
+const APP_PAGES = ['/plan', '/think', '/today', '/discover', '/library', '/projects', '/my-work', '/people', '/companies',
+  '/build', '/graph', '/health', '/integrations'];
+/** Athena routes that are their own window (note pop-outs, sign-in callbacks), never the main window. */
+const OWN_WINDOW = [/^\/think\/notes\/[^/]+\/popout$/, /^\/integrations\/[^/]+\/callback$/];
 
-/** A page of the full Athena app (Think, Plan, Today…), as a path to show in the main window; otherwise null. */
+/** A page of the full Athena app (Think, Plan, People…), as a path to show in the main window; otherwise null. */
 export function appLinkPath(url: string, athenaOrigin: string): string | null {
   let parsed: URL;
   try {
@@ -36,7 +39,7 @@ export function appLinkPath(url: string, athenaOrigin: string): string | null {
   } catch {
     return null;
   }
-  if (parsed.origin !== athenaOrigin) return null;
+  if (parsed.origin !== athenaOrigin || OWN_WINDOW.some(route => route.test(parsed.pathname))) return null;
   const page = parsed.pathname === '/' || APP_PAGES.some(p => parsed.pathname === p || parsed.pathname.startsWith(`${p}/`));
   return page ? `${parsed.pathname}${parsed.search}${parsed.hash}` : null;
 }

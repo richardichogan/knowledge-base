@@ -1430,7 +1430,9 @@ export async function assembleMessages(
       'ongoing project, identify the workstream in Saved workstreams and check it with get_project_details (includeWork) and list_tasks; say when you ' +
       'could not check it. Name concerns and risks plainly. Offer one useful observation, test, counterargument or question at a time when it genuinely ' +
       'advances his thinking, then let him steer; do not score productivity or present a pattern as fact from one day. Notice a change from a prior ' +
-      'reflection only when both notes support it. The prior reflection may be excerpted; if its context says truncated or he asks for its full content, ' +
+      'reflection only when both notes support it. previousReflection is his most recent saved reflection, which may be several days old (a weekend or ' +
+      'skipped days): go by its date, not "yesterday". The reflection date may be an earlier working day he is catching up on; treat that date, not ' +
+      'the current date, as the day under discussion. The prior reflection may be excerpted; if its context says truncated or he asks for its full content, ' +
       'use read_knowledge_record with its supplied note id and follow nextCursor before comparing. Propose every follow-up you judge necessary, naming the ' +
             'person, workstream and timing when he gave them. Whenever you judge something he said to be a task (an action someone must take), say so and ' +
             'offer to create it in Plan with create_task, proposing its title, workstream and due date; create tasks or other artifacts only after he agrees ' +

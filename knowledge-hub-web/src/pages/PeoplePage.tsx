@@ -1,4 +1,5 @@
-import React, { useDeferredValue, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useRef, useState } from 'react';
+import { useAthenaContext } from '../context/AthenaContext';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 import { PageHeader } from '../components/PageHeader';
@@ -28,6 +29,26 @@ export function PeoplePage(): React.ReactElement {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const upload = useRef<HTMLInputElement>(null);
+  const { setAthenaContext } = useAthenaContext();
+  const person = selected.data;
+  const peopleCount = people.data?.length;
+  const selectedError = selected.isError ? describeApiError(selected.error) : null;
+  const isEditing = editing !== null;
+  useEffect(() => {
+    setAthenaContext(selectedId
+      ? { type: 'person', id: selectedId, title: person?.name ?? 'Person',
+        detail: JSON.stringify({
+          loading: !person && selectedError === null, error: selectedError,
+          person: person ? { ...person, notes: person.notes.slice(0, 1500), notesLength: person.notes.length,
+            threads: person.threads.slice(0, 1500), threadsLength: person.threads.length } : null,
+          editing: isEditing,
+          retrieval: 'Use read_people with this personId for the saved record, company and workstream roles. Unsaved edits in the form are not accessible to Athena, and Athena cannot edit contacts.',
+        }) }
+      : { type: 'people', title: 'People',
+        detail: JSON.stringify({ search: query, matches: peopleCount ?? null, selected: null,
+          retrieval: 'No contact is selected. Use read_people to search saved contacts by name, organisation, role or email.' }) });
+    return () => { setAthenaContext(null); };
+  }, [setAthenaContext, selectedId, person, selectedError, isEditing, query, peopleCount]);
   const refresh = async (): Promise<void> => {
     await Promise.all(['people', 'person', 'entity-link', 'entity-link-search'].map(key => qc.invalidateQueries({ queryKey: [key] })));
   };

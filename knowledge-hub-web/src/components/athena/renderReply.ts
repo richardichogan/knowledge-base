@@ -109,7 +109,21 @@ export function wantsHtmlSource(userMessage: string, reply: string): boolean {
   return /\bhtml\b/i.test(userMessage) || /\b(?:actual|literal|raw)\s+html\b/i.test(reply);
 }
 
-const APP_ROUTES = ['/plan', '/think', '/today', '/discover', '/library', '/projects', '/my-work', '/chat'];
+const APP_ROUTES = ['/plan', '/think', '/today', '/discover', '/library', '/projects', '/my-work', '/people', '/companies',
+  '/build', '/graph', '/health', '/integrations', '/chat'];
+
+/** A link to a page of the full app (not chat, a note pop-out or a sign-in callback), as a same-origin path; otherwise null. */
+export function inAppPath(url: string): string | null {
+  try {
+    const u = new URL(url, window.location.origin);
+    if (u.origin !== window.location.origin || u.pathname === '/chat') return null;
+    if (/^\/think\/notes\/[^/]+\/popout$/.test(u.pathname) || /^\/integrations\/[^/]+\/callback$/.test(u.pathname)) return null;
+    return u.pathname === '/' || APP_ROUTES.some((route) => u.pathname === route || u.pathname.startsWith(`${route}/`))
+      ? `${u.pathname}${u.search}${u.hash}` : null;
+  } catch {
+    return null;
+  }
+}
 
 // Links from the backend carry whatever FRONTEND_BASE_URL it was built with
 // (historically the raw azurestaticapps host). In-app links are rewritten to

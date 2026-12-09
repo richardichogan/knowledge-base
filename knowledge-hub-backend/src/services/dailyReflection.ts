@@ -2,6 +2,7 @@ import type { Pool } from 'pg';
 import { createHash } from 'node:crypto';
 import { workToday } from '../integrations/ibm/ibmMeetings.js';
 import { parseNoteContent, blocksToTextWithImages } from '../utils/noteContent.js';
+import { ValidationError } from '../types/errors.js';
 
 export function dailyReflectionNoteId(date: string): string {
   const timestamp = /^\d{4}-\d{2}-\d{2}$/.test(date) ? Date.parse(`${date}T12:00:00Z`) : Number.NaN;
@@ -27,31 +28,64 @@ export interface DailyReflectionStatus {
     learning: string | null;
   } | null;
   previousReflection: { date: string; noteId: string; summary: string; truncated: boolean } | null;
-  /** Today's saved reflection note, however it was created (Finish button or asking Athena). */
+  /** The saved reflection note for `date`, however it was created (Finish button or asking Athena). */
   reflectionNoteId: string | null;
+  /** The previous working day, when its Daily Insights were imported but no reflection was saved. Today's status only. */
+  missedReflectionDate: string | null;
 }
 
-export async function getDailyReflectionStatus(db: Pool, now = new Date()): Promise<DailyReflectionStatus> {
-  const date = workToday(now);
+/** How far back the last saved reflection is looked for, so a weekend or skipped days do not break continuity. */
+const PREVIOUS_REFLECTION_DAYS = 14;
+
+function shiftDate(date: string, days: number): string {
+  const shifted = new Date(`${date}T12:00:00Z`);
+  shifted.setUTCDate(shifted.getUTCDate() + days);
+  return shifted.toISOString().slice(0, 10);
+}
+
+function previousWeekday(date: string): string {
+  let day = shiftDate(date, -1);
+  while ([0, 6].includes(new Date(`${day}T12:00:00Z`).getUTCDay())) day = shiftDate(day, -1);
+  return day;
+}
+
+/** Saved reflections dated within the `days` days up to and including `until`, newest first. */
+export async function recentDailyReflections(db: Pool, until: string, days: number): Promise<Array<{ date: string; noteId: string; text: string }>> {
+  const dates = new Map(Array.from({ length: days }, (_, index) => shiftDate(until, -index)).map(date => [dailyReflectionNoteId(date), date]));
+  const { rows } = await db.query<{ id: string; content: string }>(
+    'SELECT id::text AS id,content FROM notes WHERE id::text=ANY($1::text[]) AND status=$2', [[...dates.keys()], 'active']);
+  return rows.map(row => ({ date: dates.get(row.id)!, noteId: row.id, text: blocksToTextWithImages(parseNoteContent(row.content).blocks, new Map()) }))
+    .filter(reflection => reflection.text !== '')
+    .sort((a, b) => b.date.localeCompare(a.date));
+}
+
+/** Status for today, or for an earlier day being caught up (`requestedDate`). */
+export async function getDailyReflectionStatus(db: Pool, now = new Date(), requestedDate?: string): Promise<DailyReflectionStatus> {
+  const today = workToday(now);
+  if (requestedDate !== undefined) {
+    try { dailyReflectionNoteId(requestedDate); } catch { throw new ValidationError('A valid reflection date is required.'); }
+    if (requestedDate > today) throw new ValidationError('A reflection cannot be for a future date.');
+  }
+  const date = requestedDate ?? today;
   const report = (await db.query<{ processed_at: Date }>(
     'SELECT processed_at FROM daily_insights_reports WHERE report_date=$1', [date],
   )).rows[0];
-  const previousDate = new Date(`${date}T12:00:00Z`);
-  previousDate.setUTCDate(previousDate.getUTCDate() - 1);
-  const previousDateKey = previousDate.toISOString().slice(0, 10);
-  const previousReflectionId = dailyReflectionNoteId(previousDateKey);
-  const previousNote = (await db.query<{ content: string }>('SELECT content FROM notes WHERE id=$1 AND status=$2',
-    [previousReflectionId, 'active'])).rows[0];
-  const previousWriting = previousNote ? parseNoteContent(previousNote.content) : null;
-  const previousText = previousWriting ? blocksToTextWithImages(previousWriting.blocks, new Map()) : '';
-  const previousReflection = previousText ? {
-    date: previousDateKey, noteId: previousReflectionId,
-    summary: previousText.slice(0, 8_000), truncated: previousText.length > 8_000,
+  const previous = (await recentDailyReflections(db, shiftDate(date, -1), PREVIOUS_REFLECTION_DAYS))[0];
+  const previousReflection = previous ? {
+    date: previous.date, noteId: previous.noteId,
+    summary: previous.text.slice(0, 8_000), truncated: previous.text.length > 8_000,
   } : null;
-  const todayReflectionId = dailyReflectionNoteId(date);
+  const reflectionId = dailyReflectionNoteId(date);
   const reflectionNoteId = (await db.query('SELECT 1 FROM notes WHERE id=$1 AND status=$2',
-    [todayReflectionId, 'active'])).rows.length > 0 ? todayReflectionId : null;
-  if (!report) return { date, dailyInsightsImported: false, meetingInProgress: null, diaryMeetings: null, importedAt: null, plan: null, previousReflection, reflectionNoteId };
+    [reflectionId, 'active'])).rows.length > 0 ? reflectionId : null;
+  let missedReflectionDate: string | null = null;
+  if (date === today) {
+    const lastWorkingDay = previousWeekday(today);
+    const { rows } = await db.query(`SELECT 1 FROM daily_insights_reports r WHERE r.report_date=$1
+      AND NOT EXISTS (SELECT 1 FROM notes n WHERE n.id::text=$2 AND n.status='active')`, [lastWorkingDay, dailyReflectionNoteId(lastWorkingDay)]);
+    if (rows.length > 0) missedReflectionDate = lastWorkingDay;
+  }
+  if (!report) return { date, dailyInsightsImported: false, meetingInProgress: null, diaryMeetings: null, importedAt: null, plan: null, previousReflection, reflectionNoteId, missedReflectionDate };
 
   const [meetings, diary, tasks, learning] = await Promise.all([
     db.query<{ title: string; start: string | null; end: string | null }>(`SELECT title,metadata->>'start' AS start,metadata->>'end' AS end
@@ -94,7 +128,7 @@ export async function getDailyReflectionStatus(db: Pool, now = new Date()): Prom
   );
   return {
     date, dailyInsightsImported: true,
-    meetingInProgress: scheduleIsReliable
+    meetingInProgress: date !== today ? false : scheduleIsReliable
       ? parsedDiary.some(meeting => meeting.startTime <= now.getTime() && now.getTime() < meeting.endTime)
       : null,
     diaryMeetings: scheduleIsReliable ? parsedDiary.map(meeting => ({
@@ -108,5 +142,6 @@ export async function getDailyReflectionStatus(db: Pool, now = new Date()): Prom
     },
     previousReflection,
     reflectionNoteId,
+    missedReflectionDate,
   };
 }

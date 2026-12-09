@@ -6,7 +6,7 @@ import { isReflectionTime } from '../../services/DesktopAnnouncements';
 
 const REFRESH_MS = 5 * 60_000;
 
-/** Manual entry point to the evening reflection, shown from reflection time until today's reflection is saved. */
+/** Manual entry point to the evening reflection, shown from reflection time until today's reflection is saved; also offers the previous working day when it was missed. */
 export const EveningReflectionBanner: React.FC = () => {
   const navigate = useNavigate();
   const { data } = useQuery({
@@ -19,16 +19,26 @@ export const EveningReflectionBanner: React.FC = () => {
     staleTime: REFRESH_MS,
   });
 
-  if (!data || data.reflectionNoteId !== null || !isReflectionTime(new Date())) return null;
+  if (!data || !isReflectionTime(new Date())) return null;
+  const todayDue = data.reflectionNoteId === null;
+  const missed = data.missedReflectionDate;
+  if (!todayDue && missed === null) return null;
+  const missedDay = missed === null ? ''
+    : new Date(`${missed}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'UTC' });
+  const start = (date: string): void => { void navigate(`/chat?reflectionDate=${encodeURIComponent(date)}`); };
 
   return (
     <div className="day-checkin-banner" role="region" aria-label="Evening reflection">
       <span className="day-checkin-banner__text">
-        <strong>Evening reflection</strong> — talk Athena through what came up today.
+        <strong>Evening reflection</strong> — {todayDue
+          ? 'talk Athena through what came up today.'
+          : `${missedDay}’s reflection wasn’t recorded.`}
       </span>
       <div className="day-checkin-banner__actions">
-        <button type="button" className="day-checkin__btn day-checkin__btn--primary"
-          onClick={() => { void navigate(`/chat?reflectionDate=${encodeURIComponent(data.date)}`); }}>Start reflection</button>
+        {todayDue && <button type="button" className="day-checkin__btn day-checkin__btn--primary"
+          onClick={() => { start(data.date); }}>Start reflection</button>}
+        {missed !== null && <button type="button" className={`day-checkin__btn${todayDue ? '' : ' day-checkin__btn--primary'}`}
+          onClick={() => { start(missed); }}>Catch up {missedDay}</button>}
       </div>
     </div>
   );

@@ -69,6 +69,14 @@ export const MeetingPreparation: React.FC<{ eventId: string; projects: readonly 
             <Link to={`/think?noteId=${encodeURIComponent(note.id)}`}>Read full note</Link>
           </details>)}
         </>}
+        <h4>Recent daily reflections</h4>
+        {!data.reflections.length && <p>No recent reflection mentions this meeting{data.cockpit ? ' or workstream' : ''}.</p>}
+        {data.reflections.map(reflection => <details className="kh-work-context__note" key={reflection.noteId}>
+          <summary>Daily reflection · {new Date(`${reflection.date}T12:00:00Z`).toLocaleDateString('en-GB')}</summary>
+          <p className="kh-work-context__excerpt">{reflection.text}</p>
+          {reflection.truncated && <p className="kh-work-context__warning">Excerpt only.</p>}
+          <Link to={`/think?noteId=${encodeURIComponent(reflection.noteId)}`}>Read full reflection</Link>
+        </details>)}
         <h4>Coverage and freshness</h4>
         <ul className="kh-work-context__limitations">{data.limitations.map(item => <li key={item}>{item}</li>)}</ul>
         <button type="button" className="kh-btn-accent" disabled={data.meeting.cancelled}

@@ -28,16 +28,58 @@ import { syncProjectTag } from '../routes/projects.js';
 import { workflowStateSql } from '../services/discoverWorkflow.js';
 import { readNoteFiling, setNoteTags } from '../services/noteTagService.js';
 import { listSparks, updateSpark as saveSpark } from '../services/sparkService.js';
+import { getPerson, listPeople } from '../services/people.js';
 
 export const ASSET_WRITE_TOOLS = [
   'add_discover_source', 'update_discover_source', 'set_discover_item_state', 'update_spark',
   'create_project', 'update_project', 'update_note', 'set_note_tags', 'create_diagram', 'update_diagram', 'set_diagram_projects', 'create_mind_map',
   'create_weekly_microsoft_digest',
 ] as const;
-type AssetToolName = typeof ASSET_WRITE_TOOLS[number] | 'read_note_tags' | 'read_sparks';
+type AssetToolName = typeof ASSET_WRITE_TOOLS[number] | 'read_note_tags' | 'read_sparks' | 'read_people';
 
 export function isAssetTool(name: string): name is AssetToolName {
-  return name === 'read_note_tags' || name === 'read_sparks' || (ASSET_WRITE_TOOLS as readonly string[]).includes(name);
+  return name === 'read_note_tags' || name === 'read_sparks' || name === 'read_people' || (ASSET_WRITE_TOOLS as readonly string[]).includes(name);
+}
+
+const PEOPLE_PAGE = 10;
+const PERSON_TEXT_CHARS = 3000;
+
+/** Read-only People lookup: a bounded search, or one saved contact with their company and workstream roles. */
+async function readPeople(db: Pool, args: Record<string, unknown>): Promise<unknown> {
+  const id = str(args['personId']);
+  const search = str(args['search']);
+  if (!id && !search) return { error: 'Provide a personId or a search term (name, organisation, role or email).' };
+  if (!id) {
+    const matches = await listPeople(db, search ?? '');
+    return {
+      people: matches.slice(0, PEOPLE_PAGE).map(person => ({
+        id: person.id, name: person.name, organisation: person.organisation, role: person.role, emails: person.emails,
+        contactGroup: person.contactGroup, url: `${env.FRONTEND_BASE_URL}/people?personId=${person.id}`,
+      })),
+      totalMatches: matches.length,
+      ...(matches.length > PEOPLE_PAGE ? { note: `Showing the first ${PEOPLE_PAGE} of ${matches.length} matches; narrow the search.` } : {}),
+      guidance: 'Read one contact with personId for notes, email topics and workstream roles. These are saved contact records, not evidence of current activity.',
+    };
+  }
+  const person = await getPerson(db, id);
+  const { rows: relationships } = await db.query(
+    `SELECT c.id AS "companyId",c.name AS company,r.project_id AS "projectId",pr.name AS project,r.role,
+        represented.name AS "representedCompany"
+      FROM people p LEFT JOIN companies c ON c.id=p.company_id
+      LEFT JOIN person_project_roles r ON r.person_id=p.id
+      LEFT JOIN projects pr ON pr.id=r.project_id
+      LEFT JOIN companies represented ON represented.id=r.company_id
+      WHERE p.id::text=$1 ORDER BY r.project_id LIMIT 50`, [person.id]);
+  return {
+    person: {
+      ...person,
+      notes: person.notes.slice(0, PERSON_TEXT_CHARS), notesTruncated: person.notes.length > PERSON_TEXT_CHARS,
+      threads: person.threads.slice(0, PERSON_TEXT_CHARS), threadsTruncated: person.threads.length > PERSON_TEXT_CHARS,
+      url: `${env.FRONTEND_BASE_URL}/people?personId=${person.id}`,
+    },
+    relationships,
+    guidance: 'Email counts and topics describe the source period only. Do not invent job titles or relationships that are not recorded here.',
+  };
 }
 
 const DISCOVER_STATES = ['to-review', 'saved', 'blog', 'archived', 'published', 'shelved'] as const;
@@ -246,6 +288,8 @@ export function getAssetToolDefinitions(): LlmToolDefinition[] {
       }, ['itemId', 'state']),
     fn('read_sparks', 'Read a saved Spark by id, or search for up to six Sparks. Returns text, source and theme. For a long Spark, read the same id at nextOffset. Questions are not evidence or settled beliefs.',
       { sparkId: { type: 'string' }, search: { type: 'string' }, offset: { type: 'integer', minimum: 0 } }),
+    fn('read_people', 'Read-only lookup of saved People contacts. With search: up to ten contacts matching a name, organisation, role or email. With personId: one contact with notes, email topics, company and workstream roles. Use this when a person is named without an @mention. Never guess which contact is meant when several match: ask.',
+      { personId: { type: 'string', description: 'Contact id from a previous search or an @mention link.' }, search: { type: 'string' } }),
     fn('update_spark', 'Edits an existing Spark when requested. For a text edit, read_sparks first and pass its unchanged body as expectedBody.',
       { sparkId: { type: 'string' }, expectedBody: { type: 'string' }, body: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } } }, ['sparkId']),
     fn('create_project', 'Creates a new workstream (stored as a project). Only when the user asks for a workstream; check the workstream catalogue first so you don\'t duplicate one.',
@@ -394,6 +438,7 @@ export async function executeAssetTool(db: Pool, name: AssetToolName, args: Reco
             version: createHash('sha256').update(s.body).digest('hex'),
             nextOffset: s.body.length > offset + pageChars ? offset + pageChars : null })) };
       }
+      case 'read_people': return await readPeople(db, args);
       case 'update_spark': return await updateSpark(db, args, sessionId);
       case 'create_project': return await createProject(db, args);
       case 'update_project': return await updateProject(db, args);

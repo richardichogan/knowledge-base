@@ -4,6 +4,7 @@ import { PGlite } from '@electric-sql/pglite';
 import type { Pool } from 'pg';
 import { changesSince, getProjectChanges, prepareMeeting } from '../src/projects/workContext.js';
 import { queryTimeline } from '../src/db/queries.js';
+import { dailyReflectionNoteId, getDailyReflectionStatus } from '../src/services/dailyReflection.js';
 
 const NOW = new Date('2026-10-28T20:00:00Z');
 const EVENT = '00000000-0000-4000-8000-000000000001';
@@ -79,6 +80,51 @@ test('meeting preparation is manual, explicit-project and read-only with evidenc
     assert.equal((await db.query<{ n: number }>('SELECT COUNT(*)::int n FROM notes')).rows[0]?.n, 2);
     await assert.rejects(prepareMeeting(pool(db), 'invalid'), /valid calendar/);
     await assert.rejects(prepareMeeting(pool(db), EVENT, 'missing'), /not found/);
+  } finally { await db.close(); }
+});
+
+const reflectionNote = (text: string): string => JSON.stringify({ title: 'Daily reflection', contentType: 'daily-reflection',
+  contentJson: JSON.stringify([{ type: 'paragraph', content: [{ type: 'text', text }], children: [] }]) });
+async function saveReflection(db: PGlite, date: string, text: string): Promise<void> {
+  await db.query(`INSERT INTO notes(id,content,project_id,status,updated_at) VALUES($1,$2,'p2','active',NOW())`,
+    [dailyReflectionNoteId(date), reflectionNote(text)]);
+}
+
+test('meeting preparation includes only recent reflections that mention the workstream or meeting title', async () => {
+  const db = await fixture();
+  try {
+    await saveReflection(db, '2026-10-27', 'Project One needs a decision on approval owners.');
+    await saveReflection(db, '2026-10-26', 'A quiet day on unrelated work.');
+    await saveReflection(db, '2026-10-23', 'The design review slipped a week.');
+    await saveReflection(db, '2026-10-10', 'Project One kickoff, more than two weeks ago.');
+    const brief = await prepareMeeting(pool(db), EVENT, 'p1', NOW);
+    assert.deepEqual(brief.reflections.map(item => item.date), ['2026-10-27', '2026-10-23']);
+    assert.equal(brief.notes.length, 1);
+    const invitation = await prepareMeeting(pool(db), EVENT, undefined, NOW);
+    assert.deepEqual(invitation.reflections.map(item => item.date), ['2026-10-23']);
+  } finally { await db.close(); }
+});
+
+test('reflection status continues from the last saved reflection and offers a missed working day', async () => {
+  const db = await fixture();
+  try {
+    await db.exec(`CREATE TABLE daily_insights_reports(report_date DATE PRIMARY KEY, processed_at TIMESTAMPTZ);
+      CREATE TABLE daily_insights_tasks(task_id TEXT, last_report_date DATE);
+      ALTER TABLE tasks ADD COLUMN archived BOOLEAN DEFAULT false;
+      INSERT INTO daily_insights_reports VALUES('2026-10-23','2026-10-23T08:00Z')`);
+    await saveReflection(db, '2026-10-22', 'Thursday reflection.');
+    const monday = new Date('2026-10-26T18:00:00Z');
+    const status = await getDailyReflectionStatus(pool(db), monday);
+    assert.equal(status.date, '2026-10-26');
+    assert.equal(status.previousReflection?.date, '2026-10-22');
+    assert.equal(status.missedReflectionDate, '2026-10-23');
+    const catchUp = await getDailyReflectionStatus(pool(db), monday, '2026-10-23');
+    assert.equal(catchUp.date, '2026-10-23');
+    assert.equal(catchUp.reflectionNoteId, null);
+    assert.equal(catchUp.missedReflectionDate, null);
+    await saveReflection(db, '2026-10-23', 'Friday, caught up.');
+    assert.equal((await getDailyReflectionStatus(pool(db), monday)).missedReflectionDate, null);
+    await assert.rejects(getDailyReflectionStatus(pool(db), monday, '2026-10-27'), /future/);
   } finally { await db.close(); }
 });
 

@@ -1188,6 +1188,16 @@ export const TasksPage: React.FC<{
     setSearchParams(searchParams, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tasks, searchParams]);
+  // "New task" in the command palette opens the existing Add task form here.
+  useEffect(() => {
+    if (searchParams.get('newTask') !== '1') return;
+    setEditTask(null);
+    setAddStatus('backlog');
+    setAddProjectId('personal');
+    setModalOpen(true);
+    searchParams.delete('newTask');
+    setSearchParams(searchParams, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   const savePending = useRef(false);
   const createMutation = useMutation({

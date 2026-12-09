@@ -72,6 +72,8 @@ export interface EveningReflectionStatus {
   } | null;
   previousReflection: { date: string; noteId: string; summary: string; truncated: boolean } | null;
   reflectionNoteId: string | null;
+  /** The previous working day when it has Daily Insights but no saved reflection. Today's status only. */
+  missedReflectionDate: string | null;
 }
 import type { BacklinkPage, EntityLinkTarget, EntityLinkType } from '../notes/entityLinks';
 import type { Person, PersonInput } from '../types/people';
@@ -2806,8 +2808,9 @@ export class KnowledgeHubApi {
     return (await this.client.get<ApiResponse<PodcastPrepStatus>>('/api/today/podcast-prep')).data;
   }
 
-  async getEveningReflectionStatus(): Promise<ApiResponse<EveningReflectionStatus>> {
-    return (await this.client.get<ApiResponse<EveningReflectionStatus>>('/api/today/evening-reflection/status')).data;
+  async getEveningReflectionStatus(date?: string): Promise<ApiResponse<EveningReflectionStatus>> {
+    return (await this.client.get<ApiResponse<EveningReflectionStatus>>('/api/today/evening-reflection/status',
+      date === undefined ? undefined : { params: { date } })).data;
   }
 
   async generatePodcastPrep(): Promise<ApiResponse<PodcastPrepStatus>> {

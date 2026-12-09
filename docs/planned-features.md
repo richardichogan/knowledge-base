@@ -48,9 +48,9 @@ results open in place; articles and sources open in a new tab. Actions: capture
 a Spark, ask Athena about the current page (hidden in Think unless a note or
 canvas is open, matching the toolbar), open Athena chats, go to Think. With an
 empty input, the last six opened items (stored locally in the browser) appear
-first. Keyboard, native dialog, focus trap and focus return are unchanged. Not
-done: "new task" and "jump to a saved view" actions, because neither has a URL
-entry point yet.
+first. Keyboard, native dialog, focus trap and focus return are unchanged.
+**New task** opens the existing Add task form in Plan (`/plan?newTask=1`). Not
+done: "jump to a saved view", because it has no URL entry point yet.
 
 **Original brief:**
 

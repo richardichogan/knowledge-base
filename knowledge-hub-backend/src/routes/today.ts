@@ -22,8 +22,9 @@ import { getDailyReflectionStatus } from '../services/dailyReflection.js';
 
 export const todayRouter = Router();
 
-todayRouter.get('/evening-reflection/status', (_req, res, next) => {
-  void getDailyReflectionStatus(getDb()).then(data => { res.json({ success: true, data }); }).catch(next);
+todayRouter.get('/evening-reflection/status', (req, res, next) => {
+  const date = typeof req.query['date'] === 'string' ? req.query['date'] : undefined;
+  void getDailyReflectionStatus(getDb(), new Date(), date).then(data => { res.json({ success: true, data }); }).catch(next);
 });
 
 todayRouter.get('/podcast-prep', (_req, res, next) => {

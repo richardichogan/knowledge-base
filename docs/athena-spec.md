@@ -942,8 +942,17 @@ judges necessary and offers to create a Plan task for anything she judges to be
 a task, both during the conversation and in a list after saving the summary;
 tasks, notes, posts or podcast topics are created only with explicit agreement
 or a direct request. A reflection is also available from the Today banner from
-reflection time. In Athena Desktop, Athena page links from the chat window open
-in the main app window, and **Open full app** brings that window to the front.
+reflection time; when the previous working day has Daily Insights but no saved
+reflection, the same banner offers **Catch up <weekday>**, which opens that
+day's reflection against that day's imported background. Continuity uses the
+most recent saved reflection in the previous 14 days, not only yesterday's, so
+a weekend or a skipped day does not lose it. In Athena Desktop, links to any
+Athena page (Think, Plan, People, Companies, Build and the rest) from either
+window open in the main app window, and **Open full app** brings that window to
+the front; note pop-outs and sign-in callbacks keep their own window. In a
+browser, page links in a reply open in place in the app, and from standalone
+chat they reuse one app tab. The "Athena updates" desktop notification opens the
+finished item when there is exactly one (or that reply's chat), otherwise chat.
 
 Spoken background-work alerts use the same active-PC and confirmed no-meeting
 gates and do not mark the underlying chat replies or job results as read. They
@@ -2081,7 +2090,10 @@ Today lists upcoming indexed calendar entries; Activity calendar cards offer the
 same manual meeting-preparation action. The owner selects a project explicitly.
 Preparation reads the invitation, goal, commitments, blockers, recorded decisions,
 open register and six recent note excerpts. Coverage, truncation, cancellation
-and older-note warnings are explicit. It does not infer previous meeting outcomes,
+and older-note warnings are explicit. Daily reflections from the last 14 days
+that mention the meeting title or the selected workstream's name are listed
+(at most five, excerpted around the mention) as the owner's own reflections,
+not minutes. It does not infer previous meeting outcomes,
 send invitations or generate content automatically. An optional discussion opens
 the existing Athena assistant with the evidence; it makes no automatic note.
 

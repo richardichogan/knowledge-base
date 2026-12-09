@@ -176,6 +176,7 @@ const OpenCommandPalette: React.FC<Props> = ({ open, onClose, onNavigationAction
   const actions: PaletteItem[] = [
     ...(onSparkCapture ? [{ id: 'action-spark', label: 'Capture a Spark', sublabel: 'Quick idea', icon: <Idea size={16} />,
       action: () => { onClose(); onSparkCapture(); } }] : []),
+    { id: 'action-task', label: 'New task', sublabel: 'Opens the Add task form in Plan', icon: <Task size={16} />, action: () => { go('/plan?newTask=1'); } },
     ...(onAskAthena ? [{ id: 'action-athena', label: 'Ask Athena about this page', sublabel: 'Uses the current page', icon: <ChatLaunch size={16} />,
       action: () => { onClose(); onAskAthena(); } }] : []),
     { id: 'action-chat', label: 'Open Athena chats', sublabel: 'All conversations', icon: <Chat size={16} />, action: () => { go('/chat'); } },

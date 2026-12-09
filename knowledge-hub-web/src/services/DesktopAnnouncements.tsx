@@ -3,8 +3,8 @@ import { api, type EveningReflectionStatus } from './api';
 import { VoiceLiveSession } from '../components/athena/voiceLive';
 import { getVoiceVolume, MAX_VOICE_VOLUME } from '../components/athena/voiceVolume';
 import { getDesktop } from '../types/desktop';
-import { useAthenaReplies } from './athenaReplies';
-import { completionAnnouncement, useJobUpdates } from './jobUpdates';
+import { useAthenaReplies, type UnreadReply } from './athenaReplies';
+import { completionAnnouncement, useJobUpdates, type JobUpdate } from './jobUpdates';
 
 const SPOKEN_KEY = 'athena-desktop-spoken-updates';
 const REFLECTION_KEY_PREFIX = 'athena-evening-reflection-invited-';
@@ -53,6 +53,18 @@ function diaryIsClear(status: EveningReflectionStatus): boolean {
     });
 }
 
+/** Where clicking the "Athena updates" notification goes: the one finished item or reply, otherwise the chat. */
+export function notificationPath(updates: readonly JobUpdate[], replies: readonly UnreadReply[]): string {
+  if (updates.length === 1 && replies.length === 0) {
+    try {
+      const url = new URL(updates[0]!.url, window.location.origin);
+      if (url.origin === window.location.origin) return `${url.pathname}${url.search}${url.hash}`;
+    } catch { /* An unusable link opens the chat. */ }
+  }
+  if (updates.length === 0 && replies.length === 1) return `/chat?session=${encodeURIComponent(replies[0]!.sessionId)}`;
+  return '/chat';
+}
+
 async function speakAsAthena(text: string): Promise<boolean> {
   const session = new VoiceLiveSession('speak', {}, getVoiceVolume() / MAX_VOICE_VOLUME);
   try {
@@ -99,7 +111,11 @@ export function DesktopAnnouncements(): null {
           const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ids.sort().join(',')));
           hash = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
           if (await desktop.claimNotice(`athena-visual:${hash}`)) {
-            await desktop.notify({ title: 'Athena updates', body: message, path: '/chat' })
+            const notice = { title: 'Athena updates', body: message };
+            const path = notificationPath(unreadUpdates, unreadReplies);
+            // Desktop versions before 0.1.30 only accept chat links, so an item link falls back to chat.
+            await desktop.notify({ ...notice, path })
+              .catch(error => { if (path === '/chat') throw error; return desktop.notify!({ ...notice, path: '/chat' }); })
               .catch(error => { console.warn('[Athena background notification]', error); });
           }
         }
