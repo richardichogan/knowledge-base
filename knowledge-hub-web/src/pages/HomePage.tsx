@@ -18,6 +18,8 @@ import { DiscoverPickDetail, chosenLabel, picksContext, refreshError, useDiscove
 import { proactiveContext, useProactive } from '../components/today/Proactive';
 import { DecideDetail, decideContext, decideMeta, useDecide } from '../components/today/Decide';
 import { GoalDetail, ScorecardDetail, goalListMeta, goalMove, goalsContext, useGoals } from '../components/today/Goals';
+import { OpenRegisterDetail, registerContext, registerGroupLead, registerGroupMeta, registerGroups, useOpenRegister } from '../components/today/OpenRegister';
+import { AwayPanel, awayContext, awayPending, useAway } from '../components/today/Away';
 
 type SectionQueries = Array<{ name: string; query: {
   isPending: boolean; isError: boolean; error: unknown; refetch: () => Promise<unknown>;
@@ -125,9 +127,14 @@ export const HomePage: React.FC = () => {
   const discoverPicks = useDiscoverPicks();
   const goals = useGoals();
   const proactive = useProactive();
+  const register = useOpenRegister();
+  const riskGroups = registerGroups(register.data);
+  const away = useAway();
+  const [editingAway, setEditingAway] = useState(false);
+  const todayKey = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' }).format(brief.now);
   const taskReview = useQuery({ queryKey: ['today-task-review'], queryFn: async () => requireApiData(await api.getTaskReview()), staleTime: 5 * 60_000 });
   const reviewLine = taskReview.data ? `Athena checked your active tasks at ${new Date(taskReview.data.reviewedAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}${new Date(taskReview.data.reviewedAt).toDateString() === new Date().toDateString() ? '' : ` on ${new Date(taskReview.data.reviewedAt).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}`} · ${taskReview.data.queued === 0 ? 'nothing new or changed' : `${taskReview.data.queued} new or changed sent for assessment`}` : null;
-  const context = `${todayContext(model)}${reviewLine ? `\n\nProactive task review: ${reviewLine}. Proposals appear as Athena markers on Plan cards; email and Slack/Teams drafts are in Plan › Drafts.` : ''}\n\n${picksContext(discoverPicks.picks, discoverPicks.saved?.generatedAt ?? null)}\n\n${goalsContext(goals.data)}\n\n${decideContext(decide.data)}\n\n${proactiveContext(proactive.data)}`;
+  const context = `${todayContext(model)}${reviewLine ? `\n\nProactive task review: ${reviewLine}. Proposals appear as Athena markers on Plan cards; email and Slack/Teams drafts are in Plan › Drafts.` : ''}\n\n${picksContext(discoverPicks.picks, discoverPicks.saved?.generatedAt ?? null)}\n\n${goalsContext(goals.data)}\n\n${decideContext(decide.data)}\n\n${proactiveContext(proactive.data)}\n\n${registerContext(register.data)}\n\n${awayContext(away.data)}`;
   function ask(prompt: string, item?: TodayItem): void {
     if (item && item.id !== 'today-all-attention') setSelectedId(item.id);
     openAthena(prompt, item ? {
@@ -143,12 +150,14 @@ export const HomePage: React.FC = () => {
   const selection = selectedId === 'today-meetings' || selectedId === 'today-podcast' || selectedId === 'goal-scorecard'
     || decideItems.some(d => `decide:${d.id}` === selectedId)
     || goalList.some(g => `goal:${g.id}` === selectedId)
+    || riskGroups.some(group => `register:${group.projectId}` === selectedId)
     || discoverPicks.picks.some(pick => `pick:${pick.id}` === selectedId) ? selectedId
     : workItems.find(item => item.id === selectedId)?.id
       ?? (decideItems[0] ? `decide:${decideItems[0].id}` : goalList[0] ? `goal:${goalList[0].id}` : discoverPicks.picks[0] ? `pick:${discoverPicks.picks[0].id}` : workItems[0]?.id ?? 'today-podcast');
   const selectedDecide = decideItems.find(d => `decide:${d.id}` === selection);
   const selectedGoal = goalList.find(g => `goal:${g.id}` === selection);
   const selectedPick = discoverPicks.picks.find(pick => `pick:${pick.id}` === selection);
+  const selectedRisks = riskGroups.find(group => `register:${group.projectId}` === selection);
   const selected = workItems.find(item => item.id === selection);
   const selectedSection = selected && (visibleAttention.includes(selected) ? 'Needs your attention'
     : visibleChanges.includes(selected) ? 'What changed' : model.continuing.includes(selected) ? 'Continue working' : 'Worth exploring');
@@ -161,6 +170,9 @@ export const HomePage: React.FC = () => {
   } : selection === 'goal-scorecard' ? {
     type: 'goal scorecard', title: 'Friday scorecard',
     detail: `Today section: Your goals. Friday scorecard with date proposals and the tidy-up batch (ids are usable with manage_goals):\n${JSON.stringify(goals.data?.scorecard ?? null)}\n\nDaily brief:\n${context}`,
+  } : selectedRisks ? {
+    type: 'open register', title: `Risks and issues: ${selectedRisks.projectName}`, id: selectedRisks.projectId, projectId: selectedRisks.projectId,
+    detail: `Today section: Risks and issues. Open risks, issues and questions for the selected workstream (saved register entries; read_open_register returns every workstream; they are edited on the workstream, not here):\n${JSON.stringify(selectedRisks)}\n\nDaily brief:\n${context}`,
   } : selectedPick ? {
     type: 'discover article', title: selectedPick.title, id: selectedPick.id,
     detail: `Today section: Worth posting today. Selected pick (Discover article id ${selectedPick.id}; retrieve the article for its full content):\n${JSON.stringify(selectedPick)}\n\nDaily brief:\n${context}`,
@@ -186,7 +198,10 @@ export const HomePage: React.FC = () => {
     <main className="page-root today-brief kh-review-page">
       <PageHeader title="Today" className="today-brief__header" subtitle={<>{greeting}, Richard. {attentionLoading ? 'Checking what needs your attention...'
             : model.attention.length > 0 ? `${model.attention.length} ${model.attention.length === 1 ? 'thing needs' : 'things need'} your attention${partial ? ' in the available sources' : ''}.${model.attention.length > visibleAttention.length ? ` Showing the first ${visibleAttention.length}.` : ''}`
-              : partial ? 'Some sources are unavailable. Review the notices below.' : 'Nothing urgent in the available recent sources. Make space for your next piece of work.'}</>} />
+              : partial ? 'Some sources are unavailable. Review the notices below.' : 'Nothing urgent in the available recent sources. Make space for your next piece of work.'}</>}
+        actions={!awayPending(away.data) && !editingAway
+          ? <button type="button" className="today-brief__quiet" disabled={away.isPending} onClick={() => { setEditingAway(true); }}>Away</button> : undefined} />
+      <AwayPanel editing={editingAway} onDone={() => { setEditingAway(false); }} />
       <div className="today-brief__briefing-meta">
         <span>Changes since {new Date(brief.since).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>
       </div>
@@ -199,6 +214,8 @@ export const HomePage: React.FC = () => {
           <GoalDetail key={selectedGoal.id} goal={selectedGoal} goals={goals} onAsk={() => { openAthena(`What should I do next on "${selectedGoal.name}"?`, selectedContext); }} /></>
           : selection === 'goal-scorecard' ? <><h2 className="kh-review-detail-heading">Your goals</h2>
           <ScorecardDetail goals={goals} onAsk={() => { openAthena('Talk me through this week\'s scorecard.', selectedContext); }} /></>
+          : selectedRisks ? <><h2 className="kh-review-detail-heading">Risks and issues</h2>
+          <OpenRegisterDetail key={selectedRisks.projectId} group={selectedRisks} today={todayKey} onAsk={() => { openAthena('What should I do about these open risks and issues?', selectedContext); }} /></>
           : selectedPick ? <><h2 className="kh-review-detail-heading">Worth posting today</h2>
           <DiscoverPickDetail key={selectedPick.id} pick={selectedPick} onAsk={() => { openAthena('Help me shape a social post from this article using the suggested angle.', selectedContext); }} /></>
           : selected ? <><h2 className="kh-review-detail-heading">{selectedSection}</h2>
@@ -257,6 +274,14 @@ export const HomePage: React.FC = () => {
               reason: JSON.stringify(model.attention), tone: 'normal', href: '/plan', action: 'Review', score: 0, source: 'Today',
             }); }}>Review with Athena</button>
           </p>}
+        </section>
+        <section className="today-brief__risks" aria-labelledby="today-risks">
+          <div className="today-brief__section-heading"><h2 id="today-risks">Risks and issues</h2>
+            {register.data && register.data.total > 0 && <span className="today-brief__meta">{register.data.total} open across {riskGroups.length} workstream{riskGroups.length === 1 ? '' : 's'}</span>}</div>
+          <SectionState queries={[{ name: 'Risks and issues', query: register }]} hasItems={riskGroups.length > 0} empty="No open risks, issues or questions are recorded on your live workstreams." />
+          {riskGroups.map(group => <ReviewItem key={group.projectId} title={group.projectName} selected={selection === `register:${group.projectId}`}
+            meta={registerGroupMeta(group)} description={registerGroupLead(group, todayKey)} onSelect={() => { setSelectedId(`register:${group.projectId}`); }} />)}
+          {register.data?.truncated && <p className="today-brief__meta">Showing the first {register.data.items.length} of {register.data.total}. Open a workstream for the rest.</p>}
         </section>
         <section className="today-brief__changes" aria-labelledby="today-changes">
           <div className="today-brief__section-heading"><h2 id="today-changes">What changed</h2><Link to="/my-work">Full activity</Link></div>

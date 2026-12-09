@@ -9,6 +9,7 @@ import {
 } from '../projects/cockpit.js';
 import { getProjectChanges } from '../projects/workContext.js';
 import { generateProgressReview, listProgressReviews, readProgressReview } from '../projects/progressReview.js';
+import { draftStatusUpdate } from '../work/statusUpdate.js';
 
 export const projectCockpitRouter = Router();
 
@@ -39,6 +40,10 @@ projectCockpitRouter.get('/:id/progress-reviews/:reviewId', wrap(async (req, res
 }));
 projectCockpitRouter.post('/:id/progress-reviews', wrap(async (req, res) => {
   send(res, await generateProgressReview(getDb(), param(req, 'id'), text(body(req)['requestId']) ?? ''), HTTP_STATUS.CREATED);
+}));
+/** Drafts a status update for this workstream into Plan › Drafts (unsent), with its "Send status update" task. */
+projectCockpitRouter.post('/:id/status-update', wrap(async (req, res) => {
+  send(res, await draftStatusUpdate(getDb(), { scope: 'workstream', projectId: param(req, 'id'), recipient: body(req)['recipient'] }, 'richard'), HTTP_STATUS.CREATED);
 }));
 
 projectCockpitRouter.get('/:id/register', wrap(async (req, res) => {

@@ -7,6 +7,8 @@ import { declaredRetrievalScope, isOutsideCollectionTool, resolveSearchFilter } 
 import { TurnBudget } from '../src/ai/knowledge/budgets.js';
 import { handleConversationTurn } from '../src/ai/conversationService.js';
 import { executeToolCall } from '../src/ai/chatTools.js';
+import { appendChatImages, splitChatImages } from '../src/utils/chatImages.js';
+import { visualGuidance, visualRequest } from '../src/ai/visualRequests.js';
 
 const definitions: LlmToolDefinition[] = [
   { type: 'function', function: { name: 'search_knowledge_base', description: 'Find saved material.', parameters: { type: 'object' } } },
@@ -157,4 +159,23 @@ test('read-only turns cannot load a write capability even if the model requests 
     assert.match(reply, /no task was created/);
     assert.equal(calls, 2);
   } finally { completion.mock.restore(); query.mock.restore(); await db.end(); }
+});
+
+test('a generated picture is carried once in the reply, and a pasted screenshot is not a request for one', () => {
+  const id = '3e9f050d-ea8d-4ef1-a60a-c2c4b3787000';
+  const made = [{ id, title: 'Leave of absence (E7)' }];
+  // Whatever the model wrote about the picture, the reply ends with exactly one line for it.
+  const reply = appendChatImages(`Here it is.\n\n![my own link](/api/images/${id}/file)`, made);
+  assert.equal(reply, `Here it is.\n\n![Leave of absence E7](/api/images/${id}/file)`);
+  assert.deepEqual(splitChatImages(reply), { text: 'Here it is.', images: [{ id, title: 'Leave of absence E7' }] });
+  assert.equal(appendChatImages('Nothing was made.', []), 'Nothing was made.');
+  // Only the authenticated image route is a picture; any other image address stays as text.
+  const foreign = 'See ![x](https://example.com/a.png)';
+  assert.deepEqual(splitChatImages(foreign), { text: foreign, images: [] });
+
+  assert.deepEqual(visualRequest('[Viewing image: "pasted.png"]\nIs this what you were thinking?'), { picture: false, diagram: false });
+  assert.deepEqual(visualRequest('Help me visualize what the first diagram would look like so we can draw it in our canvas.'), { picture: false, diagram: true });
+  assert.deepEqual(visualRequest('Make me an infographic of the leave process'), { picture: true, diagram: false });
+  assert.match(visualGuidance({ ariadne: true, createDiagram: true, createImage: true }), /Never answer with a description.*text art.*handing off to Ariadne/s);
+  assert.match(visualGuidance({ ariadne: false, createDiagram: false, createImage: false }), /not permitted in this turn/);
 });

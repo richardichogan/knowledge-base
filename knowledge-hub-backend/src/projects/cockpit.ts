@@ -227,6 +227,28 @@ export async function listRegister(
   return { items: list.rows.map(toItem), total: Number((total.rows[0] as { n: number }).n), limit, offset };
 }
 
+export interface OpenRegisterItem extends RegisterItem { projectName: string }
+const OPEN_REGISTER_LIMIT = 100;
+
+/** Every open question, risk and issue across live workstreams: workstream by workstream, soonest due first. Read-only. */
+export async function listOpenRegister(db: Pool, kind?: unknown): Promise<{ items: OpenRegisterItem[]; total: number; truncated: boolean }> {
+  const filter = kind === undefined || kind === null || kind === '' ? undefined : kindOf(kind, true);
+  const params: unknown[] = filter ? [filter] : [];
+  const where = `r.status = 'open' AND coalesce(p.lifecycle_state, 'active') NOT IN ('archived', 'completed')${filter ? ' AND r.kind = $1' : ''}`;
+  const [list, total] = await Promise.all([
+    db.query(`SELECT r.id, r.project_id, r.kind, r.title, r.detail, r.status, r.resolution, r.owner, to_char(r.due_date, 'YYYY-MM-DD') AS due_date,
+        r.task_id, r.source_type, r.source_id, r.created_at, r.updated_at, r.resolved_at, p.name AS project_name
+      FROM project_register_items r JOIN projects p ON p.id = r.project_id WHERE ${where}
+      ORDER BY lower(p.name), r.due_date ASC NULLS LAST, r.created_at DESC LIMIT ${OPEN_REGISTER_LIMIT}`, params),
+    db.query(`SELECT COUNT(*)::int AS n FROM project_register_items r JOIN projects p ON p.id = r.project_id WHERE ${where}`, params),
+  ]);
+  const count = Number((total.rows[0] as { n: number }).n);
+  return {
+    items: list.rows.map((row: Record<string, unknown>) => ({ ...toItem(row), projectName: String(row['project_name']) })),
+    total: count, truncated: count > OPEN_REGISTER_LIMIT,
+  };
+}
+
 export async function createRegisterItem(db: Pool, projectId: string, input: RegisterInput): Promise<RegisterItem> {
   await assertProject(db, projectId);
   const kind = kindOf(input.kind, true) as RegisterKind;

@@ -82,6 +82,8 @@ import { ReplyFeedback } from '../components/athena/ReplyFeedback';
 import { NoteEditCard } from '../components/athena/NoteEditCard';
 import { DemoBookendsCard } from '../components/athena/DemoBookendsCard';
 import { splitDemoBookends } from '../../../knowledge-hub-backend/src/utils/demoBookends';
+import { splitChatImages, type ChatImage } from '../../../knowledge-hub-backend/src/utils/chatImages';
+import { ChatImageCard } from '../components/athena/ChatImageCard';
 import { MapChangeCard } from '../components/athena/MapChangeCard';
 import { LocalFileWriteCard } from '../components/athena/LocalFileWriteCard';
 import { desktopErrorMessage, getDesktop } from '../types/desktop';
@@ -1225,6 +1227,15 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     void queryClient.invalidateQueries({ queryKey: ['unsurfaced-count'] });
     void queryClient.invalidateQueries({ queryKey: ['today-sparks-recent'] });
     void queryClient.invalidateQueries({ queryKey: ['today', 'clusters'] });
+    // Chief-of-staff tools: "To raise" lists, key contacts, away mode, recorded meeting outcomes and status-update drafts.
+    void queryClient.invalidateQueries({ queryKey: ['person-agenda'] });
+    void queryClient.invalidateQueries({ queryKey: ['person'] });
+    void queryClient.invalidateQueries({ queryKey: ['today', 'proactive'] });
+    void queryClient.invalidateQueries({ queryKey: ['today', 'away'] });
+    void queryClient.invalidateQueries({ queryKey: ['evening-reflection-status'] });
+    void queryClient.invalidateQueries({ queryKey: ['meeting-outcomes'] });
+    void queryClient.invalidateQueries({ queryKey: ['meeting-preparation'] });
+    void queryClient.invalidateQueries({ queryKey: ['work-drafts'] });
     // No scroll here: his prompt stays at the top of the view with the reply beneath it.
   }
 
@@ -1249,6 +1260,8 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     }
     // Another chat is open: the reply is saved in its own chat.
     if (turnSessionId !== sessionId) { refreshSessionList(); return; }
+    // The task stopped or failed part-way through being spoken: say no more of it (unless a newer reply now owns the voice).
+    if (('error' in outcome || !outcome.result.success) && !chatMutation.isPending) cancelStreamedSpeech();
     if ('result' in outcome) { acceptTurnResult(outcome.result, '', true); return; }
     const err = outcome.error;
     if (err instanceof TurnStoppedError) appendMessage('assistant', '⏹️ Stopped that one.');
@@ -1354,13 +1367,15 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
             }]);
           }
           if (turnRunRef.current === run) liveTurnIdRef.current = null;
-          streamedSpeech?.cancel();
+          // A spoken reply carries on while the turn runs behind its task card. Stopping it here left a long
+          // silence, then said the opening again when the reply finished.
           moveToBackground();
         },
         // Deltas are provisional: tool rounds and evidence repairs can reset them.
         // Only the successful turn result is an accepted answer to reveal; speech
         // starts early and corrects itself if the final reply differs.
-        onText: (text) => { if (!promoted && turnRunRef.current === run) streamedSpeech?.update(text); },
+        // A newer turn or another chat replaces the speech, so this turn then says nothing more.
+        onText: (text) => { if (turnRunRef.current === run && streamedSpeechRef.current === streamedSpeech) streamedSpeech?.update(text); },
       };
       const work = (async (): Promise<ApiResponse<ChatResponse>> => {
       let finishDesign: ((changed: boolean) => Promise<void>) | undefined;
@@ -2347,6 +2362,24 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     }
   }
 
+  /** Places a generated picture in a new Think note, filed like a saved reply; the H1 keeps its title through autosave. */
+  async function addImageToNote(image: ChatImage): Promise<string> {
+    const stored = await api.getImage(image.id);
+    if (!stored.success) throw new Error(stored.error.message);
+    const projectId = noteProjectId ?? (activeProjectId !== '' ? activeProjectId : ATHENA_DEFAULT_PROJECT_ID);
+    const note = await createNote({
+      title: image.title,
+      contentType: 'note',
+      contentJson: JSON.stringify([
+        { type: 'heading', props: { level: 1 }, content: image.title },
+        { type: 'image', props: { url: stored.data.blobUrl, name: image.title } },
+      ]),
+    }, projectId);
+    if (note === null) throw new Error('The note could not be created.');
+    await queryClient.invalidateQueries({ queryKey: ['notes-list'] });
+    return note.id;
+  }
+
   async function handleSaveResponseToThink(response: ChatMessage, messageIndex: number): Promise<void> {
     if (response.role !== 'assistant' || savingResponseIndex !== null) return;
     const projectId = noteProjectId ?? (activeProjectId !== '' ? activeProjectId : ATHENA_DEFAULT_PROJECT_ID);
@@ -3162,13 +3195,15 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
               {msg.role === 'user' ? (
                 <div className="ai-bubble-text" data-user-message-id={msg.id}><PeopleMessageText text={msg.content} /></div>
               ) : (() => {
-                const { text, bookends } = splitDemoBookends(msg.content);
+                const { text: withImages, bookends } = splitDemoBookends(msg.content);
+                const { text, images } = splitChatImages(withImages);
                 const userMessage = messages.slice(0, i).reverse().find(message => message.role === 'user')?.content ?? '';
                 const htmlSourceRequested = wantsHtmlSource(userMessage, text);
                 return <>
                   <AnswerText html={renderAssistantMessage(text, { projectNameById, htmlSourceRequested })}
                     arrivalAt={i === lastAssistantIndex && replyArrival?.complete ? replyArrival.startedAt : null}
                     onComplete={() => { setRevealingAnswer(false); }} />
+                  {images.map(image => <ChatImageCard key={image.id} image={image} onAddToNote={addImageToNote} />)}
                   {bookends.map((b, n) => <DemoBookendsCard key={n} bookends={b} />)}
                 </>;
               })()}

@@ -54,11 +54,11 @@ async function readPeople(db: Pool, args: Record<string, unknown>): Promise<unkn
     return {
       people: matches.slice(0, PEOPLE_PAGE).map(person => ({
         id: person.id, name: person.name, organisation: person.organisation, role: person.role, emails: person.emails,
-        contactGroup: person.contactGroup, url: `${env.FRONTEND_BASE_URL}/people?personId=${person.id}`,
+        contactGroup: person.contactGroup, keepInTouchDays: person.keepInTouchDays, url: `${env.FRONTEND_BASE_URL}/people?personId=${person.id}`,
       })),
       totalMatches: matches.length,
       ...(matches.length > PEOPLE_PAGE ? { note: `Showing the first ${PEOPLE_PAGE} of ${matches.length} matches; narrow the search.` } : {}),
-      guidance: 'Read one contact with personId for notes, email topics and workstream roles. These are saved contact records, not evidence of current activity.',
+      guidance: 'Read one contact with personId for notes, email topics and workstream roles; manage_person_agenda reads and changes their "To raise" list and keep-in-touch cadence. These are saved contact records, not evidence of current activity.',
     };
   }
   const person = await getPerson(db, id);

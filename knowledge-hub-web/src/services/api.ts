@@ -74,9 +74,11 @@ export interface EveningReflectionStatus {
   reflectionNoteId: string | null;
   /** The previous working day when it has Daily Insights but no saved reflection. Today's status only. */
   missedReflectionDate: string | null;
+  /** Set while away mode is on; `until` is the return date. */
+  away: { until: string } | null;
 }
 import type { BacklinkPage, EntityLinkTarget, EntityLinkType } from '../notes/entityLinks';
-import type { Person, PersonInput } from '../types/people';
+import type { AgendaItem, Person, PersonInput } from '../types/people';
 import type { Company, CompanyInput, CompanyPerson, PersonRelationships } from '../types/companies';
 
 export { DISCOVER_FORMATS, type DiscoverFormat } from '../types/discover';
@@ -969,6 +971,20 @@ export class KnowledgeHubApi {
 
   async deletePerson(id: string): Promise<ApiResponse<{ deleted: boolean }>> {
     return (await this.client.delete<ApiResponse<{ deleted: boolean }>>(`/api/people/${encodeURIComponent(id)}`)).data;
+  }
+
+  /** A person's "To raise" list: open items, then the most recently raised. */
+  async getPersonAgenda(id: string): Promise<ApiResponse<AgendaItem[]>> {
+    return (await this.client.get<ApiResponse<AgendaItem[]>>(`/api/people/${encodeURIComponent(id)}/agenda`)).data;
+  }
+  async addPersonAgendaItem(id: string, text: string): Promise<ApiResponse<AgendaItem>> {
+    return (await this.client.post<ApiResponse<AgendaItem>>(`/api/people/${encodeURIComponent(id)}/agenda`, { text })).data;
+  }
+  async setPersonAgendaItemRaised(id: string, itemId: string, raised: boolean): Promise<ApiResponse<AgendaItem>> {
+    return (await this.client.patch<ApiResponse<AgendaItem>>(`/api/people/${encodeURIComponent(id)}/agenda/${encodeURIComponent(itemId)}`, { raised })).data;
+  }
+  async removePersonAgendaItem(id: string, itemId: string): Promise<ApiResponse<{ deleted: boolean }>> {
+    return (await this.client.delete<ApiResponse<{ deleted: boolean }>>(`/api/people/${encodeURIComponent(id)}/agenda/${encodeURIComponent(itemId)}`)).data;
   }
 
   async getRelationships(source: RelationshipScope): Promise<ApiResponse<Relationship[]>> {
@@ -2095,6 +2111,29 @@ export class KnowledgeHubApi {
     return (await this.client.post<ApiResponse<import('../types/progressReview').ProgressReview>>(
       `/api/projects/${encodeURIComponent(id)}/progress-reviews`, { requestId }, { timeout: CHAT_TIMEOUT_MS })).data;
   }
+  /** Drafts a status update into Plan › Drafts (unsent) with its task: one workstream, or the whole week when no id is given. */
+  async draftStatusUpdate(projectId: string | null, recipient: string): Promise<ApiResponse<import('../types/workContext').StatusUpdateResult>> {
+    return (await this.client.post<ApiResponse<import('../types/workContext').StatusUpdateResult>>(
+      projectId === null ? '/api/today/goals/status-update' : `/api/projects/${encodeURIComponent(projectId)}/status-update`,
+      recipient.trim() ? { recipient: recipient.trim() } : {}, { timeout: CHAT_TIMEOUT_MS })).data;
+  }
+  /** Every open risk, issue and question across live workstreams. */
+  async getOpenRegister(): Promise<ApiResponse<import('../types/workContext').OpenRegister>> {
+    return (await this.client.get<ApiResponse<import('../types/workContext').OpenRegister>>('/api/today/register')).data;
+  }
+  async getAway(): Promise<ApiResponse<import('../types/workContext').AwayStatus>> {
+    return (await this.client.get<ApiResponse<import('../types/workContext').AwayStatus>>('/api/today/away')).data;
+  }
+  async setAway(until: string, from?: string): Promise<ApiResponse<import('../types/workContext').AwayStatus>> {
+    return (await this.client.put<ApiResponse<import('../types/workContext').AwayStatus>>('/api/today/away', { until, ...(from ? { from } : {}) })).data;
+  }
+  async endAway(): Promise<ApiResponse<import('../types/workContext').AwayStatus>> {
+    return (await this.client.delete<ApiResponse<import('../types/workContext').AwayStatus>>('/api/today/away')).data;
+  }
+  /** Which of these calendar entries have a recorded outcome note: event id → note id. */
+  async getMeetingOutcomes(eventIds: readonly string[]): Promise<ApiResponse<Record<string, string>>> {
+    return (await this.client.get<ApiResponse<Record<string, string>>>('/api/timeline/meeting-outcomes', { params: { ids: eventIds.join(',') } })).data;
+  }
   async getProjectChanges(id: string, since: string): Promise<ApiResponse<import('../types/workContext').ProjectChanges>> {
     return (await this.client.get<ApiResponse<import('../types/workContext').ProjectChanges>>(
       `/api/projects/${encodeURIComponent(id)}/changes`, { params: { since } })).data;
@@ -2995,6 +3034,11 @@ export class KnowledgeHubApi {
 
   async getImageFile(id: string): Promise<Blob> {
     return (await this.client.get<Blob>(`/api/images/${encodeURIComponent(id)}/file`, { responseType: 'blob' })).data;
+  }
+
+  /** Where a stored image lives, for placing a generated picture in a note. */
+  async getImage(id: string): Promise<ApiResponse<{ id: string; blobUrl: string; caption: string }>> {
+    return (await this.client.get<ApiResponse<{ id: string; blobUrl: string; caption: string }>>(`/api/images/${encodeURIComponent(id)}`)).data;
   }
 
   async getPodcastArtworkSource(noteId: string, postId: string): Promise<Blob> {

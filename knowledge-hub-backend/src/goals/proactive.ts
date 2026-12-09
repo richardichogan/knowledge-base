@@ -13,6 +13,7 @@ import { gateProposals, proposalReport, proposalType, setProposalTypeEnabled } f
 import { loopPauses, resolvePause } from './loopBreaker.js';
 import { handOff } from '../agents/engine.js';
 import { resumeJob } from '../jobs/store.js';
+import { openAgendaByPerson, toRaiseFor } from '../services/personAgenda.js';
 
 export async function proactiveOverview(db: Pool) {
   // Today can request this overview from multiple endpoints at once; avoid multiplying pool demand.
@@ -30,11 +31,14 @@ export async function proactiveOverview(db: Pool) {
   ];
   const gate = await gateProposals(db, candidates);
   const held = (id: string) => candidates.includes(id) && !gate.visible.has(id);
+  const agenda = prep.cards.length ? await openAgendaByPerson(db) : [];
   return {
     paused,
     timing: { peak: gate.peak, held: gate.held, nextWindow: gate.nextWindow },
     deals: { rows: deals, running: dealDeskRunning() },
     meetingPrep: { ...prep, running: meetingPrepRunning(),
+      // Open "To raise" items for each card's attendees, read live so a ticked item disappears straight away.
+      cards: prep.cards.map(card => ({ ...card, toRaise: toRaiseFor(card.attendees, agenda) })),
       promises: prep.promises.map(x => ({ ...x, held: held(`promise:${x.id}`) })),
       chases: prep.chases.map(x => ({ ...x, held: held(`chase:${x.id}`) })),
       cadence: prep.cadence.map(x => ({ ...x, held: held(`cadence:${x.id}`) })) },

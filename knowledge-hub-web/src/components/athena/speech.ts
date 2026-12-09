@@ -19,6 +19,8 @@ function formatDateForSpeech(iso: string): string {
 export function stripMarkdownForSpeech(md: string): string {
   return md
     .replace(/```[\s\S]*?```/g, ' ')
+    // A generated picture is shown, not read out.
+    .replace(/!\[[^\]\n]*\]\([^)\n]*\)/g, ' ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/\*([^*]+)\*/g, '$1')

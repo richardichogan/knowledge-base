@@ -5,8 +5,19 @@ import { NotFoundError, ValidationError } from '../types/errors.js';
 export interface PersonInput {
   name: string; emails: string[]; organisation: string; role: string; notes: string; threads: string;
   source: string; sourcePeriod: string; contactGroup: string; emailCount: number | null;
+  /** Key contact: keep in touch every N working days. Null is not a key contact; undefined leaves the saved value. */
+  keepInTouchDays?: number | null;
 }
-export interface Person extends PersonInput { id: string; createdAt: string; updatedAt: string }
+export interface Person extends PersonInput { id: string; keepInTouchDays: number | null; createdAt: string; updatedAt: string }
+export const KEEP_IN_TOUCH_MAX_DAYS = 365;
+
+export function keepInTouchDays(value: unknown): number | null {
+  if (value === null || value === '') return null;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > KEEP_IN_TOUCH_MAX_DAYS) {
+    throw new ValidationError(`Keep in touch must be a whole number of working days from 1 to ${KEEP_IN_TOUCH_MAX_DAYS}, or empty`);
+  }
+  return value;
+}
 const FIELDS = ['name', 'organisation', 'role', 'notes', 'threads', 'source', 'sourcePeriod', 'contactGroup'] as const;
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 const LIMITS = { name: 200, shortText: 1000, longText: 10000, emails: 20, emailLength: 254, import: 500 };
@@ -30,7 +41,8 @@ export function validatePerson(value: unknown): PersonInput {
   if (count !== null && (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0)) {
     throw new ValidationError('Email count must be a non-negative whole number or empty');
   }
-  return { ...text, emails: [...new Set((emails as string[]).map(email => email.trim().toLowerCase()))], emailCount: count };
+  return { ...text, emails: [...new Set((emails as string[]).map(email => email.trim().toLowerCase()))], emailCount: count,
+    ...(input['keepInTouchDays'] !== undefined ? { keepInTouchDays: keepInTouchDays(input['keepInTouchDays']) } : {}) };
 }
 
 export function personFromRow(row: Record<string, unknown>): Person {
@@ -39,6 +51,7 @@ export function personFromRow(row: Record<string, unknown>): Person {
     organisation: String(row['organisation']), role: String(row['role']), notes: String(row['notes']),
     threads: String(row['threads']), source: String(row['source']), sourcePeriod: String(row['source_period']),
     contactGroup: String(row['contact_group']), emailCount: row['email_count'] as number | null,
+    keepInTouchDays: typeof row['keep_in_touch_days'] === 'number' ? row['keep_in_touch_days'] : null,
     createdAt: new Date(String(row['created_at'])).toISOString(), updatedAt: new Date(String(row['updated_at'])).toISOString(),
   };
 }
@@ -61,14 +74,24 @@ async function writePerson(client: PoolClient, input: PersonInput, id: string): 
   const { rows: conflicts } = await client.query('SELECT id FROM people WHERE emails && $1::text[] AND id<>$2', [input.emails, id]);
   if (conflicts.length) throw new ValidationError('An email address already belongs to another person. Edit that contact instead.');
   const { rows } = await client.query<Record<string, unknown>>(`INSERT INTO people
-    (id,name,emails,organisation,role,notes,threads,source,source_period,contact_group,email_count)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+    (id,name,emails,organisation,role,notes,threads,source,source_period,contact_group,email_count,keep_in_touch_days)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
     ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name,emails=EXCLUDED.emails,organisation=EXCLUDED.organisation,
       role=EXCLUDED.role,notes=EXCLUDED.notes,threads=EXCLUDED.threads,source=EXCLUDED.source,
-      source_period=EXCLUDED.source_period,contact_group=EXCLUDED.contact_group,email_count=EXCLUDED.email_count,updated_at=NOW()
+      source_period=EXCLUDED.source_period,contact_group=EXCLUDED.contact_group,email_count=EXCLUDED.email_count,
+      keep_in_touch_days=CASE WHEN $13::boolean THEN EXCLUDED.keep_in_touch_days ELSE people.keep_in_touch_days END,updated_at=NOW()
     RETURNING *`, [id, input.name, input.emails, input.organisation, input.role, input.notes, input.threads,
-    input.source, input.sourcePeriod, input.contactGroup, input.emailCount]);
+    input.source, input.sourcePeriod, input.contactGroup, input.emailCount, input.keepInTouchDays ?? null, input.keepInTouchDays !== undefined]);
   return personFromRow(rows[0]!);
+}
+
+/** Marks a contact as key (keep in touch every N working days) or clears it, without touching the rest of the record. */
+export async function setKeepInTouch(db: Pool, id: string, value: unknown): Promise<Person> {
+  const days = keepInTouchDays(value);
+  const { rows } = await db.query<Record<string, unknown>>(
+    'UPDATE people SET keep_in_touch_days=$2, updated_at=NOW() WHERE id::text=$1 RETURNING *', [id, days]);
+  if (!rows[0]) throw new NotFoundError('Person');
+  return personFromRow(rows[0]);
 }
 
 async function transaction<T>(db: Pool, run: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -110,6 +133,8 @@ export async function importPeople(db: Pool, values: unknown): Promise<{ created
       const input = existing ? {
         ...contact, emails: [...new Set([...existing.emails, ...contact.emails])],
         role: existing.role || contact.role, notes: existing.notes || contact.notes,
+        // The keep-in-touch cadence is the owner's own setting: a report import never changes it.
+        keepInTouchDays: existing.keepInTouchDays,
       } : contact;
       await writePerson(client, input, existing?.id ?? randomUUID());
       if (existing) updated++; else created++;

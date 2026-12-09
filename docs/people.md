@@ -37,11 +37,26 @@ only in the backend database and its migration, not in the website bundle.
   `read_people` tool: a search by name, organisation, role or email (up to ten
   results), or one contact by ID with notes, email topics, company and
   workstream roles. It is unavailable in conversations with source
-  restrictions. Athena cannot create or edit contacts.
+  restrictions. Athena cannot create contacts or edit their details.
 - The People page tells Athena which contact is open (or the current search),
   so "who is this?" works there. Unsaved form edits are not visible to Athena.
 
 The page is also reachable at `/people?personId=<id>`.
+
+## Key contacts and "To raise"
+
+- **Keep in touch.** Edit a person and set **Keep in touch every (working
+  days)** to make them a key contact; leave it empty otherwise. When the Daily
+  Briefing has not mentioned them for that long, Athena may propose a note under
+  Today › Meeting preparation › Keep in touch, but only when there is something
+  worth sending. A contact report import never changes this setting.
+- **To raise.** A person's record has a **To raise** list: things to bring up
+  the next time you talk. Add an item, tick it once raised (it moves to
+  **Recently raised**), or remove it. Open items also appear under that
+  person's meetings in Today's prep cards and in **Prepare meeting**.
+- Athena reads and changes both with `manage_person_agenda`, only when asked
+  ("raise the budget with Chad next time", "keep in touch with Anya every 15
+  working days").
 
 ## Companies and programme representation
 

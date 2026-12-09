@@ -39,6 +39,19 @@ test('direct review budgets include history, tools and output, and never return 
   assert.equal(reviewContextTokens('unverified-deployment'), 128_000);
 });
 
+test('an attached screenshot is counted as an image, so a diagram or document can still be read beside it', () => {
+  const tools = [{ name: 'read_diagram', description: 'Read a saved diagram' }];
+  const text = 'Look at the IKEA leave of absence diagram.';
+  const plain = remainingReviewTokens(128_000, [{ role: 'user', content: text }], tools, 14_000);
+  // A pasted screenshot is megabytes of base64. As text it would use the whole context and every read would be refused.
+  const screenshot = `data:image/png;base64,${'iVBORw0KGgoAAAANSUhEUg'.repeat(120_000)}`;
+  const withImage = remainingReviewTokens(128_000, [{ role: 'user', content: [
+    { type: 'text', text }, { type: 'image_url', image_url: { url: screenshot, detail: 'high' } },
+  ] }], tools, 14_000);
+  assert.ok(withImage > 90_000, 'most of the context is still available for the read');
+  assert.ok(withImage < plain, 'the image still costs something');
+});
+
 test('direct reads reject changed, excluded or interrupted evidence rather than claiming complete coverage', async () => {
   const base = options('Stored evidence.\n'.repeat(2_000));
   await assert.rejects(readDirectDocument({ availableTokens: 100_000, read: async cursor => {

@@ -19,7 +19,7 @@ export const EveningReflectionBanner: React.FC = () => {
     staleTime: REFRESH_MS,
   });
 
-  if (!data || !isReflectionTime(new Date())) return null;
+  if (!data || data.away || !isReflectionTime(new Date())) return null;
   const todayDue = data.reflectionNoteId === null;
   const missed = data.missedReflectionDate;
   if (!todayDue && missed === null) return null;

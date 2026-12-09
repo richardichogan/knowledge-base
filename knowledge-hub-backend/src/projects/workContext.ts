@@ -6,6 +6,8 @@ import { renderNoteAsText } from '../services/noteTextService.js';
 import { NotFoundError, ValidationError } from '../types/errors.js';
 import { recentDailyReflections } from '../services/dailyReflection.js';
 import { workToday } from '../integrations/ibm/ibmMeetings.js';
+import { openAgendaByPerson, toRaiseFor, type PersonToRaise } from '../services/personAgenda.js';
+import { outcomeNoteFor, previousOutcomes, type MeetingEvent, type MeetingOutcome } from '../services/meetingOutcomes.js';
 
 const LIMIT = 30;
 const INVITATION_CHARS = 8000;
@@ -76,6 +78,12 @@ export interface MeetingPreparation {
   notes: Array<{ id: string; title: string; text: string; updatedAt: string; truncated: boolean }>;
   /** The owner's own daily reflections that mention the workstream or the meeting title: not minutes. */
   reflections: Array<{ date: string; noteId: string; text: string; truncated: boolean }>;
+  /** Open "To raise" items for attendees who match a People contact. */
+  toRaise: PersonToRaise[];
+  /** Outcomes he recorded after earlier meetings with the same title. */
+  previousOutcomes: MeetingOutcome[];
+  /** The outcome note already recorded for this meeting, if any. */
+  outcomeNoteId: string | null;
   limitations: string[];
 }
 
@@ -107,10 +115,16 @@ export async function prepareMeeting(db: Pool, eventId: string, projectId?: stri
       attendees: Array.isArray(event.metadata.attendees) ? event.metadata.attendees.filter((value): value is string => typeof value === 'string') : [],
       cancelled: event.metadata.isCancelled === true },
     projectId: projectId ?? null, cockpit: null, register: [], registerTruncated: false, notes: [], reflections: [],
+    toRaise: [], previousOutcomes: [], outcomeNoteId: null,
     limitations: ['This is indexed calendar and saved workstream evidence, not a live mailbox read or a generated account of previous meetings.'],
   };
   if (result.meeting.bodyTruncated) result.limitations.push('The calendar description is excerpted at 8,000 characters.');
   if (result.meeting.cancelled) result.limitations.push('This calendar event is marked cancelled.');
+  const meeting: MeetingEvent = { id: event.id, title: event.title, start: result.meeting.start, projectContext: null };
+  result.toRaise = toRaiseFor(result.meeting.attendees, await openAgendaByPerson(db));
+  result.previousOutcomes = await previousOutcomes(db, meeting);
+  result.outcomeNoteId = await outcomeNoteFor(db, event.id);
+  if (result.previousOutcomes.length) result.limitations.push('Previous outcomes are notes you recorded after earlier meetings with the same title, not verified minutes. At most three are included, excerpted at 3,000 characters.');
   const projectName = projectId
     ? (await db.query<{ name: string }>('SELECT name FROM projects WHERE id=$1', [projectId])).rows[0]?.name : undefined;
   result.reflections = await mentionedReflections(db, [event.title, ...(projectName ? [projectName] : [])], now);

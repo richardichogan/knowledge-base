@@ -954,6 +954,77 @@ browser, page links in a reply open in place in the app, and from standalone
 chat they reuse one app tab. The "Athena updates" desktop notification opens the
 finished item when there is exactly one (or that reply's chat), otherwise chat.
 
+### Chief of staff
+
+These extend the goals loop (Monday brief, Friday scorecard, promises, chases,
+keep-in-touch and the Decide queue) rather than adding a separate system.
+
+**Reflections feed the weekly loop.** The Friday scorecard reads the week's
+saved evening reflections and lists, under **From your reflections**, up to six
+concerns or follow-ups that recurred on more than one day or are still open,
+each with the days it was raised. The Monday brief reads the previous seven
+days' reflections when it chooses moves. Reflections are the owner's own notes:
+they are never treated as evidence that something was done, nothing is created
+from them automatically, and a reflection that cannot be read never blocks the
+brief or scorecard. Friday's reflection is written after the 16:00 scorecard, so
+it feeds Monday's moves instead.
+
+**Key contacts.** A person in People can be marked **Keep in touch every N
+working days** (1 to 365; empty means not a key contact). This replaces the three
+names previously fixed in code, which are carried over at ten working days.
+A contact is due when the Daily Briefing has not mentioned their first name for
+that many working days, and Athena proposes a note only when there is something
+worth sending, preferring what the owner has noted to raise with them. Accepting
+creates the reconnect task in the contact's recorded workstream (IBM / MSFT
+practice when none is recorded) and the draft; nothing is sent.
+
+**To raise.** Each person has a running list of things to bring up the next time
+they talk: add an item, tick it when raised, or remove it. Athena adds to it only
+on request. Open items appear under that person's meetings, on Today's prep
+cards and in the Prepare meeting panel, when an attendee matches the contact by
+full name or email address; a bare first name matches only when exactly one
+contact with open items has it.
+
+**Meeting debrief.** Today's Meeting preparation lists **Earlier today**: the
+day's calendar entries whose time has passed, each with **Record outcome**. That
+opens Athena on the meeting; she records only what the owner says (a calendar
+entry is not evidence the meeting happened or who attended) and saves one Think
+note of content type **Meeting**, titled "<meeting> - <date>" with an H1 of the
+same text, with Decisions, Actions and Open questions. It is filed under the
+workstream the owner names, else the calendar entry's workstream, else IBM /
+MSFT practice, and linked to the calendar entry; a meeting has at most one
+outcome note, which is never overwritten. Athena then offers Plan tasks for the
+owner's actions, Waiting-on tasks for what others owe, and To raise items, and
+creates only what is agreed. Preparing a later meeting with the same title
+(ignoring case and punctuation) shows up to three **Previous outcomes**.
+
+**Status updates.** **Draft status update** on a workstream, and **Draft weekly
+update** on the Friday scorecard, write an update from saved evidence for the
+last seven days: completed tasks, work in progress, blocked or waiting tasks,
+decisions and open risks and issues. An optional recipient names who it is for.
+The result is an unsent email draft in Plan › Drafts linked to a new backlog
+task "Send status update" (in the workstream, or IBM / MSFT practice for the
+weekly update), as with every draft Athena writes. Only completed tasks are
+described as done, unknown facts appear in square brackets, reflections are not
+used, and nothing is sent.
+
+**Risks and issues.** Today has a **Risks and issues** section listing every
+open risk, issue and question on live workstreams, one row per workstream with
+counts and the next due item. It is read-only: entries are edited on the
+workstream.
+
+**Away mode.** **Away** in the Today header sets a return date (and optionally
+a later start). Until that date Athena does not prompt: no evening-reflection
+prompt, banner or catch-up for the days away, no spoken or desktop alerts, no new
+promises, chases or keep-in-touch nudges, and the Monday brief and Friday
+scorecard are skipped. Publishing, podcast and other scheduled jobs keep running.
+It ends automatically on the return date, or with **End now**.
+
+Athena has matching tools, unavailable in conversations with source
+restrictions: `read_open_register`, `manage_person_agenda` (list, add, raise,
+reopen, remove, set_keep_in_touch), `draft_status_update` and `manage_away`;
+`create_note_draft` takes `meetingEventId` for a debrief.
+
 Spoken background-work alerts use the same active-PC and confirmed no-meeting
 gates and do not mark the underlying chat replies or job results as read. They
 remain available through the existing Updates and chat history controls.
@@ -987,6 +1058,49 @@ The latest accepted reply's follow-up suggestions appear one at a time beside th
 All chat surfaces share one mood controller: typing/mic input listens, pending work thinks, and accepted answers answer for 1500ms. Explicit errors show `sorry` alongside the existing error text; successful positive feedback/thanks shows `happy`; completed tasks/actions or saved outputs show `excited`; suggestions show `curious`; evidence warnings or the explicit format-clarification prompt show `unsure`. Emotions last 2500ms and never override a new active turn. No model confidence is guessed from prose or added to the backend contract. Progress updates, including wrapped messages, restoration and note-summary loading, remain below the thinker. Scrolling the active reply out of view returns the character to the composer without moving the reader's scroll position. Reduced motion freezes oscillation and pointer tracking while permitting the mood shape to settle, then stops frames. Hidden/offscreen instances cancel both RAF and timer callbacks. Pending-turn elapsed time and Stop controls remain available.
 
 Reply metadata sits in a quiet reference area below the answer. **Context & references** expands the project, instructions, current document and source details; its collapsed summary shows counts instead of repeating long titles. Source groups retain their Cited/Read/Found distinctions, links, notices and per-chat inclusion controls.
+
+### Diagrams and pictures from chat
+
+When Richard asks Athena to visualise, draw, sketch or draft a diagram, flow or
+process map, the deliverable is the visual itself. She does not reply with a
+description of the layout or with text art (boxes and arrows made of characters).
+
+- **Editable diagram (default).** She hands the drawing to Ariadne, or uses
+  `create_diagram`, so the result is an editable diagram in Think → Diagrams.
+  Existing candidate, approval and revision rules are unchanged.
+- **Generated picture (on request).** When he asks for an image, picture,
+  infographic, illustration or poster, `create_image` generates one from a brief
+  Athena writes: purpose, layout, every label word for word, style and colours.
+  She uses only facts he gave or her sources show. The picture is stored in the
+  image library with a reading of what was actually drawn, which she checks
+  against her brief and reports on, because generated pictures can garble text.
+  To change a picture she generates a new one from a revised brief.
+- **Where a picture appears.** In the chat reply itself, under her text, with
+  **Download** and **Add to a note**. Clicking it opens the full-size viewer. Add
+  to a note creates a Think note (titled with an H1, filed in the chat's
+  workstream) containing the picture. Nothing is added to a note automatically.
+- **How it is carried.** The reply holds one line per picture,
+  `![Title](/api/images/<id>/file)`, appended by the server, so it is saved with
+  the message and Athena sees it in later turns. `read_image` gives her the
+  stored reading for a picture from an earlier reply. The address is the
+  signed-in image route, not a public link, and it is not read aloud.
+- **Limits.** Pictures are generated only in a chat reply (not in background
+  jobs or read-only turns) and can take up to two minutes; that wait does not
+  count against the time allowed for her reply.
+
+A pasted screenshot is counted as an image when Athena works out how much she
+can still read in a turn. Previously its encoded data was counted as text, which
+left no room and made her refuse to read a saved diagram or document in any
+turn that carried a screenshot.
+
+### Spoken replies and background turns
+
+A reply is spoken sentence by sentence as it streams. A turn that runs longer
+than 15 seconds, or is predicted to be long, moves to the background so the chat
+is free; the voice carries on speaking that reply without a break and finishes
+it when the reply lands. It stops only when Richard speaks, presses stop, sends
+a newer message, switches chats, or the task fails or is stopped. A sentence
+already said is never said again.
 
 ### Knowledge atlas
 
@@ -2093,7 +2207,9 @@ open register and six recent note excerpts. Coverage, truncation, cancellation
 and older-note warnings are explicit. Daily reflections from the last 14 days
 that mention the meeting title or the selected workstream's name are listed
 (at most five, excerpted around the mention) as the owner's own reflections,
-not minutes. It does not infer previous meeting outcomes,
+not minutes. Outcomes the owner recorded after earlier meetings with the same
+title, and open "To raise" items for attendees who are People contacts, are
+listed too (see Chief of staff above). It does not infer previous meeting outcomes,
 send invitations or generate content automatically. An optional discussion opens
 the existing Athena assistant with the evidence; it makes no automatic note.
 

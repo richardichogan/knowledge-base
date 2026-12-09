@@ -8,6 +8,7 @@ import type { ContentItemSummary } from '../types/contentItem.js';
 import { ValidationError } from '../types/errors.js';
 import { positiveInteger, queryDate } from '../utils/queryValidation.js';
 import { prepareMeeting } from '../projects/workContext.js';
+import { outcomeNotes } from '../services/meetingOutcomes.js';
 import { ACTIVITY_GROUPS, queryApplicationActivity } from '../services/applicationActivity.js';
 
 const router = Router();
@@ -39,6 +40,11 @@ router.get('/:id/preparation', (req, res, next) => {
     next(new ValidationError('Choose a valid workstream.')); return;
   }
   void prepareMeeting(getDb(), String(req.params['id']), projectId).then(data => { res.json({ success: true, data }); }).catch(next);
+});
+/** Which of the given calendar entries have a recorded outcome note: `?ids=a,b` → { eventId: noteId }. */
+router.get('/meeting-outcomes', (req, res, next) => {
+  const ids = typeof req.query['ids'] === 'string' ? req.query['ids'].split(',').filter(Boolean) : [];
+  void outcomeNotes(getDb(), ids).then(data => { res.json({ success: true, data }); }).catch(next);
 });
 
 /**

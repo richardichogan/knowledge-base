@@ -40,6 +40,7 @@ import type { TaskStatusProposal } from '../work/taskStatusChange.js';
 import type { MapChangeProposal } from '../ai/mapEdits.js';
 import { parseLocalFolders, type LocalFileWriteProposal } from '../ai/localFiles.js';
 import { demoBookendsBlock, type DemoBookends } from '../utils/demoBookends.js';
+import { appendChatImages, type ChatImage } from '../utils/chatImages.js';
 import { uploadBlobAsText } from '../integrations/cms/blobClient.js';
 import { createNoteRecord } from './notes.js';
 import { env } from '../config/env.js';
@@ -266,6 +267,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   const mapChanges: MapChangeProposal[] = [];
   const localFileWrites: LocalFileWriteProposal[] = [];
   const demoBookends: DemoBookends[] = [];
+  const chatImages: ChatImage[] = [];
   const localFolders = parseLocalFolders(requestedLocalFolders);
   let openNoteId = typeof noteId === 'string' && noteId.trim() !== '' ? noteId.trim() : undefined;
   let designOwner: string | undefined;
@@ -339,7 +341,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     db, modelHistory, message, effectiveModel, persona, effectiveSessionId, alreadyHeld ? undefined : pageContext,
     (toolName) => { toolsUsed.add(toolName); },
     { userId, browserOrigin, noteId: openNoteId, designOwner, designState, podcastOwner, podcastState, workState,
-      buildSpecId, buildState, useCaseId, useCaseState, taskStatusChanges, noteEdits, mapChanges, localFolders, localFileWrites, demoBookends, beforeNoteEdit, memoryTurn },
+      buildSpecId, buildState, useCaseId, useCaseState, taskStatusChanges, noteEdits, mapChanges, localFolders, localFileWrites, demoBookends, chatImages, beforeNoteEdit, memoryTurn },
     { ...hooks, contextUsed, onAudit: (row) => { audit.row = row; }, onToolResult: (name, result) => {
       if (name === 'load_tools' && result && typeof result === 'object' && 'enforcedScope' in result) scopedLookup = true;
       hooks.onToolResult?.(name, result);
@@ -363,6 +365,8 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     });
   // Demo intro/exit pages live in the reply itself (rendered by the chat), so Athena sees them in history.
   let reply = demoBookends.length > 0 ? `${deliveredReply.trim()}\n\n${demoBookendsBlock(demoBookends[0]!)}` : deliveredReply;
+  // Generated pictures travel in the reply the same way, so they are saved with it and she sees them in history.
+  reply = appendChatImages(reply, chatImages);
   const lastWithheld = needsWithheldTurnNotice(fullHistory)
     ? [...fullHistory].reverse().find(item => item.role === 'user' && excludedSafeUserContent(item.content) === null)
     : undefined;

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { workToday } from '../integrations/ibm/ibmMeetings.js';
 import { parseNoteContent, blocksToTextWithImages } from '../utils/noteContent.js';
 import { ValidationError } from '../types/errors.js';
+import { awayCovers, awayNow } from '../goals/away.js';
 
 export function dailyReflectionNoteId(date: string): string {
   const timestamp = /^\d{4}-\d{2}-\d{2}$/.test(date) ? Date.parse(`${date}T12:00:00Z`) : Number.NaN;
@@ -32,6 +33,8 @@ export interface DailyReflectionStatus {
   reflectionNoteId: string | null;
   /** The previous working day, when its Daily Insights were imported but no reflection was saved. Today's status only. */
   missedReflectionDate: string | null;
+  /** Set while away mode is on: Athena does not prompt for a reflection or alert him. `until` is the return date. */
+  away: { until: string } | null;
 }
 
 /** How far back the last saved reflection is looked for, so a weekend or skipped days do not break continuity. */
@@ -79,13 +82,16 @@ export async function getDailyReflectionStatus(db: Pool, now = new Date(), reque
   const reflectionNoteId = (await db.query('SELECT 1 FROM notes WHERE id=$1 AND status=$2',
     [reflectionId, 'active'])).rows.length > 0 ? reflectionId : null;
   let missedReflectionDate: string | null = null;
+  const awayState = await awayNow(db, now);
+  const away = awayState.active && awayState.until !== null ? { until: awayState.until } : null;
   if (date === today) {
     const lastWorkingDay = previousWeekday(today);
     const { rows } = await db.query(`SELECT 1 FROM daily_insights_reports r WHERE r.report_date=$1
       AND NOT EXISTS (SELECT 1 FROM notes n WHERE n.id::text=$2 AND n.status='active')`, [lastWorkingDay, dailyReflectionNoteId(lastWorkingDay)]);
-    if (rows.length > 0) missedReflectionDate = lastWorkingDay;
+    // A day he was away is not offered for catch-up.
+    if (rows.length > 0 && !awayCovers(awayState, lastWorkingDay)) missedReflectionDate = lastWorkingDay;
   }
-  if (!report) return { date, dailyInsightsImported: false, meetingInProgress: null, diaryMeetings: null, importedAt: null, plan: null, previousReflection, reflectionNoteId, missedReflectionDate };
+  if (!report) return { date, dailyInsightsImported: false, meetingInProgress: null, diaryMeetings: null, importedAt: null, plan: null, previousReflection, reflectionNoteId, missedReflectionDate, away };
 
   const [meetings, diary, tasks, learning] = await Promise.all([
     db.query<{ title: string; start: string | null; end: string | null }>(`SELECT title,metadata->>'start' AS start,metadata->>'end' AS end
@@ -143,5 +149,6 @@ export async function getDailyReflectionStatus(db: Pool, now = new Date(), reque
     previousReflection,
     reflectionNoteId,
     missedReflectionDate,
+    away,
   };
 }

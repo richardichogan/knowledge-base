@@ -34,6 +34,7 @@ import { refreshDiscoverPicks } from '../services/discoverPicks.js';
 import { reviewActiveTasks } from '../work/taskReview.js';
 import { refreshPublishingPicks } from '../publishing/picks.js';
 import { refreshGoalBrief } from '../goals/brief.js';
+import { awayNow } from '../goals/away.js';
 import { refreshScorecard } from '../goals/scorecard.js';
 import { runDealDesk } from '../goals/dealDesk.js';
 import { refreshMeetingPrep } from '../goals/meetingPrep.js';
@@ -221,14 +222,18 @@ export async function executeRun(db: Pool, run: JobRun, lease: string, delivery:
         return result;
       });
     } else if (run.definition.kind === 'goals-brief') {
+      const away = await awayNow(db);
       if (run.preview) run.artifacts = { message: 'Preview only: Athena would choose one move per goal for this week and prepare drafts or research. Nothing is sent and no task is created until you accept.' };
+      else if (away.active) run.artifacts = { message: `Skipped: you are away until ${away.until ?? 'your return'}. No moves were proposed this week.` };
       else await step(db, run, lease, 'goals-brief', async () => {
         const brief = await refreshGoalBrief(db, 'job');
         run.artifacts.message = `Proposed ${String(brief.moves.length)} moves for the week of ${brief.week}.`;
         return { week: brief.week, moves: brief.moves.length };
       });
     } else if (run.definition.kind === 'goals-scorecard') {
+      const away = await awayNow(db);
       if (run.preview) run.artifacts = { message: 'Preview only: Athena would score the week per goal, propose honest dates for overdue tasks and prepare a tidy-up batch for approval. Nothing changes until you approve.' };
+      else if (away.active) run.artifacts = { message: `Skipped: you are away until ${away.until ?? 'your return'}. The week was not scored.` };
       else await step(db, run, lease, 'goals-scorecard', async () => {
         const card = await refreshScorecard(db, 'job');
         run.artifacts.message = `Scored the week of ${card.week}; ${String(card.tidy.items.length)} tidy-up items await approval.`;

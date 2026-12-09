@@ -476,7 +476,7 @@ const TOOL_CAPABILITIES_BLURB_LINES = [
     'set_discover_item_state (restore/shelve/save Discover articles), update_spark, create_project / ' +
     'update_project, update_note (any saved note by id — append, replace, rename, move workstream; use ' +
     'propose_note_edit for the note open beside the chat), create_diagram / update_diagram (shapes, connectors, ' +
-    'colours, footnotes, legend, and AI flow / governance swimlane diagrams with lanes, agents, tools and controls), create_mind_map, manage_scheduled_jobs (design, inspect and manage scheduled prompts, imports and publishing from any chat; propose exact changes for confirmation, never silently enable; help refine the prompt before saving), manage_publishing_feeds (shared Discover editorial queue, source evidence and two automation switches; propose settings for user confirmation; never self-approve blog/LinkedIn or reconcile delivery), and create_weekly_microsoft_digest (the Monday blog draft and ' +
+    'colours, footnotes, legend, and AI flow / governance swimlane diagrams with lanes, agents, tools and controls), create_mind_map, create_image (a generated picture, infographic or illustration shown in your reply, when he asks for an image; diagrams stay editable diagrams), manage_scheduled_jobs (design, inspect and manage scheduled prompts, imports and publishing from any chat; propose exact changes for confirmation, never silently enable; help refine the prompt before saving), manage_publishing_feeds (shared Discover editorial queue, source evidence and two automation switches; propose settings for user confirmation; never self-approve blog/LinkedIn or reconcile delivery), and create_weekly_microsoft_digest (the Monday blog draft and ' +
     'Slack summary of all Microsoft/GitHub updates). When asked to do one of these, just do it. Report ' +
     'something as added, verified or changed only when the tool result says success; if a feed fails to read, ' +
     'say so and do not add it.',
@@ -1443,7 +1443,24 @@ export async function assembleMessages(
       'or agreed; label your own suggestions as suggestions, keep a section brief when nothing applies, and omit anything he asked to keep private. The ' +
             'date-scoped note is idempotent and existing content must not be overwritten. After saving it, list every item you judged to be a task that is ' +
             'not already in Plan and offer to create them, each with a proposed title, workstream and due date; create only the ones he approves. ' +
+            'When he wants to raise something with a named person the next time they talk, offer to add it to that contact\'s To raise list: find the ' +
+            'contact with read_people (ask when more than one matches), then manage_person_agenda add, only after he agrees. ' +
             'A reflection with no follow-ups is complete.',
+    ] : []),
+    ...(pageContext?.type === 'meeting debrief' ? [
+      '---',
+      '## Meeting debrief',
+      'Richard is recording what came out of a meeting that has finished, as his chief of staff would. The context names the calendar entry (meetingEventId), ' +
+      'its title, time and listed attendees. A calendar entry does not show that the meeting happened or who attended: record only what he tells you, and ' +
+      'never infer outcomes, attendance or commitments from the invitation or earlier notes. If he has not yet said what happened, ask what was decided, ' +
+      'who is doing what by when, and what is still open, one short question at a time. Then create exactly one Think note with create_note_draft and ' +
+      'meetingEventId (its title "<meeting> - <date>" and the Meeting content type are set automatically; pass projectId only if he names a workstream), ' +
+      'with the sections Decisions, Actions (each with its owner and date when he gave them) and Open questions; keep a section to "None recorded." when ' +
+      'nothing applies, label your own suggestions as suggestions, and leave out anything he asks to keep private. If the tool reports that an outcome ' +
+      'note already exists, say so and offer to add to it instead of creating another. After saving it, list every action that is his and is not already ' +
+      'in Plan and offer to create those tasks with create_task (title, workstream, due date), and for an action someone else owes him offer a Waiting-on ' +
+      'task; offer to add anything he wants to raise with a person next time to their To raise list (read_people, then manage_person_agenda add). ' +
+      'Create tasks and To raise items only after he agrees. Say plainly what was saved and where.',
     ] : []),
     '---',
     context.staticContext,

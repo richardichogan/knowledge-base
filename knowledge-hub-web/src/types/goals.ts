@@ -33,9 +33,13 @@ export type TidyKind = 'archive-task' | 'drop-decision' | 'file-note' | 'file-ch
 export interface TidyItem { id: string; kind: TidyKind; entityId: string; title: string; detail: string; projectId: string | null; projectName: string | null; sessionId?: string | null; sessionTitle?: string | null }
 /** A stale decision is dropped, or turned into a Plan task, Think note or Spark in its chat's project. */
 export type DecisionAction = 'drop' | 'task' | 'note' | 'spark';
+/** A concern or follow-up raised in this week's evening reflections that recurred or is still open. */
+export interface ReflectionTheme { id: string; kind: 'concern' | 'follow-up'; text: string; dates: string[] }
 export interface Scorecard {
   week: string; generatedAt: string; trigger: 'job' | 'manual' | 'athena'; current: boolean; undoUntil: string | null; goals: GoalScore[];
   dealPipeline?: DealPipelineSummary;
+  /** Absent on scorecards made before reflections were read. */
+  reflections?: { dates: string[]; themes: ReflectionTheme[] };
   athena: { proposed: number; accepted: number; done: number; dismissed: number; ignored: number; drafts: number; research: number; summary: string };
   tidy: { items: TidyItem[]; note: string | null; batchId: string | null; appliedAt: string | null; applied: number; excluded: string[]; undoneAt: string | null; actions?: Record<string, DecisionAction> };
 }
@@ -85,6 +89,8 @@ export interface PrepCard {
   id: string; time: string; meeting: string; attendees: string[]; lastExchange: string;
   ourPromises: string[]; theirPromises: string[]; talkingPoints: string[]; projectId: string | null; dealNoteId: string | null;
   dealStage: string | null; dealStageAgeDays: number | null;
+  /** Open "To raise" items for attendees who are People contacts. */
+  toRaise?: import('./people').PersonToRaise[];
 }
 export interface PromiseProposal {
   held?: boolean;

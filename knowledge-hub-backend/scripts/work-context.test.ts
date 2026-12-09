@@ -5,6 +5,8 @@ import type { Pool } from 'pg';
 import { changesSince, getProjectChanges, prepareMeeting } from '../src/projects/workContext.js';
 import { queryTimeline } from '../src/db/queries.js';
 import { dailyReflectionNoteId, getDailyReflectionStatus } from '../src/services/dailyReflection.js';
+import { linkMeetingOutcome, meetingEvent } from '../src/services/meetingOutcomes.js';
+import { endAway, setAway } from '../src/goals/away.js';
 
 const NOW = new Date('2026-10-28T20:00:00Z');
 const EVENT = '00000000-0000-4000-8000-000000000001';
@@ -29,6 +31,11 @@ async function fixture(): Promise<PGlite> {
       project_context TEXT, metadata JSONB DEFAULT '{}', tags TEXT[] DEFAULT '{}', url TEXT);
     CREATE TABLE content_item_tags(content_item_id UUID, tag_id TEXT);
     CREATE TABLE note_github_publications(repo TEXT, path TEXT);
+    CREATE TABLE people(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), name TEXT, emails TEXT[] DEFAULT '{}');
+    CREATE TABLE person_agenda_items(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), person_id UUID, text TEXT, status TEXT DEFAULT 'open',
+      created_by TEXT DEFAULT 'richard', created_at TIMESTAMPTZ DEFAULT NOW(), raised_at TIMESTAMPTZ);
+    CREATE TABLE meeting_outcomes(event_id UUID PRIMARY KEY, note_id UUID, title_key TEXT, meeting_title TEXT, meeting_start TIMESTAMPTZ, created_at TIMESTAMPTZ DEFAULT NOW());
+    CREATE TABLE sync_state(source TEXT PRIMARY KEY, last_sync_at TIMESTAMPTZ, last_cursor TEXT, item_count INT NOT NULL DEFAULT 0, last_error TEXT, updated_at TIMESTAMPTZ);
     INSERT INTO tasks VALUES('t1','Current task','p1','in-progress',NULL,'2026-10-28T18:00Z'),
       ('t2','Another project','p2','in-progress',NULL,'2026-10-28T19:00Z'),
       ('t3','Old task','p1','completed',NULL,'2026-10-01T10:00Z');
@@ -125,6 +132,53 @@ test('reflection status continues from the last saved reflection and offers a mi
     await saveReflection(db, '2026-10-23', 'Friday, caught up.');
     assert.equal((await getDailyReflectionStatus(pool(db), monday)).missedReflectionDate, null);
     await assert.rejects(getDailyReflectionStatus(pool(db), monday, '2026-10-27'), /future/);
+  } finally { await db.close(); }
+});
+
+test('meeting preparation shows what to raise with attendees and outcomes recorded after earlier meetings of the same title', async () => {
+  const db = await fixture();
+  try {
+    const earlier = '00000000-0000-4000-8000-000000000003';
+    const outcome = '00000000-0000-4000-8000-000000000004';
+    await db.query(`INSERT INTO content_items(id,source,source_id,title,published_at,project_context) VALUES($1,'graph-calendar','event-zero','design  REVIEW!','2026-10-22T10:00Z','personal')`, [earlier]);
+    await db.query(`INSERT INTO notes(id,content,project_id,status,updated_at) VALUES($1,$2,'p2','active',NOW())`, [outcome, reflectionNote('Agreed to pilot with one team.')]);
+    await linkMeetingOutcome(pool(db), await meetingEvent(pool(db), earlier), outcome);
+    const person = (await db.query<{ id: string }>(`INSERT INTO people(name) VALUES('Richard') RETURNING id::text`)).rows[0]!.id;
+    await db.query(`INSERT INTO person_agenda_items(person_id,text) VALUES($1,'Budget sign-off'),($1,'Already raised')`, [person]);
+    await db.query(`UPDATE person_agenda_items SET status='raised' WHERE text='Already raised'`);
+    const brief = await prepareMeeting(pool(db), EVENT, undefined, NOW);
+    assert.deepEqual(brief.toRaise.map(entry => [entry.person, entry.items.map(item => item.text)]), [['Richard', ['Budget sign-off']]]);
+    assert.deepEqual(brief.previousOutcomes.map(item => item.text), ['Agreed to pilot with one team.']);
+    assert.equal(brief.outcomeNoteId, null);
+    // The earlier meeting has no earlier outcome of its own, and reports the note recorded for it.
+    const first = await prepareMeeting(pool(db), earlier, undefined, NOW);
+    assert.equal(first.previousOutcomes.length, 0);
+    assert.equal(first.outcomeNoteId, outcome);
+    await db.query(`UPDATE notes SET status='archived' WHERE id=$1`, [outcome]);
+    assert.equal((await prepareMeeting(pool(db), EVENT, undefined, NOW)).previousOutcomes.length, 0, 'a deleted outcome note is not shown');
+  } finally { await db.close(); }
+});
+
+test('away mode stops reflection prompts and catch-up for the days away, and ends on the return date', async () => {
+  const db = await fixture();
+  try {
+    await db.exec(`CREATE TABLE daily_insights_reports(report_date DATE PRIMARY KEY, processed_at TIMESTAMPTZ);
+      CREATE TABLE daily_insights_tasks(task_id TEXT, last_report_date DATE);
+      ALTER TABLE tasks ADD COLUMN archived BOOLEAN DEFAULT false;
+      INSERT INTO daily_insights_reports VALUES('2026-10-23','2026-10-23T08:00Z')`);
+    const thursday = new Date('2026-10-22T15:00:00Z');
+    const friday = new Date('2026-10-23T17:30:00Z');
+    const monday = new Date('2026-10-26T17:30:00Z');
+    await assert.rejects(setAway(pool(db), { until: '2026-10-22' }, 'richard', thursday), /after the start/);
+    await assert.rejects(setAway(pool(db), { from: '2026-10-21', until: '2026-10-26' }, 'richard', thursday), /past/);
+    assert.deepEqual(await setAway(pool(db), { until: '2026-10-26' }, 'richard', thursday), { active: true, from: '2026-10-22', until: '2026-10-26' });
+    assert.deepEqual((await getDailyReflectionStatus(pool(db), friday)).away, { until: '2026-10-26' });
+    const back = await getDailyReflectionStatus(pool(db), monday);
+    assert.equal(back.away, null, 'away ends on the return date');
+    assert.equal(back.missedReflectionDate, null, 'a day away is not offered for catch-up');
+    // Ending early keeps only the days already away.
+    assert.equal((await endAway(pool(db), friday)).active, false);
+    assert.equal((await getDailyReflectionStatus(pool(db), monday)).missedReflectionDate, '2026-10-23');
   } finally { await db.close(); }
 });
 

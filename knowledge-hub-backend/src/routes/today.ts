@@ -19,6 +19,9 @@ import { applyTidyBatch, decideDateProposal, undoTidyBatch } from '../goals/scor
 import { proactiveAction, proactiveOverview } from '../goals/proactive.js';
 import { decideAction, decideQueue, suggestWaitingOn } from '../goals/decide.js';
 import { getDailyReflectionStatus } from '../services/dailyReflection.js';
+import { draftStatusUpdate } from '../work/statusUpdate.js';
+import { listOpenRegister } from '../projects/cockpit.js';
+import { awayStatus, endAway, setAway } from '../goals/away.js';
 
 export const todayRouter = Router();
 
@@ -112,6 +115,25 @@ todayRouter.post('/goals/tidy/apply', (req, res, next) => {
 });
 todayRouter.post('/goals/tidy/undo', (req, res, next) => {
   void undoTidyBatch(getDb(), (req.body as { batchId?: unknown } | undefined)?.batchId, 'richard').then((data) => { res.json({ success: true, data }); }).catch(next);
+});
+/** POST /api/today/goals/status-update — drafts the weekly update across all work into Plan › Drafts (unsent). */
+todayRouter.post('/goals/status-update', (req, res, next) => {
+  void draftStatusUpdate(getDb(), { scope: 'weekly', recipient: (req.body as { recipient?: unknown } | undefined)?.recipient }, 'richard')
+    .then((data) => { res.status(HTTP_STATUS.CREATED).json({ success: true, data }); }).catch(next);
+});
+/** GET /api/today/register — every open risk, issue and question across live workstreams (read-only; edit them on the workstream). */
+todayRouter.get('/register', (_req, res, next) => {
+  void listOpenRegister(getDb()).then((data) => { res.json({ success: true, data }); }).catch(next);
+});
+/** GET /api/today/away — away mode; PUT sets { until, from? }; DELETE ends it now. */
+todayRouter.get('/away', (_req, res, next) => {
+  void awayStatus(getDb()).then((data) => { res.json({ success: true, data }); }).catch(next);
+});
+todayRouter.put('/away', (req, res, next) => {
+  void setAway(getDb(), (req.body ?? {}) as { from?: unknown; until?: unknown }, 'richard').then((data) => { res.json({ success: true, data }); }).catch(next);
+});
+todayRouter.delete('/away', (_req, res, next) => {
+  void endAway(getDb()).then((data) => { res.json({ success: true, data }); }).catch(next);
 });
 /** GET /api/today/proactive — deal desk, meeting prep, promises/chases/cadence, CFP shortlist and Athena's self-report. */
 todayRouter.get('/proactive', (_req, res, next) => {

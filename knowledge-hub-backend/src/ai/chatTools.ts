@@ -35,6 +35,7 @@ import { parseScriptDirection } from '../utils/scriptDirections.js';
 import { getDiscoverPicks, refreshDiscoverPicks } from '../services/discoverPicks.js';
 import { PUBLISHING_TOOL, executePublishingTool } from './publishingTools.js';
 import { DECIDE_TOOL, GOALS_TOOL, PROACTIVE_TOOL, executeDecideTool, executeGoalsTool, executeProactiveTool } from './goalTools.js';
+import { CHIEF_OF_STAFF_TOOLS, CHIEF_OF_STAFF_TOOL_NAMES, executeChiefOfStaffTool } from './chiefOfStaffTools.js';
 import { executeDesignTool, type DesignTurnState } from './designTools.js';
 import { executePodcastTool, type PodcastTurnState } from './podcastTools.js';
 import { WORK_CONTENT_TOOLS, WORK_TOOL_NAMES, executeWorkTool, type WorkTurnState } from './workContentTools.js';
@@ -51,6 +52,10 @@ import { buildTodayScheduleBlock, looksLikeMeetingList, importMeetingList } from
 import { textToBlocks } from './markdownToNoteBlocks.js';
 import { scriptNoteBlocks } from '../utils/scriptNoteContent.js';
 import { demoBookendsFromArgs, type DemoBookends } from '../utils/demoBookends.js';
+import type { ChatImage } from '../utils/chatImages.js';
+import { generateChatImage } from '../services/scriptVisualImages.js';
+
+const IMAGE_BRIEF_MAX_CHARS = 8_000;
 export { textToBlocks } from './markdownToNoteBlocks.js';
 import { FoundryClient, getFoundryClient, type LlmToolDefinition } from './foundryClient.js';
 import { AGENT_TOOL_NAMES, agentToolDefinitions, executeAgentTool } from './agentTools.js';
@@ -81,6 +86,7 @@ import { resolveMapChanges, type MapChangeProposal } from './mapEdits.js';
 import type { CanvasFull } from '../services/canvasService.js';
 import { findDiagramContext, readDiagramPage } from '../services/diagramContext.js';
 import { dailyReflectionNoteId } from '../services/dailyReflection.js';
+import { linkMeetingOutcome, meetingEvent, outcomeNoteFor, type MeetingEvent } from '../services/meetingOutcomes.js';
 import { getVersion as getDiagramVersion, listVersions as listDiagramVersions } from '../services/diagramService.js';
 import { createSpark } from '../services/sparkService.js';
 import { loadCurrentProjectContext } from './projectContext.js';
@@ -153,6 +159,7 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
     GOALS_TOOL,
     PROACTIVE_TOOL,
     DECIDE_TOOL,
+    ...CHIEF_OF_STAFF_TOOLS,
     { type: 'function', function: {
       name: 'read_agents',
       description: 'Read Athena’s named agents and registered capabilities. Specify an agent to page previews of saved instructions and scheduled prompts, and to read available operational guidance. Use list_memories for full instruction content and update_memory to propose operational guidance changes. If no saved instruction exists for a feature, use create_feature_guidance to propose one; use manage_scheduled_jobs read for a full scheduled prompt. Other code-defined operational prompts are not yet managed here.',
@@ -885,6 +892,47 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
     {
       type: 'function',
       function: {
+        name: 'create_image',
+        description:
+          'Generates a picture and shows it in your reply, with Download and Add to a note. Use it only when Richard asks ' +
+          'for an image, picture, infographic, illustration, poster or similar, or says he wants something as an image. ' +
+          'For a diagram, flow or process map he will want to edit, draw an editable diagram instead (Ariadne through ' +
+          'hand_off_to_specialist, or create_diagram). The brief you write is the whole instruction to the image model, so ' +
+          'make it complete: what the picture is for and who will read it, the layout section by section, every heading and ' +
+          'label word for word, the visual style and colours. Use only facts, names and claims he gave you or that your ' +
+          'sources show; leave out anything you would have to invent. Generated pictures can misspell or garble text: the ' +
+          'result includes a reading of what was actually drawn, so check it against your brief and tell him plainly about ' +
+          'any wrong or missing wording rather than describing the picture you asked for. To change a picture, call this ' +
+          'again with the full revised brief. Takes up to two minutes.',
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: 'Short name shown under the picture and used for the download.' },
+            brief: { type: 'string', description: 'The complete instruction for the picture, including all wording to appear in it.' },
+            orientation: { type: 'string', enum: ['landscape', 'portrait', 'square'], description: 'Defaults to landscape.' },
+          },
+          required: ['title', 'brief'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'read_image',
+        description:
+          'Reads back a stored picture by its id: its title and a description of what it actually shows, including the text ' +
+          'visible in it. Use it for a picture from an earlier reply (a line of the form ![Title](/api/images/<id>/file)) ' +
+          'before answering questions about it or revising it. It returns a description, not the picture itself.',
+        parameters: {
+          type: 'object',
+          properties: { imageId: { type: 'string', description: 'The id from the picture line.' } },
+          required: ['imageId'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
         name: 'propose_map_changes',
         description:
           "Proposes changes to the canvas open next to this chat (outline under 'Canvas in view'). A canvas is a set of " +
@@ -1212,6 +1260,10 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
               type: 'string',
               description: 'For the explicitly requested end-of-day summary only: YYYY-MM-DD. Creates one stable daily summary note titled "Daily reflection - <date>" in the IBM / MSFT practice workstream (title and projectId are set automatically), without duplicating or overwriting an existing note.',
             },
+            meetingEventId: {
+              type: 'string',
+              description: 'For a debrief recorded after a meeting only: the calendar entry id from the meeting debrief context. Creates one Meeting note titled "<meeting> - <date>" linked to that meeting (title and content type are set automatically; pass projectId only when he chose a workstream, otherwise the meeting\'s workstream or IBM / MSFT practice is used). An existing outcome note for the meeting is never overwritten.',
+            },
             projectId: {
               type: 'string',
               description:
@@ -1309,6 +1361,8 @@ export async function executeToolCall(
     localFolders?: LocalFolder[]; localFileWrites?: LocalFileWriteProposal[];
     /** Intro/exit demo pages to append to this reply (create_demo_bookends). */
     demoBookends?: DemoBookends[];
+    /** Pictures generated this turn, appended to the reply (create_image). */
+    chatImages?: ChatImage[];
     memoryTurn?: string;
     watchlistDraft?: { content: string; baseRevision: number; savedRevision: number } | undefined;
     openWatchlistId?: string | undefined;
@@ -1403,6 +1457,13 @@ export async function executeToolCall(
   if (name === 'manage_goals') return executeGoalsTool(db, args);
   if (name === 'manage_proactive') return executeProactiveTool(db, args);
   if (name === 'manage_decide_queue') return executeDecideTool(db, args);
+  if (CHIEF_OF_STAFF_TOOL_NAMES.has(name)) {
+    // These read and write across every workstream and contact, so they never run inside a restricted conversation.
+    if (turn.strictProjectId || turn.retrievalScope || turn.exclusionsFailed || turn.excludedIds?.size) {
+      return { error: 'This is unavailable under this conversation’s source restrictions.' };
+    }
+    return executeChiefOfStaffTool(db, name, args, { readOnly: turn.readOnly });
+  }
   if (AGENT_TOOL_NAMES.has(name)) return executeAgentTool(db, name, args, turn);
   if (WORK_TOOL_NAMES.has(name)) {
     if (turn.retrievalScope && Object.keys(turn.retrievalScope.filter).length > 0) return { error: 'Work content tools do not support this enforced collection filter.', code: 'scope_mismatch' };
@@ -1940,6 +2001,41 @@ export async function executeToolCall(
       } catch (err) {
         return { error: err instanceof Error ? err.message : 'The demo pages could not be made.' };
       }
+    }
+    case 'create_image': {
+      if (turn.chatImages === undefined) return { error: 'A picture can only be shown in a chat reply. Nothing was generated.' };
+      if (turn.readOnly) return { error: 'This turn is read-only. No picture was generated.' };
+      const title = typeof args['title'] === 'string' ? args['title'].replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+      const brief = typeof args['brief'] === 'string' ? args['brief'].trim() : '';
+      if (title === '' || brief === '') return { error: 'A title and a complete brief are both needed. Nothing was generated.' };
+      if (brief.length > IMAGE_BRIEF_MAX_CHARS) return { error: `The brief is ${brief.length} characters; keep it under ${IMAGE_BRIEF_MAX_CHARS}. Nothing was generated.` };
+      const orientation = args['orientation'] === 'portrait' || args['orientation'] === 'square' ? args['orientation'] : 'landscape';
+      try {
+        const image = await generateChatImage(brief, title, orientation, turn.signal);
+        turn.chatImages.push({ id: image.id, title });
+        return {
+          shown: true, imageId: image.id, title, whatWasDrawn: image.analysis,
+          note: 'The picture appears under your reply with Download and Add to a note; do not paste a link or address for it. '
+            + 'whatWasDrawn is a reading of the finished picture. Compare it with your brief and tell him about any wording that is wrong, garbled or missing. Keep the reply short.',
+        };
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : 'The picture could not be generated. No image was created.' };
+      }
+    }
+    case 'read_image': {
+      if (turn.strictProjectId || turn.retrievalScope || turn.exclusionsFailed || turn.excludedIds?.size) {
+        return { error: 'Stored pictures are unavailable under this conversation’s source restrictions.' };
+      }
+      const imageId = typeof args['imageId'] === 'string' ? args['imageId'].trim() : '';
+      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(imageId)) return { error: 'imageId must be the id from a picture line.' };
+      const row = (await db.query<{ caption: string; vision_analysis: string; ocr_text: string }>(
+        'SELECT caption, vision_analysis, ocr_text FROM kb_images WHERE id::text = $1', [imageId.toLowerCase()])).rows[0];
+      if (!row) return { status: 'not_found', note: 'No stored picture has that id.' };
+      if (row.vision_analysis.trim() === '' && row.ocr_text.trim() === '') {
+        return { imageId, title: row.caption, status: 'unavailable', note: 'This picture is stored but has no reading yet, so its contents are not known.' };
+      }
+      return { imageId, title: row.caption, whatItShows: row.vision_analysis, ...(row.ocr_text.trim() !== '' && { textInImage: row.ocr_text }),
+        note: 'This is a description of the picture, not the picture itself.' };
     }
       case 'read_script_demo':
       case 'set_script_demo': {
@@ -3359,13 +3455,31 @@ async function createNoteDraft(db: Pool, args: Record<string, unknown>): Promise
     catch { return { error: 'dailyReflectionDate must be a valid YYYY-MM-DD date.' }; }
   }
   const dailyReflection = typeof reflectionDate === 'string';
+  // A debrief recorded after a meeting: one Meeting note per calendar entry, linked so later preparation can find it.
+  let meeting: MeetingEvent | null = null;
+  if (args['meetingEventId'] !== undefined) {
+    if (dailyReflection) return { error: 'Use dailyReflectionDate or meetingEventId, not both.' };
+    try { meeting = await meetingEvent(db, args['meetingEventId']); }
+    catch (error) { return { error: error instanceof Error ? error.message : 'That calendar entry could not be read.' }; }
+    const existing = await outcomeNoteFor(db, meeting.id);
+    if (existing) {
+      return {
+        success: true,
+        alreadyExists: true,
+        note: { id: existing, contentType: 'meeting', url: `${env.FRONTEND_BASE_URL}/think?noteId=${existing}` },
+        message: 'An outcome note already exists for this meeting. It was not overwritten; open it to add anything further.',
+      };
+    }
+  }
   const title = dailyReflection ? dailyReflectionTitle(reflectionDate)
+    : meeting ? meetingOutcomeTitle(meeting)
     : typeof args['title'] === 'string' && args['title'].trim() !== '' ? args['title'].trim() : 'Untitled';
   const rawContent = typeof args['content'] === 'string' ? args['content'] : '';
   if (rawContent.trim() === '') return { error: 'content is required' };
-  // The editor takes a note's title from its first H1 on autosave, so the reflection title must be that H1.
-  const content = dailyReflection ? `# ${title}\n\n${rawContent.trimStart().replace(/^#[ \t]+[^\n]*\n*/, '')}` : rawContent;
+  // The editor takes a note's title from its first H1 on autosave, so a fixed title must be that H1.
+  const content = dailyReflection || meeting ? `# ${title}\n\n${rawContent.trimStart().replace(/^#[ \t]+[^\n]*\n*/, '')}` : rawContent;
   const contentType = dailyReflection ? 'daily-reflection'
+    : meeting ? 'meeting'
     : NOTE_CONTENT_TYPES.includes(args['contentType'] as typeof NOTE_CONTENT_TYPES[number])
       ? args['contentType'] as string
       : inferAthenaDraftContentType(title, content) ?? 'note';
@@ -3379,7 +3493,9 @@ async function createNoteDraft(db: Pool, args: Record<string, unknown>): Promise
     };
   }
   const requested = typeof args['projectId'] === 'string' && args['projectId'].trim() !== '' ? args['projectId'].trim() : null;
-  const projectId = dailyReflection ? DAILY_REFLECTION_PROJECT_ID : await resolveNoteProject(db, requested, title, content, contentType);
+  const projectId = dailyReflection ? DAILY_REFLECTION_PROJECT_ID
+    : meeting ? await meetingOutcomeProject(db, requested, meeting)
+    : await resolveNoteProject(db, requested, title, content, contentType);
 
   let blocks: unknown[] = textToBlocks(content);
   if (contentType === 'script') {
@@ -3392,7 +3508,8 @@ async function createNoteDraft(db: Pool, args: Record<string, unknown>): Promise
     content: JSON.stringify(wrapper),
     ...(projectId !== null ? { projectId } : {}),
   }, stableId);
-  const linkedArticles = projectId === null || dailyReflection
+  if (meeting) await linkMeetingOutcome(db, meeting, note.id);
+  const linkedArticles = projectId === null || dailyReflection || meeting
     ? 0
     : await linkNoteToDiscoveredArticles(db, note.id, projectId, content).catch(() => 0);
   return {
@@ -3406,7 +3523,24 @@ async function createNoteDraft(db: Pool, args: Record<string, unknown>): Promise
       // Deep link back into the Think library — same pattern as summariseTask().
       url: `${env.FRONTEND_BASE_URL}/think?noteId=${note.id}`,
     },
+    ...(meeting ? { guidance: 'The outcome is saved and linked to the meeting. Now list each action that is Richard\'s and not already in Plan and offer to create those tasks (and a Waiting-on task for anything someone owes him); offer to add anything to raise with a person next time to their To raise list. Create them only after he agrees.' } : {}),
   };
+}
+
+/** e.g. "Design review - 9 December 2026": fixed so the outcome of each meeting in a series is easy to find. */
+function meetingOutcomeTitle(meeting: MeetingEvent): string {
+  const date = new Date(meeting.start).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Europe/London' });
+  return `${meeting.title.trim().slice(0, 160)} - ${date}`;
+}
+
+/** The workstream he chose, else the one the calendar entry is filed under, else general practice work. */
+async function meetingOutcomeProject(db: Pool, requested: string | null, meeting: MeetingEvent): Promise<string> {
+  for (const candidate of [requested, meeting.projectContext === 'personal' ? null : meeting.projectContext]) {
+    if (!candidate) continue;
+    const { rows } = await db.query<{ id: string }>(`SELECT id FROM projects WHERE id = $1 OR lower(name) = lower($1) LIMIT 1`, [candidate]);
+    if (rows[0] !== undefined) return rows[0].id;
+  }
+  return DAILY_REFLECTION_PROJECT_ID;
 }
 
 /**

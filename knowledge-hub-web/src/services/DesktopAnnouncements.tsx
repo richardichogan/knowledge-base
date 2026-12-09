@@ -101,6 +101,11 @@ export function DesktopAnnouncements(): null {
       try {
         if (await desktop.idleSeconds() > ACTIVE_WITHIN_SECONDS) return;
         if (cancelled) return;
+        // Away mode: no notifications, spoken alerts or reflection prompt until he is back.
+        // An unavailable status still allows the visual notification, as before.
+        const statusResponse = await api.getEveningReflectionStatus().catch(() => null);
+        if (cancelled) return;
+        if (statusResponse?.success && statusResponse.data.away) return;
         const ids = [
           ...unreadUpdates.map(update => `job:${update.id}`),
           ...unreadReplies.map(reply => `reply:${reply.turnId}`),
@@ -119,9 +124,7 @@ export function DesktopAnnouncements(): null {
               .catch(error => { console.warn('[Athena background notification]', error); });
           }
         }
-        const statusResponse = await api.getEveningReflectionStatus();
-        if (cancelled) return;
-        if (!statusResponse.success) throw new Error('Daily Insights status was unavailable.');
+        if (!statusResponse?.success) throw new Error('Daily Insights status was unavailable.');
         const status = statusResponse.data;
         if (!status.dailyInsightsImported || status.plan === null || !diaryIsClear(status)) return;
 

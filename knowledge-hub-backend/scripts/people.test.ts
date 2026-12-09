@@ -4,7 +4,8 @@ import { test, mock } from 'node:test';
 import express from 'express';
 import { PGlite } from '@electric-sql/pglite';
 import { getDb } from '../src/db/db.js';
-import { getPerson, importPeople, listPeople, savePerson, validatePerson } from '../src/services/people.js';
+import { getPerson, importPeople, listPeople, savePerson, setKeepInTouch, validatePerson } from '../src/services/people.js';
+import { listAgenda, openAgendaByPerson, setAgendaItemRaised, toRaiseFor } from '../src/services/personAgenda.js';
 import { buildPeopleContext } from '../src/services/peopleContext.js';
 import { peopleRouter } from '../src/routes/people.js';
 import { errorHandler } from '../src/middleware/errorHandler.js';
@@ -61,7 +62,7 @@ test('persistent people CRUD/import, alias lookup, note mentions, backlinks, pre
     CREATE TABLE use_cases(id UUID PRIMARY KEY,title TEXT,stage TEXT,updated_at TIMESTAMPTZ DEFAULT NOW());
     CREATE TABLE content_items(id UUID PRIMARY KEY,title TEXT,url TEXT,source TEXT,published_at TIMESTAMPTZ,indexed_at TIMESTAMPTZ);
   `);
-  for (const filename of ['064_note_list_metadata.sql', '082_note_links.sql', '085_people.sql', '085_people.sql', '093_company_people_relationships.sql']) {
+  for (const filename of ['064_note_list_metadata.sql', '082_note_links.sql', '085_people.sql', '085_people.sql', '093_company_people_relationships.sql', '195_chief_of_staff.sql']) {
     await db.exec(await readFile(new URL(`../src/db/migrations/${filename}`, import.meta.url), 'utf8'));
   }
   const pool = getDb();
@@ -109,6 +110,24 @@ test('persistent people CRUD/import, alias lookup, note mentions, backlinks, pre
     assert.match(grounding, /1-14 October/);
     assert.equal(await buildPeopleContext(pool, ['normal text with no mention']), '');
     await savePerson(pool, { name: 'Separate person', emails: ['other@example.com'] });
+    // A key contact's cadence survives a report import; the "To raise" list matches attendees by name or email.
+    const separate = (await listPeople(pool, 'other@example.com'))[0]!;
+    assert.equal((await setKeepInTouch(pool, separate.id, 15)).keepInTouchDays, 15);
+    await importPeople(pool, [{ name: 'Separate person', emails: ['other@example.com'], keepInTouchDays: null }]);
+    assert.equal((await getPerson(pool, separate.id)).keepInTouchDays, 15);
+    await assert.rejects(setKeepInTouch(pool, separate.id, 0), /working days/);
+    const added = await fetch(`${base}/${created.id}/agenda`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"text":" Budget sign-off "}' });
+    assert.equal(added.status, 201);
+    const item = (await added.json() as { data: { id: string; text: string } }).data;
+    assert.equal(item.text, 'Budget sign-off');
+    assert.equal((await fetch(`${base}/${created.id}/agenda`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"text":" "}' })).status, 422);
+    const open = await openAgendaByPerson(pool);
+    assert.deepEqual(toRaiseFor(['RENAMED person'], open).map(entry => entry.items.map(i => i.text)), [['Budget sign-off']]);
+    assert.equal(toRaiseFor(['alias@example.org'], open).length, 1);
+    assert.equal(toRaiseFor(['Someone Else'], open).length, 0);
+    await setAgendaItemRaised(pool, created.id, item.id, true);
+    assert.equal((await openAgendaByPerson(pool)).length, 0);
+    assert.equal((await listAgenda(pool, created.id))[0]?.status, 'raised');
     await assert.rejects(importPeople(pool, [{ name: 'Atomic new', emails: [] },
       { ...current, emails: ['example@example.com', 'other@example.com'] }]), /Multiple existing/);
     assert.equal((await listPeople(pool, 'Atomic new')).length, 0, 'import rolls back the whole batch on conflicts');

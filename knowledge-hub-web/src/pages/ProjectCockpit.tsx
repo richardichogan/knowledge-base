@@ -14,6 +14,7 @@ import { ReviewPackets } from './ReviewPackets';
 import { CollapsibleSection } from '../components/CollapsibleSection';
 import { ProjectChanges } from '../components/ProjectChanges';
 import { ProjectProgressReviews } from '../components/ProjectProgressReviews';
+import { StatusUpdateDraft } from '../components/StatusUpdateDraft';
 
 const KIND_LABEL: Record<ProjectRegisterKind, string> = { question: 'Question', risk: 'Risk', issue: 'Issue' };
 const PAGE = 25;
@@ -106,6 +107,7 @@ const Register: React.FC<{ projectId: string }> = ({ projectId }) => {
   const refresh = (): void => {
     void qc.invalidateQueries({ queryKey: ['project-register', projectId] });
     void qc.invalidateQueries({ queryKey: ['project-cockpit', projectId] });
+    void qc.invalidateQueries({ queryKey: ['today', 'register'] });
   };
   const mutate = useMutation({
     mutationFn: async (run: () => Promise<unknown>) => { await run(); },
@@ -176,6 +178,7 @@ export const ProjectCockpitContent: React.FC<{ projectId: string; compact?: bool
       setPromoted((prev) => new Set(prev).add(link.sourceId ?? ''));
       void qc.invalidateQueries({ queryKey: ['project-register', projectId] });
       void qc.invalidateQueries({ queryKey: ['project-cockpit', projectId] });
+      void qc.invalidateQueries({ queryKey: ['today', 'register'] });
     } catch (err) {
       setPromoteError(describeApiError(err));
     }
@@ -206,6 +209,7 @@ export const ProjectCockpitContent: React.FC<{ projectId: string; compact?: bool
 
             {!compact && <h2 className="pcp-step">Actionable work</h2>}
             {embedded && <ProjectProgressReviews key={projectId} projectId={projectId} />}
+            {embedded && <StatusUpdateDraft key={`status-${projectId}`} projectId={projectId} />}
             <ProjectChanges key={projectId} projectId={projectId} />
             <LinkList title="Waiting" section={data.blockers} empty="Nothing waiting on others." compact={compact} />
             <LinkList title="Open commitments" section={data.commitments} empty="No open tasks linked to this workstream." compact={compact} />

@@ -9,6 +9,7 @@ import { ArrowRight, Renew } from '@carbon/icons-react';
 import { api } from '../../services/api';
 import { describeApiError, requireApiData } from '../../services/apiError';
 import { CfpShortlist, DealDesk, ProposalLedger } from './Proactive';
+import { StatusUpdateDraft } from '../StatusUpdateDraft';
 import { useDealStages } from '../../notes/DealStage';
 import type { GoalAdjustment, GoalHealth, GoalMove, GoalStatus, GoalsOverview, MeasureStatus, ProjectGoal, Scorecard, TidyItem, TidyKind, DecisionAction } from '../../types/goals';
 
@@ -63,7 +64,8 @@ export function goalsContext(data: GoalsOverview | null): string {
   const pipeline = data.brief?.current && data.brief.dealPipeline?.length
     ? `\nImagine deal pipeline for this week's move: ${data.brief.dealPipeline.map(d => `${d.name}: ${d.stage ?? 'stage unknown'}${d.stageAgeDays === null ? '' : ` for ${d.stageAgeDays} days`}${d.stalled ? ' (stalled)' : ''}`).join('; ')}.`
     : '';
-  const card = data.scorecard?.current ? `\nFriday scorecard ${data.scorecard.week}: ${data.scorecard.athena.summary} ${data.scorecard.dealPipeline?.summary ?? ''} Tidy-up: ${data.scorecard.tidy.items.length} items${data.scorecard.tidy.appliedAt ? ', applied' : ', awaiting approval'}.` : '';
+  const card = data.scorecard?.current ? `\nFriday scorecard ${data.scorecard.week}: ${data.scorecard.athena.summary} ${data.scorecard.dealPipeline?.summary ?? ''} Tidy-up: ${data.scorecard.tidy.items.length} items${data.scorecard.tidy.appliedAt ? ', applied' : ', awaiting approval'}.`
+    + (data.scorecard.reflections ? ` From his reflections (his own notes, not evidence of work done; ${data.scorecard.reflections.dates.length} read): ${data.scorecard.reflections.themes.map(t => `${t.kind}: ${t.text} (raised ${t.dates.join(', ')})`).join('; ') || 'nothing recurred or is still open'}.` : '') : '';
   const st = data.settings;
   const goalName = (id: ProjectGoal | null | undefined): string => (id === 'none' ? 'no goal' : data.goals.find(g => g.id === id)?.name ?? 'undecided');
   const adjustments = st.adjustments.filter(a => a.status === 'proposed');
@@ -358,10 +360,23 @@ export function ScorecardDetail({ goals, onAsk }: { goals: ReturnType<typeof use
           {g.dateProposals.length > 0 && <ul className="today-goals__dates" aria-label={`Honest dates for ${g.goalName}`}>{g.dateProposals.map(p => <DateRow key={p.id} p={p} />)}</ul>}
         </li>)}</ul>
         <section className="today-goals__athena" aria-labelledby="goals-athena"><h4 id="goals-athena">Athena's week</h4><p className="today-brief__reason">{card.athena.summary}</p></section>
+        {card.reflections && <section className="today-goals__section" aria-labelledby="goals-reflections">
+          <h4 id="goals-reflections">From your reflections</h4>
+          {card.reflections.themes.length === 0
+            ? <p className="today-brief__empty">{card.reflections.dates.length ? 'Nothing you raised in this week\'s reflections recurred or is still open.' : 'No evening reflections were saved this week before the scorecard.'}</p>
+            : <ul className="today-goals__dates" aria-label="Concerns and follow-ups from this week's reflections">{card.reflections.themes.map(theme => <li className="today-goals__date" key={theme.id}>
+              <span className="today-goals__tidy-title">{theme.text}</span>
+              <span className="today-brief__meta">{theme.kind === 'concern' ? 'Concern' : 'Follow-up'} · raised {theme.dates.map(d => date(d)).join(', ')}</span>
+            </li>)}</ul>}
+          <p className="today-brief__meta">{card.reflections.dates.length
+            ? `Drawn from your reflections of ${card.reflections.dates.map(d => date(d)).join(', ')}. These are your own notes, not evidence that anything was done.`
+            : 'Reflections saved after the scorecard feed Monday\'s moves instead.'}</p>
+        </section>}
         <TidyBatch key={`${card.week}:${card.generatedAt}`} card={card} />
       </>}
       <GoalReview goals={goals} />
       <ProposalLedger />
+      <StatusUpdateDraft projectId={null} />
       <div className="today-brief__actions">
         <Generate which="scorecard" goals={goals} />
         <button type="button" className="today-brief__quiet" onClick={onAsk}>Ask Athena</button>

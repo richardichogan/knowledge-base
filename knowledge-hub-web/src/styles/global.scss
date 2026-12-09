@@ -525,20 +525,24 @@ body.cds--body--with-modal-open {
   &__field {
     display: flex; flex-direction: column; gap: 4px; min-width: 0;
     margin-block: 12px; font-size: var(--kh-text-meta); color: var(--cds-text-secondary);
-    select, textarea {
+    select, textarea, input {
       width: 100%; max-width: 100%; min-height: 36px; box-sizing: border-box;
       background: var(--cds-field-01); color: var(--cds-text-primary);
       border: 1px solid var(--cds-border-strong-01); border-radius: var(--kh-radius-sm);
       padding: 8px; font: inherit; font-size: var(--kh-text-body);
     }
     textarea { resize: vertical; }
-    select:hover, textarea:hover { border-color: var(--kh-accent); }
-    select:disabled, textarea:disabled { opacity: 0.5; cursor: not-allowed; }
+    input::placeholder { color: var(--cds-text-placeholder); }
+    select:hover, textarea:hover, input:hover { border-color: var(--kh-accent); }
+    select:disabled, textarea:disabled, input:disabled { opacity: 0.5; cursor: not-allowed; }
+    input:focus-visible { outline: 2px solid var(--kh-accent); outline-offset: 2px; }
   }
+  // A labelled field beside its action (e.g. who a status update is for, then Draft).
+  &__actions &__field { flex: 1 1 240px; margin-block: 0; }
   &__list { list-style: none; padding: 0; margin: 8px 0; }
   &__list li { padding-block: 8px; border-bottom: 1px solid var(--cds-border-subtle-01); }
-  &__limitations { padding-inline-start: var(--kh-list-indent); list-style: disc; margin-block: 8px; }
-  &__limitations li { display: list-item; margin-block: 4px; }
+  &__limitations, &__bullets { padding-inline-start: var(--kh-list-indent); list-style: disc; margin-block: 8px; }
+  &__limitations li, &__bullets li { display: list-item; margin-block: 4px; }
   &__excerpt { white-space: pre-wrap; overflow-wrap: anywhere; }
   &__note {
     padding-block: 8px; border-bottom: 1px solid var(--cds-border-subtle-01);
@@ -15827,6 +15831,69 @@ fieldset.proj-modal-body {
 .demo-bookends__actions { display: flex; margin-top: 0.5rem; }
 .demo-bookends__download:focus-visible { outline: 2px solid var(--kh-accent); outline-offset: 2px; }
 .demo-bookends__error { margin: 0.5rem 0 0; color: var(--cds-text-error); font-size: var(--kh-text-meta); }
+
+// ── Athena: a picture generated in a chat reply ──────────────────────────────
+.chat-image {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+  max-width: 48rem;
+  margin: 0.75rem 0 0;
+}
+
+.chat-image__open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 1px solid var(--cds-border-subtle-01);
+  border-radius: var(--kh-radius-md);
+  background: var(--cds-layer-01);
+  overflow: hidden;
+  cursor: zoom-in;
+  transition: border-color 80ms;
+
+  &:hover { border-color: var(--cds-border-strong-01); }
+  &:focus-visible { outline: 2px solid var(--kh-accent); outline-offset: 2px; }
+}
+
+.chat-image__picture { display: block; width: 100%; height: auto; }
+
+.chat-image__placeholder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  min-height: 10rem;
+  padding: 1rem;
+  border: 1px solid var(--cds-border-subtle-01);
+  border-radius: var(--kh-radius-md);
+  background: var(--cds-layer-01);
+  color: var(--cds-text-secondary);
+  font-size: var(--kh-text-body);
+
+  &--error { color: var(--cds-text-error); }
+}
+
+.chat-image__caption { color: var(--cds-text-primary); font-size: var(--kh-text-body); font-weight: 600; }
+.chat-image__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+
+.chat-image__action,
+.chat-image__retry {
+  &:focus-visible { outline: 2px solid var(--kh-accent); outline-offset: 2px; }
+  &:disabled { opacity: 0.45; cursor: not-allowed; }
+}
+
+.chat-image__added {
+  color: var(--cds-text-secondary);
+  font-size: var(--kh-text-body);
+
+  a { color: var(--kh-accent); }
+  a:focus-visible { outline: 2px solid var(--kh-accent); outline-offset: 2px; }
+}
+
+.chat-image__error { margin: 0; color: var(--cds-text-error); font-size: var(--kh-text-meta); }
 
 // ── Athena: proposed changes to files on his PC (Athena Desktop) ─────────────
 .local-write__list {

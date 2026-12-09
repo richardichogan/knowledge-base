@@ -48,6 +48,19 @@ router.get('/:id/file', (req, res, next) => {
   })().catch(next);
 });
 
+// Where a stored image lives, so the chat can place a generated picture in a note.
+router.get('/:id', (req, res, next) => {
+  void (async (): Promise<void> => {
+    const id = req.params['id'];
+    if (!/^[0-9a-f-]{36}$/i.test(id)) throw new ValidationError('Invalid image ID');
+    const row = (await getDb().query<{ id: string; blob_url: string; caption: string }>(
+      'SELECT id, blob_url, caption FROM kb_images WHERE id::text=$1', [id.toLowerCase()])).rows[0];
+    if (!row) throw new NotFoundError('Image');
+    const body: ApiSuccess<{ id: string; blobUrl: string; caption: string }> = { success: true, data: { id: row.id, blobUrl: row.blob_url, caption: row.caption } };
+    res.status(HTTP_STATUS.OK).json(body);
+  })().catch(next);
+});
+
 /** Calls Azure AI Vision Read API to extract text from an image buffer. */
 async function runOcr(imageBuffer: Buffer): Promise<string> {
   const endpoint = env.AZURE_VISION_ENDPOINT;

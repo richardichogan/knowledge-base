@@ -210,6 +210,10 @@ function PrepCardView({ card }: { card: PrepCard }): React.ReactElement {
       {list('You promised', card.ourPromises)}
       {list('They promised', card.theirPromises)}
       {list('Talking points', card.talkingPoints)}
+      {card.toRaise?.map(person => <div className="today-proactive__list" key={person.personId}>
+        <Link className="today-proactive__label" to={`/people?personId=${encodeURIComponent(person.personId)}`}>To raise with {person.person}</Link>
+        <ul>{person.items.map(item => <li key={item.id}>{item.text}</li>)}</ul>
+      </div>)}
       {card.dealNoteId && <div className="today-brief__actions">
         {card.dealStage && <span className="today-brief__meta">{card.dealStage}{card.dealStageAgeDays === null ? ' · stage date unknown' : ` · ${card.dealStageAgeDays} days in stage`}</span>}
         <Link className="today-brief__quiet" to={noteLink(card.dealNoteId)}>Open deal brief <ArrowRight size={16} /></Link>

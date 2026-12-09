@@ -19,7 +19,22 @@ export function reviewContextTokens(deployment: string): number {
     ? GPT54_CONTEXT_TOKENS : CONSERVATIVE_CONTEXT_TOKENS;
 }
 
+/** Allowance for one attached image; the model bills an image by its tiles, never by the size of its encoded data. */
+const IMAGE_TOKENS = 3_000;
+const INLINE_DATA = /^data:[\w.+-]+\/[\w.+-]+;base64,/;
+
+/** The request as the model counts it: text is tokenised, and each attached image is a fixed allowance. */
+function requestTokens(messages: unknown, tools: unknown): number {
+  let images = 0;
+  const text = JSON.stringify({ messages, tools }, (key, value: unknown) => {
+    // An attached screenshot arrives as base64 (megabytes of characters). Counting it as text made every
+    // read look too large for the context, so a diagram or document could not be read beside a screenshot.
+    if (key === 'image_url' || (typeof value === 'string' && INLINE_DATA.test(value))) { images++; return undefined; }
+    return value;
+  });
+  return textTokens(text) + images * IMAGE_TOKENS;
+}
+
 export function remainingReviewTokens(contextTokens: number, messages: unknown, tools: unknown, outputTokens: number): number {
-  return Math.max(0, contextTokens - outputTokens - REVIEW_CONTEXT_RESERVE
-    - textTokens(JSON.stringify({ messages, tools })));
+  return Math.max(0, contextTokens - outputTokens - REVIEW_CONTEXT_RESERVE - requestTokens(messages, tools));
 }

@@ -14,6 +14,7 @@ import type { Pool } from 'pg';
 import { getFoundryClient, AiStoppedError } from './foundryClient.js';
 import { describeToolActivity } from './turnActivity.js';
 import { ASSET_WRITE_TOOLS } from './assetTools.js';
+import { CHIEF_OF_STAFF_WRITE_TOOLS } from './chiefOfStaffTools.js';
 import { diagramReceipt, recordDiagramAction, unconfirmedDiagramClaim, previousDiagramReceipt, deniesDiagramSave, deniesEditingCapability, type DiagramActionEvidence } from './diagramActionEvidence.js';
 import type { ModelRoute } from './modelChoices.js';
 import { spreadsheetsBlock } from './chatFiles.js';
@@ -32,7 +33,7 @@ const RESEARCH_RETRIEVAL_TOOLS = new Set([...RETRIEVAL_TOOLS, 'search_ica', 'get
   'read_agents', 'read_skills', 'read_integrations', 'read_activity', 'get_discover_sources',
   'get_discover_watchlist_records', 'read_discover_picks', 'read_design_package', 'read_design_blueprint',
   'read_design_readiness', 'read_design_workflow', 'read_design_acceptance', 'read_imagine_harness',
-  'read_imagine_blueprint_mapping']);
+  'read_imagine_blueprint_mapping', 'read_open_register', 'read_people']);
 
 function isRetrievalTool(name: string, researchMode = false): boolean {
   return (researchMode ? RESEARCH_RETRIEVAL_TOOLS : RETRIEVAL_TOOLS).has(name);
@@ -73,6 +74,8 @@ import { findDiagramContext, DIAGRAM_READING_GUIDANCE } from '../services/diagra
 import type { MapChangeProposal } from './mapEdits.js';
 import { LOCAL_FILE_TOOLS, localFilesPrompt, type LocalFileWriteProposal, type LocalFolder } from './localFiles.js';
 import type { DemoBookends } from '../utils/demoBookends.js';
+import type { ChatImage } from '../utils/chatImages.js';
+import { visualGuidance, visualRequest } from './visualRequests.js';
 import { ukClock } from '../sync/ukClock.js';
 import { deferredTurnTraceRecorder, recordTurnTrace, setTraceProject, withTurnTrace, withTurnSpan } from './turnTrace.js';
 import { guardArgumentLinks, guardLinks, linkBlockedMessage, linkFixNote, linkRepairInstruction, toolEvidence, type LinkFix } from './linkFinder.js';
@@ -202,12 +205,13 @@ const NO_OUTPUTS_PANEL_NOTE = [
 const NOTE_EDIT_MAX_TOKENS = 14_000;
 
 /** Tools that change something; left out when a turn must only read. */
-const WRITE_TOOLS = new Set([...WORK_WRITE_TOOLS, ...BUILD_WRITE_TOOLS, ...USE_CASE_WRITE_TOOLS, ...DESIGN_READINESS_WRITE_TOOLS, 'apply_diagram_candidate', 'generate_project_progress_review', 'update_podcast_script', 'replace_podcast_youtube_link', 'save_design_documents', 'set_content_plan', 'create_task', 'update_task', 'create_note_draft', 'create_spark', 'propose_note_edit', 'propose_map_changes', 'propose_local_file_write', 'remember', 'update_memory', 'create_feature_guidance', 'forget_memory', 'save_output', 'manage_scheduled_jobs', 'manage_publishing_feeds', 'manage_goals', 'manage_proactive', 'manage_decide_queue', 'refresh_discover_picks', 'hand_off_to_specialist', 'import_meeting_list', 'create_design', ...ASSET_WRITE_TOOLS]);
+const WRITE_TOOLS = new Set([...WORK_WRITE_TOOLS, ...BUILD_WRITE_TOOLS, ...USE_CASE_WRITE_TOOLS, ...DESIGN_READINESS_WRITE_TOOLS, 'apply_diagram_candidate', 'generate_project_progress_review', 'update_podcast_script', 'replace_podcast_youtube_link', 'save_design_documents', 'set_content_plan', 'create_task', 'update_task', 'create_note_draft', 'create_spark', 'propose_note_edit', 'propose_map_changes', 'propose_local_file_write', 'remember', 'update_memory', 'create_feature_guidance', 'forget_memory', 'save_output', 'manage_scheduled_jobs', 'manage_publishing_feeds', 'manage_goals', 'manage_proactive', 'manage_decide_queue', 'refresh_discover_picks', 'hand_off_to_specialist', 'import_meeting_list', 'create_design', 'create_image', ...ASSET_WRITE_TOOLS]);
 WRITE_TOOLS.add('design_script_visuals');
 WRITE_TOOLS.add('apply_script_visuals');
 WRITE_TOOLS.add('publish_blog_note');
 WRITE_TOOLS.add('propose_watchlist_update');
 WRITE_TOOLS.add('propose_shared_watchlist_draft_update');
+for (const name of CHIEF_OF_STAFF_WRITE_TOOLS) WRITE_TOOLS.add(name);
 
 /** Writes whose saved text can carry web links to people: every link in them is opened before saving. */
 const LINK_UNCHECKED_WRITES = new Set(['propose_local_file_write', 'forget_memory', 'apply_diagram_candidate', 'manage_scheduled_jobs', 'manage_publishing_feeds', 'manage_goals', 'manage_proactive', 'manage_decide_queue', 'refresh_discover_picks', 'import_meeting_list', 'hand_off_to_specialist']);
@@ -339,6 +343,7 @@ async function conversationTurn(
     taskStatusChanges?: TaskStatusProposal[];
     localFolders?: LocalFolder[]; localFileWrites?: LocalFileWriteProposal[];
     demoBookends?: DemoBookends[];
+    chatImages?: ChatImage[];
     memoryTurn?: string;
     /** Waits for background tasks still changing the open note before new edits are proposed. */
     beforeNoteEdit?: () => Promise<boolean>;
@@ -584,6 +589,8 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     .filter(t => !design || !(pageExcluded ? ['propose_note_edit', 'read_note_layout'] : ['create_note_draft', 'propose_note_edit', 'read_note_layout', 'update_note', 'save_output', 'create_design']).includes(t.function.name))
     .filter(t => !toolContext.podcastOwner || pageExcluded || !['create_note_draft', 'update_note', 'save_output'].includes(t.function.name))
     .filter((t) => hooks.noOutputsPanel !== true || t.function.name !== 'save_output')
+    // A picture is delivered in the chat reply, so it is offered only where a reply can carry one.
+    .filter((t) => t.function.name !== 'create_image' || toolContext.chatImages !== undefined)
     .filter((t) => !['propose_note_edit', 'read_note_layout'].includes(t.function.name) || noteOpen)
     .filter((t) => t.function.name !== 'read_open_watchlist_draft' || pageContext?.type === 'watchlist' && !!pageContext.watchlistDraft)
     .filter((t) => !['publish_blog_note', 'read_note_blog_publication'].includes(t.function.name) || noteOpen && !design && !toolContext.podcastOwner)
@@ -617,6 +624,11 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     ...(toolContext.podcastOwner ? ['update_podcast_script'] : []),
     ...(toolContext.buildSpecId ? [...BUILD_READ_TOOLS, ...BUILD_WRITE_TOOLS] : []),
     ...(toolContext.useCaseId ? ['read_use_case', ...USE_CASE_WRITE_TOOLS] : []),
+    // People, a meeting debrief and the evening reflection all lead to "raise this with them" and follow-up tasks.
+    ...(pageContext?.type === 'person' || pageContext?.type === 'people' ? ['read_people', 'manage_person_agenda'] : []),
+    ...(pageContext?.type === 'meeting debrief' ? ['create_note_draft', 'create_task', 'read_people', 'manage_person_agenda'] : []),
+    ...(pageContext?.type === 'daily reflection' ? ['read_people', 'manage_person_agenda'] : []),
+    ...(pageContext?.type === 'open register' ? ['read_open_register'] : []),
   ]);
   // No note open: long-form writing goes into a Think note (create first, then update that note).
   const chatDraftCandidate = (!noteOpen || pageExcluded) && (!toolContext.noteId || pageExcluded)
@@ -651,6 +663,9 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     }
   };
   if (chatDraft) catalog.load([chatDraft.tool]);
+  // He asked for something to look at: have the drawing and picture schemas ready, so she makes it rather than describing it.
+  const visual = visualRequest(userMessage);
+  if (!discussionOnly) catalog.loadPermitted([...(visual.diagram ? ['hand_off_to_specialist'] : []), ...(visual.picture ? ['create_image'] : [])]);
   if (/^I confirm all editors are saved and closed: [0-9a-f-]{36}$/i.test(userMessage.trim())) {
     catalog.loadPermitted(['hand_off_to_specialist']);
   }
@@ -677,6 +692,11 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         : 'Writing destination: with no note open, a requested blog post, article, LinkedIn post, script or similar long-form piece goes into a new Think note with create_note_draft (the complete piece; not save_output), then give the Link line. Later revisions in this conversation update that note with update_note (mode "replace", complete revised piece).',
     `Diagram design: ${permittedTools.some(tool => tool.function.name === 'hand_off_to_specialist') ? 'Ariadne is available through hand_off_to_specialist (load the schema if needed). For creating/redrawing diagrams, matching reference images or substantial layout work, hand off to Ariadne (specialist id "daedalus") with the full instruction, source revision and selected screen/reference IDs. It creates a separate editable candidate and reports back here. A queued handoff is not a completed drawing. Only apply_diagram_candidate after explicit user approval of that candidate. Minor shape edits may use update_diagram.' : 'specialist handoff unavailable in this turn'}`,
     'A permitted capability may need load_tools; not being loaded is not being unavailable. Never claim editing is unavailable just because the schema has not been loaded. Report diagram changes only from successful save results, not proposed specifications or earlier conversation claims.',
+    visualGuidance({
+      ariadne: permittedTools.some(tool => tool.function.name === 'hand_off_to_specialist'),
+      createDiagram: permittedTools.some(tool => tool.function.name === 'create_diagram'),
+      createImage: permittedTools.some(tool => tool.function.name === 'create_image'),
+    }),
     `Outputs panel: ${design && !pageExcluded ? 'Design documents belong in their Design tabs, using save_design_documents' : hooks.noOutputsPanel === true ? 'not visible here; deliver content in the reply' : 'use supplied output tools if available'}.`,
     `Connected local folders: ${localFolders.length > 0 ? 'user-selected folders only, through supplied local-file tools' : 'none supplied; no local filesystem access'}.`,
     catalog.describe(hooks.spokenReply === true ? SPOKEN_CATALOGUE_DESCRIPTION_CHARS : undefined),
@@ -1177,10 +1197,18 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
               await checkDraftScope();
               return draft;
             }
-            const invoke = () => executeToolCall(db, call.function.name, argumentsJson, activeProjectId ?? undefined, { sessionId, userMessage, ...toolContext, routing, hasReferenceContext: hooks.hasExplicitReferenceContext, workforceRequestId, retrievalScope, retrievalAudit, excludedIds: excluded, exclusionsFailed, strictProjectId, signal: hooks.signal, mapAliases: mapOutlineResult?.aliases, mapCanvas: openMap ?? undefined, readOnly: hooks.readOnlyTools === true,
+            const invoke = async (): Promise<unknown> => {
+              const started = Date.now();
+              try {
+                return await executeToolCall(db, call.function.name, argumentsJson, activeProjectId ?? undefined, { sessionId, userMessage, ...toolContext, routing, hasReferenceContext: hooks.hasExplicitReferenceContext, workforceRequestId, retrievalScope, retrievalAudit, excludedIds: excluded, exclusionsFailed, strictProjectId, signal: hooks.signal, mapAliases: mapOutlineResult?.aliases, mapCanvas: openMap ?? undefined, readOnly: hooks.readOnlyTools === true,
                 ...(blogPage && { blogPage }),
                 ...(pageContext?.type === 'watchlist' ? { watchlistDraft: pageContext.watchlistDraft, openWatchlistId: pageContext.id } : {}),
                 ...(researchDraftId ? { researchDraft: { noteId: researchDraftId, instructions: researchDraftInstructions } } : {}) });
+              } finally {
+                // Generating a picture takes a minute or two of waiting, not thinking: it must not use up the time to reply about it.
+                if (call.function.name === 'create_image') readingMs += Date.now() - started;
+              }
+            };
             return filterExcluded(await (authoredBy ? editorialAgent.run(authoredBy, invoke) : invoke()), excluded);
             }, { callId: call.id });
           };

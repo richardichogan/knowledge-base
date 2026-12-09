@@ -77,6 +77,21 @@ export const MeetingPreparation: React.FC<{ eventId: string; projects: readonly 
           {reflection.truncated && <p className="kh-work-context__warning">Excerpt only.</p>}
           <Link to={`/think?noteId=${encodeURIComponent(reflection.noteId)}`}>Read full reflection</Link>
         </details>)}
+        <h4>To raise</h4>
+        {!data.toRaise.length && <p>Nothing noted to raise with the listed attendees. Add items on a person's record in People.</p>}
+        {data.toRaise.map(person => <div key={person.personId}>
+          <Link to={`/people?personId=${encodeURIComponent(person.personId)}`}>{person.person}</Link>
+          <ul className="kh-work-context__bullets">{person.items.map(item => <li key={item.id}>{item.text}</li>)}</ul>
+        </div>)}
+        <h4>Previous outcomes</h4>
+        {!data.previousOutcomes.length && <p>No outcome has been recorded after an earlier meeting with this title.</p>}
+        {data.previousOutcomes.map(outcome => <details className="kh-work-context__note" key={outcome.noteId}>
+          <summary>{outcome.meetingTitle} · {new Date(outcome.meetingStart).toLocaleDateString('en-GB')}</summary>
+          <p className="kh-work-context__excerpt">{outcome.text}</p>
+          {outcome.truncated && <p className="kh-work-context__warning">Excerpt only.</p>}
+          <Link to={`/think?noteId=${encodeURIComponent(outcome.noteId)}`}>Read full outcome</Link>
+        </details>)}
+        {data.outcomeNoteId && <p><Link to={`/think?noteId=${encodeURIComponent(data.outcomeNoteId)}`}>Open the outcome recorded for this meeting</Link></p>}
         <h4>Coverage and freshness</h4>
         <ul className="kh-work-context__limitations">{data.limitations.map(item => <li key={item}>{item}</li>)}</ul>
         <button type="button" className="kh-btn-accent" disabled={data.meeting.cancelled}

@@ -9,6 +9,7 @@ import { confirmDialog } from '../services/appDialogs';
 import { EMPTY_PERSON, type Person, type PersonInput } from '../types/people';
 import { parsePeopleReport } from '../people/importPeople';
 import { PersonRelationships } from '../people/PersonRelationships';
+import { PersonAgenda } from '../people/PersonAgenda';
 import { NoteBacklinks } from '../notes/NoteBacklinks';
 
 export function PeoplePage(): React.ReactElement {
@@ -42,7 +43,7 @@ export function PeoplePage(): React.ReactElement {
           person: person ? { ...person, notes: person.notes.slice(0, 1500), notesLength: person.notes.length,
             threads: person.threads.slice(0, 1500), threadsLength: person.threads.length } : null,
           editing: isEditing,
-          retrieval: 'Use read_people with this personId for the saved record, company and workstream roles. Unsaved edits in the form are not accessible to Athena, and Athena cannot edit contacts.',
+          retrieval: 'Use read_people with this personId for the saved record, company and workstream roles, and manage_person_agenda for their "To raise" list and keep-in-touch cadence (it can add, tick off and remove items and set the cadence when asked). Unsaved edits in the form are not accessible to Athena, and Athena cannot edit the other contact fields.',
         }) }
       : { type: 'people', title: 'People',
         detail: JSON.stringify({ search: query, matches: peopleCount ?? null, selected: null,
@@ -131,9 +132,13 @@ export function PeoplePage(): React.ReactElement {
             <dt>Topics / threads</dt><dd>{selected.data.threads || 'Not recorded'}</dd>
             <dt>Notes</dt><dd>{selected.data.notes || 'No notes yet'}</dd>
             <dt>Contact group</dt><dd>{selected.data.contactGroup || 'Not recorded'}</dd>
+            <dt>Keep in touch</dt><dd>{selected.data.keepInTouchDays
+              ? `Every ${selected.data.keepInTouchDays} working day${selected.data.keepInTouchDays === 1 ? '' : 's'}. Athena proposes a note when they have gone quiet that long and there is something worth sending.`
+              : 'Not a key contact'}</dd>
             <dt>Emails sent</dt><dd>{selected.data.emailCount ?? 'Not recorded'}{selected.data.sourcePeriod && ` during ${selected.data.sourcePeriod}`}</dd>
             <dt>Source</dt><dd>{selected.data.source || 'Added manually'}</dd>
           </dl>
+          <PersonAgenda key={`agenda-${selected.data.id}`} personId={selected.data.id} name={selected.data.name} />
           <PersonRelationships key={selected.data.id} personId={selected.data.id} />
           <NoteBacklinks type="person" noteId={selected.data.id} />
           <div className="people-page__actions">
@@ -164,6 +169,12 @@ function PersonForm({ initial, busy, onSave, onCancel }: {
     <label>Role / relationship<input maxLength={1000} value={draft.role} disabled={busy} onChange={event => { setDraft({ ...draft, role: event.target.value }); }} /></label>
     <label>Topics / threads<textarea rows={3} maxLength={10000} value={draft.threads} disabled={busy} onChange={event => { setDraft({ ...draft, threads: event.target.value }); }} /></label>
     <label>Notes<textarea rows={4} maxLength={10000} value={draft.notes} disabled={busy} onChange={event => { setDraft({ ...draft, notes: event.target.value }); }} /></label>
+    <label>Keep in touch every (working days)
+      <input type="number" inputMode="numeric" min={1} max={365} step={1} value={draft.keepInTouchDays ?? ''} disabled={busy}
+        aria-describedby="person-keep-in-touch-hint"
+        onChange={event => { const days = event.target.valueAsNumber; setDraft({ ...draft, keepInTouchDays: Number.isInteger(days) && days >= 1 && days <= 365 ? days : null }); }} />
+      <span id="person-keep-in-touch-hint" className="people-page__hint">Leave empty unless this is a key contact. Athena proposes a note when they have gone quiet this long.</span>
+    </label>
     <div className="people-page__actions">
       <button className="people-page__button people-page__button--primary" disabled={busy || !draft.name.trim()}>{busy ? 'Saving...' : 'Save person'}</button>
       <button type="button" className="people-page__button" disabled={busy} onClick={onCancel}>Cancel</button>
