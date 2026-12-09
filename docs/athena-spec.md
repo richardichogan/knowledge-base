@@ -774,6 +774,18 @@ access, preserves removed auto-tag rejections, and never rewrites unsaved note c
 Changed filing refreshes the normal editor and filtered list. Metadata is not evidence that
 Athena has read a note's body; existing saved-record readers supply that content.
 
+**Attached documents.** A Think note's Properties panel (Metadata tab) has a Documents section. Each
+attachment is a link (`note_documents`) to one Library record, so the same document can sit on several
+notes and the note body is never changed. "Attach file" uploads into the note's workstream, titled with
+the file name, and attaches it; "Choose from Documents" attaches an existing uploaded, OneDrive, GitHub
+or ICA document. Each row opens the original file or the record in Documents; Detach removes only the
+link and never deletes the document. Uploads now store the full extracted text (`metadata.textComplete`)
+while search still indexes the start; older uploads cut at 50,000 characters are flagged as partial.
+When a note is open, Athena always receives the attachment list (excluded documents are counted but not
+named), reads a document with `read_knowledge_record` only when relevant and names it, and attaches or
+detaches with `attach_document_to_note` / `detach_document_from_note` through the same service, subject to
+read-only turns, exclusions and scope. The panel refreshes after each Athena turn.
+
 Think's default note body text is 2pt larger than the standard 14px interface text
 (16.667px), consistently in the editor and HTML view; headings and authored font sizes
 retain their existing sizes. The side panel keeps its existing tabs and collapse control

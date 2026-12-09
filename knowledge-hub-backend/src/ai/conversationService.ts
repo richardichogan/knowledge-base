@@ -1,5 +1,6 @@
 import type { NoteEditProposal } from './noteEdits.js';
 import { noteInsightsContextBlock } from './noteInsights.js';
+import { noteDocumentsContextBlock } from '../services/noteDocuments.js';
 import { randomUUID } from 'node:crypto';
 import { DESIGN_CHAT_TOOLS, DESIGN_READINESS_WRITE_TOOLS, type DesignTurnState } from './designTools.js';
 import { PODCAST_CHAT_TOOLS, type PodcastTurnState } from './podcastTools.js';
@@ -525,6 +526,13 @@ For newly prepared campaigns the publication order is Teaser, Launch, Blog Post,
   const insightsBlock = !pageExcluded && toolContext.noteId !== undefined && (pageContext?.type === 'note' || pageContext?.type === 'document')
     ? await noteInsightsContextBlock(db, toolContext.noteId).catch((err: unknown) => { console.error('[note-insights] context failed:', err); return ''; })
     : '';
+  const attachmentsBlock = !pageExcluded && toolContext.noteId !== undefined && (pageContext?.type === 'note' || pageContext?.type === 'document')
+    ? await noteDocumentsContextBlock(db, toolContext.noteId, new Set([...excluded].map((id) => id.toLowerCase())))
+      .catch((err: unknown) => {
+        console.error('[note-documents] context failed:', err);
+        return `## Documents attached to the open note\nThe attachment list could not be loaded (${err instanceof Error ? err.message : String(err)}). Say so if he asks about attached documents; do not guess what is attached.`;
+      })
+    : '';
   hooks.signal?.throwIfAborted();
   const skillContext = await resolveSkillContext(db, persona, sessionId, hooks.allowedTools === undefined || hooks.allowedTools.includes('read_skills'));
   const pageIdentity = explicitlyExcludedPage
@@ -542,7 +550,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   // Per-turn sections go after the stable instructions and capability catalogue (appended below), so the long
   // stable prefix can be served from the prompt cache; the spoken-reply note goes last, where it carries most weight.
   const volatileExtras = [hooks.referenceBlock ?? '', dateBlock, decisionsBlock, hooks.spokenReply === true ? SPOKEN_REPLY_NOTE : ''].filter((b) => b !== '').join('\n\n---\n\n');
-  const systemExtras = [RETRIEVAL_DICTIONARY, topicShift, reviewBlock, pageExcluded ? '' : designBlock, pageExcluded ? '' : podcastBlock, pageExcluded ? '' : actionBlock, pageIdentity, hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? NO_OUTPUTS_PANEL_NOTE : '', standingBlock, skillContext, peopleBlock, mapBlock, insightsBlock, outputsBlock, screensBlock, sheetsBlock, localFilesPrompt(localFolders), excludedHistoryNotice].filter((b) => b !== '').join('\n\n---\n\n');
+  const systemExtras = [RETRIEVAL_DICTIONARY, topicShift, reviewBlock, pageExcluded ? '' : designBlock, pageExcluded ? '' : podcastBlock, pageExcluded ? '' : actionBlock, pageIdentity, hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? NO_OUTPUTS_PANEL_NOTE : '', standingBlock, skillContext, peopleBlock, mapBlock, insightsBlock, attachmentsBlock, outputsBlock, screensBlock, sheetsBlock, localFilesPrompt(localFolders), excludedHistoryNotice].filter((b) => b !== '').join('\n\n---\n\n');
   const safeHistory = await scrubExcludedHistory(db, history, excluded);
   const baseMessages = await assembleMessages(context, safeHistory, userMessage, persona, pageExcluded ? undefined : pageContext, systemExtras);
   hooks.signal?.throwIfAborted();
@@ -618,7 +626,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     ...(pageContext?.type === 'watchlist' && pageContext.watchlistDraft ? ['read_open_watchlist_draft'] : []),
     ...(pageContext?.type === 'watchlist' ? ['read_shared_watchlist_draft', 'propose_shared_watchlist_draft_update', 'propose_watchlist_update'] : []),
     ...(openDiagram ? ['update_diagram', 'set_diagram_projects', 'hand_off_to_specialist', 'check_specialist_jobs', 'apply_diagram_candidate'] : []),
-    ...(noteOpen ? ['propose_note_edit', 'read_note_layout', 'read_note_blog_publication', 'read_script_visuals', 'design_script_visuals', 'apply_script_visuals'] : []),
+    ...(noteOpen ? ['propose_note_edit', 'read_note_layout', 'read_note_blog_publication', 'read_script_visuals', 'design_script_visuals', 'apply_script_visuals', 'attach_document_to_note', 'detach_document_from_note'] : []),
     ...(mapOutlineResult ? ['propose_map_changes'] : []),
     ...(design ? ['save_design_documents'] : []),
     ...(toolContext.podcastOwner ? ['update_podcast_script'] : []),

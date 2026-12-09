@@ -54,6 +54,8 @@ const DISCOVER_ADMIN_TOOLS = new Set([
 ]);
 const DISCOVER_INTENT_PATTERN =
   /\b(?:discover(?:y)?|feeds?|rss|atom|subscri\w*|sources?|digest|weekly|monday|articles?|shelve\w*|restore|dismiss\w*|park(?:ed|ing)?|later|newsletters?|podcasts?|blog)\b/i;
+const NOTE_ATTACHMENT_TOOLS = new Set(['attach_document_to_note', 'detach_document_from_note']);
+const NOTE_ATTACHMENT_INTENT_PATTERN = /\b(?:attach\w*|detach\w*|documents?|docs?|files?|uploads?|pdfs?|decks?|spreadsheets?)\b/i;
 const DECISION_REVIEW_INTENT_PATTERN =
   /\b(?:decisions?|decided|supersed\w*|assumptions?|revisit|re-?consider|still\s+(?:valid|hold|stand)s?|review\s+(?:date|due)|approval\s+gate)\b/i;
 
@@ -98,6 +100,7 @@ export function focusTools(
     if (name === 'review_decisions') return wantsDecisionReview;
     if (DIAGRAM_WRITE_TOOLS.has(name)) return wantsDiagram;
     if (DISCOVER_ADMIN_TOOLS.has(name)) return wantsDiscover;
+    if (NOTE_ATTACHMENT_TOOLS.has(name)) return NOTE_ATTACHMENT_INTENT_PATTERN.test(text);
     return true;
   });
 }

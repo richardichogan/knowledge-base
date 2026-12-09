@@ -96,6 +96,6 @@ export const CONTENT_SOURCE_DISPOSITIONS: Record<ContentSource, SourceDispositio
   task: source('task', 'partial', 'indexed copy may be stale; live tool authoritative'),
   'discovered-article': source('discover-article', 'partial', 'dismissed/parked state to disclose'),
   'ica-document': source('library-document', 'partial', 'extraction completeness unrecorded'),
-  'user-upload': source('library-document', 'partial', 'extraction completeness unrecorded'),
+  'user-upload': source('library-document', 'partial', 'new uploads store full extracted text (metadata.textComplete); older uploads may be cut at 50,000 characters'),
   'onedrive-document': source('library-document', 'partial', 'extraction completeness unrecorded'),
 };

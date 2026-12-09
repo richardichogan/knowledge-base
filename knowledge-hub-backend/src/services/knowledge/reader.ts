@@ -142,6 +142,9 @@ function stateFromMetadata(metadata: unknown, text: string): KnowledgeExtraction
   const declared = m.extractionState;
   if (declared === 'failed' || declared === 'partial' || declared === 'metadata-only' || declared === 'complete') return declared;
   if (m.truncated === true) return 'partial';
+  if (m.textComplete === true) return 'complete';
+  // Uploads before migration 196 were cut at exactly 50,000 characters without recording it.
+  if (m.textComplete === undefined && typeof m.blobPath === 'string' && text.length === 50_000) return 'partial';
   return text.trim() ? 'complete' : 'metadata-only';
 }
 

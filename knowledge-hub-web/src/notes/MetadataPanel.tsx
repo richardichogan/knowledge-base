@@ -36,6 +36,7 @@ import { WORK_TYPE_LABEL } from '../components/ProjectProgressReviews';
 import { UnlinkedMentions } from './UnlinkedMentions';
 import { NoteMiniGraph } from '../components/graph/NoteMiniGraph';
 import { PodcastCampaign, PodcastEpisodeLinks } from './PodcastCampaign';
+import { NoteAttachments } from './NoteAttachments';
 
 const SIDE_PANEL_TABS = ['athena', 'design', 'metadata', 'campaign', 'connections', 'history', 'link'] as const;
 type SidePanelTab = typeof SIDE_PANEL_TABS[number];
@@ -408,6 +409,9 @@ export const MetadataPanel: React.FC<MetadataPanelProps> = ({
             {contentType === 'podcast-show-notes' && <CollapsibleSection label="Episode links">
               <PodcastEpisodeLinks key={noteId} noteId={noteId} noteRevision={doc.revision ?? 0} />
             </CollapsibleSection>}
+            <CollapsibleSection label="Documents">
+              <NoteAttachments key={noteId} noteId={noteId} />
+            </CollapsibleSection>
             <CollapsibleSection label="Details">
               <div className="notes-meta-section">
                 <p className="notes-meta-section-label">Created</p>

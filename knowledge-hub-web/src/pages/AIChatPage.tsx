@@ -1219,6 +1219,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     void queryClient.invalidateQueries({ queryKey: ['tasks'] });
     void queryClient.invalidateQueries({ queryKey: ['notes-list'] });
     void queryClient.invalidateQueries({ queryKey: ['note-tags'] });
+    void queryClient.invalidateQueries({ queryKey: ['note-documents'] });
     void queryClient.invalidateQueries({ queryKey: ['taxonomy'] });
     void queryClient.invalidateQueries({ queryKey: ['graph'] });
     void queryClient.invalidateQueries({ queryKey: ['sparks'] });

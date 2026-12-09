@@ -440,6 +440,21 @@ export interface DocEntry {
   deviceName?: string;
 }
 
+/** A Library document attached to a Think note. */
+export interface NoteAttachment {
+  contentItemId: string;
+  title: string;
+  filename: string | null;
+  source: string;
+  sizeBytes: number | null;
+  chars: number;
+  /** Whether the stored text is the whole document ('partial' = older upload cut at 50,000 characters). */
+  textState: 'complete' | 'partial' | 'none';
+  /** Original file (fresh signed link for uploads); null when no original is stored. */
+  openUrl: string | null;
+  attachedAt: string;
+}
+
 /** One file Athena Desktop has indexed from a PC. */
 export interface LocalIndexEntry {
   localKey: string;
@@ -1923,6 +1938,39 @@ export class KnowledgeHubApi {
 
   async setNoteTags(noteId: string, tagIds: string[], expectedTagIds: string[]): Promise<ApiResponse<unknown>> {
     const r = await this.client.put<ApiResponse<unknown>>(`/api/notes/${noteId}/tags`, { tagIds, expectedTagIds });
+    return r.data;
+  }
+
+  // ─── Note attachments (links to Library documents) ───────────────────────
+
+  async getNoteAttachments(noteId: string): Promise<ApiResponse<NoteAttachment[]>> {
+    const r = await this.client.get<ApiResponse<NoteAttachment[]>>(`/api/notes/${noteId}/documents`);
+    return r.data;
+  }
+
+  async attachNoteDocument(noteId: string, contentItemId: string): Promise<ApiResponse<NoteAttachment[]>> {
+    const r = await this.client.post<ApiResponse<NoteAttachment[]>>(`/api/notes/${noteId}/documents`, { contentItemId });
+    return r.data;
+  }
+
+  /** Uploads a file into the note's workstream in the Library and attaches it to the note. */
+  async uploadNoteAttachment(noteId: string, file: File, onProgress?: (percent: number) => void): Promise<ApiResponse<{ contentItemId: string; documents: NoteAttachment[] }>> {
+    const formData = new FormData();
+    formData.append('file', file);
+    const r = await this.client.post<ApiResponse<{ contentItemId: string; documents: NoteAttachment[] }>>(`/api/notes/${noteId}/documents/upload`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: IMAGE_UPLOAD_TIMEOUT_MS,
+      onUploadProgress: (evt) => {
+        if (!onProgress || !evt.total) return;
+        onProgress(Math.round((evt.loaded / evt.total) * 100));
+      },
+    });
+    return r.data;
+  }
+
+  /** Removes the link only; the document stays in the Library. */
+  async detachNoteDocument(noteId: string, contentItemId: string): Promise<ApiResponse<{ removed: boolean; documents: NoteAttachment[] }>> {
+    const r = await this.client.delete<ApiResponse<{ removed: boolean; documents: NoteAttachment[] }>>(`/api/notes/${noteId}/documents/${contentItemId}`);
     return r.data;
   }
 

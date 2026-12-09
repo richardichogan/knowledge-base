@@ -7263,6 +7263,102 @@ body.kh-pane-resizing {
   .cds--text-input[readonly] { opacity: 0.75; }
 }
 
+// Documents attached to a Think note (properties panel) and the Library picker.
+.notes-attachments-list,
+.notes-attachment-picker-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.notes-attachment {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.625rem 0;
+  border-bottom: 1px solid var(--cds-border-subtle-01);
+  &:first-child { padding-top: 0; }
+}
+
+.notes-attachment-title {
+  font-size: var(--kh-text-body);
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--cds-text-primary);
+  overflow-wrap: anywhere;
+}
+
+a.notes-attachment-title {
+  text-decoration: none;
+  &:hover { color: var(--kh-accent); text-decoration: underline; }
+  &:focus-visible { outline: 2px solid var(--kh-accent); outline-offset: 2px; }
+}
+
+.notes-attachment-meta {
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--cds-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.notes-attachment-flag {
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--cds-text-warning, var(--cds-support-warning));
+}
+
+.notes-attachment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.notes-attachment-inline-action {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--kh-accent);
+  font: inherit;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  text-decoration: none;
+  cursor: pointer;
+  &:hover:not(:disabled) { text-decoration: underline; }
+  &:focus-visible { outline: 2px solid var(--kh-accent); outline-offset: 2px; }
+  &:disabled { color: var(--cds-text-disabled); cursor: wait; }
+}
+
+.notes-attachment-picker {
+  .cds--text-input { background: var(--cds-field-01); color: var(--cds-text-primary); }
+  .cds--text-input:focus { outline-color: var(--kh-accent); }
+}
+
+.notes-attachment-picker-list {
+  margin-top: 0.75rem;
+  max-height: 22rem;
+  overflow-y: auto;
+}
+
+.notes-attachment-picker-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.125rem;
+  width: 100%;
+  padding: 0.625rem 0.5rem;
+  border: 0;
+  border-bottom: 1px solid var(--cds-border-subtle-01);
+  background: transparent;
+  color: var(--cds-text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  &:hover:not(:disabled) { background: var(--cds-layer-hover-01); }
+  &:active:not(:disabled) { background: var(--cds-layer-active-01); }
+  &:focus-visible { outline: 2px solid var(--kh-accent); outline-offset: -2px; }
+  &:disabled { opacity: 0.5; cursor: wait; }
+}
+
 .notes-github-repo-label {
   display: block;
   margin-bottom: 0.5rem;

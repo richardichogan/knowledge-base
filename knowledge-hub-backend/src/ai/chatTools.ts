@@ -1544,9 +1544,9 @@ export async function executeToolCall(
     if (turn.retrievalAudit !== undefined) turn.retrievalAudit.blockedCalls++;
     return { error: 'This tool is outside the user’s requested collection. Use search_knowledge_base within the supplied source/date/state scope.', code: 'scope_mismatch' };
   }
-  if ((['read_knowledge_record', 'fetch_web_page', 'read_note_tags', 'set_note_tags'].includes(name)) && turn.retrievalScope !== undefined && Object.keys(turn.retrievalScope.filter).length > 0) {
+  if ((['read_knowledge_record', 'fetch_web_page', 'read_note_tags', 'set_note_tags', 'attach_document_to_note', 'detach_document_from_note'].includes(name)) && turn.retrievalScope !== undefined && Object.keys(turn.retrievalScope.filter).length > 0) {
     const values: unknown[] = [name === 'fetch_web_page' ? args['url']
-      : name === 'read_note_tags' || name === 'set_note_tags' ? args['noteId'] : args['id']];
+      : name === 'read_note_tags' || name === 'set_note_tags' || name === 'attach_document_to_note' || name === 'detach_document_from_note' ? args['noteId'] : args['id']];
     const where = searchFilterSql(turn.retrievalScope.filter, values);
     const { rows } = await db.query(
       `SELECT ci.id FROM content_items ci WHERE ${name === 'fetch_web_page' ? 'ci.url = $1' : '(ci.id::text = $1 OR ci.source_id = $1)'} AND ${where} LIMIT 1`, values);
@@ -1575,6 +1575,15 @@ export async function executeToolCall(
     if (name === 'set_note_tags' && turn.readOnly) return { error: 'This turn is read-only. No tags were changed.' };
     const access = await executeReadKnowledgeRecord(db, { kind: 'note', id: args['noteId'], maxChars: 1 }, turn);
     if (!access || typeof access !== 'object' || !('record' in access)) return access;
+  }
+  if (name === 'attach_document_to_note' || name === 'detach_document_from_note') {
+    if (turn.readOnly) return { error: 'This turn is read-only. No attachments were changed.' };
+    const access = await executeReadKnowledgeRecord(db, { kind: 'note', id: args['noteId'], maxChars: 1 }, turn);
+    if (!access || typeof access !== 'object' || !('record' in access)) return access;
+    if (name === 'attach_document_to_note') {
+      const doc = await executeReadKnowledgeRecord(db, { kind: 'content-item', id: args['contentItemId'], maxChars: 1 }, turn);
+      if (!doc || typeof doc !== 'object' || !('record' in doc)) return doc;
+    }
   }
   if (name === 'read_sparks' || name === 'update_spark') {
     if (!turn.sessionId || turn.strictProjectId || turn.retrievalScope || turn.exclusionsFailed || turn.excludedIds?.size) {

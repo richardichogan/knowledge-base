@@ -32,6 +32,7 @@ import { discoverRouter } from './routes/discover.js';
 import { discoverMonitoringRouter } from './routes/discoverWatchlists.js';
 import { taxonomyRouter } from './routes/taxonomy.js';
 import { noteTagsRouter } from './routes/noteTags.js';
+import { noteDocumentsRouter } from './routes/noteDocuments.js';
 import { repoMappingsRouter } from './routes/repoMappings.js';
 import { cfpRouter } from './routes/cfp.js';
 import { tagSuggestionRouter } from './routes/tagSuggestionRoutes.js';
@@ -99,6 +100,7 @@ export function createApp(readiness: () => RuntimePhase = () => 'starting'): exp
   app.use('/api/documents/upload', upload.single('file'));
   app.use('/api/documents/chat-upload', upload.single('file'));
   app.use(/^\/api\/podcast-episodes\/[^/]+\/transcript\/?$/, upload.single('file'));
+  app.use(/^\/api\/notes\/[^/]+\/documents\/upload\/?$/, upload.single('file'));
   // Large notes: BlockNote's JSON is several times the size of the text, so a long note (or a big
   // edit applied to one) is well past 1mb. Chat turns carry the open note's text too.
   app.use('/api/notes', express.json({ limit: '25mb' }));
@@ -156,6 +158,7 @@ export function createApp(readiness: () => RuntimePhase = () => 'starting'): exp
   app.use('/api/nav', navAttentionRouter);
   app.use('/api/capture', captureRouter);
   app.use('/api/notes/:noteId/tags', noteTagsRouter);
+  app.use('/api/notes/:noteId/documents', noteDocumentsRouter);
   app.use('/api/notes', notesRouter);
   app.use('/api/images', imagesRouter);
   app.use('/api/projects', projectsRouter);

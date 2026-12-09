@@ -13,26 +13,24 @@
 
 import { Router } from 'express';
 import type { Request, Response, NextFunction } from 'express';
-import { randomUUID } from 'node:crypto';
-import { BlobSASPermissions, generateBlobSASQueryParameters, type ContainerClient } from '@azure/storage-blob';
+import type { ContainerClient } from '@azure/storage-blob';
 import { GitHubClient } from '../integrations/github/githubClient.js';
 import { canonicalContentSql } from '../db/contentVisibility.js';
 import { getDb } from '../db/db.js';
-import { HTTP_STATUS, IMAGE_SAS_EXPIRY_YEARS, BLOB_UPLOAD_TIMEOUT_MS } from '../config/constants.js';
+import { HTTP_STATUS } from '../config/constants.js';
 import { ValidationError } from '../types/errors.js';
 import type { ApiSuccess } from '../types/apiResponse.js';
 import { loadConceptTags, invalidateConceptTagCache } from '../services/taxonomyService.js';
 import { FoundryClient } from '../ai/foundryClient.js';
-import { extractDocumentText } from '../integrations/github/documentExtractor.js';
 import { addChatFile, ONEDRIVE_FILE_PREFIX, SPREADSHEET_EXTENSIONS } from '../ai/chatFiles.js';
 import { OneDriveUnavailableError, uploadChatFileToOneDrive } from '../integrations/alliance/oneDriveUpload.js';
-import { upsertContentItem } from '../db/queries.js';
 import { indexContentItem } from '../ai/foundryIqIndexer.js';
-import { findLocalDocument, listLocalIndex, localSourceId, parseLocalUploadFields, removeLocalDocuments } from '../services/localDocuments.js';
+import { findLocalDocument, listLocalIndex, parseLocalUploadFields, removeLocalDocuments } from '../services/localDocuments.js';
 import { getAthenaStorage } from '../services/athenaStorage.js';
+import {
+  KB_DOCUMENTS_CONTAINER, UPLOAD_ALLOWED_EXTS, UnsupportedDocumentTypeError, documentExtension, resolveProject, storeUploadedDocument, type UploadedFile,
+} from '../services/documentUpload.js';
 
-/** Blob container for uploaded user documents (docx/xlsx/pptx/pdf/md). */
-const KB_DOCUMENTS_CONTAINER = 'kb-documents';
 /** Sentinel `repo` value used for uploaded-document DocEntry rows so the
  * existing repo/path-keyed library UI and /content endpoint can address them
  * without a schema change — `path` holds the content_items.id instead of a
@@ -42,23 +40,6 @@ const UPLOAD_REPO_SENTINEL = 'kb-uploads';
 const ONEDRIVE_REPO_SENTINEL = 'onedrive';
 
 const router = Router();
-
-async function resolveProject(
-  db: ReturnType<typeof getDb>,
-  projectId: unknown,
-  fallbackName: unknown,
-): Promise<{ id: string; name: string }> {
-  const id = typeof projectId === 'string' && projectId.trim() !== '' ? projectId.trim() : 'personal';
-  const result = await db.query<{ id: string; name: string }>(
-    `SELECT id, name FROM projects WHERE id = $1`,
-    [id],
-  );
-  const row = result.rows[0];
-  if (row !== undefined) return row;
-  if (typeof fallbackName === 'string' && fallbackName.trim() !== '') return { id, name: fallbackName.trim() };
-  if (id === 'personal') return { id: 'personal', name: 'Personal' };
-  return { id, name: id };
-}
 
 // ── Shared types ──────────────────────────────────────────────────────────────
 
@@ -712,8 +693,8 @@ router.post('/retag', (req: Request, res: Response, next: NextFunction): void =>
   })();
 });
 
+/** Most extracted text returned to the caller for chat context; the stored body is always the whole extraction. */
 const EXTRACTED_TEXT_MAX_CHARS = 50_000;
-const UPLOAD_ALLOWED_EXTS = ['pdf', 'docx', 'pptx', 'xlsx', 'csv', 'md', 'markdown', 'txt'];
 
 /**
  * POST /api/documents/upload
@@ -724,8 +705,7 @@ const UPLOAD_ALLOWED_EXTS = ['pdf', 'docx', 'pptx', 'xlsx', 'csv', 'md', 'markdo
  * container, and persists it as a `user-upload` content_items row so it's
  * immediately visible in the Documents library and searchable via
  * search_knowledge_base — going forward, not just for the current chat turn.
- * Also best-effort pushes it straight to the Foundry IQ Search index so it's
- * retrievable without waiting for the next backfill.
+ * The full extracted text is stored; only the returned `text` is capped.
  *
  * This endpoint only stores and extracts — it never invokes the AI or any
  * note/task-creation tool. Callers that want Athena to comment on the
@@ -734,7 +714,7 @@ const UPLOAD_ALLOWED_EXTS = ['pdf', 'docx', 'pptx', 'xlsx', 'csv', 'md', 'markdo
 router.post('/upload', (req: Request, res: Response, next: NextFunction): void => {
   void (async (): Promise<void> => {
     try {
-      const file = (req as any).file as { buffer: Buffer; originalname: string; mimetype?: string } | undefined;
+      const file = (req as any).file as UploadedFile | undefined;
       if (!file || !file.buffer) {
         res.status(HTTP_STATUS.BAD_REQUEST).json({
           success: false,
@@ -744,16 +724,9 @@ router.post('/upload', (req: Request, res: Response, next: NextFunction): void =
       }
 
       const filename = file.originalname || 'document';
-      const ext = filename.toLowerCase().split('.').pop() || '';
+      const ext = documentExtension(filename);
       const requestedTitle = typeof req.body['title'] === 'string' ? req.body['title'].trim() : '';
-
-      if (!UPLOAD_ALLOWED_EXTS.includes(ext)) {
-        res.status(HTTP_STATUS.BAD_REQUEST).json({
-          success: false,
-          error: { message: `Unsupported file type: .${ext}. Supported: PDF, DOCX, PPTX, XLSX, CSV, MD, TXT` },
-        });
-        return;
-      }
+      if (!UPLOAD_ALLOWED_EXTS.includes(ext)) throw new UnsupportedDocumentTypeError(ext);
 
       // A file from a folder Athena Desktop indexes: unchanged files are skipped, changed ones replace their copy.
       const local = parseLocalUploadFields(req.body as Record<string, unknown>);
@@ -768,101 +741,29 @@ router.post('/upload', (req: Request, res: Response, next: NextFunction): void =
         return;
       }
 
-      const extraction = await extractDocumentText(file.buffer, filename);
-      if (!extraction.text.trim()) {
-        res.status(HTTP_STATUS.UNPROCESSABLE).json({
-          success: false,
-          error: { message: extraction.error || `Could not extract any text from "${filename}".` },
-        });
-        return;
-      }
-      const truncated = extraction.text.length > EXTRACTED_TEXT_MAX_CHARS;
-      const text = truncated ? extraction.text.slice(0, EXTRACTED_TEXT_MAX_CHARS) : extraction.text;
-      const project = await resolveProject(db, req.body['projectId'], req.body['projectName']);
-
-      // Upload the original file to blob storage (same pattern as images.ts).
-      const { service, credential: sharedKeyCredential } = getAthenaStorage();
-      const container = service.getContainerClient(KB_DOCUMENTS_CONTAINER);
-      await container.createIfNotExists();
-
-      const blobId = randomUUID();
-      const blobName = `${blobId}-${filename.replace(/[^a-z0-9.-]/gi, '_')}`;
-      const blockBlob = container.getBlockBlobClient(blobName);
-      const uploadAbort = AbortSignal.timeout(BLOB_UPLOAD_TIMEOUT_MS);
-      await blockBlob.uploadData(file.buffer, {
-        blobHTTPHeaders: { blobContentType: file.mimetype || 'application/octet-stream' },
-        abortSignal: uploadAbort,
-      });
-
-      const expiresOn = new Date();
-      expiresOn.setFullYear(expiresOn.getFullYear() + IMAGE_SAS_EXPIRY_YEARS);
-      const sasToken = generateBlobSASQueryParameters(
-        { containerName: KB_DOCUMENTS_CONTAINER, blobName, permissions: BlobSASPermissions.parse('r'), expiresOn },
-        sharedKeyCredential,
-      ).toString();
-      const blobUrl = `${blockBlob.url}?${sasToken}`;
-
-      const title = requestedTitle || filename.replace(/\.[^.]+$/, '');
-      const sourceId = local !== null ? localSourceId(local.localKey) : blobId;
-      const { id: contentItemId } = await upsertContentItem(db, {
-        source: 'user-upload',
-        sourceId,
-        title,
-        summary: text.slice(0, 500),
-        body: text,
-        publishedAt: new Date().toISOString(),
-        url: blobUrl,
-        projectContext: project.id,
-        metadata: {
-          filename,
-          blobPath: blobName,
-          contentType: file.mimetype ?? '',
-          sizeBytes: file.buffer.length,
-          projectName: project.name,
-          ...(local !== null && {
-            localKey: local.localKey,
-            localPath: local.localPath,
-            localHash: local.localHash,
-            deviceId: local.deviceId,
-            deviceName: local.deviceName,
-          }),
-        },
-        tags: [project.id],
+      const stored = await storeUploadedDocument(db, {
+        file, projectId: req.body['projectId'], projectName: req.body['projectName'], title: requestedTitle, local,
       });
       // The replaced version's file is no longer referenced.
-      if (existingLocal?.blobPath != null && existingLocal.blobPath !== blobName) {
-        await container.getBlockBlobClient(existingLocal.blobPath).deleteIfExists();
+      if (existingLocal?.blobPath != null && existingLocal.blobPath !== stored.blobName) {
+        await documentsContainer().getBlockBlobClient(existingLocal.blobPath).deleteIfExists();
       }
-
-      // Best-effort: push straight into the Foundry IQ Search index so this
-      // is searchable immediately rather than waiting on the next backfill.
-      void indexContentItem({
-        id: contentItemId,
-        source: 'user-upload',
-        sourceId,
-        title,
-        summary: text.slice(0, 500),
-        body: text,
-        publishedAt: new Date().toISOString(),
-        indexedAt: new Date().toISOString(),
-        url: blobUrl,
-        projectContext: project.id,
-        metadata: { projectName: project.name },
-        tags: [project.id],
-      }).catch((err: unknown) => {
-        console.error('[documents] Foundry IQ index push failed for upload', err instanceof Error ? err.message : err);
-      });
 
       // A spreadsheet attached in a chat is linked to it for the calculator.
       const chatSessionId = typeof req.body['sessionId'] === 'string' ? req.body['sessionId'].trim() : '';
       if (chatSessionId !== '' && SPREADSHEET_EXTENSIONS.has(ext)) {
-        await addChatFile(db, chatSessionId, { contentItemId, filename, blobPath: blobName, contentType: file.mimetype ?? '' })
+        await addChatFile(db, chatSessionId, { contentItemId: stored.contentItemId, filename, blobPath: stored.blobName, contentType: file.mimetype ?? '' })
           .catch((err: unknown) => { console.error('[documents] could not link spreadsheet to chat:', err); });
       }
 
+      const truncated = stored.text.length > EXTRACTED_TEXT_MAX_CHARS;
       const body: ApiSuccess<{ contentItemId: string; filename: string; text: string; truncated: boolean; blobUrl: string; projectId: string; projectName: string }> = {
         success: true,
-        data: { contentItemId, filename, text, truncated, blobUrl, projectId: project.id, projectName: project.name },
+        data: {
+          contentItemId: stored.contentItemId, filename,
+          text: truncated ? stored.text.slice(0, EXTRACTED_TEXT_MAX_CHARS) : stored.text, truncated,
+          blobUrl: stored.blobUrl, projectId: stored.project.id, projectName: stored.project.name,
+        },
       };
       res.status(HTTP_STATUS.OK).json(body);
     } catch (err) {

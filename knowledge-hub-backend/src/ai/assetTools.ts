@@ -29,10 +29,12 @@ import { workflowStateSql } from '../services/discoverWorkflow.js';
 import { readNoteFiling, setNoteTags } from '../services/noteTagService.js';
 import { listSparks, updateSpark as saveSpark } from '../services/sparkService.js';
 import { getPerson, listPeople } from '../services/people.js';
+import { attachNoteDocument, detachNoteDocument } from '../services/noteDocuments.js';
 
 export const ASSET_WRITE_TOOLS = [
   'add_discover_source', 'update_discover_source', 'set_discover_item_state', 'update_spark',
-  'create_project', 'update_project', 'update_note', 'set_note_tags', 'create_diagram', 'update_diagram', 'set_diagram_projects', 'create_mind_map',
+  'create_project', 'update_project', 'update_note', 'set_note_tags', 'attach_document_to_note', 'detach_document_from_note',
+  'create_diagram', 'update_diagram', 'set_diagram_projects', 'create_mind_map',
   'create_weekly_microsoft_digest',
 ] as const;
 type AssetToolName = typeof ASSET_WRITE_TOOLS[number] | 'read_note_tags' | 'read_sparks' | 'read_people';
@@ -333,6 +335,14 @@ export function getAssetToolDefinitions(): LlmToolDefinition[] {
       { noteId: { type: 'string' }, tagIds: textList('Complete desired tag UUID set; [] clears all tags.'),
         expectedTagIds: textList('Complete saved tag UUID set from the latest read_note_tags result.') },
       ['noteId', 'tagIds', 'expectedTagIds']),
+    fn('attach_document_to_note',
+      'Attaches an existing Library document (a content-item id from search_library, search_knowledge_base or the attached-documents list) to a Think note, using the same service as the note\'s Documents panel. Links only: the document stays one Library record and can sit on several notes. Never changes the note body. Returns the note\'s full attachment list.',
+      { noteId: { type: 'string', description: 'Think note UUID.' }, contentItemId: { type: 'string', description: 'Library document content-item UUID.' } },
+      ['noteId', 'contentItemId']),
+    fn('detach_document_from_note',
+      'Removes a document from a Think note\'s attachments. Only the link is removed; the document is never deleted from the Library or from other notes. Returns the remaining attachment list.',
+      { noteId: { type: 'string', description: 'Think note UUID.' }, contentItemId: { type: 'string', description: 'Attached document content-item UUID.' } },
+      ['noteId', 'contentItemId']),
     fn('update_note',
       'Changes a saved Think note by id, even when it is not open: append content, replace the whole body (a checkpoint of the previous version is kept in its history), rename it, or move it to another workstream. For the note open beside the chat use propose_note_edit instead.',
       {
@@ -453,6 +463,16 @@ export async function executeAssetTool(db: Pool, name: AssetToolName, args: Reco
         if (!noteId) return { error: 'noteId is required.' };
         const saved = await setNoteTags(db, noteId, args['tagIds'], args['expectedTagIds']);
         return { success: true, ...saved };
+      }
+      case 'attach_document_to_note': {
+        const documents = await attachNoteDocument(db, args['noteId'], args['contentItemId']);
+        return { success: true, attached: str(args['contentItemId']), documents };
+      }
+      case 'detach_document_from_note': {
+        const { removed, documents } = await detachNoteDocument(db, args['noteId'], args['contentItemId']);
+        return removed
+          ? { success: true, detached: str(args['contentItemId']), documents, note: 'The document remains in the Library.' }
+          : { success: false, error: 'That document was not attached to this note; nothing changed.', documents };
       }
       case 'create_diagram': return await createDiagram(db, args);
       case 'update_diagram': return await updateDiagram(args);
