@@ -26,6 +26,7 @@ import { deliverAssignmentNotices } from './workforce/notices.js';
 import { assignTaskAgent, recordTaskAgentActivity } from '../work/taskAgentActivity.js';
 import { syncTaskToTimeline, type Task } from '../routes/tasks.js';
 import { checkAgentLoop } from '../goals/loopBreaker.js';
+import { failureReason } from '../utils/failureReason.js';
 
 export type AgentJobStatus = 'queued' | 'running' | 'done' | 'failed';
 
@@ -604,7 +605,7 @@ async function runJob(db: Pool, row: JobRow, owner: string): Promise<void> {
       return;
     }
     if (lease.signal.aborted) return;
-    const message = error instanceof KnowledgeHubError ? error.message : 'The specialist hit an unexpected error.';
+    const message = failureReason(error, 'The specialist hit an unexpected error');
     if (!(error instanceof KnowledgeHubError)) console.error(`[agents] ${row.specialist} job ${row.id} failed:`, error);
     const failed = await record(db,
       `UPDATE agent_jobs SET status = 'failed', error = $2, finished_at = NOW(), updated_at = NOW(),lease_owner=NULL,lease_until=NULL

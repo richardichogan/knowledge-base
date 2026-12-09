@@ -9,10 +9,11 @@ import { setAiWorkflowOutcome, setAiWorkflowStage } from '../../ai/aiWorkflow.js
 import { getTheme } from '../../services/sparkGraduation.js';
 import { BLOG_SPECIALIST, evaluateBlogRecheck, jobData, loadBlogRecheckCheckpoint, reviewedDraftSignature, verifiedPost } from '../../services/blogJobs.js';
 import { parseBlogReviewBody } from '../../services/blogPublisher.js';
-import { KnowledgeHubError, NotFoundError, ValidationError } from '../../types/errors.js';
+import { NotFoundError, ValidationError } from '../../types/errors.js';
 import { registerSpecialist } from '../registry.js';
 import { currentAgentAttempt } from '../attempt.js';
 import { expandBlogExclusions } from '../../services/knowledge/blogExclusions.js';
+import { failureReason } from '../../utils/failureReason.js';
 
 const SUBJECT = /^(discover|spark-theme):([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i;
 type SourceKind = 'discover' | 'spark-theme';
@@ -257,7 +258,7 @@ registerSpecialist({
       }
     } catch (error) {
       if (signal.aborted || error instanceof StaleBlogWorkerError) throw error;
-      const message = error instanceof KnowledgeHubError ? error.message : 'The editorial check encountered an unexpected error.';
+      const message = failureReason(error, 'The editorial check stopped on an unexpected error');
       console.error(`[blog-specialist] ${jobId} review did not complete: ${error instanceof Error ? error.name : 'unknown error'}`);
       verification = { verified: false, issues: [message] };
       await record('error', { message });

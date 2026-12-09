@@ -2,6 +2,7 @@ import type { Pool } from 'pg';
 import { withAgentAttempt } from '../attempt.js';
 import { withAiWorkflow } from '../../ai/aiWorkflow.js';
 import { ConflictError, KnowledgeHubError, ValidationError } from '../../types/errors.js';
+import { failureReason } from '../../utils/failureReason.js';
 import { AGENT_HEARTBEAT_MS, type Assignment, type StepDefinition } from './contracts.js';
 import { completeManualBlogStep, type StepAcceptanceAdapter, type StepCompletion } from './controller.js';
 import {
@@ -52,8 +53,9 @@ export function classifyFailure(error: unknown, signal: AbortSignal): StepFailur
   if (error instanceof KnowledgeHubError && (error.code.startsWith('ASSIGNMENT_BUDGET')
     || error.code === 'ASSIGNMENT_DEADLINE_EXCEEDED' || error.code === 'ASSIGNMENT_STOPPED')) return { kind: 'wait', reason: error.message };
   if (signal.aborted) return { kind: 'shutdown', reason: 'The worker stopped. Saved work remains within the original allowance.' };
+  // He is always told what actually went wrong, not only that something did.
   return { kind: 'failed', reason: error instanceof KnowledgeHubError ? error.message
-    : 'The specialist encountered an unexpected error. No unchecked output was accepted.' };
+    : `${failureReason(error, 'The specialist stopped on an unexpected error')} No unchecked output was accepted.` };
 }
 
 /** Called only after taking one of the existing engine's concurrency slots. */

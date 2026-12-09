@@ -241,7 +241,12 @@ test('PROOF unreadable sources reach the user with their real reason, not "unexp
   assert.equal(failure.kind, 'failed');
   assert.match(failure.reason, /computerweekly\.com could not be read \(Page returned HTTP 403\)/);
   assert.doesNotMatch(failure.reason, /unexpected error/);
-  assert.match(classifyFailure(new Error('boom'), new AbortController().signal).reason, /unexpected error/, 'unknown faults stay masked');
+  // A fault nobody anticipated says what it was, with anything that grants access removed.
+  const unknown = classifyFailure(new Error('connect ECONNREFUSED https://user:hunter2@example.com/feed?sig=abc123&x=1'), new AbortController().signal).reason;
+  assert.match(unknown, /stopped on an unexpected error: connect ECONNREFUSED/);
+  assert.match(unknown, /No unchecked output was accepted\.$/);
+  assert.doesNotMatch(unknown, /hunter2|abc123/);
+  assert.match(classifyFailure(new TypeError('items is not iterable'), new AbortController().signal).reason, /unexpected error: TypeError: items is not iterable\. No unchecked/);
 });
 
 test('PROOF a website article with no stored text is draftable by its address; a textless addressless item is not', () => {

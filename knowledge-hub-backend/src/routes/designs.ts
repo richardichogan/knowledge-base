@@ -17,6 +17,7 @@ import type { Note } from '../types/index.js';
 import { checkDesignConsistency } from '../designs/designConsistency.js';
 import { pageReadiness, readDesignReadiness, readinessHistory, resolveReadinessRepair } from '../designs/designReadiness.js';
 import { handOff } from '../agents/engine.js';
+import { failureReason } from '../utils/failureReason.js';
 
 export const designsRouter = Router();
 const MAX_ID_LENGTH = 100;
@@ -128,7 +129,8 @@ designsRouter.post('/:id/artifacts', (req, res, next) => {
     .then(data => { send({ type: 'done', data }); })
     .catch((error: unknown) => {
       console.error('[Design] Visual generation failed:', error);
-      send({ type: 'error', message: error instanceof KnowledgeHubError ? error.message : 'Visual generation failed. Your original documents are unchanged; retry.' });
+      send({ type: 'error', message: error instanceof KnowledgeHubError ? error.message
+        : `${failureReason(error, 'Visual generation failed')} Your original documents are unchanged; retry.` });
     }).finally(() => { clearInterval(heartbeat); res.end(); });
 });
 designsRouter.post('/:id/feedback', wrap(req => queueFeedback(getDb(), id(req), body(req))));

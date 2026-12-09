@@ -1147,6 +1147,16 @@ the list page in view; previously Discover showed the first article in its list
 there, so the dialog and the page behind it named different articles. Nothing
 else stands in while the pick loads.
 
+**Failures always say why.** Wherever a failure reaches Richard (a specialist
+job, a blog team step, the editorial check, design visual generation, or any
+request made while signed in), an error nobody anticipated is reported with its
+own message, for example "The specialist stopped on an unexpected error: Page
+returned HTTP 403." It is never reduced to "unexpected error" with the cause
+left in the server logs. Anything that grants access is removed first: signed
+link parts, keys, tokens, passwords and credentials inside addresses. Stack
+traces stay in the logs, and a request that has not signed in still gets only
+the generic line.
+
 A pasted screenshot is counted as an image when Athena works out how much she
 can still read in a turn. Previously its encoded data was counted as text, which
 left no room and made her refuse to read a saved diagram or document in any
