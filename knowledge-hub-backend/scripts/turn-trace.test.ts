@@ -7,12 +7,22 @@ import { getDb } from '../src/db/db.js';
 import { redactTrace, withTurnTrace, recordTurnTrace, traceModelCall, listTurnTraces, readTurnTrace, pruneTurnTraces, linkTraceMessage } from '../src/ai/turnTrace.js';
 import { executeTraceTool } from '../src/ai/traceTools.js';
 import { evaluateSavedTrace, readTraceSpans, reviewActionEvidence } from '../src/health/traceReview.js';
-import { diagramReceipt, recordDiagramAction, previousDiagramReceipt, type DiagramActionEvidence } from '../src/ai/diagramActionEvidence.js';
+import { diagramReceipt, recordDiagramAction, previousDiagramReceipt, deniesEditingCapability, deniedWriteTools, type DiagramActionEvidence } from '../src/ai/diagramActionEvidence.js';
 import { newTurnMeasurement, observeTurnMeasurement } from '../src/ai/turnMeasurement.js';
 import { FoundryClient } from '../src/ai/foundryClient.js';
 
 const SESSION = '00000000-0000-4000-8000-000000000001';
 const OTHER = '00000000-0000-4000-8000-000000000002';
+
+test('false action refusals are caught and name the write tools to load, while ordinary replies pass', () => {
+  assert.equal(deniesEditingCapability("I can't add the task to Plan from this turn"), true);
+  assert.equal(deniesEditingCapability("I can't save the reflection note from this turn because the note-creation tool isn't available here"), true);
+  assert.deepEqual(deniedWriteTools("I can't add the task to Plan from this turn"), ['create_task', 'update_task']);
+  assert.deepEqual(deniedWriteTools("I can't save the reflection note"), ['create_note_draft', 'update_note']);
+  for (const ok of ["I couldn't find any notes about Falk.", "I can't see any meetings tomorrow.", "Done. I've added both tasks to your Inbox."]) {
+    assert.equal(deniesEditingCapability(ok), false, ok);
+  }
+});
 
 test('diagnostic redaction preserves ordinary content but strips nested and serialized credentials', () => {
   const secret = 'fixture-credential-not-a-real-key';

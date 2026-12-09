@@ -264,7 +264,7 @@ export const NotesPage: React.FC = () => {
       return;
     }
     const linkedId = searchParams.get('noteId');
-    if (linkedId !== null) {
+    if (linkedId) {
       const passageId = searchParams.get('passageId');
       if (passageId) requestPassageNavigation(linkedId, passageId);
       if (searchParams.get('panel') === 'campaign') {

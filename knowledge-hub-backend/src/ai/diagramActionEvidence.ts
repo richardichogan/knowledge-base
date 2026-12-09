@@ -50,8 +50,26 @@ export function deniesDiagramSave(reply: string): boolean {
   return /\bI\s+(?:have\s+not|haven['’]t|did\s+not|didn['’]t)\s+(?:actually\s+)?(?:done\s+it|(?:saved|changed|updated|redrawn|modified)\b[^.!?\n]{0,80}\b(?:diagram|canvas))\b/i.test(reply);
 }
 
+const ACTION_VERBS = 'edit|mutate|modify|write|add|create|save|update|make|log|record|capture|schedule|book|send|post|publish|delete|remove|move|attach|set\\s+up|put|file|draft|assign|complete|close|snooze|rename|tag|link';
+const DENIES_ACTION = new RegExp(
+  `\\b(?:I\\s+(?:can['’]t|cannot|can\\s+not|couldn['’]t|could\\s+not|am\\s+(?:unable|not\\s+able)\\s+to|['’]m\\s+(?:unable|not\\s+able)\\s+to)\\b[^.!?\\n]{0,100}\\b(?:${ACTION_VERBS}|write\\s+tool)`
+  + `|I\\s+(?:do\\s+not\\s+have|don['’]t\\s+have|have\\s+no)\\s+(?:the\\s+|a\\s+|any\\s+)?(?:ability|access|tool|capability|permission|way)s?\\b[^.!?\\n]{0,60}\\b(?:${ACTION_VERBS}|write)`
+  + '|(?:edit(?:ing)?|write|mutation|creation|saving|task|note|planning|plan)[-\\s]+(?:tool|capability|function|access)s?\\b[^.!?\\n]{0,65}\\b(?:unavailable|not\\s+available|isn[\'’]t\\s+available|aren[\'’]t\\s+available|not\\s+(?:loaded|enabled|exposed))'
+  + '|\\b(?:tool|capability|function)s?\\b[^.!?\\n]{0,40}\\b(?:isn[\'’]t|is\\s+not|aren[\'’]t|are\\s+not)\\s+(?:available|loaded|enabled|exposed)\\s+(?:here|to\\s+me|in\\s+this|from\\s+this|right\\s+now)'
+  + '|\\bfrom\\s+this\\s+(?:turn|chat|conversation|context)\\b[^.!?\\n]{0,40}\\b(?:can[\'’]t|cannot|unable|not\\s+able))\\b', 'i');
+
+/** A reply that says Athena cannot carry out an action (add a task, save a note, edit…) or that a tool is unavailable. */
 export function deniesEditingCapability(reply: string): boolean {
-  return /\b(?:I\s+(?:can['’]t|cannot|do\s+not\s+have|don['’]t\s+have)\b[^.!?\n]{0,100}\b(?:edit|mutate|modify|write\s+tool)|(?:edit(?:ing)?|write|mutation)\s+(?:tool|capability)\b[^.!?\n]{0,65}\b(?:unavailable|not\s+available))\b/i.test(reply);
+  return DENIES_ACTION.test(reply);
+}
+
+/** Write tools a refusal is about, so the correction round has them loaded rather than only loadable. */
+export function deniedWriteTools(reply: string): string[] {
+  const tools: string[] = [];
+  if (/\btasks?\b|\bplan\b|\bto-?dos?\b|\bfollow[- ]?ups?\b/i.test(reply)) tools.push('create_task', 'update_task');
+  if (/\bnotes?\b|\breflection\b|\bdraft\b|\bdocument\b|\bthink\b/i.test(reply)) tools.push('create_note_draft', 'update_note');
+  if (/\bagenda\b|\braise\s+(?:it|this)\s+with\b/i.test(reply)) tools.push('manage_person_agenda');
+  return tools;
 }
 
 export function unconfirmedDiagramClaim(reply: string, evidence: DiagramActionEvidence): boolean {

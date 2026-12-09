@@ -16,7 +16,7 @@ import { getFoundryClient, AiStoppedError } from './foundryClient.js';
 import { describeToolActivity } from './turnActivity.js';
 import { ASSET_WRITE_TOOLS } from './assetTools.js';
 import { CHIEF_OF_STAFF_WRITE_TOOLS } from './chiefOfStaffTools.js';
-import { diagramReceipt, recordDiagramAction, unconfirmedDiagramClaim, previousDiagramReceipt, deniesDiagramSave, deniesEditingCapability, type DiagramActionEvidence } from './diagramActionEvidence.js';
+import { diagramReceipt, recordDiagramAction, unconfirmedDiagramClaim, previousDiagramReceipt, deniesDiagramSave, deniesEditingCapability, deniedWriteTools, type DiagramActionEvidence } from './diagramActionEvidence.js';
 import type { ModelRoute } from './modelChoices.js';
 import { spreadsheetsBlock } from './chatFiles.js';
 import { getExcludedSources, filterExcluded, recordToolSources, recordToolEvidence, attachEvidence, type ContextUsed } from './contextUsage.js';
@@ -635,7 +635,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     // People, a meeting debrief and the evening reflection all lead to "raise this with them" and follow-up tasks.
     ...(pageContext?.type === 'person' || pageContext?.type === 'people' ? ['read_people', 'manage_person_agenda'] : []),
     ...(pageContext?.type === 'meeting debrief' ? ['create_note_draft', 'create_task', 'read_people', 'manage_person_agenda'] : []),
-    ...(pageContext?.type === 'daily reflection' ? ['read_people', 'manage_person_agenda'] : []),
+    ...(pageContext?.type === 'daily reflection' ? ['read_people', 'manage_person_agenda', 'create_task', 'create_note_draft'] : []),
     ...(pageContext?.type === 'open register' ? ['read_open_register'] : []),
   ]);
   // No note open: long-form writing goes into a Think note (create first, then update that note).
@@ -685,7 +685,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   const runtimeCapabilities = [
     '## Current chat runtime capabilities (authoritative for this turn)',
     ...(canDraft ? ['Public copy (newsletters, blog, social or podcast): use draft_public_content, not your own prose. Read the selected sources first. Its draftRef stands for the exact reviewed copy. Use that reference alone as content/markdown in the normal authorised note, edit or Output tool, or as the entire reply for an explicit chat-only draft. A ref is not a save. Continue using the blog-writer handoff for a Discover item or Spark theme blog, which has its own draft editor. Do not commission public copy for a discussion, a formatting-only change or to save text the user already supplied.'] : []),
-    `Persona: ${persona ?? 'general'}. ${hooks.readOnlyTools === true ? 'Read-only turn: mutation tools are withheld.' : 'Only the supplied tools can perform actions.'}`,
+    `Persona: ${persona ?? 'general'}. ${hooks.readOnlyTools === true ? 'Read-only turn: mutation tools are withheld.' : 'Only the supplied tools can perform actions. Every capability listed in the tool catalogue is available: a "loadable" tool is not missing or disabled. Load it with load_tools and use it; never tell Richard you cannot do something, or cannot do it from this turn, because its schema is not loaded yet.'}`,
     `Protected live-note editing: ${permittedTools.some(tool => tool.function.name === 'propose_note_edit') ? 'available; explicitly requested edits apply and save automatically through the live editor. delivery=preview only for an explicitly requested preview. The tool acceptance is not a save receipt: the editor reports save success or failure. Do not tell Richard to click Apply for ordinary edits.' : 'unavailable in this turn'}.`,
     'When Iris is researching for an explicitly requested Think draft, create the draft first if needed, then set updateDraftAfterResearch on the Iris handoff. If the user asks for a new or separate draft, create it rather than using the open note. Athena will use the saved research to update that same draft after every editor has saved and closed. Do not enable this for research-only requests or chat-only answers. A queued handoff is not a completed draft.',
     'When the user replies with the exact editor-closure confirmation requested in this chat, call hand_off_to_specialist with specialist chat-researcher, researchAction release_editors and the job ID from that request. Never fabricate or paraphrase the confirmation, and never claim the draft was updated merely because registrations were released.',
@@ -956,7 +956,10 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         if (!capabilityClaimRepaired && !wrapUp && i < maxRounds - 1) {
           capabilityClaimRepaired = true;
           hooks.onReset?.();
-          messages.push({ role: 'user', content: '[Runtime capability check: permitted write capabilities exist in the catalogue. Check the actual capability and constraints relevant to this request before declaring it unavailable. A loadable tool is not prohibited. Load only what is needed; do not infer authorisation or execute an unrelated write. If truly blocked, name the specific restriction.]' });
+          const permittedNames = new Set(permittedTools.map(tool => tool.function.name));
+          const denied = deniedWriteTools(reply).filter(name => permittedNames.has(name));
+          if (denied.length > 0) catalog.load(denied);
+          messages.push({ role: 'user', content: `[Runtime capability check: permitted write capabilities exist in the catalogue.${denied.length > 0 ? ` ${denied.join(', ')} ${denied.length === 1 ? 'is' : 'are'} now loaded for this round.` : ''} Never tell the user a permitted or loadable tool is unavailable, or that you cannot do it "from this turn": load it with load_tools and do what the user asked. Check the actual capability and constraints relevant to this request. Do not infer authorisation or execute an unrelated write. If truly blocked, name the specific restriction.]` });
           continue;
         }
         if (contextCapabilities.length > 0) {
@@ -1015,7 +1018,9 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
           }
           answerText = decision.answer;
           if (used !== undefined) attachEvidence(used, ledger, budget.partial ? [budgetLimitation(budget)] : []);
-          const seenIds = collectIds(userMessage, ...history.map((m) => m.content), ...[...ledger.entries.values()].map((e) => e.ref.id), ...(used?.auto ?? []).map((s) => s.id), ...(used?.found ?? []).map((s) => s.id));
+          // Records a tool created or returned this turn (a new task or note) are seen, so their links keep their ids.
+          const toolOutputs = messages.flatMap((m) => m.role === 'tool' && typeof m.content === 'string' ? [m.content] : []);
+          const seenIds = collectIds(userMessage, ...history.map((m) => m.content), ...toolOutputs, ...[...ledger.entries.values()].map((e) => e.ref.id), ...(used?.auto ?? []).map((s) => s.id), ...(used?.found ?? []).map((s) => s.id));
           const idsBeforeStrip = collectIds(answerText).size;
           answerText = stripUnseenIds(answerText, seenIds);
           const linked = await checkReplyLinks(answerText, !wrapUp && i < maxRounds - 1);

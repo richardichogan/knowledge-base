@@ -64,9 +64,32 @@ async function start(): Promise<void> {
   for (const mode of pendingLaunches) openExperience(mode);
   pendingLaunches.clear();
   if (app.isPackaged) {
-    autoUpdater.checkForUpdatesAndNotify().catch((err: unknown) => {
-      console.error('Update check failed:', err);
+    let offeredVersion: string | null = null;
+    autoUpdater.on('update-downloaded', (info) => {
+      if (offeredVersion === info.version) return;
+      offeredVersion = info.version;
+      const options: Electron.MessageBoxOptions = {
+        type: 'info',
+        title: 'Athena update ready',
+        message: `Athena ${info.version} is ready to install.`,
+        detail: 'Restart now to finish updating. Choose Later to install it the next time Athena closes.',
+        buttons: ['Restart now', 'Later'],
+        defaultId: 0,
+        cancelId: 1,
+      };
+      const owner = BrowserWindow.getFocusedWindow() ?? mainWindow ?? chatWindow;
+      void (owner && !owner.isDestroyed() ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options)).then(({ response }) => {
+        if (response === 0) setImmediate(() => { autoUpdater.quitAndInstall(true, true); });
+      });
     });
+    const checkForUpdates = (): void => {
+      autoUpdater.checkForUpdates().catch((err: unknown) => {
+        console.error('Update check failed:', err);
+      });
+    };
+    checkForUpdates();
+    // Athena stays open for days, so a release published after launch must still be offered.
+    setInterval(checkForUpdates, 4 * 60 * 60 * 1000);
   }
 }
 
