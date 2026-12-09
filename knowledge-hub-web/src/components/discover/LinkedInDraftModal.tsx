@@ -172,6 +172,10 @@ export const LinkedInDraftModal: React.FC<{ itemId: string; title: string; initi
     {draft.isFetching && <p className="dc-linkedin__status" role="status">Athena is writing a short post with one enterprise IT observation where relevant...</p>}
     {draft.isError && <p className="dc-linkedin__error" role="alert">{describeApiError(draft.error)}</p>}
     {formatAvailable && draft.data && !draft.isFetching && !draft.isError && <>
+      {draft.data.reviewNote && <div className="dc-blog-verification" role="status">
+        <p>Athena&apos;s critic still objected after two rewrites. The draft is yours to edit, post or discard.</p>
+        <p>{draft.data.reviewNote}</p>
+      </div>}
       <label className="dc-linkedin__label" htmlFor="linkedin-post">Post copy</label>
       <textarea id="linkedin-post" className="dc-linkedin__copy" value={post} rows={7} autoFocus
         disabled={busy}

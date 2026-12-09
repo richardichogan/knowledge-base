@@ -18,7 +18,7 @@ import { effectiveOperationalGuidance } from '../ai/operationalGuidance.js';
 import { legacyBlogDraftStart } from './agentJobs.js';
 import { BLOG_CATEGORIES } from '../ai/blogHouseStyle.js';
 import { parsePublishBody, sendToBlog } from '../services/blogPublisher.js';
-import { withVerifiedBlogPublication } from '../services/blogJobs.js';
+import { recordBlogOverride, withVerifiedBlogPublication } from '../services/blogJobs.js';
 import { recordBlogDelivery } from '../ai/aiWorkflow.js';
 import { ConflictError, NotFoundError, ValidationError, WriteActionNotConfirmedError } from '../types/errors.js';
 import { BlueskyPostUnconfirmedError, blueskyConfigured, postToBluesky } from '../integrations/social/bluesky.js';
@@ -333,9 +333,14 @@ discoverRouter.post('/:id/blog-publish', (req: Request, res: Response, next: Nex
       const jobId = (req.body as { jobId?: unknown } | undefined)?.jobId;
       const item = await getDb().query(`SELECT id FROM content_items WHERE id=$1 AND source IN ('email','discovered-article')`, [id]);
       if (item.rows.length === 0) throw new NotFoundError('Discover item');
+      // He may publish his own draft with findings open; the editor has already named them and he confirmed.
+      let overridden = false;
+      const override = (req.body as { publishWithOpenFindings?: unknown } | undefined)?.publishWithOpenFindings === true
+        ? { used: () => { overridden = true; } } : undefined;
       const sent = await withVerifiedBlogPublication(getDb(), jobId, `discover:${id.toLowerCase()}`, post,
-        'userId' in req && typeof req.userId === 'string' ? req.userId : undefined, () => sendToBlog(post));
+        'userId' in req && typeof req.userId === 'string' ? req.userId : undefined, () => sendToBlog(post), override);
       if (sent.payload.success && typeof jobId === 'string') await recordBlogDelivery(getDb(), jobId, post.status);
+      if (sent.payload.success && overridden && typeof jobId === 'string') await recordBlogOverride(getDb(), jobId);
       if (sent.payload.success && post.status === 'published') {
         await getDb().query(`UPDATE content_items SET workflow_state='published',
           metadata=COALESCE(metadata,'{}'::jsonb) || jsonb_build_object('blogPost', jsonb_build_object('status','posted'))

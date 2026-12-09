@@ -813,6 +813,8 @@ export interface NoteExtraction {
 
 export interface SocialDraft {
   post: string;
+  /** The critic's objection when it still stood after the author's rewrites; the draft is shown regardless. */
+  reviewNote?: string;
   sourceUrl: string | null;
   sourceKind: 'email' | 'discovered-article';
   /** Whether the backend has a Bluesky app password configured. */
@@ -2488,7 +2490,7 @@ export class KnowledgeHubApi {
     return (await this.client.get<ApiResponse<string[]>>('/api/discover/blog-categories')).data;
   }
 
-  async publishBlogPost(id: string, post: Omit<BlogDraft, 'sourceUrl'> & { status: 'draft' | 'published'; jobId: string }): Promise<ApiResponse<{ editUrl: string | null; url: string | null; status: 'draft' | 'published' }>> {
+  async publishBlogPost(id: string, post: Omit<BlogDraft, 'sourceUrl'> & { status: 'draft' | 'published'; jobId: string; publishWithOpenFindings?: boolean }): Promise<ApiResponse<{ editUrl: string | null; url: string | null; status: 'draft' | 'published' }>> {
     return (await this.client.post<ApiResponse<{ editUrl: string | null; url: string | null; status: 'draft' | 'published' }>>(`/api/discover/${id}/blog-publish`, post, { timeout: CHAT_TIMEOUT_MS })).data;
   }
 
@@ -2710,7 +2712,7 @@ export class KnowledgeHubApi {
     return (await this.client.post<ApiResponse<{ theme: SparkCluster; output: SparkOutput }>>(`/api/spark-clusters/${id}/graduate`, { target }, { timeout: CHAT_TIMEOUT_MS })).data;
   }
 
-  async publishSparkThemeBlogPost(id: string, post: Omit<BlogDraft, 'sourceUrl'> & { status: 'draft' | 'published'; jobId: string }): Promise<ApiResponse<{ editUrl: string | null; url: string | null; status: 'draft' | 'published' }>> {
+  async publishSparkThemeBlogPost(id: string, post: Omit<BlogDraft, 'sourceUrl'> & { status: 'draft' | 'published'; jobId: string; publishWithOpenFindings?: boolean }): Promise<ApiResponse<{ editUrl: string | null; url: string | null; status: 'draft' | 'published' }>> {
     return (await this.client.post<ApiResponse<{ editUrl: string | null; url: string | null; status: 'draft' | 'published' }>>(`/api/spark-clusters/${id}/blog-publish`, post, { timeout: CHAT_TIMEOUT_MS })).data;
   }
 

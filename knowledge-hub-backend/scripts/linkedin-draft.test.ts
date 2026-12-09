@@ -66,6 +66,42 @@ test('short generator reserves link budget, retries oversized copy and never tru
   } finally { chat.mock.restore(); }
 });
 
+test('a critic objection goes back to the author; a post it still objects to is shown with the objection, never withheld', async t => {
+  const source = { title: 'Gateway', body: 'A public announcement with pricing.', source: 'discovered-article' as const, url: 'https://example.com/gateway' };
+  let verdicts: boolean[] = [];
+  const critic = t.mock.method(getFoundryClient('discover-editorial'), 'chat', async (_model: unknown, messages: Array<{ content: string }>) => {
+    // The critic judges against the brief and the source, and never sees its own earlier objection.
+    assert.match(messages[0]!.content, /is not grounds to reject/);
+    assert.doesNotMatch(messages[1]!.content, /editorialObjection|rejectedDraft/);
+    const pass = verdicts.shift() ?? false;
+    return JSON.stringify({ pass, reason: pass ? 'Grounded in the source.' : 'Implies a cost judgement the source does not make.' });
+  });
+  const seen: string[] = [];
+  let drafts = 0;
+  const author = mock.method(getFoundryClient('discover-linkedin'), 'chat', async (_model: unknown, messages: Array<{ content: string }>) => {
+    seen.push(messages.at(-1)!.content);
+    return JSON.stringify({ summary: `Microsoft has made the gateway generally available, draft ${++drafts}.`, observation: '' });
+  });
+  try {
+    verdicts = [false, true];
+    const rewritten = await generateShortSocialDraft(source);
+    assert.equal(rewritten.post, 'Microsoft has made the gateway generally available, draft 2.');
+    assert.equal(rewritten.reviewNote, undefined);
+    assert.doesNotMatch(seen[0]!, /editorialObjection/);
+    assert.match(seen[1]!, /"editorialObjection":"Implies a cost judgement the source does not make\."/);
+    assert.match(seen[1]!, /"rejectedDraft":"Microsoft has made the gateway generally available, draft 1\."/);
+
+    verdicts = [];
+    drafts = 0;
+    const calls = critic.mock.callCount();
+    const shown = await generateShortSocialDraft(source);
+    assert.equal(critic.mock.callCount() - calls, 3, 'the first draft and two rewrites are each reviewed');
+    assert.equal(shown.post, 'Microsoft has made the gateway generally available, draft 3.');
+    assert.equal(shown.reviewNote, 'Implies a cost judgement the source does not make.');
+    assert.equal(shown.sourceUrl, source.url);
+  } finally { author.mock.restore(); }
+});
+
 test('short draft preserves paragraph boundaries and optional observation', () => {
   assert.equal(parseLinkedInDraft(raw), `${summary}\n\n${observation}`);
   assert.equal(parseLinkedInDraft(JSON.stringify({ summary, observation: '' })), summary);

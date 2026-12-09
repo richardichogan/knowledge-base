@@ -73,19 +73,25 @@ test('targeted team revision accepts one complete protected patch set without ch
   assert.equal(teamDraft.content, '<p>I would choose this control careful.</p><p>I would record the owner clear.</p>');
 });
 
-test('a later invalid team edit rejects the entire candidate instead of partially saving an earlier edit', async () => {
+test('one unusable sentence correction is retried with the reason, then left as written, and the other corrections still apply', async () => {
   const critique = await critiqueBlogCandidate(teamDraft, teamDraft, evidence, 'editor-signature', teamCriticClient());
   const before = JSON.stringify(teamDraft);
   let calls = 0;
-  await assert.rejects(reviseBlogCandidate(teamDraft, evidence, critique, {
+  const problems: string[] = [];
+  const revised = await reviseBlogCandidate(teamDraft, evidence, critique, {
     chat: async (_model, messages) => {
       calls++;
-      const { finding } = JSON.parse(messages[1]!.content) as { finding: { id: string; before: string } };
-      return JSON.stringify({ edits: [{ id: finding.id, after: calls === 1
-        ? finding.before.replace('careful.', 'carefully.') : '<p>A whole replacement paragraph.</p>', remove: '' }] });
+      const request = JSON.parse(messages[1]!.content) as { finding: { id: string; before: string }; previousAttempt?: { problem: string } };
+      if (request.previousAttempt) problems.push(request.previousAttempt.problem);
+      return JSON.stringify({ edits: [{ id: request.finding.id, after: calls === 1
+        ? request.finding.before.replace('careful.', 'carefully.') : '<p>A whole replacement paragraph.</p>', remove: '' }] });
     },
-  }), /unsafe.*No edit was applied/);
-  assert.equal(calls, 2);
+  });
+  // The second sentence's correction was unusable twice: one retry, told why, then the job carries on without it.
+  assert.equal(calls, 3);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0]!, /unsafe or unchanged/);
+  assert.equal(revised.content, '<p>I would choose this control carefully.</p><p>I would record the owner clear.</p>');
   assert.equal(JSON.stringify(teamDraft), before);
 });
 
@@ -115,8 +121,8 @@ test('a linked sentence stays in context; only its own prose can be revised, nev
   } });
   const revised = await reviseBlogCandidate(original, evidence, critique, edit(sentence.replace(' explain ', ' explains ')));
   assert.deepEqual(revised, { ...original, content: `<p>Microsoft’s ${anchor} explains the controls.</p><p>Keep this paragraph intact.</p>` });
-  await assert.rejects(reviseBlogCandidate(original, evidence, critique, edit(sentence.replace('Autopilot overview', 'Different label'))),
-    /rejected in full/);
+  // Rewriting the source label is refused both times, so the sentence stays exactly as it was and the draft still comes back.
+  assert.deepEqual(await reviseBlogCandidate(original, evidence, critique, edit(sentence.replace('Autopilot overview', 'Different label'))), original);
   assert.equal(original.content, `<p>${sentence}</p><p>Keep this paragraph intact.</p>`);
 });
 

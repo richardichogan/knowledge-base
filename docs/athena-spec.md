@@ -1088,6 +1088,58 @@ description of the layout or with text art (boxes and arrows made of characters)
   jobs or read-only turns) and can take up to two minutes; that wait does not
   count against the time allowed for her reply.
 
+**Ariadne draws in Richard's own looks.** Before planning, she is shown his
+saved diagrams from every workstream: any he pointed at, then the two most
+worked-on of each look. She sees them in the same terms she plans in (shape,
+role header, step type, callout, border colour, size, position, grouping,
+connector style), not just boxes and fills. A diagram outside the
+conversation's workstream boundary contributes its styling only: its title,
+labels and descriptions are withheld. Excluded diagrams are never used.
+
+She chooses one look by subject, and her result names the look and the diagrams
+she followed:
+
+| Look | For | What it is |
+|---|---|---|
+| Process cards | A business process or journey | White 140 by 64 cards with a role header (Human, Agent, Pipeline, System), yellow decisions, lavender section boxes at most one level deep |
+| Agentic steps | Agents, their roles and controls | Flat 170 by 72 role-coloured steps carrying their step type, gates as decisions, typed connectors |
+| Architecture panels | A platform, architecture or operating model | Panels of cards in a tight grid, few connectors, meaning on the border colour with a legend |
+
+Rules common to all three, measured from his diagrams: 14px text (16px in
+architecture panels) with one large title; colour on the border and a neutral
+fill; solid grey connectors that are mostly unlabelled, with fixed bends only
+where a line must go round a shape; no outer frame and no coloured band behind
+a row of steps; notes as a few typed callouts and footnotes, not loose text
+boxes; descriptions only where the label cannot carry the detail. A technology
+contribution sits on or directly under the step it applies to. A shape Richard
+drew keeps its own appearance and size unless he asks for it to change.
+
+### One failed check never costs the work
+
+Three places used to turn a single failed check into an error with nothing to
+show for it. Richard is the editor in all three, so the work now reaches him.
+
+- **Socials dialog.** When the critic objects to a LinkedIn or Bluesky draft,
+  the author is given the objection and rewrites, up to twice. If the critic
+  still objects, the draft is shown with the objection as a note above it; it
+  is never withheld. The critic judges these posts against the brief the author
+  was given, so a brief interpretation the brief asks for is not grounds to
+  reject, and it ignores the hashtags and link the application adds itself.
+- **Blog team revision.** Each flagged sentence is corrected on its own. A
+  correction that cannot be used safely (unchanged, altered markup, overlapping
+  another edit, or touching protected source text) is retried once with the
+  reason. If it still fails, that sentence stays as written, the other
+  corrections apply, the job finishes and the recheck lists the sentence as
+  still flagged. If the combined corrections would damage protected source
+  content, the reviewed draft is kept exactly as it was.
+- **Publish live.** The button in the blog draft dialog is never disabled. A
+  missing title, summary, article text or valid category is said when he
+  presses it. If the review has not passed, the team is still reviewing, or the
+  draft changed since review, the confirmation names that and the open findings
+  and offers **Publish anyway**; the server accepts it for his own draft and
+  records the override, with the findings open at the time, on the draft's job.
+  Scheduled and automatic publishing keep their existing checks.
+
 A pasted screenshot is counted as an image when Athena works out how much she
 can still read in a turn. Previously its encoded data was counted as text, which
 left no room and made her refuse to read a saved diagram or document in any

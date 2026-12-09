@@ -46,7 +46,14 @@ export function jobData(id: string, subjectId: string, draft: BlogDraft, verific
   return { url: blogJobUrl(id), subjectId, draft, verification };
 }
 
-export async function assertVerifiedBlogJob(db: Pool | PoolClient, jobId: unknown, subjectId: string, post: BlogPublishBody, owner?: string): Promise<void> {
+/**
+ * Checks the draft being sent is the reviewed one. Richard may publish his own draft with the review unfinished or
+ * findings open (`allowUnverified`): he is the editor, and the editor names what is open before he confirms.
+ * Returns true when that override was needed.
+ */
+export async function assertVerifiedBlogJob(
+  db: Pool | PoolClient, jobId: unknown, subjectId: string, post: BlogPublishBody, owner?: string, allowUnverified = false,
+): Promise<boolean> {
   if (typeof jobId !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(jobId)) {
     throw new ValidationError('A verified blog draft is required before sending.');
   }
@@ -62,10 +69,25 @@ export async function assertVerifiedBlogJob(db: Pool | PoolClient, jobId: unknow
   const coverage = checkpoint?.originalDraft
     ? paragraphReviewCoverage(checkpoint.originalDraft, checkpoint.stages ?? [], signature(post))
     : ['The original paragraph review is unavailable.'];
-  if (job.status !== 'done' || !verified || post.slug || post.sourceUrl
-    || data?.['verifiedSignature'] !== signature(post) || coverage.length
-    || !checkpoint?.draft || !hasCurrentBlogEditorialReview({ ...checkpoint.draft, ...post }, checkpoint.stages ?? [])) {
+  // A slug or source URL in the body is a malformed request, not an editorial matter: it is refused either way.
+  if (post.slug || post.sourceUrl) throw new ConflictError('The current draft has not been verified. Recheck it before sending.', 'BLOG_VERIFICATION_REQUIRED');
+  const unverified = job.status !== 'done' || !verified
+    || data?.['verifiedSignature'] !== signature(post) || coverage.length > 0
+    || !checkpoint?.draft || !hasCurrentBlogEditorialReview({ ...checkpoint.draft, ...post }, checkpoint.stages ?? []);
+  if (unverified && !allowUnverified) {
     throw new ConflictError('The current draft has not been verified. Recheck it before sending.', 'BLOG_VERIFICATION_REQUIRED');
+  }
+  return unverified;
+}
+
+/** Notes on the draft's job that he published it himself with the review unfinished or findings open. */
+export async function recordBlogOverride(db: Pool, jobId: string): Promise<void> {
+  try {
+    await db.query(`UPDATE agent_jobs SET result=COALESCE(result,'{}'::jsonb) || jsonb_build_object('publishedWithOpenFindings',
+        jsonb_build_object('at', clock_timestamp(), 'issues', COALESCE(result->'data'->'verification'->'issues', '[]'::jsonb))),
+      updated_at=clock_timestamp() WHERE id=$1`, [jobId]);
+  } catch (error) {
+    console.error('[blog] The post was sent but the editor override was not recorded:', jobId, error);
   }
 }
 
@@ -76,6 +98,8 @@ export async function lockBlogSubject(client: PoolClient, subjectType: string, s
 /** Serialises deletion and recheck commissioning with the verification and external send. */
 export async function withVerifiedBlogPublication<T>(
   db: Pool, jobId: unknown, subjectId: string, post: BlogPublishBody, owner: string | undefined, send: () => Promise<T>,
+  /** Set when he chose to publish with findings open; `used` is called if the draft really was unverified. */
+  override?: { used: () => void },
 ): Promise<T> {
   const client = await db.connect();
   const key = `agent-subject:blog-source:${subjectId}`;
@@ -84,7 +108,7 @@ export async function withVerifiedBlogPublication<T>(
   try {
     await client.query('SELECT pg_advisory_lock(hashtext($1))', [key]);
     locked = true;
-    await assertVerifiedBlogJob(client, jobId, subjectId, post, owner);
+    if (await assertVerifiedBlogJob(client, jobId, subjectId, post, owner, override !== undefined)) override?.used();
     return await send();
   } finally {
     if (locked) {

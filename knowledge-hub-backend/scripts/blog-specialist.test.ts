@@ -639,4 +639,11 @@ test('publication requires the correct subject and exact verified content', asyn
   await assert.rejects(assertVerifiedBlogJob(db, id, subjectId, { ...post, content: '<p>Changed content.</p>' }), /not been verified/);
   await assert.rejects(assertVerifiedBlogJob(db, id, 'spark-theme:a0000000-0000-4000-8000-000000000002', post), /not found/);
   await assert.rejects(assertVerifiedBlogJob(db, undefined, subjectId, post), /verified blog draft/);
+  // Richard publishing his own draft with findings open: allowed, and reported as an override so it is recorded.
+  assert.equal(await assertVerifiedBlogJob(db, id, subjectId, post, undefined, true), false, 'a reviewed draft is not an override');
+  assert.equal(await assertVerifiedBlogJob(riskDb, id, subjectId, post, undefined, true), true);
+  assert.equal(await assertVerifiedBlogJob(db, id, subjectId, { ...post, content: '<p>Changed content.</p>' }, undefined, true), true);
+  // The override is his editorial call only: it never reaches someone else's draft or a malformed request.
+  await assert.rejects(assertVerifiedBlogJob(db, id, 'spark-theme:a0000000-0000-4000-8000-000000000002', post, undefined, true), /not found/);
+  await assert.rejects(assertVerifiedBlogJob(db, id, subjectId, { ...post, slug: 'injected-slug' }, undefined, true), /not been verified/);
 });

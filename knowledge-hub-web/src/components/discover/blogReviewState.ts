@@ -19,5 +19,5 @@ export function blogTeamWorking(assignment: AssignmentSummary | null | undefined
 
 export function blogTeamNotice(assignment: AssignmentSummary): string {
   const step = assignment.currentStep ? ` (${assignment.currentStep.name}: ${assignment.currentStep.title})` : '';
-  return `Athena's team is still working on this draft${step}. Publishing unlocks when the review finishes.`;
+  return `Athena's team is still working on this draft${step}. You can publish now; that stops the review.`;
 }

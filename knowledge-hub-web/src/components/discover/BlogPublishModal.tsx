@@ -92,7 +92,8 @@ function stageDetails(result: unknown): string[] {
 /** Where the draft comes from and where the post is sent; defaults to a Discover item. */
 export interface BlogPublishSource {
   key: string;
-  publish: (post: Omit<BlogDraft, 'sourceUrl'> & { status: 'draft' | 'published'; jobId: string }) => Promise<ApiResponse<PublishResult>>;
+  /** `publishWithOpenFindings`: he confirmed publishing with the review unfinished or findings open. */
+  publish: (post: Omit<BlogDraft, 'sourceUrl'> & { status: 'draft' | 'published'; jobId: string; publishWithOpenFindings?: boolean }) => Promise<ApiResponse<PublishResult>>;
   onSent?: (result: PublishResult) => void;
 }
 
@@ -331,23 +332,44 @@ export const BlogDraftEditor: React.FC<Props & { jobId: string; initial: BlogJob
     finally { setDeleting(false); }
   }
 
+  // Publish live is never disabled: he is the editor. Anything that stops a send is said when he presses it,
+  // and an unfinished review or open findings are named in the confirmation, not used to lock the button.
   async function publish(status: 'draft' | 'published'): Promise<void> {
+    if (busy) return;
+    if (!editorReady) {
+      setError('The draft editor is still getting ready. Try again in a moment.');
+      return;
+    }
+    const missing = [!value.title.trim() && 'a title', !value.summary.trim() && 'a summary', !value.content.trim() && 'the article text']
+      .filter((part): part is string => typeof part === 'string');
+    if (missing.length > 0) {
+      setError(`Add ${missing.join(' and ')} before publishing.`);
+      return;
+    }
     if (!categories.data || invalidCategories.length > 0) {
       setError('Choose only accepted blog categories before sending. Other topics belong in tags.');
       return;
     }
+    const openFindings = status === 'published' && !verified;
     if (status === 'published') {
       const warning = value.postType === 'newsletter' ? ' This is a newsletter, so subscribers will be emailed.' : '';
-      const ok = await confirmDialog(`Publish "${value.title.trim()}" live on themicrosoftcloudblog.com now?${warning}`,
-        { title: 'Publish live', confirmLabel: 'Publish live' });
+      const open = !openFindings ? ''
+        : reviewing ? ' The team is still reviewing this draft; publishing now stops that review.'
+          : job.verifiedSignature && job.verifiedSignature !== signature ? ' The draft has changed since it was reviewed and has not been rechecked.'
+            : job.verification.issues.length > 0 ? ` The review still has open findings: ${job.verification.issues.join(' ')}`
+              : ' The review has not passed for this draft.';
+      const ok = await confirmDialog(`Publish "${value.title.trim()}" live on themicrosoftcloudblog.com now?${warning}${open}`,
+        openFindings ? { title: 'Publish with the review open', confirmLabel: 'Publish anyway' } : { title: 'Publish live', confirmLabel: 'Publish live' });
       if (!ok) return;
     }
     setPublishing(true);
     setError(null);
     try {
+      // The team must not go on revising a post that is now live.
+      if (openFindings && reviewing) await stopTeamOnEdit().catch(() => undefined);
       const r = await target.publish({
         status,
-        ...post, jobId,
+        ...post, jobId, ...(openFindings && { publishWithOpenFindings: true }),
       });
       if (!r.success) throw new Error(r.error?.message ?? 'Could not publish the post.');
       setResult(r.data);
@@ -397,8 +419,7 @@ export const BlogDraftEditor: React.FC<Props & { jobId: string; initial: BlogJob
           disabled={busy || !editorReady} onClick={() => { void removeDraft(); }}>
           <TrashCan size={16} /> {deleting ? 'Deleting...' : 'Delete'}
         </button>
-        <button type="button" className="kh-dialog__button kh-dialog__button--primary"
-          disabled={!ready || !verified || busy || !editorReady || reviewing} onClick={() => { void publish('published'); }}>
+        <button type="button" className="kh-dialog__button kh-dialog__button--primary" onClick={() => { void publish('published'); }}>
           <Launch size={16} /> Publish live
         </button>
     </>}>
@@ -413,8 +434,8 @@ export const BlogDraftEditor: React.FC<Props & { jobId: string; initial: BlogJob
     </div>}
     {!verified && !reviewing && <div className="dc-blog-verification" role="status">
       <p>{job.verifiedSignature && job.verifiedSignature !== signature
-        ? 'Draft changed. Recheck before sending.'
-        : 'Review required before sending. Only major reputational risks or an incomplete review block publication.'}</p>
+        ? 'Draft changed since it was reviewed. Recheck it, or publish as it is.'
+        : 'The review has not passed for this draft. You can still publish; these findings will be shown for you to confirm first.'}</p>
       {job.verification.issues.length > 0 && <ul>{job.verification.issues.map((issue, index) => <li key={`${index.toString()}-${issue}`}>{issue}</li>)}</ul>}
     </div>}
     {verified && <p className="dc-blog-review__status" role="status">

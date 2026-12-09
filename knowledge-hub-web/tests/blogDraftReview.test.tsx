@@ -73,43 +73,45 @@ test('PROOF: polling stops once the team has finished or is paused, and when no 
   assert.equal(blogJobPollInterval(undefined, undefined), false);
 });
 
-test('PROOF: the team notice names the working role and promises publishing unlocks on its own', () => {
+test('PROOF: the team notice names the working role and says he can publish without waiting', () => {
   assert.equal(blogTeamNotice(assignment('running')),
-    "Athena's team is still working on this draft (Momus: Critic). Publishing unlocks when the review finishes.");
+    "Athena's team is still working on this draft (Momus: Critic). You can publish now; that stops the review.");
   assert.equal(blogTeamNotice(assignment('queued')),
-    "Athena's team is still working on this draft. Publishing unlocks when the review finishes.");
+    "Athena's team is still working on this draft. You can publish now; that stops the review.");
 });
 
 test('PROOF: a provisional placeholder is never shown as a failed review while the team is still working', () => {
   const html = render(provisional, assignment('running'));
   assert.match(html, /Athena&#x27;s team is still working on this draft \(Momus: Critic\)/);
-  assert.doesNotMatch(html, /Review required before sending/);
+  assert.doesNotMatch(html, /The review has not passed for this draft/);
   assert.doesNotMatch(html, /Independent verification is not complete/);
-  for (const action of ['Publish live', 'Recheck draft']) assert.equal(disabled(html, action), true, action);
+  assert.equal(disabled(html, 'Recheck draft'), true);
+  assert.equal(disabled(html, 'Publish live'), false, 'Publish live is never disabled');
   assert.doesNotMatch(html, /Save as draft/);
   assert.match(html, /Delete<\/button>/);
 });
 
-test('PROOF: a finished review is ready, but actions wait for editor protection', () => {
+test('PROOF: a finished review is ready; Publish live stays enabled while other actions wait for editor protection', () => {
   const html = render(finished, null);
   assert.match(html, /Ready to send/);
   assert.doesNotMatch(html, /still working on this draft/);
-  assert.equal(disabled(html, 'Publish live'), true);
+  assert.equal(disabled(html, 'Publish live'), false);
   assert.equal(disabled(html, 'Delete'), true);
 });
 
-test('PROOF: nothing is published while the team is still working, even if an earlier verdict was ready', () => {
+test('PROOF: Publish live stays enabled while the team is still working; the notice says publishing stops the review', () => {
   const html = render(finished, assignment('running'));
   assert.match(html, /still working on this draft/);
-  assert.equal(disabled(html, 'Publish live'), true);
+  assert.match(html, /You can publish now; that stops the review/);
+  assert.equal(disabled(html, 'Publish live'), false);
   assert.equal(disabled(html, 'Delete'), true);
 });
 
-test('PROOF: a finished review that still has issues keeps blocking with its real reasons, not a working notice', () => {
+test('PROOF: a finished review that still has issues shows its real reasons and leaves Publish live enabled', () => {
   const html = render({ ...provisional, verification: { verified: false, issues: ['A claim is unsupported.'] } }, assignment('completed'));
-  assert.match(html, /Review required before sending/);
+  assert.match(html, /The review has not passed for this draft\. You can still publish/);
   assert.match(html, /A claim is unsupported/);
   assert.doesNotMatch(html, /still working on this draft/);
-  assert.equal(disabled(html, 'Publish live'), true);
+  assert.equal(disabled(html, 'Publish live'), false);
   assert.equal(disabled(html, 'Recheck draft'), true);
 });
