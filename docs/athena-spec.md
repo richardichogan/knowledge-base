@@ -1140,6 +1140,13 @@ show for it. Richard is the editor in all three, so the work now reaches him.
   records the override, with the findings open at the time, on the draft's job.
   Scheduled and automatic publishing keep their existing checks.
 
+**Drafting from Today's posting picks.** "Draft for LinkedIn" and "Draft for
+Bluesky" open Discover with the Socials dialog for that pick. The article shown
+behind the dialog is the same pick, fetched by id whatever its state, ranking or
+the list page in view; previously Discover showed the first article in its list
+there, so the dialog and the page behind it named different articles. Nothing
+else stands in while the pick loads.
+
 A pasted screenshot is counted as an image when Athena works out how much she
 can still read in a turn. Previously its encoded data was counted as text, which
 left no room and made her refuse to read a saved diagram or document in any

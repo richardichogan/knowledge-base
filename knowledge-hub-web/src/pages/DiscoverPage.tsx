@@ -394,7 +394,10 @@ export const DiscoverPage: React.FC = () => {
     setSelectedIds(previous => { const next = new Set(previous); if (selected) next.add(id); else next.delete(id); return next; });
   };
   useEffect(() => { setSelectedIds(new Set()); setBatchMessage(''); }, [activeTab, page]);
-  const [activeItemId, setActiveItemId] = useState<string | null>(null);
+  // Opened from a link to one article (Today's posting picks): that article is the one shown behind its dialog,
+  // not whichever happens to be first in the list.
+  const [linkedItemId] = useState(() => new URLSearchParams(window.location.search).get('socialDraft'));
+  const [activeItemId, setActiveItemId] = useState<string | null>(linkedItemId);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [blogItem, setBlogItem] = useState<{ id: string; title: string; length?: 'short' | 'long' } | null>(null);
   const [linkedInItem, setLinkedInItem] = useState<{ id: string; title: string; format?: 'linkedin' | 'short' } | null>(() => {
@@ -447,6 +450,13 @@ export const DiscoverPage: React.FC = () => {
     queryFn: async () => requireApiSuccess(await (isParking ? api.getDiscoverParkingLot(page, PAGE_SIZE)
       : api.getDiscoverFeed(workflowState, undefined, page, PAGE_SIZE, undefined, 'weighted'))),
     enabled: !isInbox && !isCfps && !isWatchlists,
+    staleTime: 60_000,
+  });
+
+  const linkedItemQuery = useQuery({
+    queryKey: ['discover', 'linked-item', linkedItemId],
+    queryFn: async () => requireApiSuccess(await api.getDiscoverItem(linkedItemId ?? '')),
+    enabled: linkedItemId !== null,
     staleTime: 60_000,
   });
 
@@ -545,7 +555,13 @@ export const DiscoverPage: React.FC = () => {
     feedQuery.data?.success ? feedQuery.data.data.items.slice(0, PAGE_SIZE) : [], [feedQuery.data]);
   const listedItems = useMemo(() => items.filter((i) => !attentionIds.has(i.id)), [items, attentionIds]);
   const availableItems = [...(showBriefing ? [...briefing.standouts, ...briefing.alsoRelevant] : []), ...listedItems];
-  const exploreLive = availableItems.find(item => item.id === activeItemId) ?? availableItems[0];
+  const linkedItem = linkedItemQuery.data?.success ? linkedItemQuery.data.data ?? undefined : undefined;
+  // While the linked article is selected it is the detail shown, even when it is not on this page of the list.
+  // Until it has loaded nothing else stands in for it; only if it no longer exists does the first article show.
+  const exploreLive = availableItems.find(item => item.id === activeItemId)
+    ?? (activeItemId !== null && activeItemId === linkedItemId
+      ? linkedItem ?? (linkedItemQuery.isPending ? undefined : availableItems[0])
+      : availableItems[0]);
   const cfps = cfpQuery.data?.success ? cfpQuery.data.data : [];
   const activeCfp = cfps.find(item => item.id === activeItemId) ?? cfps[0];
   const total: number =

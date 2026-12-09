@@ -2522,6 +2522,12 @@ export class KnowledgeHubApi {
     return r.data;
   }
 
+  /** One Discover article by id, whatever its state or ranking; null when it no longer exists. */
+  async getDiscoverItem(id: string): Promise<ApiResponse<DiscoverItem | null>> {
+    const r = await this.client.get<ApiResponse<{ items: DiscoverItem[] }>>('/api/discover', { params: { id, pageSize: 1 } });
+    return r.data.success ? { success: true, data: r.data.data.items[0] ?? null } : r.data;
+  }
+
   async getDiscoverPublisherSummary(id: string): Promise<ApiResponse<{ text: string | null; origin: 'feed' | 'seo' }>> {
     return (await this.client.get<ApiResponse<{ text: string | null; origin: 'feed' | 'seo' }>>(
       `/api/discover/${encodeURIComponent(id)}/publisher-summary`, { timeout: CHAT_TIMEOUT_MS },

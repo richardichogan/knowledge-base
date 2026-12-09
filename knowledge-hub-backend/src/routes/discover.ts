@@ -386,6 +386,9 @@ const serveDiscoverFeed = (req: Request, res: Response, next: NextFunction): voi
       const format = formatParam;
       const sourceFilter = queryText(req.query['source'], 'source', DISCOVER_FILTER_MAX_LENGTH);
       const titleFilter = queryText(req.query['title'], 'title', DISCOVER_FILTER_MAX_LENGTH);
+      // One article by id, whatever its state or current ranking: a link to an article must always be able to show it.
+      const idFilter = queryText(req.query['id'], 'id', DISCOVER_FILTER_MAX_LENGTH);
+      if (idFilter !== undefined && (isParking || !UUID.test(idFilter))) throw new ValidationError('Invalid Discover item ID');
       const page = positiveInteger(req.query['page'], 'page', 1);
       const pageSize = positiveInteger(req.query['pageSize'], 'pageSize', DISCOVER_PAGE_SIZE_DEFAULT, DISCOVER_PAGE_SIZE_MAX);
       const offset = (page - 1) * pageSize;
@@ -399,7 +402,10 @@ const serveDiscoverFeed = (req: Request, res: Response, next: NextFunction): voi
       const params: unknown[] = [];
       let p = 1;
 
-      if (!isParking && !filtered && VALID_STATES.includes(state as WorkflowState)) {
+      if (idFilter) {
+        conditions.push(`ci.id = $${p++}::uuid`);
+        params.push(idFilter);
+      } else if (!isParking && !filtered && VALID_STATES.includes(state as WorkflowState)) {
         conditions.push(state === 'to-review'
           ? `(ci.workflow_state = $${p++} OR ci.workflow_state = 'published')`
           : `ci.workflow_state = $${p++}`);
@@ -418,7 +424,7 @@ const serveDiscoverFeed = (req: Request, res: Response, next: NextFunction): voi
       if (filtered) {
         conditions.push(`ci.published_at >= NOW()-INTERVAL '7 days'`);
         conditions.push(`(ci.workflow_state IN ('shelved','archived') OR (${interests.eligible})=0)`);
-      } else if (!isParking && state === 'to-review') conditions.push(`(${interests.eligible})>0`);
+      } else if (!isParking && !idFilter && state === 'to-review') conditions.push(`(${interests.eligible})>0`);
 
       // Ranking for a format lists only articles that suit it, strongest fit first, then by rank.
       if (format !== undefined) conditions.push(`${formatFitSql('ci', format)} >= 1`);
