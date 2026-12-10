@@ -1,4 +1,12 @@
-import { parseScriptVisuals, scriptVisualSource, visualSourceCurrent, visualSpokenText, SCRIPT_VISUAL_SOURCE_BUDGET, type ScriptVisuals, type VisualScriptBlock } from './scriptVisuals.js';
+import { parseScriptVisuals, scriptVisualSource, visualSourceCurrent, SCRIPT_VISUAL_SOURCE_BUDGET, type ScriptVisuals, type VisualScriptBlock } from './scriptVisuals.js';
+
+/** True when the script was edited after this result was designed; it still applies. */
+export function scriptVisualResultOutdated(result: ScriptVisualJobResult, blocks: VisualScriptBlock[]): boolean {
+  return result.sections.some(draft => {
+    const section = blocks.find(block => block.id === draft.section.id && block.props?.scriptSection);
+    return !!section && !visualSourceCurrent(draft.visuals.source, section);
+  });
+}
 
 export const SCRIPT_VISUAL_SPECIALIST = 'script-visual-designer';
 export const SCRIPT_VISUAL_MAX_SECTIONS = 20;
@@ -59,12 +67,10 @@ export function parseScriptVisualJobResult(value: unknown, noteId: string): Scri
 export function scriptVisualJobEdits(result: ScriptVisualJobResult, blocks: VisualScriptBlock[]): ScriptVisualJobEdit[] {
   return result.sections.flatMap(draft => {
     const section = blocks.find(block => block.id === draft.section.id && block.props?.scriptSection);
-    if (!section || !visualSourceCurrent(draft.visuals.source, section)
-      || visualSpokenText(section.content) !== visualSpokenText(draft.section.content)) {
-      throw new Error('A source section changed or was removed. The pending result is retained; generate a new result for the changed script.');
-    }
+    if (!section) throw new Error('A source section was removed. The pending result is retained; generate a new result for the current script.');
     const current = section.props?.scriptVisuals ?? '';
-    const visuals = parseScriptVisuals(draft.visuals, section);
+    // A result designed before the script was edited still applies; its cues are checked only against the text they were designed for.
+    const visuals = parseScriptVisuals(draft.visuals, visualSourceCurrent(draft.visuals.source, section) ? section : undefined);
     if (current === JSON.stringify(visuals)) return [];
     if (current !== draft.expectedVisuals) throw new Error('Section visuals changed after this request. Nothing was overwritten; the pending result is retained.');
     return [{ action: 'set_script_visuals' as const, sectionId: draft.section.id,

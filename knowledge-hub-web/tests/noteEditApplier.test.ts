@@ -68,9 +68,10 @@ test('visual-only edits preserve the section, rich spoken blocks and unrelated m
   assert.equal(editor.document[0]?.props?.['textColor'], 'default');
   assert.equal(JSON.parse(String(editor.document[0]?.props?.['scriptVisuals'])).scenes[0].presenterLayout, true);
   assert.equal(apply([edit], true).applied, 0);
+  // Rewording the script does not block the edit; only a removed section or independently changed visuals do.
   const changed = fixture([{ ...section, children: [{ id: 'spoken', type: 'paragraph', content: [text('New wording.')] }] }]);
-  assert.equal(changed.apply([edit], true).applied, 0);
-  assert.equal(changed.editor.document[0]?.props?.['scriptVisuals'], '');
+  assert.equal(changed.apply([edit], true).applied, 1);
+  assert.equal(JSON.parse(String(changed.editor.document[0]?.props?.['scriptVisuals'])).scenes[0].id, 'scene');
 });
 
 function visualDraft(section: Block) {
@@ -107,14 +108,19 @@ test('all sections are preflighted before applying a pending result, including l
   const result = parseScriptVisualJobResult({ noteId: 'note', sections: [visualDraft(first), visualDraft(second)] }, 'note');
   const { editor, apply } = fixture([first, second]);
   const edits = scriptVisualJobEdits(result, editor.document);
-  editor.document[1]!.children![0]!.content = [text('Changed after the result was read.')];
-  assert.throws(() => scriptVisualJobEdits(result, editor.document), /changed|removed/);
+  // An edited script still takes the result; visuals changed since the request refuse the whole batch.
+  editor.document[1]!.children![0]!.content = [text('Reworded after the result was read.')];
+  assert.equal(scriptVisualJobEdits(result, editor.document).length, 2);
+  const draft = visualDraft(second).visuals;
+  const revised = JSON.stringify({ ...draft, scenes: [{ ...draft.scenes[0], title: 'Independently revised' }] });
+  editor.document[1]!.props!['scriptVisuals'] = revised;
+  assert.throws(() => scriptVisualJobEdits(result, editor.document), /visuals changed/);
   const applied = apply(edits, true);
   assert.equal(applied.applied, 0);
   assert.equal(applied.failed.length, 1);
   assert.equal(editor.document[0]!.props!['scriptVisuals'], '');
-  assert.equal(editor.document[1]!.props!['scriptVisuals'], '');
-  assert.throws(() => scriptVisualJobEdits(result, [first]), /changed|removed/);
+  assert.equal(editor.document[1]!.props!['scriptVisuals'], revised);
+  assert.throws(() => scriptVisualJobEdits(result, [first]), /removed/);
 });
 
 test('pending results reject foreign notes, duplicate sections, invalid cues and independently changed visuals', () => {
@@ -133,7 +139,7 @@ test('pending results reject foreign notes, duplicate sections, invalid cues and
   assert.throws(() => scriptVisualJobEdits(result, [changed]), /visuals changed/);
   const renamed = structuredClone(section);
   renamed.content = [text('New chapter')];
-  assert.throws(() => scriptVisualJobEdits(result, [renamed]), /changed/);
+  assert.equal(scriptVisualJobEdits(result, [renamed]).length, 1);
   assert.throws(() => scriptVisualSnapshot({ ...section, type: 'paragraph' }), /populated/);
   assert.throws(() => parseScriptVisualJobResult({ ...raw, sections: [] }, 'note'), /belong/);
 });

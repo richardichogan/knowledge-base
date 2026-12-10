@@ -336,10 +336,10 @@ export function checkEditsAgainstNote(edits: NoteEditProposal[], blocks: NoteBlo
     }
     if (e.action === 'set_script_visuals') {
       const section = blocks.find(block => block.id === e.sectionId && block.props?.scriptSection);
-      if (!script || !section || !e.visuals || !visualSourceCurrent(e.visuals.source, section)) {
-        problems.push(`edit ${label(i)}: the visual source section changed or is unavailable`);
+      if (!script || !section || !e.visuals) {
+        problems.push(`edit ${label(i)}: the visual source section is unavailable`);
       } else {
-        try { parseScriptVisuals(e.visuals, section); }
+        try { parseScriptVisuals(e.visuals, visualSourceCurrent(e.visuals.source, section) ? section : undefined); }
         catch (error) { problems.push(error instanceof Error ? error.message : 'Invalid visuals'); }
       }
       return;

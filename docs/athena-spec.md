@@ -564,6 +564,9 @@ are shown. Editing a script never withholds its visuals: a visual whose cue phra
 reworded appears at the start of its paragraph, one whose paragraph was removed follows
 the previous visual, and a section with no spoken text presents none. The section
 preview notes that the script changed; updating the visuals is the author's choice.
+Changing the theme or presenter layout, and applying a saved Ariadne result, also work
+on an edited script. Applying is refused only when the section was removed or its
+visuals changed since the request; the review notes when the script was edited since.
 While a script shows its presentation tools, the editor marks the text each visual is
 tied to: a solid teal underline where a slide starts on a phrase, a dotted underline
 for a build step, and a ▸ marker where a visual starts at a paragraph (amber when its

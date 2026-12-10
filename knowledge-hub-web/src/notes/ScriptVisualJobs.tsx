@@ -11,7 +11,7 @@ import { AppDialog } from '../components/AppDialog';
 import { ScriptVisualPreview } from '../features/autocue/ScriptVisualPreview';
 import { applyNoteEdits } from '../utils/noteEditApplier';
 import { getActiveBlockNoteEditor, getActiveNoteId, runNoteAction } from '../utils/activeBlockNoteEditor';
-import { parseScriptVisualJobResult, scriptVisualJobEdits, SCRIPT_VISUAL_SPECIALIST, type ScriptVisualJobResult } from '../../../knowledge-hub-backend/src/utils/scriptVisualJobs';
+import { parseScriptVisualJobResult, scriptVisualJobEdits, scriptVisualResultOutdated, SCRIPT_VISUAL_SPECIALIST, type ScriptVisualJobResult } from '../../../knowledge-hub-backend/src/utils/scriptVisualJobs';
 import { visualSpokenText, readSectionVisuals } from '../../../knowledge-hub-backend/src/utils/scriptVisuals';
 import type { AgentJob } from '../types/agentJobs';
 
@@ -57,10 +57,12 @@ export function useScriptVisualJobs({ editor, noteId, save, disabled }: {
   let result: ScriptVisualJobResult | null = null;
   let conflict: string | null = null;
   let editCount = 0;
+  let scriptEdited = false;
   try {
     if (selected?.status === 'done') {
       result = parseScriptVisualJobResult(selected.result, noteId);
       editCount = scriptVisualJobEdits(result, editor.document).length;
+      scriptEdited = scriptVisualResultOutdated(result, editor.document);
     }
   } catch (failure) { conflict = describeApiError(failure); }
   useEffect(() => { window.dispatchEvent(new Event('athena:script-visual-context')); }, [reviewId, selected?.status, conflict, revision]);
@@ -116,7 +118,7 @@ export function useScriptVisualJobs({ editor, noteId, save, disabled }: {
     </>}>
     <div className="kh-script-visual-review" data-visual-job={reviewId}
       data-visual-job-status={selected?.status ?? 'loading'} data-visual-job-conflict={conflict ?? ''}>
-      <p>These are saved results, not changes to your script. Apply replaces only the requested section visuals, after checking the current source. Spoken text and unrelated work are preserved.</p>
+      <p>These are saved results, not changes to your script. Apply replaces only the requested section visuals, unless they changed since this request. Spoken text and unrelated work are preserved.</p>
       {completed.length > 1 && <label>Saved result
         <select value={selected?.status === 'done' ? selected.id : ''} disabled={applying} onChange={event => { setReviewId(event.target.value); setError(null); }}>
           {selected?.status !== 'done' && <option value="">Choose a completed result</option>}
@@ -131,6 +133,7 @@ export function useScriptVisualJobs({ editor, noteId, save, disabled }: {
       {conflict && <p role="alert">{conflict}</p>}
       {error && <p role="alert">{error}</p>}
       {result && !conflict && !editCount && <p role="status">This result already matches the open editor. It will not be applied again.</p>}
+      {result && !conflict && editCount > 0 && scriptEdited && <p role="status">The script was edited after this result was designed. You can still apply it; a visual whose phrase changed appears at the start of its paragraph.</p>}
       {result && result.skipped.length > 0 && <p role="status">Not designed, because {result.skipped.length === 1 ? 'it has' : 'they have'} no spoken text: {result.skipped.map(name => `“${name}”`).join(', ')}.</p>}
       {result && result.sections.map((draft, index) => {
         // Presentation-global numbering: the draft's scene counts stand in for the sections it regenerates,

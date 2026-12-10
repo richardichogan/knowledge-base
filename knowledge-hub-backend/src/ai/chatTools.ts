@@ -23,7 +23,7 @@ import { ACTIVITY_GROUPS, queryApplicationActivity } from '../services/applicati
 import { readRepoTagMappings } from '../routes/repoMappings.js';
 import { readRepoProjectMappingConfig } from '../routes/repoProjectMappings.js';
 import { queueScriptVisuals, readScriptVisualJob } from '../services/scriptVisualJobs.js';
-import { scriptVisualJobEdits, SCRIPT_VISUAL_SPECIALIST } from '../utils/scriptVisualJobs.js';
+import { scriptVisualJobEdits, scriptVisualResultOutdated, SCRIPT_VISUAL_SPECIALIST } from '../utils/scriptVisualJobs.js';
 import { listAgentJobs } from '../agents/engine.js';
 import { readAgents } from '../agents/agentProfiles.js';
 import { getSkill, listSkills } from './skills.js';
@@ -2182,12 +2182,13 @@ export async function executeToolCall(
               try { application = scriptVisualJobEdits(result, saved.blocks as VisualScriptBlock[]).length ? 'pending' : 'matches-current'; }
               catch (error) { application = 'conflict'; conflict = error instanceof Error ? error.message : 'The source changed.'; }
               const draft = result.sections.find(item => item.section.id === args['sectionId']);
-              if (!args['sectionId']) return { jobId, application, conflict,
+              const scriptEditedSince = scriptVisualResultOutdated(result, saved.blocks as VisualScriptBlock[]);
+              if (!args['sectionId']) return { jobId, application, conflict, scriptEditedSince,
                 sections: result.sections.map(item => ({ sectionId: item.section.id, title: item.section.content, scenes: item.visuals.scenes.length })),
                 note: 'Read a section by id for the full retained scenes and source. Generation alone never applies visuals; matches-current compares this result with the saved script now.' };
               if (!draft) throw new ValidationError('Choose a section in this pending result.');
-              return { jobId, application, conflict, section: draft.section, visuals: draft.visuals, grammar: VISUAL_GRAMMAR,
-                note: 'This is retrieved retained generation content. Use current section reads for the saved editor state. Images require separate image evidence.' };
+              return { jobId, application, conflict, scriptEditedSince, section: draft.section, visuals: draft.visuals, grammar: VISUAL_GRAMMAR,
+                note: 'This is retrieved retained generation content. scriptEditedSince means the script was edited after this result was designed: it can still be applied, and a visual whose phrase changed then appears at the start of its paragraph. Use current section reads for the saved editor state. Images require separate image evidence.' };
             }
             if (turn.readOnly || !turn.noteEdits || turn.noteEdits.length) throw new ValidationError('Finish pending editor changes and explicitly approve this result in an editable turn.');
             const edits = scriptVisualJobEdits(result, saved.blocks as VisualScriptBlock[]);

@@ -242,11 +242,11 @@ function parse(editor: Editor, markdown: string, script = false): Block[] {
 
 function validatedVisualEdit(blocks: Block[], edit: NoteEdit, script: boolean) {
   const section = blocks.find(block => block.id === edit.sectionId && block.props?.scriptSection);
-  if (!script || !section || !edit.visuals || !visualSourceCurrent(edit.visuals.source, section)
-    || (section.props.scriptVisuals ?? '') !== edit.expectedVisuals) {
-    throw new Error('The script section or its visuals changed while Ariadne was designing. Nothing was overwritten; request an updated plan.');
+  if (!script || !section || !edit.visuals || (section.props.scriptVisuals ?? '') !== edit.expectedVisuals) {
+    throw new Error('The script section was removed or its visuals changed since this request. Nothing was overwritten; request an updated plan.');
   }
-  return { section, visuals: parseScriptVisuals(edit.visuals, section) };
+  // Editing the script never blocks its visuals: cues are checked against the text only while it is the text they were designed for.
+  return { section, visuals: parseScriptVisuals(edit.visuals, visualSourceCurrent(edit.visuals.source, section) ? section : undefined) };
 }
 
 function validatedDemoEdit(blocks: Block[], edit: NoteEdit, script: boolean) {

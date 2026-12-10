@@ -10,7 +10,7 @@ import { preserveScriptSelection } from './scriptSectionSelection';
 import { applyNoteEdits } from '../utils/noteEditApplier';
 import { getDesktop } from '../types/desktop';
 import { scriptBackspace } from './scriptBackspace';
-import { parseScriptVisuals, readSectionVisuals, visualSourceCurrent } from '../../../knowledge-hub-backend/src/utils/scriptVisuals';
+import { readSectionVisuals } from '../../../knowledge-hub-backend/src/utils/scriptVisuals';
 import { useScriptVisualJobs } from './ScriptVisualJobs';
 import { createScriptCueMarkerPlugin, scriptCueMarkerKey } from './scriptCueMarkers';
 import { confirmDialog } from '../services/appDialogs';
@@ -189,10 +189,6 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
           const edits = editor.document.flatMap(block => {
             if (block.type !== 'heading' || !block.props.scriptSection) return [];
             const visuals = readSectionVisuals(block);
-            if (visuals?.scenes.length) {
-              parseScriptVisuals(visuals, block);
-              if (!visualSourceCurrent(visuals.source, block)) throw new Error('Update the stale section visuals before changing the presenter layout.');
-            }
             return visuals?.scenes.length ? [{
               action: 'set_script_visuals' as const, sectionId: block.id,
               expectedVisuals: block.props.scriptVisuals,
@@ -216,10 +212,6 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
             const edits = editor.document.flatMap(block => {
               if (block.type !== 'heading' || !block.props.scriptSection) return [];
               const visuals = readSectionVisuals(block);
-              if (visuals?.scenes.length) {
-                parseScriptVisuals(visuals, block);
-                if (!visualSourceCurrent(visuals.source, block)) throw new Error('Update the stale section visuals before changing the visual theme.');
-              }
               return visuals?.scenes.length ? [{
                 action: 'set_script_visuals' as const, sectionId: block.id,
                 expectedVisuals: block.props.scriptVisuals,
