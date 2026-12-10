@@ -93,7 +93,7 @@ registerSpecialist({
   run: async ({ db, jobId, attempt, subjectId, input, progress, signal }) => {
     const origin = (await db.query<{ requested_by: 'app' | 'chat'; conversation_id: string | null; session_exists: boolean }>(
       `SELECT j.requested_by,j.conversation_id,s.id IS NOT NULL AS session_exists
-         FROM agent_jobs j LEFT JOIN ai_chat_sessions s ON s.id=j.conversation_id WHERE j.id=$1`, [jobId])).rows[0];
+         FROM agent_jobs j LEFT JOIN ai_chat_sessions s ON s.id::text=j.conversation_id WHERE j.id=$1`, [jobId])).rows[0];
     if (!origin || origin.requested_by === 'chat' && (!origin.conversation_id || !origin.session_exists)) {
       throw new ValidationError('The originating chat is unavailable; its source exclusions cannot be checked.');
     }
