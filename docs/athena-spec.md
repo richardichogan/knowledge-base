@@ -612,7 +612,11 @@ next-steps section, and direct language without hedging. For the visuals,
 Ariadne applies the playbook in every theme: action titles that state the
 conclusion, one idea per scene, at most 30 visible words, 3-5 parallel
 supporting points, no dense tables (at most 4 rows and 3 columns), the picture
-that makes the conclusion unavoidable, and no decoration. The palette is one
+that makes the conclusion unavoidable, and no decoration. She also fits each scene
+to what is said: the section's central question, answer and call to action each get a
+scene or reveal; a title states the point made at its cue, not a later one; events in
+order are a flow; enumerated items and questions for the audience stay on the slide;
+and a relationship is drawn once per deck. The palette is one
 base and one accent: the renderer draws every role tone in the theme's accent
 and keeps only the warning tone distinct, so saved scenes follow it too.
 
