@@ -6,6 +6,7 @@ import { parseNoteContent } from '../utils/noteContent.js';
 import { readSectionVisuals, visualSourceBlocks, visualSpokenText, SCRIPT_VISUAL_INSTRUCTION_LIMIT, type ScriptVisualScene, type VisualScriptBlock } from '../utils/scriptVisuals.js';
 import { parseScriptVisualJobResult, SCRIPT_VISUAL_MAX_SECTIONS, SCRIPT_VISUAL_SPECIALIST, scriptVisualSnapshot, type ScriptVisualDraft, type ScriptVisualJobResult } from '../utils/scriptVisualJobs.js';
 import { designScriptVisuals, scriptVisualGraphContext, type ScriptVisualPriorForm } from './scriptVisualDesigner.js';
+import type { VisualRecipeType } from '../utils/visualRecipes.js';
 import { resolveCanonical } from './knowledge/reader.js';
 import { isExcluded } from './knowledge/exclusions.js';
 
@@ -128,11 +129,14 @@ export async function runScriptVisualJob(context: SpecialistContext): Promise<Sp
   for (const [index, section] of snapshots.entries()) {
     context.signal.throwIfAborted();
     context.progress(`Designing section ${index + 1} of ${snapshots.length}. The script remains unchanged.`);
+    const recipeScenes = new Map<string, VisualRecipeType>();
     const visuals = await designScriptVisuals(section, String(input['instruction']), context.signal,
       section.id === input['openingSectionId'], graphNeighbours, section.id === input['closingSectionId'], priorDeckForms,
-      context.db, initialExcluded, input['theme'] as ScriptVisualScene['theme']);
+      context.db, initialExcluded, input['theme'] as ScriptVisualScene['theme'], recipeScenes);
     await assertUnchanged();
     for (const scene of visuals.scenes) {
+      const recipe = recipeScenes.get(scene.id);
+      if (recipe) priorDeckForms.push({ sectionTitle: String(section.content ?? ''), sceneTitle: scene.title, patternType: `recipe:${recipe}` });
       const deck = scene.composition?.deck;
       if (deck) priorDeckForms.push({ sectionTitle: String(section.content ?? ''), sceneTitle: scene.title, patternType: `deck:${deck.layout}` });
       const pattern = scene.composition?.pattern;

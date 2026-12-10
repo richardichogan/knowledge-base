@@ -616,7 +616,15 @@ that makes the conclusion unavoidable, and no decoration. She also fits each sce
 to what is said: the section's central question, answer and call to action each get a
 scene or reveal; a title states the point made at its cue, not a later one; events in
 order are a flow; enumerated items and questions for the audience stay on the slide;
-and a relationship is drawn once per deck. The palette is one
+and a relationship is drawn once per deck. In the Imagine theme she also gives each
+section one idea scene that enacts its point rather than listing it. Two **builds** are
+available for that, each used at most once in a presentation: **gather** (drawn subjects
+start scattered, glide into one row, and the outcome lands among them) and **unpack** (a
+plain process whose last step is ringed, then opened into a panel of what it really
+contains, with an optional interruption and verdict). Ariadne names only the subjects
+and the beat each lands on; the engine places and animates them and saves ordinary
+placed nodes and states, so builds present on existing Desktop versions and stay
+readable and editable by Athena like any other scene. The palette is one
 base and one accent: the renderer draws every role tone in the theme's accent
 and keeps only the warning tone distinct, so saved scenes follow it too.
 

@@ -3,6 +3,7 @@ import { NotFoundError, ValidationError } from '../types/errors.js';
 import { parseScriptVisuals, readSectionVisuals, scriptVisualSource, visualSourceBlocks, SCRIPT_VISUAL_SOURCE_BUDGET, SCRIPT_VISUAL_INSTRUCTION_LIMIT, VISUAL_GRAMMAR, type ScriptVisuals, type ScriptVisualScene, type VisualScriptBlock } from '../utils/scriptVisuals.js';
 import { VISUAL_PATTERN_GUIDE } from '../utils/visualPatterns.js';
 import { VISUAL_DECK_GUIDE, VISUAL_DECK_LAYOUTS, visualDeckText } from '../utils/visualDeck.js';
+import { expandVisualRecipe, VISUAL_RECIPE_GUIDE, type VisualRecipeType } from '../utils/visualRecipes.js';
 import { PRESENTATION_VISUAL_PLAYBOOK } from '../utils/presentationPlaybook.js';
 import { findModelChoice } from '../ai/modelChoices.js';
 import { generateScriptVisualImage } from './scriptVisualImages.js';
@@ -52,7 +53,8 @@ SAY IT WHEN IT IS SAID: a scene's title and focus state the point made at its cu
 ORDER IS A FLOW: events that happen one after another (proposed, approved, then something changes) are a flow or stages in spoken order. A hub, tree or stack is for parts that hold at the same time.
 KEEP WHAT IS ENUMERATED: when the narration lists concrete things (the activities a party performs, criteria, deliverables), show those items, each revealed on its own phrase; never replace the list with a generic diagram of the parties involved.
 WORDS TO USE: when the narration gives the audience words to say, such as questions to ask a customer, show them as short questions of at most six words, not noun labels, under a heading that names the list.
-DRAW A RELATIONSHIP ONCE: do not redraw a relationship that priorDeckForms already shows, such as the same two partners combining. Show what this section adds.`;
+DRAW A RELATIONSHIP ONCE: do not redraw a relationship that priorDeckForms already shows, such as the same two partners combining. Show what this section adds.
+ONE CASE: when the narration works through a named example, such as one customer complaint, label later scenes with that example's own nouns rather than abstractions.`;
 
 export interface ScriptVisualNeighbour { title: string; type: string; relationship: string; direction: 'from-script' | 'to-script' }
 export interface ScriptVisualLinkedSubject { type: string; title: string; summary: string }
@@ -119,7 +121,9 @@ export async function scriptVisualNarration(section: VisualScriptBlock, db: Pool
 
 export async function designScriptVisuals(section: VisualScriptBlock, instruction: string, signal?: AbortSignal, opening = false,
   graphNeighbours: ScriptVisualNeighbour[] = [], closing = false, priorDeckForms: ScriptVisualPriorForm[] = [],
-  db: Pool = getDb(), excluded: ReadonlySet<string> = new Set(), scriptTheme?: ScriptVisualScene['theme']): Promise<ScriptVisuals> {
+  db: Pool = getDb(), excluded: ReadonlySet<string> = new Set(), scriptTheme?: ScriptVisualScene['theme'],
+  /** Filled with the scenes designed as builds (scene id to build type), which the saved scene no longer records. */
+  recipeScenes: Map<string, VisualRecipeType> = new Map()): Promise<ScriptVisuals> {
   const budget = AbortSignal.timeout(DESIGN_TIMEOUT_MS);
   signal = signal ? AbortSignal.any([signal, budget]) : budget;
   const blocks = visualSourceBlocks(section);
@@ -204,6 +208,8 @@ TWO FAMILIES OF FORM. (1) Pictures: the pattern compositions described above, in
 Deck layouts and their exact shapes: ${JSON.stringify(Object.fromEntries(Object.entries(VISUAL_DECK_GUIDE).filter(([key]) => key !== 'rule')))}
 PREFER THE PACK'S LAYOUTS. This deck is recognised by its structured slides, so reach for a deck layout first and use a picture only when the idea is a true relationship no layout shows: a lifecycle (cycle), contributions combining (converge) or a breakdown (tree). At most ${MAX_SECTION_PICTURES} picture per section. A process seen from two or more perspectives is lanes. Work across time is a roadmap. Levels are tiers. Topics sorted under headings are cards with direction "columns" and a label on every group, closed by a footnote band. Items compared on the same attributes are a table. Stated numbers are figures or kpis. Parallel ideas that deserve a symbol are icons. The line the audience must remember is a statement, or photos when it is about people. Old against new is a contrast. Things resting on other things are a stack. A motion whose stages each carry their own actions is stages. A genuine two-dimension sort is a matrix. A chapter moment or the demo is a split.
 EVERY SECTION needs at least one scene beyond steps, columns and agenda; a section made only of those is a document, not a presentation.
+ONE IDEA SCENE PER SECTION. A deck made only of tidy layouts is correct and forgettable. In every section pick the one point the audience should still remember tomorrow and give it a scene that enacts the point instead of listing it: separate things coming together, a simple-looking step opening to show what it hides, a path walked one step at a time, a contrast the eye cannot miss. Use a build (below), a picture, or a statement on a dark surface for that scene, and keep the section's other scenes as layouts. Never fall back to icons, cards or a table for the section's main point when one of these fits.
+BUILDS. composition {"label":"section name","imagePrompt":"","nodes":[],"links":[],"recipe":{...}}: the engine places and animates everything, so give no coordinates. A build may carry up to ${MAX_STRUCTURED_WORDS} words, does not count as a picture, and is used at most once in a section and once in the whole presentation (priorDeckForms shows "recipe:<type>" when one is spent). Every reveal in a build is the number of the scene item whose cue triggers it (0 means with the scene), never decreasing in the order the build lists them, so give the scene one item per beat. Builds: ${JSON.stringify(VISUAL_RECIPE_GUIDE)}
 THE VOICE LEADS: a deck layout carries labels of one to five words and details of at most eight; never a sentence lifted from the narration. Title, subtitle, section label and every visible string together stay within ${MAX_VISIBLE_WORDS} words, except in the structured layouts (${[...STRUCTURED_DECK_LAYOUTS].join(', ')}), whose grid is the content: those may carry up to ${MAX_STRUCTURED_WORDS} words, with at most ${MAX_TABLE_ROWS} table rows and ${MAX_TABLE_COLUMNS} columns, and should use that room for a full grid rather than two or three boxes.
 HIERARCHY AND MOVEMENT: build each scene in 2–5 beats that follow the voice. Give each row, card, layer, side or quadrant the reveal of the item that speaks about it, so it is lit while it is spoken and the earlier ones step back; do not reveal everything at 0. Colour and symbol by meaning using tone and icon, and make one element the focus.
 VARIETY ACROSS THE DECK: never use the same form in consecutive scenes, and do not use a form that priorDeckForms already shows twice ("deck:<layout>" or a pattern type) when another form fits. deckLayoutsUsedUp lists the deck layouts this presentation has already used ${MAX_FORM_USES} times: never use one of those for a new scene. Use 2–4 scenes per section; a section of twelve or more spoken blocks may use 5.
@@ -233,9 +239,23 @@ Deck scenes carry no imagery: imageUrl "", imagePrompt "". Title and close scene
     try {
       const parsed: unknown = JSON.parse(reply.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
       const drafted: unknown = parsed && typeof parsed === 'object' && 'scenes' in parsed ? parsed.scenes : undefined;
+      // A build is expanded into placed nodes here, so everything after this point sees an ordinary composition.
+      const recipes = new Map<string, VisualRecipeType>();
+      const scenes: unknown = !imagine || !Array.isArray(drafted) ? drafted : drafted.map((raw: unknown) => {
+        if (!raw || typeof raw !== 'object') return raw;
+        const draft = raw as Record<string, unknown>;
+        const composition = draft['composition'];
+        if (!composition || typeof composition !== 'object' || !('recipe' in composition) || composition.recipe === undefined) return { ...draft, theme: 'imagine' };
+        try {
+          const built = expandVisualRecipe(composition.recipe, Array.isArray(draft['items']) ? draft['items'].length : 0);
+          recipes.set(String(draft['id']), built.type);
+          return { ...draft, theme: 'imagine', composition: { label: 'label' in composition ? composition.label : '', imagePrompt: '', nodes: built.nodes, links: built.links } };
+        } catch (error) {
+          throw new Error(`Scene "${String(draft['id'])}": ${error instanceof Error ? error.message : 'Invalid build.'}`);
+        }
+      });
       // Deck layouts are only valid on Imagine scenes, and the designer never states the theme: apply the script's before validating.
-      plan = parseScriptVisuals({ version: 1, source, scenes: imagine && Array.isArray(drafted)
-        ? drafted.map((scene: unknown) => scene && typeof scene === 'object' ? { ...scene, theme: 'imagine' } : scene) : drafted }, section);
+      plan = parseScriptVisuals({ version: 1, source, scenes }, section);
       const sectionPresenterLayout = existing?.scenes[0]?.presenterLayout;
       const changesPresenterLayout = /\b(presenter\s+layout|full[- ]frame|video\s+space|presenter\s+placeholder)\b/i.test(instruction);
       for (const scene of plan.scenes) {
@@ -301,6 +321,19 @@ Deck scenes carry no imagery: imageUrl "", imagePrompt "". Title and close scene
           }
           usedForms.push(layout);
           previousPatternType = layout;
+          previousFocusLabel = '';
+          previousFocusAsset = '';
+          continue;
+        }
+        const recipe = recipes.get(scene.id);
+        if (recipe) {
+          // A build's geometry is the engine's, so only its word budget and its once-per-deck rule are checked.
+          const form = `recipe:${recipe}`;
+          const buildWords = [scene.title, scene.subtitle, composition.label, ...composition.nodes.flatMap(node => [node.label, node.detail])].join(' ').trim().split(/\s+/).length;
+          if (buildWords > MAX_STRUCTURED_WORDS) flag(`Scene "${scene.id}" has ${buildWords} visible words. Reduce to at most ${MAX_STRUCTURED_WORDS}: short labels the narration expands on.`);
+          if ([...priorForms, ...usedForms].includes(form)) flag(`Scene "${scene.id}" repeats the ${recipe} build, which this presentation has already used. A build lands once: use the other build, a picture or a deck layout here.`);
+          usedForms.push(form);
+          previousPatternType = form;
           previousFocusLabel = '';
           previousFocusAsset = '';
           continue;
@@ -451,6 +484,8 @@ Deck scenes carry no imagery: imageUrl "", imagePrompt "". Title and close scene
       }
       if (newPrompts.size > MAX_NEW_IMAGES) flag('Use no more than two distinct Sunburst illustration briefs per section.');
       if (problems.length) throw new Error(problems.join('\n'));
+      recipeScenes.clear();
+      for (const [id, type] of recipes) recipeScenes.set(id, type);
       break;
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Invalid visual data';
