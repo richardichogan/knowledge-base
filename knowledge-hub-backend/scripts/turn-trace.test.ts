@@ -19,7 +19,9 @@ test('false action refusals are caught and name the write tools to load, while o
   assert.equal(deniesEditingCapability("I can't save the reflection note from this turn because the note-creation tool isn't available here"), true);
   assert.deepEqual(deniedWriteTools("I can't add the task to Plan from this turn"), ['create_task', 'update_task']);
   assert.deepEqual(deniedWriteTools("I can't save the reflection note"), ['create_note_draft', 'update_note']);
-  for (const ok of ["I couldn't find any notes about Falk.", "I can't see any meetings tomorrow.", "Done. I've added both tasks to your Inbox."]) {
+  assert.equal(deniesEditingCapability("I can't complete the task from this turn"), true);
+  for (const ok of ["I couldn't find any notes about Falk.", "I can't see any meetings tomorrow.", "Done. I've added both tasks to your Inbox.",
+    'No page checkpoint was validated, so I cannot give a complete critique.']) {
     assert.equal(deniesEditingCapability(ok), false, ok);
   }
 });

@@ -50,7 +50,8 @@ export function deniesDiagramSave(reply: string): boolean {
   return /\bI\s+(?:have\s+not|haven['’]t|did\s+not|didn['’]t)\s+(?:actually\s+)?(?:done\s+it|(?:saved|changed|updated|redrawn|modified)\b[^.!?\n]{0,80}\b(?:diagram|canvas))\b/i.test(reply);
 }
 
-const ACTION_VERBS = 'edit|mutate|modify|write|add|create|save|update|make|log|record|capture|schedule|book|send|post|publish|delete|remove|move|attach|set\\s+up|put|file|draft|assign|complete|close|snooze|rename|tag|link';
+// "complete" is a verb here, never the adjective: "I cannot give a complete critique" reports unfinished reading, not a refused action.
+const ACTION_VERBS = 'edit|mutate|modify|write|add|create|save|update|make|log|record|capture|schedule|book|send|post|publish|delete|remove|move|attach|set\\s+up|put|file|draft|assign|(?<!\\b(?:a|the|any|more|fully)\\s)complete|close|snooze|rename|tag|link';
 const DENIES_ACTION = new RegExp(
   `\\b(?:I\\s+(?:can['’]t|cannot|can\\s+not|couldn['’]t|could\\s+not|am\\s+(?:unable|not\\s+able)\\s+to|['’]m\\s+(?:unable|not\\s+able)\\s+to)\\b[^.!?\\n]{0,100}\\b(?:${ACTION_VERBS}|write\\s+tool)`
   + `|I\\s+(?:do\\s+not\\s+have|don['’]t\\s+have|have\\s+no)\\s+(?:the\\s+|a\\s+|any\\s+)?(?:ability|access|tool|capability|permission|way)s?\\b[^.!?\\n]{0,60}\\b(?:${ACTION_VERBS}|write)`

@@ -304,7 +304,8 @@ test('UI-01 health reports per-family capability and measured counts, with unmea
   const live = families.find((f) => f.kind === 'project');
   assert.equal(live?.state, 'up-to-date');
   assert.equal(live?.counts.indexed, null);
-  assert.equal(families.find((f) => f.kind === 'person')?.state, 'not-configured');
+  assert.equal(families.find((f) => f.kind === 'person')?.state, 'partial');
+  assert.equal(families.find((f) => f.kind === 'build')?.state, 'not-configured');
   assert.equal(semantic.state, 'not-configured');
   assert.equal(semantic.work.measured, false);
   assert.equal(health.families.data.decisionTablesMeasured, false);
