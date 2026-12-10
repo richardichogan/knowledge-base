@@ -20296,6 +20296,49 @@ select optgroup {
   outline-offset: 2px;
 }
 
+// Phrases a slide or build step is tied to: drawn over the script, never part of its text.
+.bn-editor .kh-script-cue {
+  position: relative;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.bn-editor .kh-script-cue--slide { text-decoration-color: var(--kh-accent); }
+.bn-editor .kh-script-cue--step { text-decoration-style: dotted; text-decoration-color: var(--cds-text-secondary); }
+.bn-editor .kh-script-cue-marker {
+  position: relative;
+  margin-inline-end: 0.3em;
+  color: var(--kh-accent);
+  font-size: 0.9em;
+  font-weight: 600;
+  user-select: none;
+}
+.bn-editor .kh-script-cue-marker--moved { color: var(--cds-support-warning); }
+.bn-editor .kh-script-cue:hover::before,
+.bn-editor .kh-script-cue-marker:hover::before,
+.bn-editor .kh-script-cue-marker:focus-visible::before {
+  content: attr(data-cue);
+  position: absolute;
+  z-index: 20;
+  bottom: 100%;
+  left: 0;
+  width: max-content;
+  max-width: 28rem;
+  padding: 4px 6px;
+  background: var(--cds-layer-02);
+  border: 1px solid var(--cds-border-subtle-01);
+  color: var(--cds-text-primary);
+  font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1.4;
+  text-decoration: none;
+  white-space: pre-line;
+}
+.bn-editor .kh-script-cue-marker:focus-visible {
+  outline: 1px solid var(--cds-focus);
+  outline-offset: 2px;
+}
+
 .note-passage-menu { position: relative; display: inline-flex; }
 .note-passage-menu__trigger,
 .note-passage-menu__item {

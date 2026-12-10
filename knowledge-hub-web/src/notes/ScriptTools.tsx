@@ -12,6 +12,7 @@ import { getDesktop } from '../types/desktop';
 import { scriptBackspace } from './scriptBackspace';
 import { parseScriptVisuals, readSectionVisuals, visualSourceCurrent } from '../../../knowledge-hub-backend/src/utils/scriptVisuals';
 import { useScriptVisualJobs } from './ScriptVisualJobs';
+import { createScriptCueMarkerPlugin, scriptCueMarkerKey } from './scriptCueMarkers';
 import { confirmDialog } from '../services/appDialogs';
 import { setScriptVideoMode, useScriptVideoState } from '../features/autocue/scriptVideoState';
 
@@ -43,6 +44,12 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
   const [hasVisuals, setHasVisuals] = useState(false);
   const [kind, setKind] = useState<ScriptKind>(() => scriptKind(editor.document));
   const shows = scriptKindShows(kind);
+  const showsPresentation = shows.presentation;
+  useEffect(() => {
+    if (!showsPresentation) return;
+    editor._tiptapEditor.registerPlugin(createScriptCueMarkerPlugin());
+    return () => { editor._tiptapEditor.unregisterPlugin(scriptCueMarkerKey); };
+  }, [editor, showsPresentation]);
   const [hasDemo, setHasDemo] = useState(false);
   const [openingDemo, setOpeningDemo] = useState(false);
   const [playbackBusy, setPlaybackBusy] = useState(false);

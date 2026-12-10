@@ -10,7 +10,7 @@ export interface ScriptVisualDraft {
   visuals: ScriptVisuals;
   expectedVisuals: string;
 }
-export interface ScriptVisualJobResult { noteId: string; sections: ScriptVisualDraft[] }
+export interface ScriptVisualJobResult { noteId: string; sections: ScriptVisualDraft[]; /** Sections left out because they had no spoken text. */ skipped: string[] }
 export interface ScriptVisualJobEdit {
   action: 'set_script_visuals';
   sectionId: string;
@@ -50,7 +50,9 @@ export function parseScriptVisualJobResult(value: unknown, noteId: string): Scri
       || raw.expectedVisuals !== (section.props?.scriptVisuals ?? '')) throw new Error('The pending visuals do not match their source snapshot.');
     return { section, visuals, expectedVisuals: raw.expectedVisuals };
   });
-  return { noteId, sections };
+  const skipped = 'skipped' in value && Array.isArray(value.skipped)
+    ? value.skipped.filter((name): name is string => typeof name === 'string' && !!name).slice(0, SCRIPT_VISUAL_MAX_SECTIONS) : [];
+  return { noteId, sections, skipped };
 }
 
 /** Validate the entire batch before the editor applies any section. */

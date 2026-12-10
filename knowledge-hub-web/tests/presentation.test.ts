@@ -472,8 +472,10 @@ test('visual cues map exact script blocks into the presented text without copyin
   section.children![0]!.content = [{ text: 'The script changed.' }];
   const changed = presentationScript(JSON.stringify([section]), { script: true });
   assert.equal(changed.text.includes('The script changed.'), true);
-  assert.deepEqual(changed.visuals, []);
-  assert.match(changed.visualIssue ?? '', /out of date/);
+  // A reworded cue keeps its visual at the start of its paragraph; untouched cues still follow their phrases.
+  assert.equal(changed.visualIssue, null);
+  assert.equal(changed.visuals[0]?.items[0]?.at, 0);
+  assert.equal(changed.visuals[0]?.items[1]?.at, changed.text.indexOf('Show the result'));
 });
 
 test('visual cues survive blank lines and paragraph splits, and broken visuals never block presenting', () => {
@@ -498,8 +500,14 @@ test('visual cues survive blank lines and paragraph splits, and broken visuals n
   assert.equal(visualSourceCurrent(visuals.source, section), false);
   const stale = presentationScript(JSON.stringify([section]), { script: true });
   assert.equal(stale.text.includes('Copilots and agents can help.'), true);
-  assert.deepEqual(stale.visuals, []);
-  assert.match(stale.visualIssue ?? '', /Section "Why".*out of date/);
+  // A removed paragraph's visual follows the previous one: here, the start of the section.
+  assert.equal(stale.visualIssue, null);
+  assert.equal(stale.visuals[0]?.at, 0);
+  assert.equal(stale.visuals[0]?.items[0]?.at, 0);
+  section.children = [spoken('second', '')];
+  const silent = presentationScript(JSON.stringify([section]), { script: true });
+  assert.deepEqual(silent.visuals, []);
+  assert.equal(silent.visualIssue, null);
 });
 
 test('Script autocue leaves a blank line between sentences and preserves authored blank lines', () => {

@@ -1,5 +1,5 @@
 import { parsePresentationDemo, parsePresentationVisuals, type PresentationDemoAction, type PresentationRun, type PresentationStyle, type PresentationVisualScene } from '../../../../athena-desktop/src/elgatoProtocol';
-import { parseScriptVisuals, visualCueResolver, visualSourceCurrent, visualSpokenText, type VisualCue, type VisualScriptBlock } from '../../../../knowledge-hub-backend/src/utils/scriptVisuals';
+import { parseScriptVisuals, visualCueResolver, visualSourceBlocks, visualSpokenText, type VisualCue, type VisualScriptBlock } from '../../../../knowledge-hub-backend/src/utils/scriptVisuals';
 import { scriptTextColour } from '../../../../knowledge-hub-backend/src/podcasts/scriptAnnotations';
 import { parseScriptDemo } from '../../../../knowledge-hub-backend/src/utils/scriptDemo';
 
@@ -200,17 +200,24 @@ export function presentationScript(contentJson: string, options: PresentationOpt
     if (!value) continue;
     try {
       const plan = parseScriptVisuals(value);
-      if (!visualSourceCurrent(plan.source, block)) throw new Error('The visuals are out of date. Ask Athena to update them for the current script.');
-      parseScriptVisuals(plan, block);
+      // An edited script never withholds its visuals; updating them is the author's call. A cue whose phrase was
+      // reworded lands at the start of its paragraph, and one whose paragraph is gone follows the previous visual.
+      const spoken = new Set(visualSourceBlocks(block).map(item => item.id));
+      const opening = [...spoken].map(id => anchors.get(id)).find(Boolean);
+      if (!opening) continue;
       const resolve = visualCueResolver(block);
+      let previous = opening.start;
       const at = (cue: VisualCue): number => {
         const resolved = resolve(cue);
-        const anchor = resolved && anchors.get(resolved.blockId);
-        if (!resolved || !anchor) throw new Error('A visual cue no longer matches the spoken text. Ask Athena to update the section visuals.');
-        const content = anchor.source ?? anchor.runs.map(run => run.text.replace(/\r\n?/g, '\n')).join('');
-        if (resolved.quote && content.split(resolved.quote).length !== 2) throw new Error('A visual cue quotation cannot be resolved uniquely in the presented text.');
-        const position = resolved.quote ? content.indexOf(resolved.quote) : 0;
-        return anchor.start + (anchor.map ? anchor.map(position) : position);
+        const id = resolved?.blockId ?? cue.blockId;
+        const anchor = spoken.has(id) ? anchors.get(id) : undefined;
+        if (anchor) {
+          const content = anchor.source ?? anchor.runs.map(run => run.text.replace(/\r\n?/g, '\n')).join('');
+          const quote = resolved?.quote ?? '';
+          const position = quote && content.split(quote).length === 2 ? content.indexOf(quote) : 0;
+          previous = Math.max(previous, anchor.start + (anchor.map ? anchor.map(position) : position));
+        }
+        return previous;
       };
       for (const scene of plan.scenes) visuals.push({ ...scene, section, at: at(scene.cue), items: scene.items.map(item => ({ ...item, at: at(item.cue) })) });
     } catch (error) {

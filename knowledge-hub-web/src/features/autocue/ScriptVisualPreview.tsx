@@ -65,7 +65,7 @@ export function ScriptVisualPreview({ section, ask, proposed = false, presentati
     data-visual-section={section.id} data-visual-scene={current?.scene.id ?? ''}>
     <div className="kh-script-visuals__actions">
       <span>Visuals</span>
-      {plan && <button type="button" disabled={stale || !!error} onClick={() => {
+      {plan && <button type="button" disabled={!!error} onClick={() => {
         if (playing) setPlaying(false);
         else { setStep(0); setPlaying(true); }
       }}>{playing ? 'Pause preview' : 'Play preview'}</button>}
@@ -86,7 +86,7 @@ export function ScriptVisualPreview({ section, ask, proposed = false, presentati
             ? current.scene.composition.nodes.filter(node => node.reveal <= current.revealed).map(node => [node.label, node.detail].filter(Boolean).join(': '))
             : current?.scene.items.slice(0, current.revealed).map(item => [item.label, item.detail].filter(Boolean).join(': ')) ?? []),
         ].filter(Boolean).join('. ')} />
-        <p>{stale ? 'Script changed. Ask Athena to update these visuals before presenting.' : 'Preview only. Live reveals follow the Elgato reading position.'}</p>
+        <p>{stale ? 'The script changed after these visuals were designed. They still present; ask Athena to update them when you choose.' : 'Preview only. Live reveals follow the Elgato reading position.'}</p>
         {current?.scene.composition?.nodes.some(node => node.kind === 'image') && <p>
           This saved scene uses the older inset-image composition. Ask Athena to redesign it to separate header imagery from animated explanations.
         </p>}</>

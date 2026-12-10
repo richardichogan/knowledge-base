@@ -560,7 +560,19 @@ In Think it uses the same pending-edit save and current saved-snapshot preparati
 as Present. Presenter uses the selected script and output display. Existing live
 output is reused where applicable, without automatically starting scrolling.
 Only actual save, presentation-start, visual-validation or browser-launch failures
-are shown; stale visual warnings are checked against the newly prepared snapshot.
+are shown. Editing a script never withholds its visuals: a visual whose cue phrase was
+reworded appears at the start of its paragraph, one whose paragraph was removed follows
+the previous visual, and a section with no spoken text presents none. The section
+preview notes that the script changed; updating the visuals is the author's choice.
+While a script shows its presentation tools, the editor marks the text each visual is
+tied to: a solid teal underline where a slide starts on a phrase, a dotted underline
+for a build step, and a ▸ marker where a visual starts at a paragraph (amber when its
+phrase changed or its paragraph was removed). Hover or focus names the slide or step.
+These marks are display-only and never saved into the script.
+
+A whole-script Ariadne request designs every section that has spoken text and names
+any that has none in its result, instead of refusing the script; the opening title and
+end page belong to the first and last spoken sections.
 
 An explicit icon request takes precedence over Ariadne's text-only reference
 compositions: explanatory scenes use meaningful supported symbols with room for

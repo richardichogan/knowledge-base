@@ -131,6 +131,7 @@ export function useScriptVisualJobs({ editor, noteId, save, disabled }: {
       {conflict && <p role="alert">{conflict}</p>}
       {error && <p role="alert">{error}</p>}
       {result && !conflict && !editCount && <p role="status">This result already matches the open editor. It will not be applied again.</p>}
+      {result && result.skipped.length > 0 && <p role="status">Not designed, because {result.skipped.length === 1 ? 'it has' : 'they have'} no spoken text: {result.skipped.map(name => `“${name}”`).join(', ')}.</p>}
       {result && result.sections.map((draft, index) => {
         // Presentation-global numbering: the draft's scene counts stand in for the sections it regenerates,
         // so the closing IBM mark only lands on the true final slide, exactly as it will after Apply.

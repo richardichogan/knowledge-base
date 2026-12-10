@@ -3,7 +3,7 @@ import { getAgentJob, handOff, type HandOffResult } from '../agents/engine.js';
 import type { SpecialistContext, SpecialistResult } from '../agents/registry.js';
 import { NotFoundError, ValidationError } from '../types/errors.js';
 import { parseNoteContent } from '../utils/noteContent.js';
-import { readSectionVisuals, SCRIPT_VISUAL_INSTRUCTION_LIMIT, type ScriptVisualScene, type VisualScriptBlock } from '../utils/scriptVisuals.js';
+import { readSectionVisuals, visualSourceBlocks, visualSpokenText, SCRIPT_VISUAL_INSTRUCTION_LIMIT, type ScriptVisualScene, type VisualScriptBlock } from '../utils/scriptVisuals.js';
 import { parseScriptVisualJobResult, SCRIPT_VISUAL_MAX_SECTIONS, SCRIPT_VISUAL_SPECIALIST, scriptVisualSnapshot, type ScriptVisualDraft, type ScriptVisualJobResult } from '../utils/scriptVisualJobs.js';
 import { designScriptVisuals, scriptVisualGraphContext, type ScriptVisualPriorForm } from './scriptVisualDesigner.js';
 import { resolveCanonical } from './knowledge/reader.js';
@@ -33,6 +33,8 @@ function scriptVisualTheme(sections: VisualScriptBlock[]): ScriptVisualScene['th
   return undefined;
 }
 
+const SKIPPED_NAME_LIMIT = 200;
+
 export function parseScriptVisualInput(input: Record<string, unknown>): Record<string, unknown> {
   if (typeof input['instruction'] !== 'string' || !input['instruction'].trim()
     || input['instruction'].length > SCRIPT_VISUAL_INSTRUCTION_LIMIT || !Array.isArray(input['sections'])
@@ -44,20 +46,39 @@ export function parseScriptVisualInput(input: Record<string, unknown>): Record<s
   if (new Set(sections.map(section => section.id)).size !== sections.length) throw new ValidationError('Choose unique script sections.');
   if (input['closingSectionId'] !== undefined && typeof input['closingSectionId'] !== 'string') throw new ValidationError('Invalid closing script section.');
   if (input['theme'] !== undefined && input['theme'] !== 'keynote' && input['theme'] !== 'imagine') throw new ValidationError('Invalid visual theme.');
+  const skipped = input['skipped'] ?? [];
+  if (!Array.isArray(skipped) || skipped.length > SCRIPT_VISUAL_MAX_SECTIONS
+    || skipped.some(name => typeof name !== 'string' || !name || name.length > SKIPPED_NAME_LIMIT)) throw new ValidationError('Invalid skipped script sections.');
   return { instruction: input['instruction'].trim(), sections, openingSectionId: input['openingSectionId'],
     ...(input['closingSectionId'] === undefined ? {} : { closingSectionId: input['closingSectionId'] }),
-    ...(input['theme'] === undefined ? {} : { theme: input['theme'] }) };
+    ...(input['theme'] === undefined ? {} : { theme: input['theme'] }),
+    ...(skipped.length ? { skipped } : {}) };
+}
+
+/**
+ * A whole-script request designs every section that has spoken text and names the ones that do not, so one empty
+ * section (a bare title, a placeholder) never refuses the rest. The opening title and the end page belong to the
+ * first and last sections that are spoken.
+ */
+export function scriptVisualRequest(all: VisualScriptBlock[], sectionId?: string): {
+  sections: VisualScriptBlock[]; skipped: string[]; openingSectionId: string; closingSectionId: string;
+} {
+  const spoken = all.filter(section => visualSourceBlocks(section).length);
+  const sections = sectionId ? all.filter(section => section.id === sectionId) : spoken;
+  if (!sectionId && !spoken.length) throw new ValidationError('Add spoken text to the script before generating visuals.');
+  return { sections, openingSectionId: spoken[0]?.id ?? '', closingSectionId: spoken.at(-1)?.id ?? '',
+    skipped: sectionId ? [] : all.filter(section => !spoken.includes(section))
+      .map(section => (visualSpokenText(section.content).trim() || 'Untitled section').slice(0, SKIPPED_NAME_LIMIT)) };
 }
 
 export async function queueScriptVisuals(db: Pool, noteId: string, instruction: string, options: {
   sectionId?: string; conversationId?: string; requestedBy: 'app' | 'chat';
 }): Promise<HandOffResult> {
   const subject = await resolveScriptVisualSubject(db, noteId);
-  const sections = options.sectionId ? subject.sections.filter(section => section.id === options.sectionId) : subject.sections;
+  const request = scriptVisualRequest(subject.sections, options.sectionId);
   return handOff(db, { specialist: SCRIPT_VISUAL_SPECIALIST, subjectId: noteId, requestedBy: options.requestedBy,
     conversationId: options.conversationId ?? null,
-    input: parseScriptVisualInput({ instruction, sections, openingSectionId: subject.sections[0]?.id ?? '',
-      closingSectionId: subject.sections.at(-1)?.id ?? '', theme: scriptVisualTheme(subject.sections) }) });
+    input: parseScriptVisualInput({ instruction, ...request, theme: scriptVisualTheme(subject.sections) }) });
 }
 
 export async function readScriptVisualJob(db: Pool, jobId: string, noteId: string, ownerId?: string): Promise<ScriptVisualJobResult> {
@@ -96,7 +117,11 @@ export async function runScriptVisualJob(context: SpecialistContext): Promise<Sp
   };
   const input = parseScriptVisualInput(context.input);
   const snapshots = (input['sections'] as unknown[]).map(scriptVisualSnapshot);
+  const skipped = (input['skipped'] as string[] | undefined) ?? [];
+  const skippedNote = skipped.length
+    ? `Not designed, no spoken text: ${skipped.map(name => `"${name}"`).join(', ')}.` : '';
   const drafts: ScriptVisualDraft[] = [];
+  if (skippedNote) context.progress(skippedNote);
   context.progress('Reading the script\'s knowledge-graph relationships. The script remains unchanged.');
   const graphNeighbours = await scriptVisualGraphContext(context.db, context.subjectId, initialExcluded);
   const priorDeckForms: ScriptVisualPriorForm[] = [];
@@ -128,9 +153,9 @@ export async function runScriptVisualJob(context: SpecialistContext): Promise<Sp
   context.signal.throwIfAborted();
   await assertUnchanged();
   let result: ReturnType<typeof parseScriptVisualJobResult>;
-  try { result = parseScriptVisualJobResult({ noteId: context.subjectId, sections: drafts }, context.subjectId); }
+  try { result = parseScriptVisualJobResult({ noteId: context.subjectId, sections: drafts, skipped }, context.subjectId); }
   catch (error) { throw new ValidationError(error instanceof Error ? error.message : 'The pending visual result could not be validated.'); }
   return { data: { ...result, url: `/think?noteId=${encodeURIComponent(context.subjectId)}&visualJobId=${encodeURIComponent(context.jobId)}` },
-    summary: 'Visuals are saved as a pending result. Review and apply them from the script toolbar when ready; the script is unchanged.',
+    summary: `Visuals are saved as a pending result. Review and apply them from the script toolbar when ready; the script is unchanged.${skippedNote ? ` ${skippedNote}` : ''}`,
     beforeCommit: client => assertUnchanged(client, true) };
 }
