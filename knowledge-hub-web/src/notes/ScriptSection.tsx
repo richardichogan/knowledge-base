@@ -4,6 +4,7 @@ import { createReactBlockSpec } from '@blocknote/react';
 import { confirmDialog } from '../services/appDialogs';
 import { preserveScriptSelection } from './scriptSectionSelection';
 import { ScriptVisualPreview } from '../features/autocue/ScriptVisualPreview';
+import { scriptKind, scriptKindShows } from '../../../knowledge-hub-backend/src/utils/scriptSections';
 import { useAthenaContext } from '../context/AthenaContext';
 import { getActiveNoteId } from '../utils/activeBlockNoteEditor';
 import { readSectionVisuals, type VisualScriptBlock } from '../../../knowledge-hub-backend/src/utils/scriptVisuals';
@@ -15,7 +16,7 @@ type HeadingProps = Omit<typeof defaultBlockSpecs.heading.config.propSchema, 'is
 };
 const nativeHeading = defaultBlockSpecs.heading as BlockSpec<'heading', HeadingProps, 'inline'>;
 const config = { ...nativeHeading.config, propSchema: { ...nativeHeading.config.propSchema,
-  scriptSection: { default: false }, scriptDirection: { default: '' }, scriptVisuals: { default: '' }, scriptDemo: { default: '' } } } as const;
+  scriptSection: { default: false }, scriptDirection: { default: '' }, scriptVisuals: { default: '' }, scriptDemo: { default: '' }, scriptKind: { default: '' } } } as const;
 
 const DEMO_LABELS = ['Open Scope list', 'Select Jobs', 'Open first job'];
 const PILOT_PHRASES = ['Scope list', 'Jobs tab', 'Open one job'];
@@ -89,6 +90,7 @@ const sectionHeading = createReactBlockSpec(config, {
     React.useEffect(() => editor.onChange(() => { refreshOrder(); window.dispatchEvent(new Event('athena:script-visual-context')); }), [editor]);
     const siblings = editor.document.filter(item => item.type === 'heading' && item.props.scriptSection);
     const index = siblings.findIndex(item => item.id === block.id);
+    const shows = scriptKindShows(scriptKind(editor.document));
     const [error, setError] = React.useState<string | null>(null);
     let pageOffset = 0;
     let totalScenes = 0;
@@ -161,12 +163,12 @@ const sectionHeading = createReactBlockSpec(config, {
           <span>{block.props.scriptDirection.length.toLocaleString('en-GB')} / {SCRIPT_DIRECTION_LIMIT.toLocaleString('en-GB')} characters · autosaved with the note · excluded from the teleprompter</span>
         </div>
       </section>
-      <ScriptVisualPreview section={block} presentationTitle={pageContext?.title ?? ''} pageOffset={pageOffset} totalScenes={totalScenes} ask={sceneId => {
+      {shows.presentation && <ScriptVisualPreview section={block} presentationTitle={pageContext?.title ?? ''} pageOffset={pageOffset} totalScenes={totalScenes} ask={sceneId => {
         const noteId = getActiveNoteId();
         if (!noteId || !pageContext || pageContext.id !== noteId) { setError('Reopen the script before asking Athena to change its visuals.'); return; }
         openAthena(`Please ${block.props.scriptVisuals ? 'update' : 'create'} the visuals for script section ${block.id}${sceneId ? `, scene ${sceneId}` : ''}. Read its current scenes first. Keep the spoken script unchanged. Use concepts and meaningful animation, not narration repeated as bullet points. ${block.props.scriptVisuals ? 'The change I want is: ' : ''}`, pageContext);
-      }} />
-      {demo?.version === 3 ? <WalkthroughCues key={block.props.scriptDemo} plan={demo} disabled={!editor.isEditable} save={phrases => perform(() => {
+      }} />}
+      {shows.demo && (demo?.version === 3 ? <WalkthroughCues key={block.props.scriptDemo} plan={demo} disabled={!editor.isEditable} save={phrases => perform(() => {
         const current = editor.getBlock(block.id);
         if (!current || current.props.scriptDemo !== block.props.scriptDemo) throw new Error('Walkthrough actions changed. Review them before saving.');
         const actions = demo.actions.map((action, index) => ({ ...action, phrase: phrases[index] }));
@@ -192,8 +194,8 @@ const sectionHeading = createReactBlockSpec(config, {
           const noteId = getActiveNoteId();
           if (!noteId || !pageContext || pageContext.id !== noteId) { setError('Reopen the script before asking Athena to adjust its navigation.'); return; }
           openAthena(`Please read the screen-navigation cue for script section ${block.id} and adjust it as follows: `, pageContext);
-        }} />}
-      {!demo && <section className="kh-script-demo" contentEditable={false} aria-label="Turnaround pilot cues">
+        }} />)}
+      {shows.demo && !demo && <section className="kh-script-demo" contentEditable={false} aria-label="Turnaround pilot cues">
         <div className="kh-script-demo__header"><strong>Turnaround demo</strong>
           <button type="button" disabled={!editor.isEditable || !!demoError} onClick={() => perform(() => {
             const current = editor.getBlock(block.id);
@@ -223,6 +225,7 @@ const nativeBlock = (block: ScriptHeadingBlock): ScriptHeadingBlock => {
   delete props['scriptDirection'];
   delete props['scriptVisuals'];
   delete props['scriptDemo'];
+  delete props['scriptKind'];
   return { ...block, props: props as ScriptHeadingBlock['props'] };
 };
 

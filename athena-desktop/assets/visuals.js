@@ -1,5 +1,6 @@
 /* Trusted DOM renderer; scene data never contributes executable markup. */
 import { connectionGeometry, connectionRing } from './visualGeometry.js';
+import { createDeck, createDeckPanel, fitDeck, setDeckReveals } from './visualDeck.js';
 import { createPresenterVideo } from './visualVideo.js';
 import { buildVisualAsset } from './visualAssets.js';
 
@@ -50,6 +51,9 @@ const STAGGER_MS = 90;
 const TEXT_SIZES = ['xl', 'l', 'm', 's'];
 // Official reversed artwork, without the construction grid; geometry is unchanged.
 // https://www.ibm.com/design/language/4cd1ac2975364715d895c04784521ee9/8bar-neg.svg
+// IBM | Microsoft lockup from the Imagine Enterprise deck master: black for the light stage, white for its blue dividers.
+const IMAGINE_LOCKUP = 'data:image/png;base64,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';
+const IMAGINE_LOCKUP_REVERSED = 'data:image/png;base64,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';
 const IBM_8BAR = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="57.6 61.7 1109.6 440.2" fill="#ffffff">
 <rect x="57.6" y="473.9" width="215.8" height="28"/><rect x="57.6" y="415" width="215.8" height="28"/>
 <rect x="119.2" y="356.2" width="92.5" height="28"/><rect x="119.2" y="297.3" width="92.5" height="28"/>
@@ -293,16 +297,24 @@ export function createVisualRenderer(stage, status, _footerHost, options = {}) {
   layers.className = 'slide-layers';
   const footer = document.createElement('footer');
   footer.className = 'slide-footer';
+  const copyright = document.createElement('span');
+  copyright.className = 'slide-footer__copyright';
+  copyright.hidden = true;
   const presentationTitle = document.createElement('span');
+  presentationTitle.className = 'slide-footer__title';
   const pageNumber = document.createElement('span');
   pageNumber.className = 'slide-footer__page';
-  footer.append(presentationTitle, pageNumber);
+  footer.append(copyright, presentationTitle, pageNumber);
+  const lockup = document.createElement('img');
+  lockup.className = 'slide-lockup';
+  lockup.alt = 'IBM and Microsoft logos';
+  lockup.hidden = true;
   const progress = document.createElement('div');
   progress.className = 'slide-progress';
   progress.setAttribute('aria-hidden', 'true');
   const progressFill = document.createElement('span');
   progress.append(progressFill);
-  slide.append(backdrop.element, layers, footer, progress);
+  slide.append(backdrop.element, layers, lockup, footer, progress);
   stage.replaceChildren(slide);
   const presenterVideo = createPresenterVideo(slide, { capture: options.captureVideo, report: options.onVideoState });
   const fit = () => {
@@ -706,19 +718,42 @@ function arrowHead(end, tip) {
       } else nodesLayer.append(holder);
     });
     layer.append(svg, nodesLayer);
-    // A panel or block whose text wraps beyond its authored height grows around its centre, so padding never collapses.
+    // Panels or blocks authored at one size stay one size: when any of them needs more height for wrapped text,
+    // all of them grow to it, and those stacked in a column spread so the gaps between them are unchanged.
+    const peers = new Map();
     for (const node of placed) {
       if (node.kind !== 'panel' && node.kind !== 'block') continue;
       const element = subjects.get(node.id);
       element.style.height = 'auto';
       const needed = element.offsetHeight;
       element.style.height = '';
-      if (!(needed > node.height + 1)) continue;
-      node.y = Math.min(Math.max(AREA.top, node.y - (needed - node.height) / 2), AREA.bottom - needed);
-      node.height = needed;
-      const holder = holders.get(node.id);
-      holder.style.top = `${node.y}px`;
-      holder.style.height = `${needed}px`;
+      const key = `${node.kind}|${node.width}|${node.height}`;
+      const group = peers.get(key) ?? { needed: 0, nodes: [] };
+      group.needed = Math.max(group.needed, needed);
+      group.nodes.push(node);
+      peers.set(key, group);
+    }
+    for (const { needed, nodes: group } of peers.values()) {
+      const growth = needed - group[0].height;
+      if (!(growth > 1)) continue;
+      const columns = new Map();
+      for (const node of group) columns.set(node.x, [...(columns.get(node.x) ?? []), node]);
+      for (const column of columns.values()) {
+        column.sort((a, b) => a.y - b.y);
+        column.forEach((node, index) => {
+          node.y += (index - (column.length - 1) / 2) * growth - growth / 2;
+          node.height = needed;
+        });
+        const bottom = column[column.length - 1].y + needed;
+        const shift = column[0].y < AREA.top ? AREA.top - column[0].y
+          : bottom > AREA.bottom ? Math.max(AREA.top - column[0].y, AREA.bottom - bottom) : 0;
+        for (const node of column) {
+          node.y += shift;
+          const holder = holders.get(node.id);
+          holder.style.top = `${node.y}px`;
+          holder.style.height = `${needed}px`;
+        }
+      }
     }
     const nodes = placed.map(node => {
       const element = subjects.get(node.id);
@@ -817,6 +852,18 @@ function arrowHead(end, tip) {
       connections.append(group);
     });
     setReveals(revealed, motion);
+  }
+  /** A deck layout from the Imagine pack: the slide master's header above flowing content that builds with the narration. */
+  function deckScene(scene, page, revealed) {
+    layer.classList.add('slide-layer--deck', `slide-layer--deck-${scene.composition.deck.layout}`);
+    const deck = createDeck(document, scene.composition.deck, { glyph });
+    const panel = createDeckPanel(document, scene.composition.deck);
+    if (panel) layer.append(panel);
+    layer.append(slideHeader(scene, page), deck);
+    fitDeck(deck);
+    // Plex arrives after first paint in the browser preview and changes every line break.
+    void document.fonts?.ready.then(() => { if (deck.isConnected) fitDeck(deck); });
+    setDeckReveals(deck, revealed, wantsMotion);
   }
   function titleScene(scene, page) {
     const treatment = scene.composition?.imageTreatment;
@@ -963,10 +1010,25 @@ function arrowHead(end, tip) {
     if (signature !== key) { sceneRevision++; imageError = ''; }
     packetError = packet.error || '';
     showStatus();
-    const presenter = !!scene?.presenterLayout && scene.template !== 'close';
+    // A deck layout fills the frame, so it never shares the slide with the presenter video.
+    const presenter = !!scene?.presenterLayout && scene.template !== 'close' && !scene.composition?.deck;
     presenterVideo.update(presenter, packet.video);
     slide.classList.toggle('visual-slide--presenter', presenter);
     slide.classList.toggle('visual-slide--keynote', scene?.theme === 'keynote');
+    const imagine = scene?.theme === 'imagine';
+    // A typographic title becomes the deck's blue section divider; image headers keep the light stage.
+    const divider = imagine && scene.template === 'title' && !scene.composition?.imageTreatment
+      && (!scene.composition || scene.composition.nodes.length === 0);
+    slide.classList.toggle('visual-slide--imagine', imagine);
+    slide.classList.toggle('visual-slide--divider', divider);
+    // The master deck's dark, blue and split stages: the lockup reverses to white wherever it sits on colour.
+    const deck = imagine ? scene.composition?.deck : null;
+    const surface = deck?.layout === 'split' ? 'split' : deck?.surface ?? '';
+    for (const name of ['dark', 'blue', 'split']) slide.classList.toggle(`visual-slide--surface-${name}`, surface === name);
+    lockup.hidden = !imagine;
+    if (imagine) lockup.src = divider || surface ? IMAGINE_LOCKUP_REVERSED : IMAGINE_LOCKUP;
+    copyright.hidden = !imagine;
+    copyright.textContent = imagine ? `\u00a9 ${new Date().getFullYear()} IBM Corporation` : '';
     presentationTitle.textContent = packet.presentationTitle || '';
     pageNumber.textContent = total && page ? `${pad(page)} / ${pad(total)}` : '';
     footer.hidden = !scene;
@@ -976,6 +1038,7 @@ function arrowHead(end, tip) {
     setLive();
     if (signature === key) {
       if (scene?.template === 'close') { setCloseMarks(packet.revealed); return; }
+      if (scene?.composition?.deck) { const deck = layer?.querySelector('.deck'); if (deck) setDeckReveals(deck, packet.revealed, wantsMotion); return; }
       if (scene?.composition) { setReveals(packet.revealed, wantsMotion); return; }
       layer?.querySelectorAll('.item').forEach((item, index) => {
         const visible = index < packet.revealed;
@@ -1003,11 +1066,14 @@ function arrowHead(end, tip) {
       closeScene(scene, packet.revealed);
     } else if (scene.composition?.imageTreatment || scene.template === 'title' && (!scene.composition || scene.composition.nodes.length === 0)) {
       titleScene(scene, page);
+    } else if (scene.composition?.deck) {
+      deckScene(scene, page, packet.revealed);
     } else if (scene.composition) {
       composed(scene, page, packet.revealed, wantsMotion);
     } else legacy(scene, packet.revealed);
     // The dedicated closing slide carries the white IBM eight-bar; content slides stay clear of it.
-    if (scene.template === 'close') layer.append(brandLogo());
+    // The Imagine theme's lockup already brands every slide, and the white mark would vanish on its light stage.
+    if (scene.template === 'close' && scene.theme !== 'imagine') layer.append(brandLogo());
   }
   render.disconnectVideo = message => presenterVideo.disconnect(message);
   render.dispose = () => {

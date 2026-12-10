@@ -3,6 +3,7 @@ import { parseScriptVisuals, visualSourceCurrent, type VisualScriptBlock } from 
 import css from '../../../../athena-desktop/assets/visuals.css?raw';
 import { createVisualRenderer, visualBuildSteps, VISUAL_BUILD_INTERVAL_MS, type VisualRenderer } from '../../../../athena-desktop/assets/visuals.js';
 import { useScriptVideoState } from './scriptVideoState';
+import { visualDeckText } from '../../../../knowledge-hub-backend/src/utils/visualDeck';
 import './scriptVisuals.scss';
 
 export function ScriptVisualPreview({ section, ask, proposed = false, presentationTitle = '', pageOffset = 0, totalScenes }: {
@@ -68,18 +69,20 @@ export function ScriptVisualPreview({ section, ask, proposed = false, presentati
         if (playing) setPlaying(false);
         else { setStep(0); setPlaying(true); }
       }}>{playing ? 'Pause preview' : 'Play preview'}</button>}
-      {plan && <span>{current?.scene.presenterLayout && current.scene.template !== 'close' ? 'Presenter layout' : 'Full frame'}</span>}
+      {plan && <span>{current?.scene.presenterLayout && current.scene.template !== 'close' && !current.scene.composition?.deck ? 'Presenter layout' : 'Full frame'}</span>}
       {ask && <button type="button" onClick={() => { ask(current?.scene.id); }}>Ask Athena to {raw ? 'update' : 'create'}</button>}
     </div>
     {error ? <p role="alert">{error}</p> : plan
       ? <><div ref={frame} className="kh-script-visuals__stage" role="img" aria-label={[
           current?.scene.title, current?.scene.subtitle, current?.scene.artwork?.description, current?.scene.imageAlt,
-          current?.scene.brandMark === 'ibm-8bar' || current?.scene.template === 'close'
+          current?.scene.theme === 'imagine' ? 'IBM and Microsoft logos, upper-right.'
+          : current?.scene.brandMark === 'ibm-8bar' || current?.scene.template === 'close'
             || (totalScenes ?? plan.scenes.length) > 0 && current && pageOffset + plan.scenes.findIndex(scene => scene.id === current.scene.id) + 1 === (totalScenes ?? plan.scenes.length)
             ? 'White IBM eight-bar logo, transparent background, lower-right.' : '',
-          current?.scene.presenterLayout && current.scene.template !== 'close' ? `Presenter layout: lower-right video mode ${video.mode}; camera status ${video.status}. Preview never captures camera video.` : '',
+          current?.scene.presenterLayout && current.scene.template !== 'close' && !current.scene.composition?.deck ? `Presenter layout: lower-right video mode ${video.mode}; camera status ${video.status}. Preview never captures camera video.` : '',
           current?.scene.template === 'close' ? 'Thank you' : '',
-          ...(current?.scene.composition
+          ...(current?.scene.composition?.deck ? visualDeckText(current.scene.composition.deck, current.revealed)
+            : current?.scene.composition
             ? current.scene.composition.nodes.filter(node => node.reveal <= current.revealed).map(node => [node.label, node.detail].filter(Boolean).join(': '))
             : current?.scene.items.slice(0, current.revealed).map(item => [item.label, item.detail].filter(Boolean).join(': ')) ?? []),
         ].filter(Boolean).join('. ')} />

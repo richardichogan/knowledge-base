@@ -3,7 +3,7 @@ import { getAgentJob, handOff, type HandOffResult } from '../agents/engine.js';
 import type { SpecialistContext, SpecialistResult } from '../agents/registry.js';
 import { NotFoundError, ValidationError } from '../types/errors.js';
 import { parseNoteContent } from '../utils/noteContent.js';
-import { SCRIPT_VISUAL_INSTRUCTION_LIMIT, type VisualScriptBlock } from '../utils/scriptVisuals.js';
+import { readSectionVisuals, SCRIPT_VISUAL_INSTRUCTION_LIMIT, type ScriptVisualScene, type VisualScriptBlock } from '../utils/scriptVisuals.js';
 import { parseScriptVisualJobResult, SCRIPT_VISUAL_MAX_SECTIONS, SCRIPT_VISUAL_SPECIALIST, scriptVisualSnapshot, type ScriptVisualDraft, type ScriptVisualJobResult } from '../utils/scriptVisualJobs.js';
 import { designScriptVisuals, scriptVisualGraphContext, type ScriptVisualPriorForm } from './scriptVisualDesigner.js';
 import { resolveCanonical } from './knowledge/reader.js';
@@ -22,6 +22,17 @@ export async function resolveScriptVisualSubject(db: Pool, noteId: string): Prom
     sections: (parsed.blocks as VisualScriptBlock[]).filter(block => block.props?.scriptSection === true) };
 }
 
+/** The theme set in Script tools applies to the whole script, so a section without visuals inherits it from its neighbours. */
+function scriptVisualTheme(sections: VisualScriptBlock[]): ScriptVisualScene['theme'] {
+  for (const section of sections) {
+    try {
+      const theme = readSectionVisuals(section)?.scenes[0]?.theme;
+      if (theme) return theme;
+    } catch { /* Unreadable saved visuals are redesigned, not a reason to refuse the job. */ }
+  }
+  return undefined;
+}
+
 export function parseScriptVisualInput(input: Record<string, unknown>): Record<string, unknown> {
   if (typeof input['instruction'] !== 'string' || !input['instruction'].trim()
     || input['instruction'].length > SCRIPT_VISUAL_INSTRUCTION_LIMIT || !Array.isArray(input['sections'])
@@ -32,8 +43,10 @@ export function parseScriptVisualInput(input: Record<string, unknown>): Record<s
   catch (error) { throw new ValidationError(error instanceof Error ? error.message : 'The script source could not be captured.'); }
   if (new Set(sections.map(section => section.id)).size !== sections.length) throw new ValidationError('Choose unique script sections.');
   if (input['closingSectionId'] !== undefined && typeof input['closingSectionId'] !== 'string') throw new ValidationError('Invalid closing script section.');
+  if (input['theme'] !== undefined && input['theme'] !== 'keynote' && input['theme'] !== 'imagine') throw new ValidationError('Invalid visual theme.');
   return { instruction: input['instruction'].trim(), sections, openingSectionId: input['openingSectionId'],
-    ...(input['closingSectionId'] === undefined ? {} : { closingSectionId: input['closingSectionId'] }) };
+    ...(input['closingSectionId'] === undefined ? {} : { closingSectionId: input['closingSectionId'] }),
+    ...(input['theme'] === undefined ? {} : { theme: input['theme'] }) };
 }
 
 export async function queueScriptVisuals(db: Pool, noteId: string, instruction: string, options: {
@@ -44,7 +57,7 @@ export async function queueScriptVisuals(db: Pool, noteId: string, instruction: 
   return handOff(db, { specialist: SCRIPT_VISUAL_SPECIALIST, subjectId: noteId, requestedBy: options.requestedBy,
     conversationId: options.conversationId ?? null,
     input: parseScriptVisualInput({ instruction, sections, openingSectionId: subject.sections[0]?.id ?? '',
-      closingSectionId: subject.sections.at(-1)?.id ?? '' }) });
+      closingSectionId: subject.sections.at(-1)?.id ?? '', theme: scriptVisualTheme(subject.sections) }) });
 }
 
 export async function readScriptVisualJob(db: Pool, jobId: string, noteId: string, ownerId?: string): Promise<ScriptVisualJobResult> {
@@ -92,9 +105,11 @@ export async function runScriptVisualJob(context: SpecialistContext): Promise<Sp
     context.progress(`Designing section ${index + 1} of ${snapshots.length}. The script remains unchanged.`);
     const visuals = await designScriptVisuals(section, String(input['instruction']), context.signal,
       section.id === input['openingSectionId'], graphNeighbours, section.id === input['closingSectionId'], priorDeckForms,
-      context.db, initialExcluded);
+      context.db, initialExcluded, input['theme'] as ScriptVisualScene['theme']);
     await assertUnchanged();
     for (const scene of visuals.scenes) {
+      const deck = scene.composition?.deck;
+      if (deck) priorDeckForms.push({ sectionTitle: String(section.content ?? ''), sceneTitle: scene.title, patternType: `deck:${deck.layout}` });
       const pattern = scene.composition?.pattern;
       if (pattern) {
         const focusSubject = pattern.subjects.find(subject => subject.id === pattern.focus);

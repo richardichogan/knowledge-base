@@ -574,6 +574,104 @@ typed field; visual generation never applies it automatically. Audience output
 requires Desktop's `scriptVisualBranding` capability; older installations keep
 plain presenting available and report the update requirement only for visuals.
 
+The **Kind** control in Script tools decides which optional areas a script
+shows: **Plain script** (spoken text and presenter directions only), **Script +
+presentation** (adds section visuals, theme, presenter layout, video and the
+visual generation, review and browser-output controls), **Script + demo** (adds
+screen navigation, Turnaround demo cues and Open demo) and **Script +
+presentation + demo** (everything). The choice is stored on the script's section
+headings. A script that has never had a kind chosen shows whatever it already
+uses, so existing scripts are unchanged and new scripts start plain. Changing
+kind only hides areas: saved visuals and demo cues stay in the note and return
+with their kind, and presenting still uses whatever is saved. Athena is told
+the current kind in the page context; changing it is done in Script tools.
+
+A script whose kind includes a presentation follows the **presentation
+playbook**, the McKinsey structure Richard requires
+(<https://www.supernormal.com/blog/mckinsey-presentation-playbook>); a plain
+script, such as a podcast, is exempt. For the script, Athena is given the
+rules in the page context: answer first, an SCQA opening (situation,
+complication, question, answer with its 3-5 supporting points), one chapter per
+supporting point with a heading that states it, MECE groupings, a closing
+next-steps section, and direct language without hedging. For the visuals,
+Ariadne applies the playbook in every theme: action titles that state the
+conclusion, one idea per scene, at most 30 visible words, 3-5 parallel
+supporting points, no dense tables (at most 4 rows and 3 columns), the picture
+that makes the conclusion unavoidable, and no decoration. The palette is one
+base and one accent: the renderer draws every role tone in the theme's accent
+and keeps only the warning tone distinct, so saved scenes follow it too.
+
+The **Theme** control in Script tools sets one renderer skin on every scene of
+the script: **Carbon** (default, dark g100), **Keynote** (navy gradient, gold
+accent) or **Imagine** (the IBM Imagine Enterprise deck). A theme changes
+appearance only: layout, colour meanings, type scale, cues and motion are
+shared. Ariadne never chooses a theme and carries the section's existing choice
+forward on redesign. Imagine uses a white stage fading to pale blue, dark type,
+white bordered cards and darker grades of the same tone colours. It places the
+deck's IBM | Microsoft lockup upper-right on every scene and adds
+`© <current year> IBM Corporation` to the footer. A typographic title scene
+becomes the deck's blue-gradient section divider, with the title in blue at the
+lower left and the reversed lockup; image headers keep the light stage. The
+Imagine close scene omits the lower-right white IBM mark because the lockup
+already brands it. Imagine audience output requires Desktop's
+`scriptVisualImagineTheme` capability (0.1.32); the web preview needs no update.
+
+Imagine is voice-led: the narration carries the argument and each scene
+supports it with one clear picture, within the same 30-word budget as the other
+themes. Ariadne follows consulting structure in an Imagine script. Every
+explanatory scene has an action title, a complete claim of at most 12 words
+that its body proves, and the titles read in order tell the section's argument.
+Items are parallel, non-overlapping groups, preferably of three. Each section
+needs at least one picture or one of the forms below that shows its main idea,
+never only tables and cards; no form is used in consecutive scenes, and none
+more than twice across a script when another fits.
+
+Scenes come from two families. **Pictures** are the existing pattern diagrams
+(flow, converge, cycle, tree, tiers, hub, branch, compare) in icons, panels or
+drawn assets, restyled as pack cards. **Deck layouts** are Imagine's own forms,
+held in `composition.deck`: `statement` (one line set large, with stressed
+phrases swept in as spoken), `contrast` (what is left behind against what
+replaces it), `stack` (layers built upwards from the base), `matrix` (a 2x2
+with named axes and one answer quadrant), `table`, `cards`, `kpis`, `tiers`,
+`roadmap`, `lanes`, `agenda`, `steps` and `columns`. Cards, panels, sides,
+layers and quadrants may carry a role colour and icon with the same meanings as
+diagram subjects. Any layout may add a short intro, a callout bar and a foot
+band for the slide's "so what". A deck layout is the whole scene (no nodes,
+links, pattern or imagery), always fills the frame regardless of presenter
+layout, and is accepted only on Imagine scenes: changing such a script to
+another theme is refused until the scene is redesigned.
+
+Deck layouts move with the voice. Each row, card, layer, side or quadrant names
+the spoken item that reveals it; while presenting, the element being spoken is
+lit and lifted and the earlier ones step back, and reversing the reading
+position undoes it. A still preview shows the finished slide whole. The layout
+scales to the frame, growing when sparse and shrinking when full, and its
+header flows above it so a two-line title never overlaps. The parser caps a
+deck layout at 80 visible words; the designer holds new scenes to 30, or 60 in
+the structured layouts (`lanes`, `roadmap`, `tiers`, `cards`, `table`, `kpis`),
+whose grid is the content. Ariadne prefers deck layouts and uses at most one
+pattern picture per section.
+
+Four further layouts come from the published sections of the Imagine master
+deck. `photos` sets the scene title large over a strip of four pictures;
+`split` sets it at the left with one picture on a black panel at the right;
+`figures` shows up to six very large numbers, drawing a whole percentage as a
+ten-by-ten dot grid; `icons` shows three to six symbols over a title and one
+line, divided by thin blue rules. Pictures come only from a fixed library
+bundled with the renderer (`visualLibrary.js`: the master deck's photographs
+and renders), chosen by key; nothing is generated or fetched. `icons`,
+`figures`, `columns` and `statement` may set `surface: "dark"` (black under a
+blue header band) and `figures` and `statement` `surface: "blue"` (solid IBM
+blue), at most one such scene per section. The typographic title divider is the
+master deck's blue-to-black gradient with the title low at the left.
+
+Choosing Imagine restyles the existing scenes and then offers a full redesign,
+queued as the normal reviewed visual job; **Generate visuals** uses the same
+request while the script is on Imagine. Athena reads and edits deck content
+through the existing visual tools, whose grammar lists every layout. The parser
+(`visualDeck.ts`) is the same file in the backend and Desktop apart from its
+type import.
+
 **Drawn graphics, roles and build states.** Composition nodes can use `kind: "asset"`
 with one of twelve trusted vector graphics (foundation, workforce-pair, copilot, agent,
 automation, system, owner, outcome, boundary, layers, process, plan). Nodes may carry a

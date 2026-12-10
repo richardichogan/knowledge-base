@@ -15,6 +15,9 @@ import { SCRIPT_COLOUR_VALUES } from '../src/features/podcasts/scriptRichText';
 import { parseScriptVisuals, parseVisualArtwork, parseVisualComposition, scriptVisualSource, visualSourceCurrent, VISUAL_ASSET_IDS, VISUAL_GRAMMAR, VISUAL_ICON_IDS, type VisualScriptBlock } from '../../knowledge-hub-backend/src/utils/scriptVisuals';
 import { PRESENTATION_ASSET_IDS, parsePresentationVisuals, parsePresentationDemo } from '../../athena-desktop/src/elgatoProtocol';
 import { parseScriptDemo, scriptWalkthroughFromPhrases } from '../../knowledge-hub-backend/src/utils/scriptDemo';
+import { DECK_IMAGES, parseVisualDeck, visualDeckText } from '../../knowledge-hub-backend/src/utils/visualDeck';
+import { VISUAL_LIBRARY } from '../../athena-desktop/assets/visualLibrary.js';
+import { scriptKind, scriptKindShows } from '../../knowledge-hub-backend/src/utils/scriptSections';
 import { VISUAL_ASSETS } from '../../athena-desktop/assets/visualAssets.js';
 import { desktopVisualIssue, openPresentationVisuals, presentedVisualIssue, recordPresentedVisuals, visualAssetsIssue, visualBrandingIssue } from '../src/features/autocue/presentedVisuals';
 
@@ -153,6 +156,80 @@ test('closing IBM branding survives saved script and presentation parsing withou
   assert.throws(() => parsePresentationVisuals([{ ...prepared.visuals[0], template: 'title' }], prepared.text.length), /brand mark/);
   const { brandMark: _mark, ...unbranded } = scene;
   assert.equal(parseScriptVisuals({ ...pack, scenes: [unbranded] }).scenes[0]?.brandMark, undefined);
+});
+
+test('a script shows only the areas of its kind: chosen in Script tools, otherwise what it already uses', () => {
+  const section = (props: Record<string, unknown>): { type: string; props: Record<string, unknown> } => ({ type: 'heading', props: { scriptSection: true, ...props } });
+  assert.equal(scriptKind([section({})]), 'plain');
+  assert.equal(scriptKind([section({}), section({ scriptVisuals: '{}' })]), 'presentation');
+  assert.equal(scriptKind([section({ scriptVisuals: '{}' }), section({ scriptDemo: '{}' })]), 'presentation-demo');
+  // A chosen kind hides saved areas rather than deleting them, and an unknown value falls back to what the script uses.
+  assert.equal(scriptKind([section({ scriptKind: 'plain', scriptVisuals: '{}', scriptDemo: '{}' })]), 'plain');
+  assert.equal(scriptKind([section({ scriptKind: 'slides', scriptDemo: '{}' })]), 'demo');
+  assert.deepEqual(scriptKindShows('demo'), { presentation: false, demo: true });
+});
+
+test('the Imagine visual theme is stored, presented and gated on a Desktop that can draw it', () => {
+  const section: VisualScriptBlock = { id: 'section', type: 'heading', props: { scriptSection: true }, children: [
+    { id: 'spoken', type: 'paragraph', content: [{ type: 'text', text: 'Put your AI strategy to work.' }] },
+  ] };
+  const scene = { id: 'open', template: 'title', title: 'Put your AI strategy to work', subtitle: '',
+    cue: { blockId: 'spoken', quote: '' }, items: [], imageUrl: '', imageAlt: '', theme: 'imagine',
+    composition: { label: 'Imagine Enterprise', imagePrompt: '', nodes: [], links: [] } };
+  const pack = { version: 1, source: scriptVisualSource(section), scenes: [scene] };
+  assert.equal(parseScriptVisuals(pack, section).scenes[0]?.theme, 'imagine');
+  assert.throws(() => parseScriptVisuals({ ...pack, scenes: [{ ...scene, theme: 'light' }] }, section), /visual theme/);
+  section.props!['scriptVisuals'] = JSON.stringify(pack);
+  const prepared = presentationScript(JSON.stringify([section]), { script: true });
+  assert.equal(parsePresentationVisuals(prepared.visuals, prepared.text.length)?.[0]?.theme, 'imagine');
+  assert.throws(() => parsePresentationVisuals([{ ...prepared.visuals[0], theme: 'light' }], prepared.text.length), /visual theme/);
+  const current = { scriptVisuals: true, scriptVisualCompositions: true, scriptVisualMotion: true, scriptVisualCraft: true, scriptVisualThemes: true };
+  assert.match(desktopVisualIssue(prepared.visuals, current)!, /Imagine visual theme/);
+  assert.equal(desktopVisualIssue(prepared.visuals, { ...current, scriptVisualImagineTheme: true }), null);
+});
+
+test('master-deck layouts accept only bundled pictures and the surfaces that suit them', () => {
+  assert.deepEqual(Object.keys(VISUAL_LIBRARY).sort(), Object.keys(DECK_IMAGES).sort());
+  const photos = (images: string[]): unknown => ({ layout: 'photos', images: images.map(image => ({ image, reveal: 0 })) });
+  assert.equal(parseVisualDeck(photos(['workshop', 'operations', 'pairing', 'conversation']), 0).layout, 'photos');
+  assert.throws(() => parseVisualDeck(photos(['workshop', 'workshop', 'pairing', 'conversation']), 0), /four different pictures/);
+  assert.throws(() => parseVisualDeck({ layout: 'split', image: 'https://example.com/a.jpg', detail: '' }, 0), /bundled pictures/);
+  const figures = { layout: 'figures', figures: [{ value: '87%', label: 'raising AI budgets', reveal: 1 }] };
+  assert.equal(parseVisualDeck({ ...figures, surface: 'blue' }, 1).surface, 'blue');
+  assert.deepEqual(visualDeckText(parseVisualDeck(figures, 1), 0), []);
+  assert.throws(() => parseVisualDeck({ layout: 'agenda', surface: 'dark', entries: [{ time: '01', title: 'Open', note: '', reveal: 0 }] }, 0), /Invalid deck surface/);
+  assert.throws(() => parseVisualDeck({ layout: 'icons', items: [1, 2, 3].map(() => ({ title: 'Context', detail: '', reveal: 0 })) }, 0), /needs an icon/);
+});
+
+test('an Imagine deck layout is stored, presented full frame and builds on its cues; other themes refuse it', async () => {
+  const section: VisualScriptBlock = { id: 'section', type: 'heading', props: { scriptSection: true }, children: [
+    { id: 'spoken', type: 'paragraph', content: [{ type: 'text', text: 'We track two measures. First, five hundred badges. Second, fifteen champions.' }] },
+  ] };
+  const cue = (quote = ''): { blockId: string; quote: string } => ({ blockId: 'spoken', quote });
+  const deck = { layout: 'kpis', cards: [
+    { value: '500', label: 'Badges earned', detail: 'by 31 Mar 2027', reveal: 1 }, { value: '15', label: 'Active champions', detail: '', reveal: 2 }] };
+  const scene = { id: 'kpis', template: 'statistic', title: 'How we will measure success', subtitle: '', cue: cue(), imageUrl: '', imageAlt: '',
+    theme: 'imagine', presenterLayout: true,
+    items: [{ label: 'Badges', detail: '', cue: cue('First,') }, { label: 'Champions', detail: '', cue: cue('Second,') }],
+    composition: { label: 'Measures of success', imagePrompt: '', nodes: [], links: [], deck } };
+  const pack = (value: unknown): unknown => ({ version: 1, source: scriptVisualSource(section), scenes: [value] });
+  const stored = parseScriptVisuals(pack(scene), section).scenes[0]?.composition?.deck;
+  assert.ok(stored);
+  assert.deepEqual(visualDeckText(stored, 1), ['500', 'Badges earned', 'by 31 Mar 2027']);
+  const { theme: _theme, ...carbon } = scene;
+  assert.throws(() => parseScriptVisuals(pack(carbon), section), /only the Imagine theme/);
+  assert.throws(() => parseScriptVisuals(pack({ ...scene, composition: { ...scene.composition,
+    deck: { layout: 'kpis', cards: [{ ...deck.cards[0], reveal: 3 }] } } }), section), /reveal/);
+  assert.throws(() => parseScriptVisuals(pack({ ...scene, composition: { ...scene.composition, deck: { layout: 'steps', heading: '',
+    steps: Array.from({ length: 8 }, () => ({ text: Array(55).fill('word').join(' '), reveal: 0 })) } } }), section), /at most 80/);
+  section.props!['scriptVisuals'] = JSON.stringify(pack(scene));
+  const prepared = presentationScript(JSON.stringify([section]), { script: true });
+  assert.equal(prepared.visualIssue, null);
+  assert.deepEqual(parsePresentationVisuals(prepared.visuals, prepared.text.length)?.[0]?.composition?.deck, stored);
+  assert.throws(() => parsePresentationVisuals([{ ...prepared.visuals[0], theme: 'keynote' }], prepared.text.length), /Imagine theme/);
+  const copy = async (path: string): Promise<string> => (await readFile(new URL(path, import.meta.url), 'utf8'))
+    .split('\n').filter(line => !line.startsWith('import type')).join('\n');
+  assert.equal(await copy('../../athena-desktop/src/visualDeck.ts'), await copy('../../knowledge-hub-backend/src/utils/visualDeck.ts'));
 });
 
 test('older Desktop can present plain text and shows the branding error only when opening visuals', async () => {

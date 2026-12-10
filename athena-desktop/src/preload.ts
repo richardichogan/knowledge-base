@@ -21,6 +21,7 @@ if (process.isMainFrame && athenaOrigin !== '' && window.location.origin === ath
       scriptVisualBranding: true,
       scriptVisualAssets: true,
       scriptVisualThemes: true,
+      scriptVisualImagineTheme: true,
       scriptVisualVideo: true,
       scriptDemo: true,
       scriptDemoInspection: true,

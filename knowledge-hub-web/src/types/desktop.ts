@@ -17,6 +17,7 @@ export interface DesktopPresentation {
   scriptVisualBranding?: boolean;
   scriptVisualAssets?: boolean;
   scriptVisualThemes?: boolean;
+  scriptVisualImagineTheme?: boolean;
   scriptVisualVideo?: boolean;
   scriptDemo?: boolean;
   scriptDemoInspection?: boolean;

@@ -1,4 +1,5 @@
 import { DEMO_STEPS, type DemoStep } from './demoSteps';
+import { parseVisualDeck } from './visualDeck';
 export const ELGATO_PORT = 43129;
 export const COMMANDS = [
   'open-athena', 'new-note', 'new-diagram', 'speak', 'present-note',
@@ -46,8 +47,8 @@ export interface PresentationVisualScene {
   composition?: VisualComposition;
   presenterLayout?: boolean;
   brandMark?: 'ibm-8bar';
-  /** Renderer skin. Absent = Carbon dark; 'keynote' = navy gradient with gold accents. */
-  theme?: 'keynote';
+  /** Renderer skin. Absent = Carbon dark; 'keynote' = navy gradient with gold accents; 'imagine' = light IBM deck stage with the IBM | Microsoft lockup. */
+  theme?: 'keynote' | 'imagine';
   /** Index of the script section the scene belongs to; a change of section lengthens the visual cross-fade. */
   section?: number;
 }
@@ -124,6 +125,11 @@ export function parsePresentationVisuals(value: unknown, length: number): Presen
   const composition = (value: unknown, reveals: number, titleOnly: boolean): VisualComposition => {
     if (!value || typeof value !== 'object') throw new Error('Invalid presentation composition.');
     const data = value as Record<string, unknown>;
+    if (data.deck !== undefined) {
+      if (data.pattern !== undefined || data.imageTreatment !== undefined || data.frame !== undefined || titleOnly
+        || !Array.isArray(data.nodes) || data.nodes.length || !Array.isArray(data.links) || data.links.length) throw new Error('Invalid presentation deck layout.');
+      return { label: string(data.label, 100), imagePrompt: '', nodes: [], links: [], deck: parseVisualDeck(data.deck, reveals) };
+    }
     if (data.imageTreatment !== undefined && data.imageTreatment !== 'full' && data.imageTreatment !== 'blend') throw new Error('Invalid header image treatment.');
     if (data.frame !== undefined && data.frame !== 'around-presenter') throw new Error('Invalid presentation composition frame.');
     if (data.pattern !== undefined && (data.imageTreatment !== undefined || data.frame !== undefined)) throw new Error('A pattern composition cannot also set imageTreatment or frame.');
@@ -290,11 +296,12 @@ export function parsePresentationVisuals(value: unknown, length: number): Presen
     if (imageUrl && !/^https:\/\//i.test(imageUrl)) throw new Error('Invalid presentation image URL.');
     if (scene.layout !== undefined && !['hero', 'split', 'diagram'].includes(String(scene.layout))) throw new Error('Invalid presentation layout.');
     if (scene.presenterLayout !== undefined && typeof scene.presenterLayout !== 'boolean') throw new Error('Invalid presenter layout.');
-    if (scene.theme !== undefined && scene.theme !== 'keynote') throw new Error('Invalid visual theme.');
+    if (scene.theme !== undefined && scene.theme !== 'keynote' && scene.theme !== 'imagine') throw new Error('Invalid visual theme.');
     if (scene.brandMark !== undefined && (scene.brandMark !== 'ibm-8bar' || template !== 'close')) throw new Error('Invalid closing brand mark.');
     if (scene.section !== undefined && (typeof scene.section !== 'number' || !Number.isSafeInteger(scene.section) || scene.section < 0)) throw new Error('Invalid presentation section.');
     const composed = scene.composition === undefined ? undefined
       : composition(scene.composition, template === 'close' ? 0 : scene.items.length, template === 'title' || template === 'close');
+    if (composed?.deck && (scene.theme !== 'imagine' || imageUrl || scene.artwork !== undefined)) throw new Error('A deck layout needs the Imagine theme, without imagery.');
     if (composed?.imageTreatment && (!['title', 'image'].includes(template) || !imageUrl || scene.artwork)) throw new Error('An image header needs a resolved image, without diagram animation.');
     return { id: string(scene.id, 100), template: template as PresentationVisualScene['template'],
       title: string(scene.title, 160), subtitle: string(scene.subtitle, 500), imageUrl, imageAlt: string(scene.imageAlt, 500),

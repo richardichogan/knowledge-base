@@ -5,13 +5,14 @@ import type { BlockNoteEditor } from '@blocknote/core';
 import type { editorSchema } from './editorSchema';
 import { SCRIPT_COLOURS } from '../features/podcasts/scriptAnnotations';
 import { SCRIPT_COLOUR_VALUES } from '../features/podcasts/scriptRichText';
-import { groupScriptSections, splitScriptSectionTail, splitScriptTitle } from '../../../knowledge-hub-backend/src/utils/scriptSections';
+import { groupScriptSections, SCRIPT_KINDS, SCRIPT_KIND_LABELS, scriptKind, scriptKindShows, splitScriptSectionTail, splitScriptTitle, type ScriptKind } from '../../../knowledge-hub-backend/src/utils/scriptSections';
 import { preserveScriptSelection } from './scriptSectionSelection';
 import { applyNoteEdits } from '../utils/noteEditApplier';
 import { getDesktop } from '../types/desktop';
 import { scriptBackspace } from './scriptBackspace';
 import { parseScriptVisuals, readSectionVisuals, visualSourceCurrent } from '../../../knowledge-hub-backend/src/utils/scriptVisuals';
 import { useScriptVisualJobs } from './ScriptVisualJobs';
+import { confirmDialog } from '../services/appDialogs';
 import { setScriptVideoMode, useScriptVideoState } from '../features/autocue/scriptVideoState';
 
 type Editor = BlockNoteEditor<typeof editorSchema.blockSchema, typeof editorSchema.inlineContentSchema, typeof editorSchema.styleSchema>;
@@ -38,8 +39,10 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
   const [sectionError, setSectionError] = useState<string | null>(null);
   const [openingVisuals, setOpeningVisuals] = useState(false);
   const [presenterLayout, setPresenterLayout] = useState(false);
-  const [keynoteTheme, setKeynoteTheme] = useState(false);
+  const [visualTheme, setVisualTheme] = useState<'carbon' | 'keynote' | 'imagine'>('carbon');
   const [hasVisuals, setHasVisuals] = useState(false);
+  const [kind, setKind] = useState<ScriptKind>(() => scriptKind(editor.document));
+  const shows = scriptKindShows(kind);
   const [hasDemo, setHasDemo] = useState(false);
   const [openingDemo, setOpeningDemo] = useState(false);
   const [playbackBusy, setPlaybackBusy] = useState(false);
@@ -73,13 +76,15 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
   };
   useEffect(() => {
     const refresh = (): void => {
+      setKind(scriptKind(editor.document));
       setHasDemo(editor.document.some(block => block.type === 'heading' && block.props.scriptSection && !!block.props.scriptDemo));
       try {
         const scenes = editor.document.filter(block => block.type === 'heading' && block.props.scriptSection)
           .flatMap(block => readSectionVisuals(block)?.scenes ?? []);
         setHasVisuals(scenes.length > 0);
         setPresenterLayout(scenes.length > 0 && scenes.every(scene => scene.presenterLayout));
-        setKeynoteTheme(scenes.length > 0 && scenes.every(scene => scene.theme === 'keynote'));
+        const shared = scenes[0]?.theme;
+        setVisualTheme(shared && scenes.every(scene => scene.theme === shared) ? shared : 'carbon');
       } catch (error) {
         setHasVisuals(false);
         setSectionError(error instanceof Error ? error.message : 'Could not read the visual layout.');
@@ -114,7 +119,7 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
         if (sectionBody.length && sectionBody.every(block => block.type === 'heading' && block.props.scriptSection && block.children.length > 0)) return;
         const sections = groupScriptSections(body, (): Editor['document'][number] => ({
           id: crypto.randomUUID(), type: 'heading', props: {
-            level: 2, isToggleable: false, scriptSection: true, scriptDirection: '', scriptVisuals: '', scriptDemo: '',
+            level: 2, isToggleable: false, scriptSection: true, scriptDirection: '', scriptVisuals: '', scriptDemo: '', scriptKind: '',
             textColor: 'default', backgroundColor: 'default', textAlignment: 'left',
           }, content: [], children: [],
         })).map(section => section.type !== 'heading' || !section.props.scriptSection || section.children.length ? section : { ...section, children: [{
@@ -151,6 +156,25 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
   }, [editor]);
   return <>
   <div className="kh-script-tools kh-script-tools--sticky kh-script-tools--icons" role="group" aria-label="Script presentation, emphasis and delivery cues">
+    <label className="kh-script-tools__style kh-script-tools__kind">Kind
+      <select aria-label="Script kind" value={kind} disabled={disabled}
+        onChange={event => {
+          const next = SCRIPT_KINDS.find(item => item === event.target.value);
+          try {
+            if (!next) throw new Error('Choose a script kind.');
+            // Only what is shown changes: saved visuals and demo cues stay in the note and return with their kind.
+            for (const block of editor.document) {
+              if (block.type === 'heading' && block.props.scriptSection) editor.updateBlock(block, { props: { ...block.props, scriptKind: next } });
+            }
+            setSectionError(null);
+          } catch (error) {
+            setSectionError(error instanceof Error ? error.message : 'Could not change the script kind.');
+          }
+        }}>
+        {SCRIPT_KINDS.map(item => <option key={item} value={item}>{SCRIPT_KIND_LABELS[item]}</option>)}
+      </select>
+    </label>
+    {shows.presentation && <>
     <ScriptToolButton type="button" className="kh-btn-ghost" title="Presenter layout: reserve space for your video"
       aria-label="Presenter layout" aria-pressed={presenterLayout} disabled={disabled || !hasVisuals}
       onClick={() => {
@@ -177,9 +201,10 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
         }
       }}><UserAvatar size={18} aria-hidden="true" /></ScriptToolButton>
     <label className="kh-script-tools__style kh-script-tools__theme">Theme
-      <select aria-label="Visual theme" value={keynoteTheme ? 'keynote' : 'carbon'} disabled={disabled || !hasVisuals}
+      <select aria-label="Visual theme" value={visualTheme} disabled={disabled || !hasVisuals}
         onChange={event => {
-          const theme = event.target.value === 'keynote' ? ('keynote' as const) : undefined;
+          const theme = event.target.value === 'keynote' ? ('keynote' as const)
+            : event.target.value === 'imagine' ? ('imagine' as const) : undefined;
           try {
             const edits = editor.document.flatMap(block => {
               if (block.type !== 'heading' || !block.props.scriptSection) return [];
@@ -195,18 +220,24 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
                   const { theme: _previous, ...rest } = scene;
                   return theme ? { ...rest, theme } : rest;
                 }) },
-                summary: theme ? 'Use the Keynote visual theme' : 'Use the Carbon visual theme',
+                summary: `Use the ${theme === 'keynote' ? 'Keynote' : theme === 'imagine' ? 'Imagine' : 'Carbon'} visual theme`,
               }] : [];
             });
             const result = applyNoteEdits(editor, edits, { script: true });
             if (result.failed.length) throw new Error(result.failed.join('; '));
             setSectionError(null);
+            // Restyling keeps each scene's existing diagram; the pack's layouts need Ariadne to redesign the content.
+            if (theme === 'imagine' && edits.length) {
+              void confirmDialog('The Imagine theme is applied to your existing scenes. Ask Ariadne to redesign every section in the Imagine pack layouts (tables, cards, KPIs, roadmap and more)? Her result is saved for you to review; nothing changes until you apply it.',
+                { title: 'Redesign in Imagine layouts', confirmLabel: 'Redesign' }).then(confirmed => { if (confirmed) visualJobs.generate(true); });
+            }
           } catch (error) {
             setSectionError(error instanceof Error ? error.message : 'Could not change the visual theme.');
           }
         }}>
         <option value="carbon">Carbon</option>
         <option value="keynote">Keynote</option>
+        <option value="imagine">Imagine</option>
       </select>
     </label>
     <label className="kh-script-tools__style kh-script-tools__video">Video
@@ -225,6 +256,7 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
     {video.mode === 'camera' && video.status === 'error' && <ScriptToolButton type="button" className="kh-btn-ghost"
       title="Retry camera" aria-label="Retry camera" disabled={videoBusy || !video.available || video.noteId !== noteId}
       onClick={() => { changeVideo('camera'); }}><Renew size={18} aria-hidden="true" /></ScriptToolButton>}
+    </>}
     {onPresent && <ScriptToolButton type="button" className="kh-btn-ghost" title="Present" aria-label="Present"
       disabled={disabled} onClick={onPresent}><PresentationFile size={18} aria-hidden="true" /></ScriptToolButton>}
     {onPlayback && <ScriptToolButton type="button" className="kh-btn-ghost"
@@ -235,7 +267,7 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
           setSectionError(error instanceof Error ? error.message : 'Could not control playback.');
         }).finally(() => { setPlaybackBusy(false); });
       }}>{playing ? <Pause size={18} aria-hidden="true" /> : <PlayFilled size={18} aria-hidden="true" />}</ScriptToolButton>}
-    {onOpenDemo && <ScriptToolButton type="button" className="kh-btn-ghost" title={hasDemo ? 'Open Turnaround demo' : 'Set up demo cues in a script section first'}
+    {shows.demo && onOpenDemo && <ScriptToolButton type="button" className="kh-btn-ghost" title={hasDemo ? 'Open Turnaround demo' : 'Set up demo cues in a script section first'}
       aria-label="Open Turnaround demo" disabled={disabled || openingDemo || !hasDemo} onClick={() => {
         setOpeningDemo(true); setSectionError(null);
         void onOpenDemo().catch(error => { setSectionError(error instanceof Error ? error.message : 'Could not open the demo.'); })
@@ -243,9 +275,10 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
       }}><ApplicationWeb size={18} aria-hidden="true" /></ScriptToolButton>}
     {onStopPresenting && <ScriptToolButton type="button" className="kh-btn-ghost" title="Stop presenting" aria-label="Stop presenting"
       onClick={onStopPresenting}><StopFilled size={18} aria-hidden="true" /></ScriptToolButton>}
+    {shows.presentation && <>
     <ScriptToolButton type="button" className="kh-btn-ghost" title={designing ? 'Ariadne is designing visuals…' : 'Generate visuals'}
       aria-label={designing ? 'Ariadne is designing visuals' : 'Generate visuals'} aria-busy={designing}
-      disabled={disabled || designing} onClick={visualJobs.generate}>{designing ? <Renew size={18} aria-hidden="true" /> : <MagicWand size={18} aria-hidden="true" />}</ScriptToolButton>
+      disabled={disabled || designing} onClick={() => { visualJobs.generate(visualTheme === 'imagine'); }}>{designing ? <Renew size={18} aria-hidden="true" /> : <MagicWand size={18} aria-hidden="true" />}</ScriptToolButton>
     <ScriptToolButton type="button" className="kh-btn-ghost" title={visualJobs.loading ? 'Loading visual results…' : 'Review visuals'}
       aria-label="Review visuals" disabled={!visualJobs.hasResult} onClick={visualJobs.review}><View size={18} aria-hidden="true" /></ScriptToolButton>
     <ScriptToolButton type="button" className="kh-btn-ghost" title={openingVisuals ? 'Opening browser visuals…' : 'Open browser visuals'} aria-label="Open browser visuals"
@@ -256,6 +289,7 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
       void onOpenVisuals().catch(error => { setSectionError(error instanceof Error ? error.message : 'Could not open browser visuals.'); })
         .finally(() => { setOpeningVisuals(false); });
     }}><Launch size={18} aria-hidden="true" /></ScriptToolButton>
+    </>}
     <ScriptToolButton type="button" className="kh-btn-ghost" title="Add section" aria-label="Add section" disabled={disabled}
       onMouseDown={event => { event.preventDefault(); }}
       onClick={() => {

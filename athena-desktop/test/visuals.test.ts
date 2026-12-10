@@ -54,7 +54,7 @@ test('only the dedicated close scene carries the logo, regardless of slide posit
     renderedSection: null, openingDelay: 0, stated: [], ring: null, previousRevealed: -1, buildSteps: [],
     animations: new Map(), reveals: new Map(),
     presenterVideo: { update() {} }, slide: { classList: { toggle() {} } },
-    presentationTitle: {}, pageNumber: {}, footer: {}, progress: {}, progressFill: { style: {} },
+    presentationTitle: {}, pageNumber: {}, footer: {}, progress: {}, progressFill: { style: {} }, lockup: {}, copyright: {},
     showStatus() {}, setLive() {}, stopLoops() {}, setCloseMarks() {}, setReveals() {},
     closeScene() {}, titleScene() {}, composed() {}, legacy() {}, brandLogo: () => logo,
     replaceLayer() { children.length = 0; },

@@ -257,6 +257,8 @@ test('local scene delivery holds scenes, reverses reveals and rejects cross-orig
     assert.equal(assets.status, 200);
     assert.equal(assets.headers.get('content-type'), 'text/javascript');
     assert.match(await assets.text(), /export const VISUAL_ASSETS/);
+    // visuals.js imports the Imagine deck layouts, so the output page fails to load without this module.
+    assert.equal((await fetch(new URL('visualDeck.js', url))).status, 200);
     assert.equal((await fetch(new URL('/wrong/', url))).status, 404);
     assert.equal((await fetch(url, { headers: { Origin: 'https://untrusted.example' } })).status, 403);
     assert.equal((await fetch(url, { method: 'POST' })).status, 403);

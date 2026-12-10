@@ -49,6 +49,7 @@ export const VISUAL_GRAMMAR = {
   contentArea: { left: CONTENT_AREA.left, right: CONTENT_AREA.right, top: CONTENT_AREA.top, bottom: CONTENT_AREA.bottom },
   pattern: 'composition.pattern {type, kind, focus, subjects:[{id,label,detail,tone,reveal,icon?,asset?,kicker?,emphasis?}]} lets the layout engine place every subject; nodes are then generated from it, so edit the pattern (or remove it to hand-place nodes). composition.links still name subject ids; ports and lifecycle arcs are set by the engine.',
   patternTypes: VISUAL_PATTERN_GUIDE,
+  deck: VISUAL_DECK_GUIDE,
   patternKinds: VISUAL_PATTERN_KINDS,
 };
 export type VisualTemplate = typeof VISUAL_TEMPLATES[number];
@@ -75,8 +76,8 @@ export interface ScriptVisualScene {
   composition?: VisualComposition;
   presenterLayout?: boolean;
   brandMark?: 'ibm-8bar';
-  /** Renderer skin. Absent = Carbon dark; 'keynote' = navy gradient with gold accents. */
-  theme?: 'keynote';
+  /** Renderer skin. Absent = Carbon dark; 'keynote' = navy gradient with gold accents; 'imagine' = light IBM deck stage with the IBM | Microsoft lockup. */
+  theme?: 'keynote' | 'imagine';
 }
 export interface ScriptVisuals { version: 1; source: string; scenes: ScriptVisualScene[] }
 export interface VisualScriptBlock {
@@ -106,6 +107,13 @@ export function parseVisualComposition(value: unknown, reveals: number, titleOnl
     const rawLinks = data.links.map(raw => ({ ...object(raw), label: typeof object(raw).label === 'string' ? object(raw).label : '' })) as unknown as VisualLink[];
     const generated = layoutVisualPattern(pattern, rawLinks);
     data = { ...data, nodes: generated.nodes, links: generated.links };
+  }
+  if (data.deck !== undefined) {
+    if (data.pattern !== undefined || data.imageTreatment !== undefined || data.frame !== undefined || titleOnly
+      || Array.isArray(data.nodes) && data.nodes.length || Array.isArray(data.links) && data.links.length) {
+      throw new Error('A deck layout is the whole scene: leave nodes and links empty and do not set a pattern, imageTreatment or frame.');
+    }
+    return { label: text(data.label, LIMITS.sceneLabel, 'scene label', true), imagePrompt: '', nodes: [], links: [], deck: parseVisualDeck(data.deck, reveals) };
   }
   if (data.imageTreatment !== undefined && data.imageTreatment !== 'full' && data.imageTreatment !== 'blend') throw new Error('Invalid header image treatment.');
   if (data.frame !== undefined && data.frame !== 'around-presenter') throw new Error('Invalid composition frame. Use "around-presenter" or omit it.');
@@ -365,7 +373,7 @@ export function parseScriptVisuals(value: unknown, section?: VisualScriptBlock):
     const imageUrl = text(scene.imageUrl, LIMITS.imageUrl, 'image URL', true);
     if (scene.layout !== undefined && !['hero', 'split', 'diagram'].includes(String(scene.layout))) throw new Error('Invalid visual layout.');
     if (scene.presenterLayout !== undefined && typeof scene.presenterLayout !== 'boolean') throw new Error('Invalid presenter layout.');
-    if (scene.theme !== undefined && scene.theme !== 'keynote') throw new Error('Invalid visual theme.');
+    if (scene.theme !== undefined && scene.theme !== 'keynote' && scene.theme !== 'imagine') throw new Error('Invalid visual theme.');
     if (scene.brandMark !== undefined && (scene.brandMark !== 'ibm-8bar' || template !== 'close')) throw new Error('Invalid closing brand mark.');
     if (imageUrl && !/^https:\/\//i.test(imageUrl)) throw new Error('Visual images require an HTTPS URL.');
     if (template === 'image' && !imageUrl && !scene.composition) throw new Error('An image scene requires an existing image.');
@@ -377,6 +385,10 @@ export function parseScriptVisuals(value: unknown, section?: VisualScriptBlock):
       const reason = error instanceof Error ? error.message : 'Invalid visual data.';
       throw new Error(reason.startsWith(`Scene "`) ? reason : `Scene "${id}": ${reason}`);
     }
+    if (composition?.deck && scene.theme !== 'imagine') {
+      throw new Error(`Scene "${id}" uses a deck layout, which only the Imagine theme draws. Keep the script on Imagine, or ask Athena to redesign this scene before changing theme.`);
+    }
+    if (composition?.deck && (scene.artwork !== undefined || imageUrl)) throw new Error(`Scene "${id}": a deck layout cannot carry imagery or artwork.`);
     if (composition?.imageTreatment && (!['title', 'image'].includes(template) || (!imageUrl && !composition.imagePrompt) || scene.artwork)) {
       throw new Error('Full-screen or blended imagery belongs to a static title/image scene with a supplied image or image brief.');
     }
@@ -429,5 +441,6 @@ export function readSectionVisuals(section: VisualScriptBlock): ScriptVisuals | 
 }
 import type { VisualComposition, VisualNode, VisualNodeState, VisualLink, VisualPattern } from '../types/visualComposition.js';
 import { layoutVisualPattern, parseVisualPattern, VISUAL_PATTERN_GUIDE, VISUAL_PATTERN_KINDS } from './visualPatterns.js';
+import { parseVisualDeck, VISUAL_DECK_GUIDE } from './visualDeck.js';
 
 export type { VisualComposition } from '../types/visualComposition.js';

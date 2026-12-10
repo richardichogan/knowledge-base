@@ -70,6 +70,38 @@ export interface VisualPattern {
   focus?: string;
   subjects: VisualPatternSubject[];
 }
+/** Structured slide content for the Imagine theme; see utils/visualDeck.ts for the parser and guidance. */
+export interface VisualDeckNote { lead: string; text: string; reveal: number; place?: 'top' | 'bottom' }
+/** Optional role colour and symbol on a deck element; the colour meanings are the same as for diagram subjects. */
+export interface VisualDeckAccent { tone?: VisualTone; icon?: VisualIcon }
+export interface VisualDeckCard extends VisualDeckAccent { kicker: string; title: string; detail: string; meta: string; reveal: number }
+/** One axis of a 2x2 matrix: what it measures and the names of its low and high ends. */
+export interface VisualDeckAxis { label: string; low: string; high: string }
+export interface VisualDeckSide extends VisualDeckAccent { kicker: string; title: string; points: string[]; reveal: number }
+export interface VisualDeckLane { label: string; cells: string[][] }
+/** A bundled picture of the Imagine master deck; see DECK_IMAGES in utils/visualDeck.ts. */
+export type VisualDeckImage = 'workshop' | 'operations' | 'pairing' | 'conversation' | 'data-centre' | 'ev-charging' | 'connections' | 'blocks' | 'lattice' | 'platform';
+/** The master deck's black stage under a blue header band, or its solid blue stage. Absent means the light stage. */
+export type VisualDeckSurface = 'dark' | 'blue';
+export interface VisualDeckFrame { intro?: string; callout?: VisualDeckNote; footnote?: VisualDeckNote; surface?: VisualDeckSurface }
+export type VisualDeck = VisualDeckFrame & (
+  | { layout: 'table'; columns: string[]; columnWidths?: number[]; rows: Array<{ cells: string[]; reveal: number }> }
+  | { layout: 'cards'; direction: 'rows' | 'columns'; groups: Array<{ label: string; cards: VisualDeckCard[] }> }
+  | { layout: 'kpis'; cards: Array<VisualDeckAccent & { value: string; label: string; detail: string; reveal: number }> }
+  | { layout: 'tiers'; cards: VisualDeckCard[] }
+  | { layout: 'roadmap'; phases: Array<{ title: string; period: string; reveal: number }>; lanes: VisualDeckLane[] }
+  | { layout: 'lanes'; steps: Array<{ kicker: string; title: string; reveal: number }>; lanes: VisualDeckLane[] }
+  | { layout: 'agenda'; entries: Array<{ time: string; title: string; note: string; reveal: number }> }
+  | { layout: 'steps'; heading: string; steps: Array<{ text: string; reveal: number }>; aside?: { title: string; bullets: string[]; reveal: number } }
+  | { layout: 'columns'; panels: Array<VisualDeckAccent & { title: string; meta: string; bullets: string[]; reveal: number }> }
+  | { layout: 'statement'; kicker: string; text: string; detail: string; marks: Array<{ phrase: string; reveal: number }> }
+  | { layout: 'contrast'; sides: [VisualDeckSide, VisualDeckSide] }
+  | { layout: 'photos'; images: Array<{ image: VisualDeckImage; reveal: number }> }
+  | { layout: 'split'; image: VisualDeckImage; detail: string }
+  | { layout: 'figures'; figures: Array<{ value: string; label: string; reveal: number }> }
+  | { layout: 'icons'; items: Array<VisualDeckAccent & { title: string; detail: string; reveal: number }> }
+  | { layout: 'stack'; layers: Array<VisualDeckAccent & { kicker: string; title: string; detail: string; reveal: number }> }
+  | { layout: 'matrix'; xAxis: VisualDeckAxis; yAxis: VisualDeckAxis; quadrants: Array<VisualDeckAccent & { title: string; detail: string; reveal: number; focus?: boolean }> });
 export interface VisualComposition {
   label: string;
   imagePrompt: string;
@@ -78,6 +110,8 @@ export interface VisualComposition {
   frame?: 'around-presenter';
   /** When present, nodes are generated from it and must not be hand-edited. */
   pattern?: VisualPattern;
+  /** An Imagine-theme deck layout. When present it is the whole scene: nodes and links stay empty. */
+  deck?: VisualDeck;
   nodes: VisualNode[];
   links: VisualLink[];
 }

@@ -7,6 +7,30 @@ export interface ScriptSectionBlock {
   children?: ScriptSectionBlock[];
 }
 
+export const SCRIPT_KINDS = ['plain', 'presentation', 'demo', 'presentation-demo'] as const;
+export type ScriptKind = typeof SCRIPT_KINDS[number];
+export const SCRIPT_KIND_LABELS: Record<ScriptKind, string> = {
+  plain: 'Plain script', presentation: 'Script + presentation', demo: 'Script + demo', 'presentation-demo': 'Script + presentation + demo',
+};
+
+/**
+ * Which optional areas a script shows. The kind chosen in Script tools is stored on its section headings; a script
+ * that has never had one chosen shows whatever it already uses, so existing scripts lose nothing and new ones start plain.
+ */
+export function scriptKind(blocks: readonly ScriptSectionBlock[]): ScriptKind {
+  const sections = blocks.filter(block => block.type === 'heading' && block.props?.scriptSection);
+  for (const section of sections) {
+    const chosen = SCRIPT_KINDS.find(kind => kind === section.props?.['scriptKind']);
+    if (chosen) return chosen;
+  }
+  const presentation = sections.some(section => Boolean(section.props?.['scriptVisuals']));
+  const demo = sections.some(section => Boolean(section.props?.['scriptDemo']));
+  return presentation && demo ? 'presentation-demo' : presentation ? 'presentation' : demo ? 'demo' : 'plain';
+}
+export function scriptKindShows(kind: ScriptKind): { presentation: boolean; demo: boolean } {
+  return { presentation: kind === 'presentation' || kind === 'presentation-demo', demo: kind === 'demo' || kind === 'presentation-demo' };
+}
+
 /** BlockNote requires an empty root paragraph after a nonempty final card. */
 export function splitScriptSectionTail<T extends ScriptSectionBlock>(blocks: T[]): { body: T[]; tail: T[] } {
   const last = blocks.at(-1);
