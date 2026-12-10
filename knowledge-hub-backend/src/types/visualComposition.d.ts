@@ -79,13 +79,16 @@ export interface VisualDeckCard extends VisualDeckAccent { kicker: string; title
 export interface VisualDeckAxis { label: string; low: string; high: string }
 export interface VisualDeckSide extends VisualDeckAccent { kicker: string; title: string; points: string[]; reveal: number }
 export interface VisualDeckLane { label: string; cells: string[][] }
+/** One stage of a sales or delivery motion: its name above a card of actions, with an optional labelled footer such as the key move. */
+export interface VisualDeckStage extends VisualDeckAccent { title: string; heading: string; bullets: string[]; footer?: { label: string; text: string }; reveal: number }
 /** A bundled picture of the Imagine master deck; see DECK_IMAGES in utils/visualDeck.ts. */
 export type VisualDeckImage = 'workshop' | 'operations' | 'pairing' | 'conversation' | 'data-centre' | 'ev-charging' | 'connections' | 'blocks' | 'lattice' | 'platform';
 /** The master deck's black stage under a blue header band, or its solid blue stage. Absent means the light stage. */
 export type VisualDeckSurface = 'dark' | 'blue';
 export interface VisualDeckFrame { intro?: string; callout?: VisualDeckNote; footnote?: VisualDeckNote; surface?: VisualDeckSurface }
 export type VisualDeck = VisualDeckFrame & (
-  | { layout: 'table'; columns: string[]; columnWidths?: number[]; rows: Array<{ cells: string[]; reveal: number }> }
+  | { layout: 'table'; columns: string[]; columnWidths?: number[]; focusColumn?: number; rows: Array<{ cells: string[]; reveal: number }> }
+  | { layout: 'stages'; stages: VisualDeckStage[] }
   | { layout: 'cards'; direction: 'rows' | 'columns'; groups: Array<{ label: string; cards: VisualDeckCard[] }> }
   | { layout: 'kpis'; cards: Array<VisualDeckAccent & { value: string; label: string; detail: string; reveal: number }> }
   | { layout: 'tiers'; cards: VisualDeckCard[] }

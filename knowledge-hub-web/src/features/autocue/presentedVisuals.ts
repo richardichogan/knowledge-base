@@ -18,6 +18,7 @@ export function desktopVisualIssue(scenes: PresentationVisualScene[] | undefined
   desktop: {
     scriptVisuals?: boolean; scriptVisualCompositions?: boolean; scriptVisualMotion?: boolean; scriptVisualCraft?: boolean;
     scriptVisualBranding?: boolean; scriptVisualAssets?: boolean; scriptVisualThemes?: boolean; scriptVisualImagineTheme?: boolean;
+        scriptVisualDeckStages?: boolean;
   } | undefined): string | null {
   if (!scenes?.length) return null;
   return visualBrandingIssue(scenes, desktop?.scriptVisualBranding)
@@ -32,7 +33,9 @@ export function desktopVisualIssue(scenes: PresentationVisualScene[] | undefined
     ?? (scenes.some(scene => scene.theme) && !desktop?.scriptVisualThemes
       ? 'Update Athena Desktop to present the Keynote visual theme. Web preview remains available.' : null)
     ?? (scenes.some(scene => scene.theme === 'imagine') && !desktop?.scriptVisualImagineTheme
-      ? 'Update Athena Desktop to present the Imagine visual theme. Web preview remains available.' : null);
+      ? 'Update Athena Desktop to present the Imagine visual theme. Web preview remains available.' : null)
+    ?? (scenes.some(scene => scene.composition?.deck?.layout === 'stages') && !desktop?.scriptVisualDeckStages
+      ? 'Update Athena Desktop to present the stages slide layout. Web preview remains available.' : null);
 }
 
 export function recordPresentedVisuals(noteId: string, issue: string | null): void {

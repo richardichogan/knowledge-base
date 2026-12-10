@@ -2,9 +2,9 @@
 // process lanes, agenda, next steps, owner columns) that the renderer lays out the way the IBM Imagine Enterprise pack
 // does. The same file lives in knowledge-hub-backend/src/utils and athena-desktop/src, so the editor, the designer and
 // the Desktop output accept exactly the same content. Only the type import below differs between the two copies.
-import type { VisualDeck, VisualDeckAccent, VisualDeckImage, VisualDeckSurface, VisualDeckAxis, VisualDeckCard, VisualDeckFrame, VisualDeckLane, VisualDeckNote, VisualDeckSide } from '../types/visualComposition.js';
+import type { VisualDeck, VisualDeckAccent, VisualDeckImage, VisualDeckSurface, VisualDeckAxis, VisualDeckCard, VisualDeckFrame, VisualDeckLane, VisualDeckNote, VisualDeckSide, VisualDeckStage } from '../types/visualComposition.js';
 
-export const VISUAL_DECK_LAYOUTS = ['table', 'cards', 'kpis', 'tiers', 'roadmap', 'lanes', 'agenda', 'steps', 'columns', 'statement', 'contrast', 'stack', 'matrix', 'photos', 'split', 'figures', 'icons'] as const;
+export const VISUAL_DECK_LAYOUTS = ['table', 'cards', 'kpis', 'tiers', 'roadmap', 'lanes', 'agenda', 'steps', 'columns', 'statement', 'contrast', 'stack', 'matrix', 'photos', 'split', 'figures', 'icons', 'stages'] as const;
 const DECK_TONES = ['teal', 'blue', 'purple', 'neutral', 'warning', 'success'] as const;
 const DECK_ICONS = ['person', 'worker', 'document', 'check', 'system', 'arrow', 'boundary', 'clock', 'quality', 'coin', 'gauge'] as const;
 /** The bundled pictures of the Imagine master deck (assets/visualLibrary.js) and what each shows. */
@@ -31,21 +31,22 @@ const LIMIT = {
   short: 60, title: 140, text: 320, intro: 420, marks: 3, points: 4, minLayers: 2, layers: 5, quadrants: 4,
   tableColumns: 6, tableRows: 10, groups: 4, groupCards: 6, cards: 9, kpis: 8, minTiers: 2, tiers: 4,
   minColumns: 2, phases: 5, lanes: 4, bullets: 8, entries: 10, steps: 8, panels: 4, percent: 100,
-  photos: 4, figures: 6, minIcons: 3, icons: 6,
+  photos: 4, figures: 6, minIcons: 3, icons: 6, minStages: 2, stages: 4,
 };
 
 /** What each layout is for and the exact shape it takes; read by the visual designer and by Athena's edit tools. */
 export const VISUAL_DECK_GUIDE = {
-  rule: 'composition.deck replaces nodes and links (leave both as []) and is only valid on Imagine-theme scenes. It supports the voice: short labels the narration expands on, never sentences lifted from it. Every row, card, phase, step, entry, panel, side, layer and quadrant carries "reveal": 0 to show with the scene, or the number of the spoken item that brings it in; the element being spoken is lit and the earlier ones step back. Cards, KPI cards, tier cards, panels, sides, layers and quadrants may set "tone" (purple people and human judgement, blue AI and technology, teal specialist agents, success controls and outcomes, warning a gap, neutral automation) and "icon" (person, worker, document, check, system, arrow, boundary, clock, quality, coin, gauge). Optional on any layout: "intro" (one short lead line), "callout" {lead,text,reveal,place:"top"|"bottom"} and "footnote" {lead,text,reveal}: use a bottom callout or footnote as the slide\'s "so what". A lead is a short label of one to four words, never the start of the sentence in text: in a top callout it runs straight into the text, so end it with a colon ("Everyone:"); in a bottom band or footnote it sits on its own line, so leave the colon off. Use "" when no label is needed. Optional "surface" on icons, figures, columns and statement: "dark" puts the slide on the master deck\'s black stage under a blue header band; "blue" (figures and statement only) on its solid blue stage. Use a dark or blue surface for a moment of emphasis, at most once per section.',
+  rule: 'composition.deck replaces nodes and links (leave both as []) and is only valid on Imagine-theme scenes. It supports the voice: short labels the narration expands on, never sentences lifted from it. Every row, card, phase, step, stage, entry, panel, side, layer and quadrant carries "reveal": 0 to show with the scene, or the number of the spoken item that brings it in; the element being spoken is lit and the earlier ones step back. Cards, KPI cards, tier cards, stages, panels, sides, layers and quadrants may set "tone" (purple people and human judgement, blue AI and technology, teal specialist agents, success controls and outcomes, warning a gap, neutral automation) and "icon" (person, worker, document, check, system, arrow, boundary, clock, quality, coin, gauge). Optional on any layout: "intro" (one short lead line), "callout" {lead,text,reveal,place:"top"|"bottom"} and "footnote" {lead,text,reveal}: use a bottom callout or footnote as the slide\'s "so what". A lead is a short label of one to four words, never the start of the sentence in text: in a top callout it runs straight into the text, so end it with a colon ("Everyone:"); in a bottom band or footnote it sits on its own line, so leave the colon off. Use "" when no label is needed. Optional "surface" on icons, figures, columns and statement: "dark" puts the slide on the master deck\'s black stage under a blue header band; "blue" (figures and statement only) on its solid blue stage. Use a dark or blue surface for a moment of emphasis, at most once per section.',
   photos: `{"layout":"photos","images":[{"image":"workshop","reveal":0},{"image":"operations","reveal":1},{"image":"pairing","reveal":2},{"image":"conversation","reveal":3}]} — the scene title set large as a statement over a strip of exactly four pictures. For a line about people and work, never for data. Pictures: ${Object.entries(DECK_IMAGES).map(([key, shows]) => `${key} (${shows})`).join('; ')}. Choose only pictures that suit the narration; never use one twice in a scene.`,
   split: '{"layout":"split","image":"lattice","detail":"One short supporting line"} — the scene title set large on the left with one picture from the same library on a black panel at the right. A chapter moment, a demo or a single idea worth a pause.',
   figures: '{"layout":"figures","figures":[{"value":"87%","label":"are increasing AI budgets","reveal":1},{"value":"28%","label":"report strong ROI","reveal":2}]} — 1–6 very large figures, each with a short label; a whole percentage among one to three figures is also drawn as a ten-by-ten dot grid. Only figures the narration states. Prefer this over kpis when the numbers are the point.',
   icons: '{"layout":"icons","items":[{"icon":"document","title":"Context","detail":"Permission-aware business data","reveal":1}]} — 3–6 items, each an icon over a title and a short detail, divided by thin blue rules; three sit in one row, more form a grid. Parallel ideas that deserve a symbol.',
   statement: '{"layout":"statement","kicker":"The principle","text":"A prompt is not a security boundary","detail":"","marks":[{"phrase":"not a security boundary","reveal":1}]} — one sentence set very large, with up to three exact phrases highlighted as they are spoken. The single line the audience must remember.',
-  contrast: '{"layout":"contrast","sides":[{"kicker":"Today","title":"Isolated automations","points":["Own security","Own governance"],"tone":"neutral","icon":"system","reveal":1},{"kicker":"With Imagine","title":"One governed workforce","points":["Shared controls"],"tone":"blue","icon":"worker","reveal":2}]} — exactly two sides: the first is what is left behind, the second what replaces it. Before and after, assumption and reality, old and new.',
-  stack: '{"layout":"stack","layers":[{"kicker":"Foundation","title":"Identity and security","detail":"Entra, Purview, Defender","tone":"success","icon":"boundary","reveal":1}]} — 2–5 full-width layers listed base first and built upwards. An architecture, a platform or anything that rests on something else.',
+  contrast: '{"layout":"contrast","sides":[{"kicker":"Client challenges","title":"Isolated automations","points":["Own security","Own governance"],"tone":"neutral","icon":"system","reveal":1},{"kicker":"How we respond","title":"One governed workforce","points":["Shared controls"],"tone":"blue","icon":"worker","reveal":2}]} — exactly two sides divided by a chevron: the first is the problem or what is left behind, the second the response or what replaces it. Challenges and responses, before and after, assumption and reality.',
+  stack: '{"layout":"stack","layers":[{"kicker":"Foundation","title":"Identity and security","detail":"Entra, Purview, Defender","tone":"success","icon":"boundary","reveal":1}]} — 2–5 flat layers listed base first and built upwards: each title sits in a pill on the left, joined by a thin rule to its detail on the right. An architecture, a platform or anything that rests on something else.',
+  stages: '{"layout":"stages","stages":[{"title":"Qualify","heading":"Find the beachhead","bullets":["Focus on one priority process"],"footer":{"label":"Key move","text":"Frame the outcome, not the platform"},"reveal":1}]} — 2–4 stages left to right joined by arrows: each stage name above a card with a bold heading, up to four short bullets and an optional labelled footer (the key move). A sales motion, an engagement or a delivery journey where each stage has its own actions.',
   matrix: '{"layout":"matrix","xAxis":{"label":"Consequence if it fails","low":"Manageable","high":"Severe"},"yAxis":{"label":"Measurability","low":"Unclear","high":"Clear"},"quadrants":[{"title":"Start here","detail":"","tone":"success","reveal":1,"focus":true},{"title":"Later","detail":"","reveal":2},{"title":"Avoid","detail":"","reveal":2},{"title":"Not yet","detail":"","reveal":2}]} — a 2x2: exactly four quadrants in the order top-left, top-right, bottom-left, bottom-right, at most one with "focus":true. Only when the narration really sorts things on two dimensions.',
-  table: '{"layout":"table","columns":["Term","What it means"],"columnWidths":[32,68],"rows":[{"cells":["Agent","A bounded capability"],"reveal":1}]} — 2–4 columns and at most 5 rows of short phrases; the first column is the bold row heading. Things compared on the same attributes.',
+  table: '{"layout":"table","columns":["Term","What it means"],"columnWidths":[32,68],"focusColumn":1,"rows":[{"cells":["Agent","A bounded capability"],"reveal":1}]} — 2–4 columns and at most 5 rows of short phrases; the first column is the bold row heading. Optional "focusColumn" (1 or more) highlights one column as the answer, such as our offer among the alternatives. Things compared on the same attributes.',
   cards: '{"layout":"cards","direction":"rows","groups":[{"label":"","cards":[{"kicker":"01","title":"Named owner","detail":"","meta":"","tone":"purple","icon":"person","reveal":1}]}]} — a numeric kicker becomes a large numeral. direction "rows" puts up to three cards across; "columns" gives each labelled group its own column. Three or four parallel ideas; prefer three.',
   kpis: '{"layout":"kpis","cards":[{"value":"500","label":"Badges earned","detail":"by 31 Mar 2027","reveal":1}]} — large figures. Only figures the narration states.',
   tiers: '{"layout":"tiers","cards":[{"kicker":"Tier 1","title":"Foundation","meta":"","detail":"","reveal":1}]} — 2–4 cards rising left to right. Levels, maturity, earned progression.',
@@ -130,12 +131,26 @@ export function parseVisualDeck(value: unknown, reveals: number): VisualDeck {
         return item;
       });
       if (widths && Math.round(widths.reduce((total, width) => total + width, 0)) !== LIMIT.percent) throw new Error('Invalid deck column widths: they must add up to 100.');
+      const focus = data['focusColumn'];
+      if (focus !== undefined && (typeof focus !== 'number' || !Number.isInteger(focus) || focus < 1 || focus >= columns.length)) {
+        throw new Error(`Invalid deck table focusColumn: use a column number 1–${columns.length - 1}; the first column (0) holds the row headings.`);
+      }
       const rows = list(data['rows'], 1, LIMIT.tableRows, 'table rows').map(item => {
         const row = fields(item, 'table row');
         return { cells: list(row['cells'], columns.length, columns.length, 'table row cells (one per column)').map(cell => text(cell, LIMIT.text, 'table cell', true)),
           reveal: step(row['reveal'], 'table row') };
       });
-      return { ...frame, layout, columns, ...(widths ? { columnWidths: widths } : {}), rows };
+      return { ...frame, layout, columns, ...(widths ? { columnWidths: widths } : {}), ...(focus === undefined ? {} : { focusColumn: focus as number }), rows };
+    }
+    if (layout === 'stages') {
+      return { ...frame, layout, stages: list(data['stages'], LIMIT.minStages, LIMIT.stages, 'stages').map((item): VisualDeckStage => {
+        const entry = fields(item, 'stage');
+        const footer = entry['footer'] === undefined ? undefined : fields(entry['footer'], 'stage footer');
+        return { ...accent(entry, 'stage'), title: text(entry['title'], LIMIT.short, 'stage title'), heading: text(entry['heading'], LIMIT.title, 'stage heading', true),
+          bullets: list(entry['bullets'] ?? [], 0, LIMIT.points, 'stage bullets').map(point => text(point, LIMIT.title, 'stage bullet')),
+          ...(footer ? { footer: { label: text(footer['label'], LIMIT.short, 'stage footer label', true), text: text(footer['text'], LIMIT.title, 'stage footer text') } } : {}),
+          reveal: step(entry['reveal'], 'stage') };
+      }) };
     }
     if (layout === 'cards') {
       const direction = data['direction'] === 'columns' ? 'columns' : 'rows';
@@ -281,6 +296,7 @@ export function visualDeckText(deck: VisualDeck, revealed = Number.POSITIVE_INFI
       case 'statement': return [deck.kicker, deck.text, deck.detail];
       case 'contrast': return shown(deck.sides).flatMap(side => [side.kicker, side.title, ...side.points]);
       case 'stack': return shown(deck.layers).flatMap(layer => [layer.kicker, layer.title, layer.detail]);
+      case 'stages': return shown(deck.stages).flatMap(stage => [stage.title, stage.heading, ...stage.bullets, stage.footer?.label ?? '', stage.footer?.text ?? '']);
       case 'photos': return [];
       case 'split': return [deck.detail];
       case 'figures': return shown(deck.figures).flatMap(figure => [figure.value, figure.label]);

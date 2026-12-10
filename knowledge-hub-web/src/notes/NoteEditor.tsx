@@ -61,6 +61,7 @@ import { applyReviewedNoteText } from '../utils/noteEditApplier';
 import { runNoteAction } from '../utils/activeBlockNoteEditor';
 import { PassageTagManager } from './PassageTagManager';
 import { ScriptTools } from './ScriptTools';
+import { scriptMarkdown } from './scriptMarkdown';
 import { BlogTools } from './BlogTools';
 import { consumePassageNavigation, passageNavigationSnapshot, subscribePassageNavigation } from './passageNavigation';
 import { prepareTaggedPaste } from './passageTags';
@@ -1078,7 +1079,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
     setExporting(true);
     try {
       await prepareEntityLinkExport(editor.document);
-      const markdown = editor.blocksToMarkdownLossy(editor.document);
+      const markdown = contentType === 'script'
+        ? scriptMarkdown(editor.document, blocks => editor.blocksToMarkdownLossy(blocks))
+        : editor.blocksToMarkdownLossy(editor.document);
       const header = `# ${savedDocRef.current.title || UNTITLED_DOCUMENT}\n\n`;
       const blob = new Blob([header + markdown], { type: 'text/markdown;charset=utf-8' });
       downloadBlob(blob, `${slugifyTitle(savedDocRef.current.title)}.md`);

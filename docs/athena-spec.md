@@ -630,26 +630,35 @@ Scenes come from two families. **Pictures** are the existing pattern diagrams
 (flow, converge, cycle, tree, tiers, hub, branch, compare) in icons, panels or
 drawn assets, restyled as pack cards. **Deck layouts** are Imagine's own forms,
 held in `composition.deck`: `statement` (one line set large, with stressed
-phrases swept in as spoken), `contrast` (what is left behind against what
-replaces it), `stack` (layers built upwards from the base), `matrix` (a 2x2
-with named axes and one answer quadrant), `table`, `cards`, `kpis`, `tiers`,
-`roadmap`, `lanes`, `agenda`, `steps` and `columns`. Cards, panels, sides,
-layers and quadrants may carry a role colour and icon with the same meanings as
+phrases swept in as spoken), `contrast` (challenges against responses on two
+flat sides divided by a tall chevron), `stack` (flat layers built upwards from
+the base, each title in a pill joined by a thin rule to its detail), `stages`
+(two to four named stages joined by arrows, each with a card of actions and an
+optional key-move footer), `matrix` (a 2x2
+with named axes and one answer quadrant), `table` (optionally with one
+highlighted answer column, `focusColumn`), `cards`, `kpis`, `tiers`,
+`roadmap`, `lanes`, `agenda`, `steps` and `columns`. Cards are white and
+shadowed without borders; banners and feature panels carry a thin blue outline.
+Cards, panels, sides,
+layers, stages and quadrants may carry a role colour and icon with the same meanings as
 diagram subjects. Any layout may add a short intro, a callout bar and a foot
 band for the slide's "so what". A deck layout is the whole scene (no nodes,
 links, pattern or imagery), always fills the frame regardless of presenter
 layout, and is accepted only on Imagine scenes: changing such a script to
-another theme is refused until the scene is redesigned.
+another theme is refused until the scene is redesigned. Presenting a `stages`
+scene requires an Athena Desktop that reports support for it; older versions
+show an update notice while the web preview remains available.
 
-Deck layouts move with the voice. Each row, card, layer, side or quadrant names
+Deck layouts move with the voice. Each row, card, layer, side, stage or quadrant names
 the spoken item that reveals it; while presenting, the element being spoken is
-lit and lifted and the earlier ones step back, and reversing the reading
+lit with a pale blue fill (never moved, enlarged or outlined, so neighbouring
+boxes stay aligned) and the earlier ones step back, and reversing the reading
 position undoes it. A still preview shows the finished slide whole. The layout
 scales to the frame, growing when sparse and shrinking when full, and its
 header flows above it so a two-line title never overlaps. The parser caps a
 deck layout at 80 visible words; the designer holds new scenes to 30, or 60 in
-the structured layouts (`lanes`, `roadmap`, `tiers`, `cards`, `table`, `kpis`),
-whose grid is the content. Ariadne prefers deck layouts and uses at most one
+the structured layouts (`lanes`, `roadmap`, `tiers`, `cards`, `table`, `kpis`,
+`stages`), whose grid is the content. Ariadne prefers deck layouts and uses at most one
 pattern picture per section.
 
 Four further layouts come from the published sections of the Imagine master

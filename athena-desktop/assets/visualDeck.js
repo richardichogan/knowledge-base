@@ -18,6 +18,7 @@ const ICON_PAIR = 4;
 const DOT_FIGURES = 3;
 const DOT_COUNT = 100;
 const WHOLE_PERCENT = /^(\d{1,3})%$/;
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function builder(document) {
   return (tag, className, text) => {
@@ -35,13 +36,13 @@ function mark(element, reveal) {
 export function createDeck(document, deck, options = {}) {
   const el = builder(document);
   /** Role colour and symbol: the tone class sets --node-tone, which the layout's accents (kicker, numeral, edge, icon) follow. */
-  const accent = (element, value) => {
+  const accent = (element, value, host = element) => {
     if (value.tone) element.classList.add(`visual-tone--${value.tone}`, 'deck-toned');
     const symbol = value.icon && options.glyph ? options.glyph(value.icon) : null;
     if (symbol) {
       const disc = el('span', 'deck-icon');
       disc.append(symbol);
-      element.prepend(disc);
+      host.prepend(disc);
       element.classList.add('deck-has-icon');
     }
     return element;
@@ -67,12 +68,14 @@ export function createDeck(document, deck, options = {}) {
     table() {
       const table = el('table', 'deck-table');
       const head = el('tr');
-      for (const column of deck.columns) head.append(el('th', '', column));
+      // The focus column is the answer the table argues for, such as our offer among the alternatives.
+      const focused = index => (index === deck.focusColumn ? 'deck-table__focus' : '');
+      deck.columns.forEach((column, index) => head.append(el('th', focused(index), column)));
       table.appendChild(el('thead')).append(head);
       const body = table.appendChild(el('tbody'));
       for (const row of deck.rows) {
         const line = mark(el('tr'), row.reveal);
-        row.cells.forEach(cell => line.append(el('td', '', cell)));
+        row.cells.forEach((cell, index) => line.append(el('td', focused(index), cell)));
         body.append(line);
       }
       if (deck.columnWidths) {
@@ -245,30 +248,63 @@ export function createDeck(document, deck, options = {}) {
       return wrap;
     },
     contrast() {
+      // Two flat sides with a tall chevron between them: the challenge reads as ruled rows, the response as bullets.
       const wrap = el('div', 'deck-contrast');
       deck.sides.forEach((value, index) => {
-        const side = mark(el('section', `deck-card deck-contrast__side deck-contrast__side--${index ? 'to' : 'from'}`), value.reveal);
+        const side = mark(el('section', `deck-contrast__side deck-contrast__side--${index ? 'to' : 'from'}`), value.reveal);
         optional(side, 'deck-kicker', value.kicker);
         side.append(el('h4', 'deck-contrast__title', value.title));
-        if (value.points.length) side.append(bullets(value.points, 'deck-bullets deck-bullets--large'));
-        if (index) wrap.append(mark(el('span', 'deck-contrast__arrow'), value.reveal));
+        if (value.points.length) side.append(index ? bullets(value.points, 'deck-bullets deck-bullets--large') : bullets(value.points, 'deck-contrast__rows'));
+        if (index) {
+          const chevron = mark(el('span', 'deck-contrast__chevron'), value.reveal);
+          const svg = document.createElementNS(SVG_NS, 'svg');
+          svg.setAttribute('viewBox', '0 0 40 100');
+          svg.setAttribute('preserveAspectRatio', 'none');
+          svg.setAttribute('aria-hidden', 'true');
+          const line = document.createElementNS(SVG_NS, 'polyline');
+          line.setAttribute('points', '4,2 36,50 4,98');
+          svg.append(line);
+          chevron.append(svg);
+          wrap.append(chevron);
+        }
         wrap.append(accent(side, value));
       });
       return wrap;
     },
     stack() {
-      // Listed base first, drawn base at the bottom, so the stack is built upwards as it is described.
+      // Listed base first, drawn base at the bottom, so the stack is built upwards as it is described. Every layer
+      // shares one grid so the pills, connector rules and details line up down the slide.
       const wrap = el('div', 'deck-stack');
       deck.layers.forEach(value => {
-        const layer = mark(el('section', 'deck-card deck-stack__layer'), value.reveal);
+        const layer = mark(el('section', 'deck-stack__layer'), value.reveal);
+        const pill = el('div', 'deck-stack__pill');
+        pill.append(el('h4', 'deck-stack__title', value.title));
         const words = el('div', 'deck-stack__words');
         optional(words, 'deck-kicker', value.kicker);
-        words.append(el('h4', 'deck-stack__title', value.title));
-        layer.append(words);
-        optional(layer, 'deck-stack__detail', value.detail);
-        wrap.prepend(accent(layer, value));
+        optional(words, 'deck-stack__detail', value.detail);
+        layer.append(pill, el('span', 'deck-stack__rule'), words);
+        wrap.prepend(accent(layer, value, pill));
       });
       return wrap;
+    },
+    stages() {
+      const row = el('div', 'deck-stages');
+      row.style.setProperty('--deck-columns', String(deck.stages.length));
+      deck.stages.forEach((value, index) => {
+        const stage = mark(el('section', `deck-stage${index ? ' deck-stage--linked' : ''}`), value.reveal);
+        stage.append(el('h3', 'deck-stage__title', value.title));
+        const box = el('article', 'deck-card deck-stage__card');
+        box.append(el('h4', 'deck-stage__heading', value.heading));
+        if (value.bullets.length) box.append(bullets(value.bullets, 'deck-bullets deck-stage__bullets'));
+        if (value.footer) {
+          const footer = el('footer', 'deck-stage__footer');
+          footer.append(el('p', 'deck-stage__footer-label', value.footer.label), el('p', 'deck-stage__footer-text', value.footer.text));
+          box.append(footer);
+        }
+        stage.append(box);
+        row.append(accent(stage, value, box));
+      });
+      return row;
     },
     photos() {
       const strip = el('div', 'deck-photos');
