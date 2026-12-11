@@ -26,6 +26,9 @@ const MAX_TABLE_COLUMNS = 4;
 /** The pack's structured layouts carry more than a picture does: their content is the grid itself. */
 const MAX_STRUCTURED_WORDS = 60;
 const STRUCTURED_DECK_LAYOUTS = new Set(['lanes', 'cards', 'table', 'roadmap', 'tiers', 'kpis', 'stages']);
+/** A visible line that only denies something ("Not an installed product") tells the audience nothing. */
+const BARE_NEGATION = /^(?:not|no|never|isn['’]t|is not|does not|doesn['’]t)\b/i;
+const LIST_MARKER = /^\s*(?:[•·▪◦‣*–—-]|\d+[.)])\s/;
 const MAX_SECTION_PICTURES = 1;
 const MAX_SECTION_SURFACES = 1;
 const MAX_NEW_IMAGES = 2;
@@ -316,6 +319,11 @@ Deck scenes carry no imagery: imageUrl "", imagePrompt "". Title and close scene
             if (layout === previousPatternType) flag(`Scene "${scene.id}" repeats the ${composition.deck.layout} layout of the scene before it. Choose a different form for consecutive scenes.`);
             const used = [...priorForms, ...usedForms].filter(item => item === layout).length;
             if (used >= MAX_FORM_USES) flag(`Scene "${scene.id}" uses the ${composition.deck.layout} layout, already used ${used} times in this presentation. Choose one of the layouts still open: ${openLayouts([...priorForms, ...usedForms]).join(', ')}.`);
+            const grouped = composition.deck.layout === 'cards' && composition.deck.direction === 'columns' ? composition.deck.groups : [];
+            if (grouped.some(group => group.cards.length !== grouped[0]!.cards.length)) flag(`Scene "${scene.id}" has card groups of different sizes (${grouped.map(group => group.cards.length).join(' and ')}). Give every group the same number of cards, or use direction "rows" with one group, so no row or column is left uneven.`);
+            const negation = visualDeckText(composition.deck).find(text => BARE_NEGATION.test(text.trim()));
+            if (negation) flag(`Scene "${scene.id}" shows "${negation}", which says only what something is not. State what it is or does instead.`);
+            if (visualDeckText(composition.deck).some(text => LIST_MARKER.test(text))) flag(`Scene "${scene.id}" starts a line with a bullet, dash or symbol. Listed points are plain phrases with no marker.`);
             const table = composition.deck.layout === 'table' ? composition.deck : null;
             if (table && (table.rows.length > MAX_TABLE_ROWS || table.columns.length > MAX_TABLE_COLUMNS)) flag(`Scene "${scene.id}" is a dense table. Use at most ${MAX_TABLE_ROWS} rows and ${MAX_TABLE_COLUMNS} columns, or draw the idea instead.`);
           }

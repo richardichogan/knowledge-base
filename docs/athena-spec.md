@@ -605,8 +605,11 @@ A script whose kind includes a presentation follows the **presentation
 playbook**, the McKinsey structure Richard requires
 (<https://www.supernormal.com/blog/mckinsey-presentation-playbook>); a plain
 script, such as a podcast, is exempt. For the script, Athena is given the
-rules in the page context: answer first, an SCQA opening (situation,
-complication, question, answer with its 3-5 supporting points), one chapter per
+rules in the page context: a scene-setting opening that gives the situation,
+the complication and what is at stake room before the answer (so the audience
+feels the problem first), then the answer with its 3-5 supporting points; one
+concrete example carried through every chapter; nothing described only by what
+it is not; answer first within each chapter; one chapter per
 supporting point with a heading that states it, MECE groupings, a closing
 next-steps section, and direct language without hedging. For the visuals,
 Ariadne applies the playbook in every theme: action titles that state the
@@ -658,7 +661,7 @@ Scenes come from two families. **Pictures** are the existing pattern diagrams
 drawn assets, restyled as pack cards. **Deck layouts** are Imagine's own forms,
 held in `composition.deck`: `statement` (one line set large, with stressed
 phrases swept in as spoken), `contrast` (challenges against responses on two
-flat sides divided by a tall chevron), `stack` (flat layers built upwards from
+flat sides joined by the solid arrow), `stack` (flat layers built upwards from
 the base, each title in a pill joined by a thin rule to its detail), `stages`
 (two to four named stages joined by arrows, each with a card of actions and an
 optional key-move footer), `matrix` (a 2x2
@@ -687,6 +690,17 @@ deck layout at 80 visible words; the designer holds new scenes to 30, or 60 in
 the structured layouts (`lanes`, `roadmap`, `tiers`, `cards`, `table`, `kpis`,
 `stages`), whose grid is the content. Ariadne prefers deck layouts and uses at most one
 pattern picture per section.
+
+Deck layouts hold three drawing rules. Listed points carry no marker of any
+kind (no bullet, dash or symbol): they are told apart from their heading by
+size and weight and from each other by line spacing. A grid of equal items is
+never drawn with a part-filled row: up to five sit in one row and a larger
+count wraps only when it divides evenly, and grouped card columns are drawn
+only when every group holds the same number of cards (otherwise the cards sit
+in full rows, each carrying its group label). Every left-to-right link (lanes,
+stages, contrast) is the same solid arrow between the boxes, and a stage is
+headed like a lanes step. Ariadne is also refused a visible line that only
+says what something is not.
 
 Four further layouts come from the published sections of the Imagine master
 deck. `photos` sets the scene title large over a strip of four pictures;

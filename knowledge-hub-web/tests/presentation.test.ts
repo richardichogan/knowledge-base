@@ -17,6 +17,7 @@ import { PRESENTATION_ASSET_IDS, parsePresentationVisuals, parsePresentationDemo
 import { parseScriptDemo, scriptWalkthroughFromPhrases } from '../../knowledge-hub-backend/src/utils/scriptDemo';
 import { DECK_IMAGES, parseVisualDeck, visualDeckText } from '../../knowledge-hub-backend/src/utils/visualDeck';
 import { VISUAL_LIBRARY } from '../../athena-desktop/assets/visualLibrary.js';
+import { evenColumns } from '../../athena-desktop/assets/visualDeck.js';
 import { scriptKind, scriptKindShows } from '../../knowledge-hub-backend/src/utils/scriptSections';
 import { VISUAL_ASSETS } from '../../athena-desktop/assets/visualAssets.js';
 import { desktopVisualIssue, openPresentationVisuals, presentedVisualIssue, recordPresentedVisuals, visualAssetsIssue, visualBrandingIssue } from '../src/features/autocue/presentedVisuals';
@@ -186,6 +187,14 @@ test('the Imagine visual theme is stored, presented and gated on a Desktop that 
   const current = { scriptVisuals: true, scriptVisualCompositions: true, scriptVisualMotion: true, scriptVisualCraft: true, scriptVisualThemes: true };
   assert.match(desktopVisualIssue(prepared.visuals, current)!, /Imagine visual theme/);
   assert.equal(desktopVisualIssue(prepared.visuals, { ...current, scriptVisualImagineTheme: true }), null);
+});
+
+test('a grid of equal items never leaves a part-filled row', () => {
+  for (let count = 1; count <= 10; count++) {
+    const columns = evenColumns(count);
+    assert.equal(count % columns, 0, `${count} items in ${columns} columns`);
+  }
+  assert.deepEqual([3, 4, 5, 6, 8, 9].map(evenColumns), [3, 4, 5, 3, 4, 3]);
 });
 
 test('master-deck layouts accept only bundled pictures and the surfaces that suit them', () => {

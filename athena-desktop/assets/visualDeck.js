@@ -8,17 +8,23 @@ import { VISUAL_LIBRARY } from './visualLibrary.js';
 const MIN_FIT = 0.55;
 const MAX_FIT = 1.7;
 const FIT_STEP = 0.05;
-const KPI_ROW = 3;
-const KPI_WIDE = 4;
-const CARD_ROW = 3;
-const CARD_ROW_WIDE = 4;
 const TIER_STEP_PX = 79;
-const ICON_ROW = 3;
-const ICON_PAIR = 4;
+const ROW_MAX = 5;
+const ROW_MIN = 3;
+
+/**
+ * Columns for a grid of equal items so that every row is full: up to five sit in one row, and a larger count wraps
+ * only when it divides evenly (6 as 3x2, 8 as 4x2, 9 as 3x3, 10 as 5x2). A count that cannot wrap evenly stays in
+ * one row and the layout shrinks to fit. A part-filled last row is never drawn.
+ */
+export function evenColumns(count) {
+  if (count <= ROW_MAX) return Math.max(1, count);
+  for (let columns = ROW_MIN; columns <= ROW_MAX; columns++) if (count % columns === 0) return columns;
+  return count;
+}
 const DOT_FIGURES = 3;
 const DOT_COUNT = 100;
 const WHOLE_PERCENT = /^(\d{1,3})%$/;
-const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function builder(document) {
   return (tag, className, text) => {
@@ -86,13 +92,18 @@ export function createDeck(document, deck, options = {}) {
       return table;
     },
     cards() {
-      const wrap = el('div', `deck-cards deck-cards--${deck.direction === 'columns' ? 'columns' : 'rows'}`);
-      for (const group of deck.groups) {
+      // Grouped columns are drawn only when every group holds the same number of cards, so the columns end level.
+      // Otherwise (one group, or uneven groups) the cards sit in full rows and each takes its group's label as a kicker.
+      const level = deck.groups.length > 1 && deck.groups.every(group => group.cards.length === deck.groups[0].cards.length);
+      const columns = deck.direction === 'columns' && level;
+      const groups = columns || deck.groups.length === 1 ? deck.groups
+        : [{ label: '', cards: deck.groups.flatMap(group => group.cards.map(value => ({ ...value, kicker: value.kicker || group.label }))) }];
+      const wrap = el('div', `deck-cards deck-cards--${columns ? 'columns' : 'rows'}`);
+      for (const group of groups) {
         const section = el('section', 'deck-cards__group');
         optional(section, 'deck-label', group.label, 'h3');
         const grid = el('div', 'deck-cards__grid');
-        // Four parallel cards read as one row; five or more wrap in threes.
-        grid.style.setProperty('--deck-columns', String(group.cards.length === CARD_ROW_WIDE ? CARD_ROW_WIDE : Math.min(CARD_ROW, group.cards.length)));
+        grid.style.setProperty('--deck-columns', String(evenColumns(group.cards.length)));
         for (const value of group.cards) {
           const box = card(value, 'deck-card--concept');
           optional(box, /^\d+$/.test(value.kicker ?? '') ? 'deck-card__numeral' : 'deck-kicker', value.kicker);
@@ -109,7 +120,7 @@ export function createDeck(document, deck, options = {}) {
     kpis() {
       const grid = el('div', 'deck-kpis');
       const count = deck.cards.length;
-      grid.style.setProperty('--deck-columns', String(count <= KPI_WIDE ? count : KPI_ROW));
+      grid.style.setProperty('--deck-columns', String(evenColumns(count)));
       for (const value of deck.cards) {
         const box = card(value, 'deck-card--kpi');
         box.append(el('p', 'deck-kpi__value', value.value), el('p', 'deck-kpi__label', value.label));
@@ -219,7 +230,7 @@ export function createDeck(document, deck, options = {}) {
     },
     columns() {
       const wrap = el('div', 'deck-columns');
-      wrap.style.setProperty('--deck-columns', String(Math.min(CARD_ROW, deck.panels.length)));
+      wrap.style.setProperty('--deck-columns', String(evenColumns(deck.panels.length)));
       for (const value of deck.panels) {
         const panel = mark(el('section', 'deck-panel deck-panel--outlined'), value.reveal);
         optional(panel, 'deck-panel__title', value.title, 'h3');
@@ -248,25 +259,14 @@ export function createDeck(document, deck, options = {}) {
       return wrap;
     },
     contrast() {
-      // Two flat sides with a tall chevron between them: the challenge reads as ruled rows, the response as bullets.
+      // Two flat sides joined by the same solid arrow the process layouts use; both sides list their points alike.
       const wrap = el('div', 'deck-contrast');
       deck.sides.forEach((value, index) => {
         const side = mark(el('section', `deck-contrast__side deck-contrast__side--${index ? 'to' : 'from'}`), value.reveal);
         optional(side, 'deck-kicker', value.kicker);
         side.append(el('h4', 'deck-contrast__title', value.title));
-        if (value.points.length) side.append(index ? bullets(value.points, 'deck-bullets deck-bullets--large') : bullets(value.points, 'deck-contrast__rows'));
-        if (index) {
-          const chevron = mark(el('span', 'deck-contrast__chevron'), value.reveal);
-          const svg = document.createElementNS(SVG_NS, 'svg');
-          svg.setAttribute('viewBox', '0 0 40 100');
-          svg.setAttribute('preserveAspectRatio', 'none');
-          svg.setAttribute('aria-hidden', 'true');
-          const line = document.createElementNS(SVG_NS, 'polyline');
-          line.setAttribute('points', '4,2 36,50 4,98');
-          svg.append(line);
-          chevron.append(svg);
-          wrap.append(chevron);
-        }
+        if (value.points.length) side.append(bullets(value.points, 'deck-bullets deck-bullets--large'));
+        if (index) wrap.append(mark(el('span', 'deck-contrast__arrow deck-arrow'), value.reveal));
         wrap.append(accent(side, value));
       });
       return wrap;
@@ -292,7 +292,10 @@ export function createDeck(document, deck, options = {}) {
       row.style.setProperty('--deck-columns', String(deck.stages.length));
       deck.stages.forEach((value, index) => {
         const stage = mark(el('section', `deck-stage${index ? ' deck-stage--linked' : ''}`), value.reveal);
-        stage.append(el('h3', 'deck-stage__title', value.title));
+        // The same header and arrow as a lanes step: a numbered kicker over the stage name, the arrow between the cards.
+        const head = el('header', 'deck-stage__head');
+        head.append(el('p', 'deck-kicker', `Step ${index + 1}`), el('h3', 'deck-stage__title', value.title));
+        stage.append(head);
         const box = el('article', 'deck-card deck-stage__card');
         box.append(el('h4', 'deck-stage__heading', value.heading));
         if (value.bullets.length) box.append(bullets(value.bullets, 'deck-bullets deck-stage__bullets'));
@@ -326,7 +329,7 @@ export function createDeck(document, deck, options = {}) {
     figures() {
       const row = el('div', 'deck-figures');
       const count = deck.figures.length;
-      row.style.setProperty('--deck-columns', String(Math.min(ICON_ROW, count)));
+      row.style.setProperty('--deck-columns', String(evenColumns(count)));
       for (const value of deck.figures) {
         const box = mark(el('div', 'deck-figure'), value.reveal);
         box.append(el('p', 'deck-figure__value', value.value), el('p', 'deck-figure__label', value.label));
@@ -344,7 +347,7 @@ export function createDeck(document, deck, options = {}) {
     icons() {
       const grid = el('div', 'deck-icons');
       const count = deck.items.length;
-      const columns = count === ICON_PAIR ? 2 : Math.min(ICON_ROW, count);
+      const columns = evenColumns(count);
       grid.style.setProperty('--deck-columns', String(columns));
       deck.items.forEach((value, index) => {
         const item = mark(el('section', `deck-icons__item${index % columns ? '' : ' deck-icons__item--first'}`), value.reveal);
@@ -407,8 +410,10 @@ export function fitDeck(root) {
   let zoom = MAX_FIT;
   for (; zoom > MIN_FIT; zoom -= FIT_STEP) {
     fit.style.zoom = String(zoom);
-    // An unbreakable figure wider than its column counts as not fitting, just as overflowing the height does.
-    const wide = [...fit.querySelectorAll('.deck-figure__value')].some(value => value.scrollWidth > value.parentElement.clientWidth + 1);
+    // A word wider than its box counts as not fitting, just as overflowing the height does: the layout shrinks
+    // until every heading sits inside its box rather than breaking a word or spilling out.
+    const wide = [...fit.querySelectorAll('.deck-figure__value')].some(value => value.scrollWidth > value.parentElement.clientWidth + 1)
+      || [...fit.querySelectorAll('.deck-panel__title, .deck-stage__heading, .deck-card__title, .deck-lanes__title')].some(title => title.scrollWidth > title.clientWidth + 1);
     if (!wide && fit.getBoundingClientRect().height / (root.getBoundingClientRect().height / available) <= available) break;
   }
   fit.style.zoom = String(Math.max(MIN_FIT, zoom));
