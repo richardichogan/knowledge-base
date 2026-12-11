@@ -217,18 +217,14 @@ const sectionHeading = createReactBlockSpec(config, {
 const renderNativeHeading = nativeHeading.implementation.render as unknown as typeof sectionHeading.implementation.render;
 const exportNativeHeading = nativeHeading.implementation.toExternalHTML as typeof sectionHeading.implementation.toExternalHTML;
 
-// The native wrapper validates every prop against the native heading schema,
-// so it must never receive the script-only metadata.
+// The native wrapper validates every prop against the native heading schema and
+// throws on any other prop, so it receives only the props that schema defines.
 type ScriptHeadingBlock = Parameters<typeof sectionHeading.implementation.render>[0];
-const nativeBlock = (block: ScriptHeadingBlock): ScriptHeadingBlock => {
-  const props: Record<string, unknown> = { ...block.props };
-  delete props['scriptSection'];
-  delete props['scriptDirection'];
-  delete props['scriptVisuals'];
-  delete props['scriptDemo'];
-  delete props['scriptKind'];
-  return { ...block, props: props as ScriptHeadingBlock['props'] };
-};
+const nativePropNames = new Set(Object.keys(nativeHeading.config.propSchema));
+const nativeBlock = (block: ScriptHeadingBlock): ScriptHeadingBlock => ({
+  ...block,
+  props: Object.fromEntries(Object.entries(block.props).filter(([name]) => nativePropNames.has(name))) as ScriptHeadingBlock['props'],
+});
 
 export const scriptHeadingSpec: BlockSpec<'heading', typeof config.propSchema, 'inline'> = {
   config,

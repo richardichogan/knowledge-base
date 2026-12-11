@@ -1034,7 +1034,7 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
       type: 'function',
       function: {
         name: 'read_script_visuals',
-        description: 'Read actual saved Script visuals, cue state and background visual jobs. Omit sectionId to list sections and recent jobs. Supply jobId to read a pending result (sectionId retrieves its full scenes, source and cues). A template "close" scene is the end page: subtitle is the setup line, title the closing statement, items are emphasised phrases from them, and the renderer adds the "Thank you" sign-off. Scene compositions are complete: node kind "asset" draws a named vector graphic, nodes may carry a hero/secondary role and timed build states, and composition.frame keeps a scene around the presenter video; the result includes a grammar guide for these fields. Never infer content from titles; pending visuals have not been applied.',
+        description: 'Read actual saved Script visuals, cue state and background visual jobs. Omit sectionId to list sections and recent jobs. Supply jobId to read a pending result (sectionId retrieves its full scenes, source and cues). A template "close" scene is the end page: subtitle is the setup line, title the closing statement, items are emphasised phrases from them, and the renderer adds the "Thank you" sign-off. Scene compositions are complete: node kind "asset" draws a named vector graphic, nodes may carry a hero/secondary role and timed build states, and composition.frame keeps a scene around the presenter video; the result includes a grammar guide for these fields. Never infer content from titles; a job result is in the script only when its application is matches-current.',
         parameters: { type: 'object', properties: { sectionId: { type: 'string' }, jobId: { type: 'string' } } },
       },
     },
@@ -1042,7 +1042,7 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
       type: 'function',
       function: {
         name: 'design_script_visuals',
-        description: 'Queue Ariadne to generate or revise visuals for one saved Script section in the background. Only for explicit visual requests; read current visuals first for revisions. Returns a job receipt immediately, NOT completed visuals. Saves a pending result for explicit user review/application; never applies automatically. The user can keep working or navigate away. Concepts and meaningful animation first; Ariadne can draw library graphics, give a hero element dominance and build a scene in timed steps, so ask for those directly.',
+        description: 'Queue Ariadne to generate or revise visuals for one saved Script section in the background. Only for explicit visual requests; read current visuals first for revisions. Returns a job receipt immediately, NOT completed visuals. When it finishes, the newest result goes into the Presentation script through protected editor edits once the script is open in Think; Review visuals keeps every result. Completion is not a save receipt: confirm with read_script_visuals. The user can keep working or navigate away. Concepts and meaningful animation first; Ariadne can draw library graphics, give a hero element dominance and build a scene in timed steps, so ask for those directly.',
         parameters: { type: 'object', properties: {
           sectionId: { type: 'string' }, instruction: { type: 'string' },
         }, required: ['sectionId', 'instruction'] },
@@ -1052,7 +1052,7 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
       type: 'function',
       function: {
         name: 'apply_script_visuals',
-        description: 'Apply a completed pending Ariadne visual job to the open Script ONLY after the user explicitly approves applying that result. Read the pending job first. Uses normal protected live-editor edits, revisions and persistence; refuses changed source sections or visuals. Never call just because generation finished.',
+        description: 'Apply a chosen completed Ariadne visual job (for example an earlier result) to the open Script ONLY after the user explicitly approves applying that result. The newest result is placed automatically when the script is open, so never call just because generation finished. Read the job first. Uses normal protected live-editor edits, revisions and persistence; refuses changed source sections or visuals.',
         parameters: { type: 'object', properties: { jobId: { type: 'string' } }, required: ['jobId'] },
       },
     },
@@ -2185,7 +2185,7 @@ export async function executeToolCall(
               const scriptEditedSince = scriptVisualResultOutdated(result, saved.blocks as VisualScriptBlock[]);
               if (!args['sectionId']) return { jobId, application, conflict, scriptEditedSince,
                 sections: result.sections.map(item => ({ sectionId: item.section.id, title: item.section.content, scenes: item.visuals.scenes.length })),
-                note: 'Read a section by id for the full retained scenes and source. Generation alone never applies visuals; matches-current compares this result with the saved script now.' };
+                note: 'Read a section by id for the full retained scenes and source. matches-current means the saved script has this result; pending means it is not in the saved script yet (the newest result is placed when the script is open in Think).' };
               if (!draft) throw new ValidationError('Choose a section in this pending result.');
               return { jobId, application, conflict, scriptEditedSince, section: draft.section, visuals: draft.visuals, grammar: VISUAL_GRAMMAR,
                 note: 'This is retrieved retained generation content. scriptEditedSince means the script was edited after this result was designed: it can still be applied, and a visual whose phrase changed then appears at the start of its paragraph. Use current section reads for the saved editor state. Images require separate image evidence.' };
@@ -2203,7 +2203,7 @@ export async function executeToolCall(
           })), jobs: (await listAgentJobs(db, { subjectType: 'script-visuals', subjectId: turn.noteId, limit: 10 }))
             .filter(job => job.specialist === SCRIPT_VISUAL_SPECIALIST)
             .map(job => ({ jobId: job.id, status: job.status, progress: job.progress.at(-1), summary: job.summary, error: job.error })),
-            note: 'Read one section by id for current scenes and cues, or a jobId for retained pending results. Completed generation does not mean applied.' };
+            note: 'Read one section by id for current scenes and cues, or a jobId for a retained result. A completed job is in the script only when its application is matches-current.' };
           if (!section) throw new ValidationError('Choose an existing stable script section id.');
           if (scriptVisualSource(section).length > SCRIPT_VISUAL_SOURCE_BUDGET) throw new ValidationError('Split this section into smaller script sections before visual design.');
           if (name === 'read_script_visuals') {
@@ -2232,7 +2232,7 @@ export async function executeToolCall(
           const queued = await queueScriptVisuals(db, turn.noteId, instruction, { sectionId: String(sectionId), requestedBy: 'chat',
             ...(turn.sessionId ? { conversationId: turn.sessionId } : {}) });
           return { status: queued.status, ...('job' in queued ? { jobId: queued.job.id, progress: queued.job.progress.at(-1) } : {}),
-            note: 'Queued in Background work. The result will be retained for review and explicit application from the script toolbar. No visuals or narration have changed.' };
+            note: 'Queued in Background work. No visuals or narration have changed yet. When it finishes, the result goes into the script once it is open in Think, and Review visuals keeps it.' };
         } catch (error) {
           console.error('[Script visuals] Athena operation failed:', error);
           return { error: error instanceof Error ? error.message : 'Visual operation failed. No completion is confirmed.' };

@@ -237,18 +237,24 @@ Progress and completion survive navigation; chat requests report back to their
 originating conversation. Existing visuals and narration stay unchanged while
 you continue working.
 
-Completed jobs retain a pending result. **Open result** in Background work opens
-the original Think script and its **Review visuals** toolbar review. Preview the
-saved scenes and choose **Apply visuals** when ready. Applying uses the normal
-protected live editor, history, undo, revision conflicts and save receipts.
-It validates every requested section before changing any; changed source sections,
+In a presentation script, Ariadne's newest completed result goes into the script
+when it is open in Think (or the next time it opens), as long as no newer request
+is still running. It uses the normal protected live editor, history, revision
+conflicts and save receipts, saving a History version first so the placement can be
+undone; an undone placement is not repeated in that browser. Every completed job is
+kept: **Open result** in Background work opens the original Think script and its
+**Review visuals** toolbar review, where you can preview saved scenes and choose
+**Apply visuals** for an earlier result.
+Applying validates every requested section before changing any; changed source sections,
 removed sections or independently edited visuals block application and retain the
 result. Unrelated section edits and formatting are preserved. Reopening an already
 applied result does not apply it twice.
 
 Athena can retrieve recent job state with `read_script_visuals`, read a retained
 result by `jobId` and `sectionId`, and use `apply_script_visuals` only after explicit
-approval to apply that result. Queued or finished generation is not a save receipt.
+approval to apply a chosen (for example earlier) result. Queued or finished generation
+is not a save receipt; `read_script_visuals` reports whether a result matches the
+saved script.
 A changed spoken section marks its
 visuals stale rather than silently moving cues or overwriting a draft.
 

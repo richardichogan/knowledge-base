@@ -26,15 +26,15 @@ function ScriptToolButton({ title, disabled, ...props }: React.ButtonHTMLAttribu
   </Tooltip>;
 }
 
-export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayback, onOpenDemo, onOpenVisuals, onStopPresenting }: {
+export function ScriptTools({ editor, disabled, ready, noteId, save, onPresent, onPlayback, onOpenDemo, onOpenVisuals, onStopPresenting }: {
   editor: Editor; disabled: boolean; noteId: string; save: () => Promise<boolean>;
+  /** The editor holds the latest saved script and can take changes. */
+  ready: boolean;
   onPresent?: (() => void) | undefined; onStopPresenting?: (() => void) | undefined;
   onOpenDemo?: (() => Promise<void>) | undefined;
   onPlayback?: ((command: 'play' | 'pause') => Promise<void>) | undefined;
   onOpenVisuals?: (() => Promise<void>) | undefined;
 }): React.ReactElement {
-  const visualJobs = useScriptVisualJobs({ editor, noteId, save, disabled });
-  const designing = visualJobs.submitting || !!visualJobs.active;
   const [selected, setSelected] = useState(false);
   const [colour, setColour] = useState('');
   const [sectionError, setSectionError] = useState<string | null>(null);
@@ -45,6 +45,8 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
   const [kind, setKind] = useState<ScriptKind>(() => scriptKind(editor.document));
   const shows = scriptKindShows(kind);
   const showsPresentation = shows.presentation;
+  const visualJobs = useScriptVisualJobs({ editor, noteId, save, disabled, ready, automatic: showsPresentation });
+  const designing = visualJobs.submitting || !!visualJobs.active;
   useEffect(() => {
     if (!showsPresentation) return;
     editor._tiptapEditor.registerPlugin(createScriptCueMarkerPlugin());
@@ -235,7 +237,7 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
             setSectionError(null);
             // Restyling keeps each scene's existing diagram; the pack's layouts need Ariadne to redesign the content.
             if (theme === 'imagine' && edits.length) {
-              void confirmDialog('The Imagine theme is applied to your existing scenes. Ask Ariadne to redesign every section in the Imagine pack layouts (tables, cards, KPIs, roadmap and more)? Her result is saved for you to review; nothing changes until you apply it.',
+              void confirmDialog('The Imagine theme is applied to your existing scenes. Ask Ariadne to redesign every section in the Imagine pack layouts (tables, cards, KPIs, roadmap and more)? Her slides go into the script when she finishes, and History keeps the current version.',
                 { title: 'Redesign in Imagine layouts', confirmLabel: 'Redesign' }).then(confirmed => { if (confirmed) visualJobs.generate(true); });
             }
           } catch (error) {

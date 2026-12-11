@@ -593,6 +593,11 @@ preview notes that the script changed; updating the visuals is the author's choi
 Changing the theme or presenter layout, and applying a saved Ariadne result, also work
 on an edited script. Applying is refused only when the section was removed or its
 visuals changed since the request; the review notes when the script was edited since.
+In a presentation script, Ariadne's newest completed result goes into the script when
+it is open in Think (or on its next open) while no newer request is running, through
+the protected editor path with a History version saved first. Review visuals keeps
+every result for applying an earlier one; a placement undone through History is not
+repeated in that browser.
 While a script shows its presentation tools, the editor marks the text each visual is
 tied to: a solid teal underline where a slide starts on a phrase, a dotted underline
 for a build step, and a ▸ marker where a visual starts at a paragraph (amber when its
@@ -610,8 +615,8 @@ their labels, while retaining spoken cue timing. A close scene may opt into
 the official reversed white IBM eight-bar artwork on transparency in the
 lower-right, separate from the typographic statement and its emphasis beats.
 No other scene accepts a brand mark, and unrelated scripts remain unbranded.
-Athena's existing visual read/edit and pending Review/Apply tools carry the
-typed field; visual generation never applies it automatically. Audience output
+Athena's visual read/edit tools, Review visuals and automatic placement carry the
+typed field; Ariadne adds the mark only when it is requested. Audience output
 requires Desktop's `scriptVisualBranding` capability; older installations keep
 plain presenting available and report the update requirement only for visuals.
 
@@ -789,9 +794,10 @@ instead of shrinking it, with every box and state kept clear of the video area. 
 (clock, quality, coin, gauge) join the existing set. Compositions only ever name an asset
 id; the shared renderer owns all markup and motion, honouring reduced motion. Athena's
 `read_script_visuals` returns these fields with a compact grammar guide (assets, roles,
-states, presenter-safe area) for saved sections and pending results; she edits them by
-queueing Ariadne through `design_script_visuals`, and the result is reviewed and applied
-through the unchanged protected Review/Apply path. Nonessential motion pauses while the
+states, presenter-safe area) for saved sections and retained results; she edits them by
+queueing Ariadne through `design_script_visuals`. The newest result goes into the open
+script through the protected editor path, and an earlier result is applied through the
+unchanged protected Review/Apply path. Nonessential motion pauses while the
 visual stage is offscreen or the document is hidden; cue state continues to follow the
 reading position and is recomputed after seeking. Presenting these graphics requires
 Desktop's `scriptVisualAssets` capability; older installations plain-present and report
@@ -2288,8 +2294,8 @@ Athena receives a separate bounded toolbar-state snapshot with active/unread
 counts, job/assignment/subject identifiers and explicit incomplete/truncated
 flags. It does not replace the active note or editor context. Existing job and
 assignment tools retrieve current saved state, and Script visual tools retrieve
-and apply actual pending scenes through their existing confirmation and conflict
-checks. A title or summary is not full-result access. Presenting still saves first;
+actual saved results and apply a chosen one through their existing confirmation and
+conflict checks. A title or summary is not full-result access. Presenting still saves first;
 changing the active document, stopping or leaving Think during preparation
 invalidates the pending start rather than presenting an obsolete selection.
 

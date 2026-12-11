@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import type { BlockNoteEditor } from '@blocknote/core';
@@ -10,15 +10,39 @@ import { requestCompletionNotifications } from '../chat/completionNotification';
 import { AppDialog } from '../components/AppDialog';
 import { ScriptVisualPreview } from '../features/autocue/ScriptVisualPreview';
 import { applyNoteEdits } from '../utils/noteEditApplier';
-import { getActiveBlockNoteEditor, getActiveNoteId, runNoteAction } from '../utils/activeBlockNoteEditor';
+import { getActiveBlockNoteEditor, getActiveNoteId, NoteActionNotReady, runNoteAction } from '../utils/activeBlockNoteEditor';
 import { parseScriptVisualJobResult, scriptVisualJobEdits, scriptVisualResultOutdated, SCRIPT_VISUAL_SPECIALIST, type ScriptVisualJobResult } from '../../../knowledge-hub-backend/src/utils/scriptVisualJobs';
 import { visualSpokenText, readSectionVisuals } from '../../../knowledge-hub-backend/src/utils/scriptVisuals';
 import type { AgentJob } from '../types/agentJobs';
 
 type Editor = BlockNoteEditor<typeof editorSchema.blockSchema, typeof editorSchema.inlineContentSchema, typeof editorSchema.styleSchema>;
 
-export function useScriptVisualJobs({ editor, noteId, save, disabled }: {
+const SETTLED_KEY = 'athena-script-visuals-settled:';
+const SETTLED_LIMIT = 20;
+const NOT_READY_RETRIES = 10;
+const RETRY_MS = 1500;
+
+/** Results this browser has put into the script, or found it could not. Each is placed at most once, so an undo in History sticks. */
+function readSettled(noteId: string): ReadonlySet<string> {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(`${SETTLED_KEY}${noteId}`) ?? '[]');
+    return new Set(Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : []);
+  } catch { return new Set(); }
+}
+function writeSettled(noteId: string, id: string): void {
+  try {
+    const ids = [...readSettled(noteId)].filter(item => item !== id);
+    ids.push(id);
+    localStorage.setItem(`${SETTLED_KEY}${noteId}`, JSON.stringify(ids.slice(-SETTLED_LIMIT)));
+  } catch { /* Without storage, the in-memory record still stops a repeat while the script is open. */ }
+}
+
+export function useScriptVisualJobs({ editor, noteId, save, disabled, ready, automatic }: {
   editor: Editor; noteId: string; save: () => Promise<boolean>; disabled: boolean;
+  /** The editor holds the latest saved script and can take changes. */
+  ready: boolean;
+  /** The script shows slides, so Ariadne's newest result is put into the page without a second step. */
+  automatic: boolean;
 }) {
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
@@ -29,6 +53,13 @@ export function useScriptVisualJobs({ editor, noteId, save, disabled }: {
   const [error, setError] = useState<string | null>(null);
   const submittingRef = useRef(false);
   const applyingRef = useRef(false);
+  // Results whose placement was tried here; a failure is reported once, not retried on every render.
+  const attemptedRef = useRef(new Set<string>());
+  // Results started or seen running here: only these explain why they could not be placed.
+  const watchedRef = useRef(new Set<string>());
+  const retriesRef = useRef({ id: '', count: 0 });
+  const [settledTick, setSettledTick] = useState(0);
+  const [retryTick, setRetryTick] = useState(0);
   const [revision, setRevision] = useState(0);
   const live = useAgentJobs(noteId);
   const key = ['script-visual-jobs', noteId, linkedId];
@@ -67,6 +98,72 @@ export function useScriptVisualJobs({ editor, noteId, save, disabled }: {
   } catch (failure) { conflict = describeApiError(failure); }
   useEffect(() => { window.dispatchEvent(new Event('athena:script-visual-context')); }, [reviewId, selected?.status, conflict, revision]);
   useEffect(() => () => { window.dispatchEvent(new Event('athena:script-visual-context')); }, []);
+  // Ids only: the job list is rebuilt on every render.
+  const running = jobs.filter(job => job.status === 'running' || job.status === 'queued').map(job => job.id).join(',');
+  useEffect(() => { if (running) for (const id of running.split(',')) watchedRef.current.add(id); }, [running]);
+  // Ariadne's newest result goes into the page once, through the same checks as Apply, unless a newer request is still
+  // running. It is judged only once the editor holds the latest saved script, never an older draft.
+  const newest = completed[0];
+  const newestId = newest?.id;
+  const newestResult = newest?.result;
+  const newerActive = !!newest && jobs.some(job => (job.status === 'queued' || job.status === 'running') && job.createdAt > newest.createdAt);
+  const settled = useMemo(() => readSettled(noteId), [noteId, settledTick]);
+  const evaluation = useMemo(() => {
+    if (!newestId) return null;
+    let parsed: ScriptVisualJobResult;
+    try { parsed = parseScriptVisualJobResult(newestResult, noteId); } catch { return null; }
+    try { return { edits: scriptVisualJobEdits(parsed, editor.document).length, blocked: false }; }
+    catch { return { edits: 0, blocked: true }; }
+    // The document is read live; `revision` marks each change to it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newestId, newestResult, noteId, editor, revision, ready]);
+  const unsettled = automatic && !!newestId && !!evaluation && !newerActive && !settled.has(newestId) && !attemptedRef.current.has(newestId);
+  const waiting = unsettled && !evaluation.blocked && evaluation.edits > 0;
+  const candidateId = unsettled && ready && !disabled ? newestId : null;
+  useEffect(() => {
+    const job = completed.find(item => item.id === candidateId);
+    if (!job) return;
+    let timer: number | undefined;
+    const again = (): void => { timer = window.setTimeout(() => { setRetryTick(value => value + 1); }, RETRY_MS); };
+    const settle = (): void => {
+      attemptedRef.current.add(job.id);
+      writeSettled(noteId, job.id);
+      setSettledTick(value => value + 1);
+    };
+    if (applyingRef.current) { again(); return () => { window.clearTimeout(timer); }; }
+    let pending: ScriptVisualJobResult;
+    let count: number;
+    try {
+      pending = parseScriptVisualJobResult(job.result, noteId);
+      count = scriptVisualJobEdits(pending, editor.document).length;
+    } catch (failure) {
+      settle();
+      // An older result that no longer fits simply stays in Review; one started or watched here says why.
+      if (watchedRef.current.has(job.id)) setError(`Ariadne's newest slides were not added to the script: ${describeApiError(failure)} Open Review visuals to see them.`);
+      return;
+    }
+    if (!count) { settle(); return; }
+    applyingRef.current = true; setApplying(true); setError(null);
+    void runNoteAction(noteId, true, () => {
+      const outcome = applyNoteEdits(editor, scriptVisualJobEdits(pending, editor.document), { script: true });
+      if (outcome.failed.length) throw new Error(outcome.failed.join('; '));
+    }).then(settle)
+      .catch((failure: unknown) => {
+        // The editor registers just after it opens, and note operations run one at a time: wait rather than give up.
+        const tries = retriesRef.current.id === job.id ? retriesRef.current.count : 0;
+        if (failure instanceof NoteActionNotReady && tries < NOT_READY_RETRIES) {
+          retriesRef.current = { id: job.id, count: tries + 1 };
+          again();
+          return;
+        }
+        attemptedRef.current.add(job.id);
+        setError(`Ariadne's slides were not added to the script: ${describeApiError(failure)}`);
+      })
+      .finally(() => { applyingRef.current = false; setApplying(false); });
+    return () => { window.clearTimeout(timer); };
+    // The job list is rebuilt on every render; the chosen result's id is what decides this.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [candidateId, retryTick]);
   const close = (): void => {
     if (applyingRef.current) return;
     setReviewId(null); setError(null);
@@ -88,6 +185,7 @@ export function useScriptVisualJobs({ editor, noteId, save, disabled }: {
         : 'Design fresh visuals for the requested sections using structured Carbon patterns (cycle, tree, tiers, converge, flow, compare, hub, branch, stack) with drawn graphics, icons, panels or tiered blocks that best explain each section\'s concepts, varying the pattern across sections. Use sparse labels, not the talk track. Do not mix static images into animated scenes. Imagery is optional and only for a purposeful separate full-screen or blended static header. Include a distinct opening title for the first script section only. Preserve the spoken script.'));
       if (queued.status === 'needs_confirmation') throw new Error(queued.message);
       rememberAgentJob(queued.job);
+      watchedRef.current.add(queued.job.id);
       await qc.invalidateQueries({ queryKey: ['script-visual-jobs', noteId] });
     })().catch(failure => { setError(describeApiError(failure)); })
       .finally(() => { submittingRef.current = false; setSubmitting(false); });
@@ -105,10 +203,15 @@ export function useScriptVisualJobs({ editor, noteId, save, disabled }: {
       .finally(() => { applyingRef.current = false; setApplying(false); });
   };
   const last = jobs[0];
+  // A result that no longer fits the page (restyled, edited or for removed sections) gets no line: claiming it is missing would mislead.
   const status = submitting ? 'Saving the script and queuing Ariadne…'
-    : active ? `Ariadne is working in Background work. ${active.progress.at(-1) ?? 'Waiting for a worker.'} You can keep editing or leave this screen.`
+    : active ? `Ariadne is working in Background work. ${active.progress.at(-1) ?? 'Waiting for a worker.'} You can keep editing or leave this screen.${automatic ? ' Her slides go into the script when she finishes.' : ''}`
       : last?.status === 'failed' ? `Ariadne could not finish: ${last.error ?? 'Open Background work for details.'}`
-        : completed.length ? 'Ariadne has saved visual results. Review and apply when ready; generation does not change the script.' : null;
+        : !evaluation || !ready ? null
+          : (applying && !reviewId) || waiting ? 'Adding Ariadne\'s slides to the script…'
+            : evaluation.blocked ? null
+              : !evaluation.edits ? `Ariadne's newest slides are in the script.${completed.length > 1 ? ' Review visuals keeps her earlier results.' : ''}`
+                : 'Ariadne\'s newest slides are not in the script. Open Review visuals to apply them.';
   const review = (): void => { setError(null); setReviewId(completed[0]?.id ?? linkedId ?? null); };
   const dialog = reviewId ? <AppDialog title="Review Ariadne visuals" wide onClose={close}
     actions={<>
@@ -118,7 +221,7 @@ export function useScriptVisualJobs({ editor, noteId, save, disabled }: {
     </>}>
     <div className="kh-script-visual-review" data-visual-job={reviewId}
       data-visual-job-status={selected?.status ?? 'loading'} data-visual-job-conflict={conflict ?? ''}>
-      <p>These are saved results, not changes to your script. Apply replaces only the requested section visuals, unless they changed since this request. Spoken text and unrelated work are preserved.</p>
+      <p>These are Ariadne's saved results.{automatic ? ' Her newest result goes into your script when she finishes.' : ''} Apply puts the selected result into the script, replacing only the requested section visuals unless they changed since that request. Spoken text and unrelated work are preserved.</p>
       {completed.length > 1 && <label>Saved result
         <select value={selected?.status === 'done' ? selected.id : ''} disabled={applying} onChange={event => { setReviewId(event.target.value); setError(null); }}>
           {selected?.status !== 'done' && <option value="">Choose a completed result</option>}

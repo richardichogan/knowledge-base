@@ -729,7 +729,7 @@ export const NotesPage: React.FC = () => {
         const scene = document.activeElement?.closest('.bn-block-outer')?.querySelector('[data-visual-scene]')?.getAttribute('data-visual-scene');
         const pending = document.querySelector<HTMLElement>('[data-visual-job]');
         return (bodyText !== '' ? `\n\nContent:\n${bodyText}` : '') + selection + (editor ? scriptVideoContext() : '') + (scene ? `\n[Preview scene id: ${scene}]` : '')
-          + (pending ? `\n[Reviewing pending visual job ${pending.dataset.visualJob}; status: ${pending.dataset.visualJobStatus}. ${pending.dataset.visualJobConflict || ''} Use read_script_visuals with jobId for its actual saved scenes. Pending is not applied.]` : '');
+          + (pending ? `\n[Reviewing visual job ${pending.dataset.visualJob}; status: ${pending.dataset.visualJobStatus}. ${pending.dataset.visualJobConflict || ''} Use read_script_visuals with jobId for its actual saved scenes. A result shown in Review is not necessarily the one in the script.]` : '');
       };
       const imageUrls = extractImageUrls(blocks);
       const imagesKey = imageUrls.join('|');

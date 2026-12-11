@@ -14,7 +14,7 @@ import { BlockNoteViewWrapper } from './BlockNoteViewWrapper';
 import { GitHubModal, GitHubConflictModal } from './GitHubModal';
 import { ShareEmailModal } from '../components/ShareEmailModal';
 import type { ShareEmailContent } from '../types/shareEmail';
-import { setActiveBlockNoteEditor, getActiveBlockNoteEditor, setNoteActionBridge, setNoteReloadBridge, setWorkChatBridge } from '../utils/activeBlockNoteEditor';
+import { setActiveBlockNoteEditor, getActiveBlockNoteEditor, setNoteActionBridge, setNoteReloadBridge, setWorkChatBridge, NoteActionNotReady } from '../utils/activeBlockNoteEditor';
 import { EmailDraftFields, useWorkContent, WorkContentProperties } from './WorkContent';
 import { DealStageProperties } from './DealStage';
 import { TrashCan, ChevronDown, DocumentExport, DocumentImport, Idea, Renew, Image as ImageIcon, LogoGithub, Diagram, Code, Copy, Launch, PresentationFile, TextBold, TextItalic, ListChecked, ListBulleted, ListNumbered, Quotes } from '@carbon/icons-react';
@@ -865,8 +865,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
   }, [doc]);
 
   const runExclusive = useCallback(async (work: () => Promise<void>, allowReviewedConflict = false): Promise<void> => {
-    if (!presenceReadyRef.current) throw new Error('The note editor has not yet been registered. No changes were applied.');
-    if (historyBusyRef.current) throw new Error('A note operation is already running. Please wait.');
+    if (!presenceReadyRef.current) throw new NoteActionNotReady('The note editor has not yet been registered. No changes were applied.');
+    if (historyBusyRef.current) throw new NoteActionNotReady('A note operation is already running. Please wait.');
     if (conflictRef.current && !allowReviewedConflict) throw new Error('The saved note changed elsewhere. Copy your draft before reopening the saved note.');
     historyBusyRef.current = true;
     setHistoryBusy(true);
@@ -1578,7 +1578,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
           {!showingHtml && bodyContent}
           {!showingHtml && contentType === 'email-draft' && <EmailDraftFields work={work} disabled={historyBusy || externalBusy || work.busy || work.recoveryConflict} />}
           <div className={`notes-editor-inner${contentType === 'script' ? ' notes-editor-inner--script' : ''}${contentType === 'deal-desk' ? ' notes-editor-inner--deal-desk' : ''}`} hidden={showingHtml || bodyContent !== undefined}>
-            {contentType === 'script' && <ScriptTools editor={editor} disabled={historyBusy || externalBusy} noteId={doc.id} save={doSave} onPresent={onPresent} onPlayback={onPlayback} onOpenDemo={onOpenDemo} onOpenVisuals={onOpenVisuals} onStopPresenting={onStopPresenting} />}
+            {contentType === 'script' && <ScriptTools editor={editor} disabled={historyBusy || externalBusy} ready={presenceReady} noteId={doc.id} save={doSave} onPresent={onPresent} onPlayback={onPlayback} onOpenDemo={onOpenDemo} onOpenVisuals={onOpenVisuals} onStopPresenting={onStopPresenting} />}
             {contentType === 'blog' && <BlogTools noteId={doc.id} title={doc.title} disabled={historyBusy || externalBusy} save={doSave} />}
             <BlockNoteViewWrapper
               editor={editor}

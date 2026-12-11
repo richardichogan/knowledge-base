@@ -250,6 +250,9 @@ export async function prepareDesignChat(owner: string): Promise<((changed: boole
   return designChatBridge.prepare();
 }
 
+/** The note's editor cannot take an action yet (still opening, or another note operation is running); nothing was changed. */
+export class NoteActionNotReady extends Error {}
+
 let actionBridge: { noteId: string; run: (protect: boolean, action: () => void) => Promise<void> } | null = null;
 
 export function setNoteActionBridge(noteId: string, run: (protect: boolean, action: () => void) => Promise<void>): () => void {
@@ -260,7 +263,7 @@ export function setNoteActionBridge(noteId: string, run: (protect: boolean, acti
 
 export async function runNoteAction(noteId: string, protect: boolean, action: () => void): Promise<void> {
   if (!actionBridge || actionBridge.noteId !== noteId || getActiveNoteId() !== noteId) {
-    throw new Error('Open this note in Think before applying changes.');
+    throw new NoteActionNotReady('Open this note in Think before applying changes.');
   }
   await actionBridge.run(protect, action);
 }

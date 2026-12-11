@@ -121,12 +121,12 @@ export async function runScriptVisualJob(context: SpecialistContext): Promise<Sp
     ? `Not designed, no spoken text: ${skipped.map(name => `"${name}"`).join(', ')}.` : '';
   const drafts: ScriptVisualDraft[] = [];
   if (skippedNote) context.progress(skippedNote);
-  context.progress('Reading the script\'s knowledge-graph relationships. The script remains unchanged.');
+  context.progress('Reading the script\'s knowledge-graph relationships.');
   const graphNeighbours = await scriptVisualGraphContext(context.db, context.subjectId, initialExcluded);
   const priorDeckForms: ScriptVisualPriorForm[] = [];
   for (const [index, section] of snapshots.entries()) {
     context.signal.throwIfAborted();
-    context.progress(`Designing section ${index + 1} of ${snapshots.length}. The script remains unchanged.`);
+    context.progress(`Designing section ${index + 1} of ${snapshots.length}.`);
     const recipeScenes = new Map<string, VisualRecipeType>();
     const visuals = await designScriptVisuals(section, String(input['instruction']), context.signal,
       section.id === input['openingSectionId'], graphNeighbours, section.id === input['closingSectionId'], priorDeckForms,
@@ -158,6 +158,6 @@ export async function runScriptVisualJob(context: SpecialistContext): Promise<Sp
   try { result = parseScriptVisualJobResult({ noteId: context.subjectId, sections: drafts, skipped }, context.subjectId); }
   catch (error) { throw new ValidationError(error instanceof Error ? error.message : 'The pending visual result could not be validated.'); }
   return { data: { ...result, url: `/think?noteId=${encodeURIComponent(context.subjectId)}&visualJobId=${encodeURIComponent(context.jobId)}` },
-    summary: `Visuals are saved as a pending result. Review and apply them from the script toolbar when ready; the script is unchanged.${skippedNote ? ` ${skippedNote}` : ''}`,
+    summary: `Slides are ready. They go into the presentation when the script is open in Think; Review visuals keeps every result.${skippedNote ? ` ${skippedNote}` : ''}`,
     beforeCommit: client => assertUnchanged(client, true) };
 }
