@@ -314,6 +314,34 @@ test('an authorised whole-body redraft preserves the original title heading', ()
   assert.equal(editor.document[1]?.content[0]?.text, 'Wi-Fi', 'a section must not replace the title');
 });
 
+test('a script section is never the protected title: a full rewrite replaces the first section, keeps the chosen kind and drops section markers', () => {
+  const cards = (): Block[] => [
+    { id: 'one', type: 'heading', props: { level: 2, scriptSection: true, scriptKind: 'presentation' }, content: [text('Old opening')],
+      children: [{ id: 'one-body', type: 'paragraph', content: [text('Old words.')] }] },
+    { id: 'two', type: 'heading', props: { level: 2, scriptSection: true, scriptKind: '' }, content: [text('Old proof')],
+      children: [{ id: 'two-body', type: 'paragraph', content: [text('More old words.')] }] },
+  ];
+  const headings = (document: Block[]): Array<string | undefined> => document.map(block => block.content[0]?.text);
+  const rewritten = fixture(cards());
+  assert.deepEqual(counts(rewritten.apply([{ action: 'replace_all', summary: 'Rewrite the script',
+    markdown: '# New opening\n[Script section id: one]\nNew words.\n# New proof\n[Script section id: two]\nNew proof words.' }], true)), { applied: 1, failed: [] });
+  assert.deepEqual(headings(rewritten.editor.document), ['New opening', 'New proof'], 'the old first section is not left behind as an empty card');
+  assert.deepEqual(rewritten.editor.document.map(block => block.children?.map(child => child.content[0]?.text)), [['New words.'], ['New proof words.']],
+    'section markers shown to Athena never become spoken text');
+  assert.deepEqual(rewritten.editor.document.map(block => block.props?.['scriptKind']), ['presentation', 'presentation']);
+
+  const removed = fixture(cards());
+  assert.equal(removed.apply([{ action: 'delete_section', heading: 'Old opening', summary: 'Remove the first section' }], true).applied, 1);
+  assert.deepEqual(headings(removed.editor.document), ['Old proof']);
+  assert.equal(removed.editor.document[0]?.props?.['scriptKind'], 'presentation', 'removing the section that carried the kind does not make the script plain');
+
+  const titled = fixture([title(), ...cards()]);
+  assert.equal(titled.apply([{ action: 'replace_all', markdown: '# New opening\nNew words.', summary: 'Rewrite the script' }], true).applied, 1);
+  assert.deepEqual(titled.editor.document[0], title(), 'a standalone Script title is still preserved');
+  assert.deepEqual(headings(titled.editor.document), ['Guest guide', 'New opening']);
+  assert.equal(titled.apply([{ action: 'delete_section', heading: 'Guest guide', summary: 'Delete the title' }], true).applied, 0);
+});
+
 test('title edits, ambiguous matches, stale passages and multiline replacements fail without changing blocks', () => {
   for (const edit of [
     { action: 'replace_text', find: 'Guest guide', markdown: 'Wi-Fi', summary: 'Rename title' },

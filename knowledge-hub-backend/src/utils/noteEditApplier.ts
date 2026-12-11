@@ -9,7 +9,7 @@ import { nextMatch } from './textMatches.js';
 import { passageTagKeys } from './passageTagModel.js';
 import { scriptInlineContent } from '../podcasts/scriptAnnotations.js';
 import { scriptNoteBlocks } from './scriptNoteContent.js';
-import { groupScriptSections, ungroupScriptSections, splitScriptSectionTail } from './scriptSections.js';
+import { groupScriptSections, ungroupScriptSections, SCRIPT_KINDS, splitScriptSectionTail, splitScriptTitle } from './scriptSections.js';
 import { parseScriptVisuals, visualSourceCurrent, type ScriptVisuals } from './scriptVisuals.js';
 import { parseScriptDemo, type ScriptDemo } from './scriptDemo.js';
 import { parseScriptDirection } from './scriptDirections.js';
@@ -233,8 +233,15 @@ function sourceCaptions(blocks: Block[]): Block[] {
   });
 }
 
+/**
+ * The lines Athena is shown under each script section so she can identify it. They describe the note and are never
+ * spoken text, so a copy of one in her markdown is left out instead of becoming a paragraph on the autocue.
+ */
+const SCRIPT_CONTEXT_LINES = /^[ \t]*\[(?:Script section id:|Linked presentation visuals available:|Presenter directions access failed:)[^\]\n]*\][ \t]*\r?\n?|^[ \t]*\[Presenter directions \(not spoken\):\r?\n[\s\S]*?\r?\n\][ \t]*\r?\n?/gm;
+
 function parse(editor: Editor, markdown: string, script = false): Block[] {
-  const blocks = sourceCaptions(editor.tryParseMarkdownToBlocks(withParagraphBreaks(markdown.trim())) as Block[]);
+  const source = script ? markdown.replace(SCRIPT_CONTEXT_LINES, '') : markdown;
+  const blocks = sourceCaptions(editor.tryParseMarkdownToBlocks(withParagraphBreaks(source.trim())) as Block[]);
   if (!script) return blocks;
   return (scriptNoteBlocks(blocks) as Block[]).map(block => block.type === 'heading'
     ? { ...block, props: { ...block.props, scriptSection: true } } : block);
@@ -471,6 +478,15 @@ function applyOne(editor: Editor, edit: NoteEdit, titleBlock: Block | undefined,
   }
 }
 
+/** The kind chosen in Script tools, which is stored on the script's section headings. */
+function chosenScriptKind(blocks: Block[]): string | undefined {
+  for (const block of blocks) {
+    const kind: unknown = block.type === 'heading' && block.props?.scriptSection ? block.props.scriptKind : undefined;
+    if (typeof kind === 'string' && SCRIPT_KINDS.some(item => item === kind)) return kind;
+  }
+  return undefined;
+}
+
 /**
  * Applies the edits in order. Returns the summaries that failed (e.g. a
  * heading that no longer exists) and every edit's outcome; the rest are applied.
@@ -496,11 +512,16 @@ export function applyNoteEdits(
     }
   }
   const run = (): void => {
-    const cards = options.script && editor.document.some(block => block.props?.scriptSection)
+    const sectionCards = options.script === true && editor.document.some(block => block.props?.scriptSection);
+    const cards = sectionCards
       && edits.some(edit => edit.action !== 'replace_text' && edit.action !== 'replace_every'
         && edit.action !== 'set_script_visuals' && edit.action !== 'set_script_demo' && edit.action !== 'set_script_direction');
+    const kind = cards ? chosenScriptKind(editor.document) : undefined;
     if (cards) editor.replaceBlocks(editor.document, ungroupScriptSections(editor.document));
-    const titleBlock = editor.document.find(block => block.type === 'heading' && inlineText(block).trim());
+    // The first heading is the note's title, which body edits never change. A script's section cards are not titles:
+    // only a standalone Script title is, so its first section can be rewritten, replaced or removed like any other.
+    const titleBlock = sectionCards ? splitScriptTitle(editor.document).title[0]
+      : editor.document.find(block => block.type === 'heading' && inlineText(block).trim());
     for (const edit of edits) {
       try {
         applyOne(editor, edit, titleBlock, options.script === true);
@@ -515,10 +536,15 @@ export function applyNoteEdits(
     if (cards) {
       const current = editor.document;
       const { body, tail } = splitScriptSectionTail(current);
-      editor.replaceBlocks(current, [...groupScriptSections(body, () => ({
+      const grouped = groupScriptSections(body, () => ({
         type: 'heading', props: { level: 2, scriptSection: true, scriptDirection: '' },
         content: [], children: [],
-      }), { markedOnly: true }), ...tail]);
+      }), { markedOnly: true });
+      // Her edits never change the kind chosen in Script tools. Sections she writes take it, so replacing or removing
+      // the section that carried it cannot silently turn a presentation into a plain script.
+      const sections = kind === undefined ? grouped : grouped.map(block => block.type === 'heading' && block.props?.scriptSection
+        && !SCRIPT_KINDS.some(item => item === block.props.scriptKind) ? { ...block, props: { ...block.props, scriptKind: kind } } : block);
+      editor.replaceBlocks(current, [...sections, ...tail]);
     }
   };
   // One undo step for the whole set when the editor supports transactions.

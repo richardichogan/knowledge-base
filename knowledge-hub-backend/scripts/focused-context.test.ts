@@ -1132,3 +1132,17 @@ test('standalone script annotations survive rich boundaries, retrieval and seque
   ], blocks, 0, true), []);
   assert.throws(() => scriptNoteBlocks([{ type: 'paragraph', content: [{ type: 'text', text: '[colour=pink]unclosed' }] }]), /Close each/);
 });
+
+test('the first section of a script can be removed or rewritten; a note title and a standalone Script title cannot', () => {
+  const spoken = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text, styles: {} }] });
+  const heading = (text: string, level: number, section: boolean) => ({ type: 'heading', props: { level, scriptSection: section },
+    content: [{ type: 'text', text, styles: {} }], children: section ? [spoken(`${text} body.`)] : [] });
+  const remove = [{ action: 'delete_section' as const, heading: 'Old opening', summary: 'Remove the leftover first section' }];
+  const script = [heading('Old opening', 2, true), heading('The proof', 2, true)];
+  assert.deepEqual(checkEditsAgainstNote(remove, script, 0, true), []);
+  assert.deepEqual(checkEditsAgainstNote([{ action: 'replace_section', heading: 'Old opening', markdown: '## New opening\nNew words.', summary: 'Rewrite the first section' }], script, 0, true), []);
+  // The same heading opening an ordinary note is its title, and a standalone Script title still is one.
+  assert.match(checkEditsAgainstNote(remove, [heading('Old opening', 2, false), spoken('Body.')]).join(' '), /preserve the title heading/);
+  assert.match(checkEditsAgainstNote([{ action: 'delete_section', heading: 'Script name', summary: 'Delete the title' }],
+    [heading('Script name', 1, false), ...script], 0, true).join(' '), /preserve the title heading/);
+});

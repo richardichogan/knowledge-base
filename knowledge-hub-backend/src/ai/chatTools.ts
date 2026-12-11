@@ -2333,7 +2333,7 @@ Return ready and a short reason identifying the exact mismatch when not ready.` 
         return { error: 'Do not mix automatic edits and previews in one note-edit batch. Keep the delivery mode already requested in this turn.' };
       }
       turn.noteEdits?.push(...edits.map<NoteEditProposal>(edit => ({ ...edit, delivery })));
-      const everywhere = saved !== null && edits.some(edit => edit.action === 'replace_every') ? countReplaceEvery(edits, saved.blocks) : [];
+      const everywhere = saved !== null && edits.some(edit => edit.action === 'replace_every') ? countReplaceEvery(edits, saved.blocks, saved.script) : [];
       return { proposed: edits.length, delivery, ...(everywhere.length > 0 && { occurrencesToChange: everywhere }), note: delivery === 'preview'
         ? 'Explicitly requested preview; the user may Apply or Discard it.'
         : 'Accepted for automatic application through the live editor. Not a save receipt: the editor will report saved, partial or blocked status. Do not tell the user to click Apply.' };

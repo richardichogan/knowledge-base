@@ -9,6 +9,7 @@ import { scriptAnnotationRuns } from '../podcasts/scriptAnnotations.js';
 import { replaceMatches } from '../utils/textMatches.js';
 import { parseScriptVisuals, visualSourceCurrent, type ScriptVisuals } from '../utils/scriptVisuals.js';
 import { parseScriptDemo, type ScriptDemo } from '../utils/scriptDemo.js';
+import { splitScriptTitle, type ScriptSectionBlock } from '../utils/scriptSections.js';
 
 export type NoteEditAction =
   | 'append'           // add to the end of the note
@@ -307,6 +308,15 @@ function markdownHeadings(markdown: string | undefined): string[] {
 }
 
 /**
+ * The heading that body edits must not change: a note's first heading is its title. In a script with section cards
+ * only a standalone Script title counts, so its first section can be edited like the rest.
+ */
+function titleHeading(blocks: NoteBlock[], script: boolean): NoteBlock | undefined {
+  if (script && blocks.some(block => block.props?.scriptSection)) return splitScriptTitle(blocks as ScriptSectionBlock[]).title[0];
+  return blocks.find(block => block.type === 'heading' && blockText(block).trim());
+}
+
+/**
  * Problems with proposed edits against the note's current blocks: section headings that aren't in
  * the note, and "find" text that isn't in it. Edits apply in order, so each is checked against the
  * note as the EARLIER edits will have left it — a section renamed or added by edit 1 can be the
@@ -316,7 +326,7 @@ export function checkEditsAgainstNote(edits: NoteEditProposal[], blocks: NoteBlo
   let headings = noteHeadings(blocks).map((h) => norm(h));
   let texts = searchableTexts(blocks);
   const problems: string[] = [];
-  const title = blocks.find(block => block.type === 'heading' && blockText(block).trim());
+  const title = titleHeading(blocks, script);
   const titleIndex = title === undefined ? -1 : flattenBlocks(blocks).indexOf(title);
   // `alreadyProposed` edits (earlier calls this turn) shape the headings but aren't reported on again; numbering restarts after them.
   const label = (i: number): string => String(i - alreadyProposed + 1);
@@ -399,8 +409,8 @@ export function checkEditsAgainstNote(edits: NoteEditProposal[], blocks: NoteBlo
 }
 
 /** How many places each replace_every edit will change, applying the edits in order. */
-export function countReplaceEvery(edits: NoteEditProposal[], blocks: NoteBlock[]): Array<{ find: string; count: number }> {
-  const title = blocks.find(block => block.type === 'heading' && blockText(block).trim());
+export function countReplaceEvery(edits: NoteEditProposal[], blocks: NoteBlock[], script = false): Array<{ find: string; count: number }> {
+  const title = titleHeading(blocks, script);
   let texts = [...flattenBlocks(blocks).filter(block => block !== title).map(blockText), ...tableCellTexts(blocks)];
   const counts: Array<{ find: string; count: number }> = [];
   for (const edit of edits) {
