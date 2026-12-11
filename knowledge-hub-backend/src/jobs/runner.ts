@@ -280,6 +280,9 @@ export async function executeRun(db: Pool, run: JobRun, lease: string, delivery:
     } else if (run.definition.kind === 'm365-import') {
       if (run.preview) run.artifacts = { message: 'Preview only: the selected desktop will ingest the report for the scheduled date when available.', deviceId: run.definition.deviceId, folder: run.definition.inputFolder };
       else { run.status = 'waiting-file'; return; }
+    } else if (run.definition.kind === 'meeting-transcripts') {
+      if (run.preview) run.artifacts = { message: 'Preview only: the selected desktop will send any new meeting transcripts in the folder, and each becomes one Think meeting note.', deviceId: run.definition.deviceId, folder: run.definition.inputFolder };
+      else { run.status = 'waiting-file'; return; }
     } else {
       if (!run.steps.some(s => s.key === 'generate' && s.status === 'succeeded')) {
         run.artifacts = object(await step(db, run, lease, 'generate', () => generate(db, run)));

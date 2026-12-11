@@ -10,6 +10,7 @@ import { object, parseJob, text, JOB_LIMITS, withRunDiagnostics, type JobRun } f
 import { audit, decideRun, enqueue, getJob, getRun, leaseRun, listJobs, pauseJob, persistRun, reconcileRun, releaseRun, retryRun, runColumns, saveJob } from '../jobs/store.js';
 import { localClock, nextOccurrence } from '../jobs/schedule.js';
 import { submitDailyInsightsImport } from '../services/dailyInsightsImport.js';
+import { knownTranscripts, submitMeetingTranscripts } from '../services/meetingTranscripts.js';
 import { feedId } from '../publishing/contracts.js';
 import { saveFeed } from '../publishing/store.js';
 import { listBuiltinRoutines, listInternalRoutines, saveBuiltinRoutine } from '../jobs/builtinRoutines.js';
@@ -201,6 +202,13 @@ jobsRouter.post('/desktop/claim', route(async req => {
   const claimed = await leaseRun(getDb(), deviceId);
   return { managedImport: managed.rows[0]?.managed_import === true, work: claimed };
 }));
+jobsRouter.post('/desktop/transcripts/known', route(async req => {
+  production();
+  const deviceId = text(object(req.body).deviceId, 'device ID', JOB_LIMITS.name);
+  const device = await getDb().query('SELECT 1 FROM managed_job_devices WHERE id=$1', [deviceId]);
+  if (!device.rows.length) throw new ValidationError('Register this desktop first.');
+  return { filenames: await knownTranscripts(getDb()) };
+}));
 jobsRouter.post('/desktop/:runId/result', route(async req => {
   production();
   const db = getDb();
@@ -225,7 +233,20 @@ jobsRouter.post('/desktop/:runId/result', route(async req => {
     if (b.error) {
       run.status = 'failed'; run.artifacts.error = text(b.error, 'device error', JOB_LIMITS.deviceError);
     } else if (b.waiting === true) {
-      run.status = run.definition.kind === 'm365-import' ? 'waiting-file' : 'waiting-device';
+      run.status = run.definition.kind === 'm365-import' || run.definition.kind === 'meeting-transcripts' ? 'waiting-file' : 'waiting-device';
+    } else if (run.definition.kind === 'meeting-transcripts') {
+      const items = Array.isArray(b.transcripts) ? b.transcripts : null;
+      if (!items || items.length > JOB_LIMITS.transcriptsPerRun) throw new ValidationError(`Send up to ${JOB_LIMITS.transcriptsPerRun} transcripts per run.`);
+      const files = items.map(item => {
+        const t = object(item);
+        const modifiedAt = text(t.modifiedAt, 'file modified time');
+        if (!Number.isFinite(Date.parse(modifiedAt))) throw new ValidationError('Invalid file timestamp.');
+        if (typeof t.text !== 'string') throw new ValidationError('Provide the transcript text.');
+        const filename = text(t.filename, 'transcript filename');
+        return { filename, text: t.text, sourcePath: `${run.definition.inputFolder}/${filename}`, sourceModifiedAt: modifiedAt };
+      });
+      run.artifacts.capture = { received: files.length, transcripts: await submitMeetingTranscripts(db, files) };
+      run.status = 'succeeded';
     } else if (run.definition.kind === 'm365-import') {
       const expected = `Daily-Briefing-${localClock(new Date(run.scheduledAt), run.definition.schedule.timezone).day}.md`;
       const filename = text(b.filename, 'report filename');

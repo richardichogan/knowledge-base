@@ -12,6 +12,7 @@ import { addAgendaItem, listAgenda, removeAgendaItem, setAgendaItemRaised } from
 import { getPerson, setKeepInTouch } from '../services/people.js';
 import { draftStatusUpdate } from '../work/statusUpdate.js';
 import { awayStatus, endAway, setAway } from '../goals/away.js';
+import { listTranscriptImports, resetTranscriptImport, transcriptNoteUrl } from '../services/meetingTranscripts.js';
 
 export const CHIEF_OF_STAFF_TOOLS: LlmToolDefinition[] = [
   { type: 'function', function: {
@@ -55,11 +56,21 @@ export const CHIEF_OF_STAFF_TOOLS: LlmToolDefinition[] = [
       from: { type: 'string', description: 'Optional start date, YYYY-MM-DD, for set.' },
     }, required: ['action'], additionalProperties: false },
   } },
+  { type: 'function', function: {
+    name: 'manage_meeting_transcripts',
+    description: 'Meeting transcripts from the Daily Insights folder, which Athena imports automatically as one Think meeting note each (a summary above the full transcript). list shows each transcript file with its status (queued, imported or failed), the error if it failed, and the note id to open with the note tools. '
+      + 'retry (filename) clears a transcript that has not produced a note (failed or stuck), so the next scheduled Meeting transcripts job run imports it again. A transcript that already has a note is never replaced; to redo it Richard must delete the note first. '
+      + 'It cannot import a file that has not appeared in the folder, and it does not start the import itself. Never say a transcript was imported unless list shows status imported with a note id.',
+    parameters: { type: 'object', properties: {
+      action: { type: 'string', enum: ['list', 'retry'] },
+      filename: { type: 'string', description: 'Exact transcript filename from list, for retry.' },
+    }, required: ['action'], additionalProperties: false },
+  } },
 ];
 
 export const CHIEF_OF_STAFF_TOOL_NAMES: ReadonlySet<string> = new Set(CHIEF_OF_STAFF_TOOLS.map(tool => tool.function.name));
 /** The ones that change something (read_open_register only reads). */
-export const CHIEF_OF_STAFF_WRITE_TOOLS = ['manage_person_agenda', 'draft_status_update', 'manage_away'] as const;
+export const CHIEF_OF_STAFF_WRITE_TOOLS = ['manage_person_agenda', 'draft_status_update', 'manage_away', 'manage_meeting_transcripts'] as const;
 
 const str = (value: unknown, name: string): string => {
   if (typeof value !== 'string' || !value.trim()) throw new ValidationError(`Provide ${name}.`);
@@ -101,6 +112,18 @@ export async function executeChiefOfStaffTool(db: Pool, name: string, args: Reco
       if (args['action'] === 'set') return await setAway(db, { from: args['from'], until: args['until'] }, 'athena');
       if (args['action'] === 'end') return await endAway(db);
       throw new ValidationError('Unknown away action.');
+    }
+    if (name === 'manage_meeting_transcripts') {
+      if (args['action'] === 'list') {
+        const imports = await listTranscriptImports(db);
+        return { transcripts: imports.map(item => ({ ...item, ...(item.noteId ? { url: transcriptNoteUrl(item.noteId) } : {}) })),
+          guidance: 'Only transcripts the desktop has already sent appear here. Open a note with the note tools to read its summary and transcript.' };
+      }
+      if (args['action'] === 'retry') {
+        if (turn.readOnly) return { error: 'This turn is read-only. Nothing was changed.' };
+        return await resetTranscriptImport(db, str(args['filename'], 'the filename from list'));
+      }
+      throw new ValidationError('Unknown meeting transcript action.');
     }
     return { error: `Unknown tool: ${name}` };
   } catch (error) {

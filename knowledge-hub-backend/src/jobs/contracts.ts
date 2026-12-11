@@ -1,13 +1,13 @@
 import { ValidationError } from '../types/errors.js';
 export const JOB_LIMITS = {
-  path: 2048, name: 200, timezone: 100, weekdays: 7, lastWeekday: 6, times: 8, prompt: 16000,
+  path: 2048, name: 200, timezone: 100, weekdays: 7, lastWeekday: 6, times: 12, prompt: 16000,
   evidenceExcerpt: 5000, promptTokens: 6000, packageTokens: 20000, socialCopy: 1000, linkedinCopy: 2700,
   markdown: 100000, dateChars: 10, slackText: 50000, slackTimeoutMs: 15000, workers: 2,
   serverErrorStatus: 500, requestTimeoutStatus: 408, historyOffset: 1000000, status: 50,
-  dateInput: 40, folderCount: 100, deviceError: 2000, report: 250000,
+  dateInput: 40, folderCount: 100, deviceError: 2000, report: 250000, transcriptsPerRun: 5,
 } as const;
 
-export type JobKind = 'content-sync' | 'm365-import' | 'weekly-microsoft' | 'prompt' | 'discover-picks' | 'task-review' | 'publishing-picks' | 'goals-brief' | 'goals-scorecard' | 'deal-desk' | 'meeting-prep' | 'cfp-shortlist' | 'goal-review';
+export type JobKind = 'content-sync' | 'm365-import' | 'weekly-microsoft' | 'prompt' | 'discover-picks' | 'task-review' | 'publishing-picks' | 'goals-brief' | 'goals-scorecard' | 'deal-desk' | 'meeting-prep' | 'cfp-shortlist' | 'goal-review' | 'meeting-transcripts';
 export interface JobDefinition {
   name: string;
   kind: JobKind;
@@ -86,13 +86,13 @@ export function parseJob(value: unknown): JobDefinition {
   const name = text(v.name, 'job name', JOB_LIMITS.name);
   if (!name) throw new ValidationError('Give the job a name.');
   const kind = v.kind;
-  if (kind !== 'content-sync' && kind !== 'm365-import' && kind !== 'weekly-microsoft' && kind !== 'prompt' && kind !== 'discover-picks' && kind !== 'task-review' && kind !== 'publishing-picks' && kind !== 'goals-brief' && kind !== 'goals-scorecard' && kind !== 'deal-desk' && kind !== 'meeting-prep' && kind !== 'cfp-shortlist' && kind !== 'goal-review') throw new ValidationError('Unknown job action.');
+  if (kind !== 'content-sync' && kind !== 'm365-import' && kind !== 'weekly-microsoft' && kind !== 'prompt' && kind !== 'discover-picks' && kind !== 'task-review' && kind !== 'publishing-picks' && kind !== 'goals-brief' && kind !== 'goals-scorecard' && kind !== 'deal-desk' && kind !== 'meeting-prep' && kind !== 'cfp-shortlist' && kind !== 'goal-review' && kind !== 'meeting-transcripts') throw new ValidationError('Unknown job action.');
   const s = object(v.schedule);
   const timezone = text(s.timezone, 'timezone', JOB_LIMITS.timezone);
   try { new Intl.DateTimeFormat('en-GB', { timeZone: timezone }).format(); }
   catch { throw new ValidationError('Choose a valid IANA timezone.'); }
   if (!Array.isArray(s.days) || !s.days.length || s.days.length > JOB_LIMITS.weekdays || s.days.some(d => !Number.isInteger(d) || d < 0 || d > JOB_LIMITS.lastWeekday)) throw new ValidationError('Choose weekdays (0 Sunday to 6 Saturday).');
-  if (!Array.isArray(s.times) || !s.times.length || s.times.length > JOB_LIMITS.times || s.times.some(t => typeof t !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(t))) throw new ValidationError('Choose one to eight valid HH:mm times.');
+  if (!Array.isArray(s.times) || !s.times.length || s.times.length > JOB_LIMITS.times || s.times.some(t => typeof t !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(t))) throw new ValidationError('Choose one to twelve valid HH:mm times.');
   if (v.approval !== 'required' && v.approval !== 'automatic') throw new ValidationError('Choose an approval mode.');
   const allowed = ['think', 'slack', 'blog', 'bluesky', 'linkedin', 'file'] as const;
   if (!Array.isArray(v.outputs)) throw new ValidationError('Choose output destinations.');
@@ -106,6 +106,7 @@ export function parseJob(value: unknown): JobDefinition {
   if ((kind === 'goals-brief' || kind === 'goals-scorecard') && outputs.length) throw new ValidationError('Goal briefs and scorecards stay on Today; they have no publishing outputs and nothing is sent.');
   if ((kind === 'deal-desk' || kind === 'meeting-prep' || kind === 'cfp-shortlist' || kind === 'goal-review') && outputs.length) throw new ValidationError('Proactive Athena jobs keep their results on Today and in Plan; they have no publishing outputs and nothing is sent.');
   if (kind === 'task-review' && outputs.length) throw new ValidationError('Task review only proposes help on Plan tasks; drafts stay in Plan > Drafts and nothing is sent.');
+  if (kind === 'meeting-transcripts' && outputs.length) throw new ValidationError('Meeting transcripts become Think meeting notes; they have no publishing outputs.');
   if (kind === 'm365-import' && outputs.length) throw new ValidationError('Daily Insights outputs are its imported tasks, meetings and audit results; additional publishing/file outputs belong in a prompt job.');
   const prompt = text(v.prompt ?? '', 'prompt', JOB_LIMITS.prompt);
   if (kind === 'prompt' && !prompt) throw new ValidationError('A scheduled prompt needs instructions.');
@@ -115,7 +116,7 @@ export function parseJob(value: unknown): JobDefinition {
 }
 
 export function readyToEnable(d: JobDefinition): void {
-  if ((d.kind === 'm365-import' || d.outputs.includes('file')) && !d.deviceId) throw new ValidationError('Select the authorised desktop device.');
-  if (d.kind === 'm365-import' && !d.inputFolder) throw new ValidationError('Select the authorised Daily Insights folder.');
+  if ((d.kind === 'm365-import' || d.kind === 'meeting-transcripts' || d.outputs.includes('file')) && !d.deviceId) throw new ValidationError('Select the authorised desktop device.');
+  if ((d.kind === 'm365-import' || d.kind === 'meeting-transcripts') && !d.inputFolder) throw new ValidationError('Select the authorised Daily Insights folder.');
   if (d.outputs.includes('file') && !d.outputFolder) throw new ValidationError('Select an authorised output folder.');
 }

@@ -32,10 +32,11 @@ export async function getRun(db: Db, id: string): Promise<JobRun> {
 export async function saveJob(db: Pool, id: string | undefined, revision: number, value: unknown, enabled: boolean, actor: string): Promise<ManagedJob> {
   const definition = parseJob(value);
   if (enabled) readyToEnable(definition);
-  if (enabled && (definition.kind === 'm365-import' || definition.outputs.includes('file'))) {
+  const readsFolder = definition.kind === 'm365-import' || definition.kind === 'meeting-transcripts';
+  if (enabled && (readsFolder || definition.outputs.includes('file'))) {
     const device = (await db.query<{ folders: Array<{ path: string }> }>('SELECT folders FROM managed_job_devices WHERE id=$1', [definition.deviceId])).rows[0];
     const paths = device?.folders.map(f => f.path) ?? [];
-    if ((definition.kind === 'm365-import' && !paths.includes(definition.inputFolder))
+    if ((readsFolder && !paths.includes(definition.inputFolder))
       || (definition.outputs.includes('file') && !paths.includes(definition.outputFolder))) {
       throw new ValidationError('Select folders already authorised on the registered desktop. Grant new folders in Athena Desktop first.');
     }

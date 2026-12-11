@@ -9,6 +9,7 @@ import './specialists/documentCompiler.js';
 import './specialists/diagram.js';
 import './specialists/scriptVisuals.js';
 import './specialists/metis.js';
+import './specialists/meetingTranscripts.js';
 
 export * from './engine.js';
 export { getSpecialist, listSpecialists } from './registry.js';

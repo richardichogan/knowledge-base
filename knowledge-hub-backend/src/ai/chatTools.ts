@@ -3557,7 +3557,7 @@ async function meetingOutcomeProject(db: Pool, requested: string | null, meeting
  * Picks the project a new Athena note belongs to: a valid requested project, else the live project it most
  * directly serves (so an IMAGINE-relevant source note lands in IMAGINE, not the blog bucket), else the default.
  */
-async function resolveNoteProject(db: Pool, requested: string | null, title: string, content: string, contentType: string): Promise<string> {
+export async function resolveNoteProject(db: Pool, requested: string | null, title: string, content: string, contentType: string): Promise<string> {
   if (requested !== null) {
     const { rows } = await db.query<{ id: string }>(`SELECT id FROM projects WHERE id = $1 OR lower(name) = lower($1) LIMIT 1`, [requested]);
     if (rows[0] !== undefined) return rows[0].id;

@@ -1084,6 +1084,23 @@ retries only that stage, reported in job progress. An explicit retry resumes val
 checkpoints; changed inputs invalidate affected stages. Cancellation and other
 provider failures do not retry. Evidence validation and the final atomic
 task/diary/knowledge save still apply, including the task-history conflict check.
+
+**Meeting transcripts.** A `meeting-transcripts` job (same desktop device and
+authorised Daily Insights folder, hourly on workdays) turns each
+`Transcript-YYYY-MM-DD-HHMM-<title>.md` file into one Think note of content type
+Meeting. The web client sends only filenames the server has not already imported
+(at most five files and about 400,000 characters per run; a larger backlog
+continues on the next run). Mnemosyne, the Meeting Scribe, summarises the
+transcript (overview, decisions, actions, discussion, who said what) and the note
+holds that summary above the full timestamped transcript. Attendees who match
+exactly one saved person by name are linked as mentions; others stay as text.
+The project is inferred from the content and tags come from the normal
+auto-tagger. The filename is the identity: the note id derives from it, a file is
+imported once, and an existing note is never overwritten, even if the file later
+changes. Calendar matching is deliberately not part of this feature. Failed
+imports retry on the next run. Athena's `manage_meeting_transcripts` tool lists
+imports and their notes and can clear a failed or stuck one for retry; the notes
+themselves are read and edited with the normal note tools.
 Successful imports remove their staging record and checkpoints; terminal failures
 retain them for recovery.
 Markdown output files use `athena-<run-id>.md` and never overwrite user edits.

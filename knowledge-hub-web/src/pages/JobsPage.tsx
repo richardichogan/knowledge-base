@@ -162,7 +162,8 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
   }
   function updated(): JobDefinition { return { ...definition, schedule: { ...definition.schedule, times: times.split(',').map(t => t.trim()) } }; }
   const folders = devices.find(d => d.id === definition.deviceId)?.folders ?? [];
-  const localFiles = definition.kind === 'm365-import' || definition.outputs.includes('file');
+  const readsFolder = definition.kind === 'm365-import' || definition.kind === 'meeting-transcripts';
+  const localFiles = readsFolder || definition.outputs.includes('file');
   const generates = definition.kind === 'prompt' || definition.kind === 'weekly-microsoft';
   const publishes = definition.outputs.some(output => ['slack', 'blog', 'bluesky', 'linkedin'].includes(output));
   function filterJob(id: string): void {
@@ -194,7 +195,7 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
     {!loading && tab === 'schedules' && <section aria-label="Scheduled jobs" className="kh-jobs__list">
       {jobs.map(job => {
         const d = job.definition;
-        const needsSetup = d.kind === 'm365-import' && (!d.deviceId || !d.inputFolder);
+        const needsSetup = (d.kind === 'm365-import' || d.kind === 'meeting-transcripts') && (!d.deviceId || !d.inputFolder);
         return <article className={`kh-jobs__row${job.id === selected ? ' kh-jobs__row--selected' : ''}`} key={job.id}
           onKeyDown={event => {
             if (event.key === 'Escape' && menu === job.id) {
@@ -415,7 +416,7 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
         <section className="kh-jobs__form-section"><h3>Job details</h3><div className="kh-jobs__field-grid">
         <label>Name<input data-dialog-autofocus value={definition.name} onChange={e => setDefinition({ ...definition, name: e.target.value })} /></label>
         <label>Action<select value={definition.kind} onChange={e => setDefinition({ ...definition, kind: e.target.value as JobDefinition['kind'], outputs: e.target.value === 'prompt' || e.target.value === 'weekly-microsoft' ? ['think'] : [] })}>
-          <option value="prompt">Scheduled Athena prompt</option><option value="content-sync">Content sync</option><option value="m365-import">Ingest M365 Markdown report</option><option value="weekly-microsoft">Weekly Microsoft updates</option><option value="discover-picks">Choose Discover articles worth posting today</option><option value="task-review">Review open tasks for Athena help</option><option value="publishing-picks">Choose publishing drafts worth approving today</option>
+          <option value="prompt">Scheduled Athena prompt</option><option value="content-sync">Content sync</option><option value="m365-import">Ingest M365 Markdown report</option><option value="meeting-transcripts">Import meeting transcripts as notes</option><option value="weekly-microsoft">Weekly Microsoft updates</option><option value="discover-picks">Choose Discover articles worth posting today</option><option value="task-review">Review open tasks for Athena help</option><option value="publishing-picks">Choose publishing drafts worth approving today</option>
           <option value="goals-brief">Weekly goal moves</option><option value="goals-scorecard">Friday scorecard</option><option value="deal-desk">Imagine deal desk</option><option value="meeting-prep">Meeting prep</option><option value="cfp-shortlist">CFP shortlist</option><option value="goal-review">Monthly goal review</option></select></label>
         </div>
         {generates && <label>Prompt and editorial instructions<textarea rows={5} value={definition.prompt} onChange={e => setDefinition({ ...definition, prompt: e.target.value })} /></label>}
@@ -442,10 +443,11 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
         {localFiles && <section className="kh-jobs__form-section"><h3>Desktop files</h3>
         <label>Desktop device<select value={definition.deviceId} onChange={e => setDefinition({ ...definition, deviceId: e.target.value, inputFolder: '', outputFolder: '' })}>
           <option value="">Cloud only / not configured</option>{devices.map(d => <option key={d.id} value={d.id}>{d.name} · seen {date(d.seenAt)}</option>)}</select></label>
-        {definition.kind === 'm365-import' && <label>Authorised input folder<select value={definition.inputFolder} onChange={e => setDefinition({ ...definition, inputFolder: e.target.value })}><option value="">Select folder</option>{folders.map(f => <option key={f.id} value={f.path}>{f.path}</option>)}</select></label>}
+        {readsFolder && <label>Authorised input folder<select value={definition.inputFolder} onChange={e => setDefinition({ ...definition, inputFolder: e.target.value })}><option value="">Select folder</option>{folders.map(f => <option key={f.id} value={f.path}>{f.path}</option>)}</select></label>}
         {definition.outputs.includes('file') && <label>Authorised Markdown output folder<select value={definition.outputFolder} onChange={e => setDefinition({ ...definition, outputFolder: e.target.value })}><option value="">Select folder</option>{folders.map(f => <option key={f.id} value={f.path}>{f.path}</option>)}</select></label>}
         <p className="kh-jobs__muted">Grant folders in Athena Desktop → Library → Folders on this PC. File jobs wait while the desktop is offline.</p>
         {definition.kind === 'm365-import' && <p className="kh-jobs__muted">Imports wait for the dated M365 report until the next occurrence. This schedules pickup, not report generation.</p>}
+        {definition.kind === 'meeting-transcripts' && <p className="kh-jobs__muted">Each new Transcript-*.md file in this folder becomes one meeting note: an Athena summary above the full transcript. Existing notes are never overwritten.</p>}
         {definition.outputs.includes('file') && <p className="kh-jobs__muted">Each run writes a unique Markdown file without overwriting existing content.</p>}
         </section>}
         <label className="kh-jobs__check"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />Enable this schedule with the settings and permissions above</label>
