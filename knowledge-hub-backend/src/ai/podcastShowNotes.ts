@@ -124,7 +124,9 @@ Record missing timestamps and unavailable references in Titles and metadata. Pre
         schema: { name: 'episode_show_notes_batch', schema: { type: 'object', additionalProperties: false, required: missing,
           properties: Object.fromEntries(missing.map(title => [title, { type: 'string' }])) } } };
       const proposed = await createStructuredDraft(brief);
-      const checked = await guardArgumentLinks(proposed, { signal: worker.signal });
+      // The standing instructions (fixed social and music links), transcript and prep are his own text; X and Facebook refuse link checkers.
+      const checked = await guardArgumentLinks(proposed, { signal: worker.signal,
+        userText: [requirements, original.transcript ?? '', ...prep.map(message => message.content)], evidenceText: [research] });
       if (checked.unresolved.length) throw new ValidationError(`The show notes contain unverified links: ${checked.unresolved.map(link => link.url).join(', ')}.`);
       const output = checked.args;
       if (Object.keys(output).length !== missing.length || !missing.every(title => typeof output[title] === 'string' && output[title].trim())) {
