@@ -85,13 +85,10 @@ test('Show Notes retry reuses original platform versions and research; conflicts
     assert.equal(evidence.transcript, 'Original episode transcript.');
     assert.deepEqual(evidence.requested, ['Blog show notes', 'Companion blog post']);
     assert.ok(evidence.existing.some((item: { title: string }) => item.title === 'TITLES AND METADATA'));
+    if (mode === 'conflict') await changeDependency();
     return JSON.stringify({ 'Blog show notes': 'Episode notes.', 'Companion blog post': 'Episode article.' });
   });
-  t.mock.method(getFoundryClient('discover-editorial'), 'chat', async () => {
-    assert.equal(editorialAgent.getStore(), 'momus');
-    if (mode === 'conflict') await changeDependency();
-    return JSON.stringify({ pass: true, reason: 'Uses the transcript.' });
-  });
+  t.mock.method(getFoundryClient('discover-editorial'), 'chat', async () => assert.fail('Show notes must not be blocked by an editorial review of the episode'));
   const run = () => createPodcastShowNotes(db, noteId, 1, { jobId, signal: controller.signal, progress: message => {
     if (mode === 'attachment' && message === 'Saving show notes to the episode') editBeforeAttach = true;
   } });

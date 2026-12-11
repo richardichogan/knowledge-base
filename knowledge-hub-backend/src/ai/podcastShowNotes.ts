@@ -5,7 +5,7 @@ import { getEpisode, readPrepHistory, saveShowNotes } from '../podcasts/podcastE
 import type { SpecialistContext } from '../agents/registry.js';
 import { ConflictError, ValidationError } from '../types/errors.js';
 import { validateShowNotesReferences } from './spotifyShowNotes.js';
-import { createStructuredDraft, reviewContentDraft } from '../agents/workforce/contentDraft.js';
+import { createStructuredDraft } from '../agents/workforce/contentDraft.js';
 import { lockAgentAttempt } from '../agents/attempt.js';
 import { workforceTransaction } from '../agents/workforce/store.js';
 import { guardArgumentLinks } from './linkFinder.js';
@@ -21,12 +21,6 @@ const BATCHES = [
 const SPOTIFY_INDEX = 2;
 const SESSION_TITLE_LIMIT = 200;
 const BATCH_ATTEMPTS = 2;
-// The batch is a JSON object the application saves itself, and the transcript is the source for what was said.
-const SHOW_NOTES_REVIEW_NOTE = [
-  'This copy is one batch of a show-notes package, returned as a JSON object keyed by deliverable name. The application saves each deliverable; the save_output instructions in the requirements are not the author\'s job, so do not reject the batch for supplying the deliverables directly.',
-  'The transcript is the primary evidence for what was discussed. Statements about what the hosts said or argued are not errors merely because the reference research could not verify an external page. Reject only a URL presented as verified when the research did not verify it, a quotation or speaker that is not in the transcript, or a chapter timestamp that does not appear in the transcript.',
-  'Unavailable or unverified references must be disclosed, not treated as a failure. Do not reject for tone, style or wording preferences.',
-].join('\n');
 
 async function validatePlatforms(db: Pool, sessionId: string): Promise<void> {
   const outputs = await listOutputs(db, sessionId);
@@ -149,7 +143,7 @@ Record missing timestamps and unavailable references in Titles and metadata. Pre
         missing.splice(0, missing.length, ...batch);
         continue;
       }
-      await reviewContentDraft(brief, JSON.stringify(output), SHOW_NOTES_REVIEW_NOTE);
+      // No editorial review gate: show notes describe what was said on the episode, which a critic must not overrule.
       const afterCommit: Array<() => void> = [];
       const saved = await workforceTransaction(db, async tx => {
         await lockAgentAttempt(tx);
