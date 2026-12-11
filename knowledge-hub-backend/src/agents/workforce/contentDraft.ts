@@ -138,8 +138,8 @@ export async function createStructuredDraft(brief: DraftBrief & { schema: LlmJso
 }
 
 /** For immediate drafts with no persisted review step. Returning text is not an approval to post it. */
-export async function reviewContentDraft(brief: Pick<DraftBrief, 'formats' | 'evidence' | 'requirements' | 'signal'>, copy: string): Promise<string> {
-  const result = await critiqueContentDraft(brief, copy);
+export async function reviewContentDraft(brief: Pick<DraftBrief, 'formats' | 'evidence' | 'requirements' | 'signal'>, copy: string, reviewerNote = ''): Promise<string> {
+  const result = await critiqueContentDraft(brief, copy, reviewerNote);
   if (!result.pass) throw new ValidationError(`The draft did not pass editorial review: ${result.reason}`);
   return copy;
 }
