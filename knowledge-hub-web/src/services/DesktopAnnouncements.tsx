@@ -65,12 +65,24 @@ export function notificationPath(updates: readonly JobUpdate[], replies: readonl
   return '/chat';
 }
 
+/** Athena never speaks while another program is using a microphone (a call). If that cannot be checked, she stays silent. */
+async function microphoneBusy(): Promise<boolean> {
+  const desktop = getDesktop();
+  if (!desktop?.microphoneInUse) return true;
+  try {
+    return await desktop.microphoneInUse();
+  } catch (error) {
+    console.warn('[Athena microphone check]', error);
+    return true;
+  }
+}
+
 async function speakAsAthena(text: string): Promise<boolean> {
   const session = new VoiceLiveSession('speak', {}, getVoiceVolume() / MAX_VOICE_VOLUME);
   try {
     await session.start();
     const response = await api.getEveningReflectionStatus();
-    if (!response.success || !diaryIsClear(response.data)) return false;
+    if (!response.success || !diaryIsClear(response.data) || await microphoneBusy()) return false;
     await session.speakAndWait(text);
     return true;
   } finally {
@@ -126,7 +138,7 @@ export function DesktopAnnouncements(): null {
         }
         if (!statusResponse?.success) throw new Error('Daily Insights status was unavailable.');
         const status = statusResponse.data;
-        if (!status.dailyInsightsImported || status.plan === null || !diaryIsClear(status)) return;
+        if (!status.dailyInsightsImported || status.plan === null || !diaryIsClear(status) || await microphoneBusy()) return;
 
         const reflectionKey = `${REFLECTION_KEY_PREFIX}${status.date}`;
         if (reflectionDue && window.localStorage.getItem(reflectionKey) !== '1') {

@@ -10,6 +10,7 @@ import { appLinkPath, chatLinkPath, classifyUrl, isAthenaFrame, launchMode, type
 import { isIndexable, Scanner } from './scanner';
 import { installElgato } from './elgato';
 import { createClipboardSourceReader } from './clipboardSource';
+import { createMicrophoneMonitor } from './microphone';
 
 const ATHENA_URL = process.env.ATHENA_URL ?? 'https://athena.themicrosoftcloudblog.com';
 const ATHENA_ORIGIN = new URL(ATHENA_URL).origin;
@@ -194,7 +195,9 @@ function handle<A extends unknown[], R>(channel: string, fn: (...args: A) => Pro
 
 function registerIpc(): void {
   const readClipboardSource = createClipboardSourceReader();
+  const microphoneUsers = createMicrophoneMonitor(process.execPath);
   handle('desktop:idle-seconds', async () => powerMonitor.getSystemIdleTime());
+  handle('desktop:microphone-in-use', async () => microphoneUsers().length > 0);
   handle('desktop:claim-notice', async (key: string) => {
     if (typeof key !== 'string' || key.trim() === '' || key.length > 256) throw new Error('A valid notification key is required.');
     if (desktopNoticeClaims.has(key)) return false;

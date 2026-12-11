@@ -66,6 +66,7 @@ if (process.isMainFrame && athenaOrigin !== '' && window.location.origin === ath
     },
     voiceState: (value: unknown) => ipcRenderer.invoke('desktop:voice-state', value),
     idleSeconds: () => ipcRenderer.invoke('desktop:idle-seconds'),
+    microphoneInUse: () => ipcRenderer.invoke('desktop:microphone-in-use'),
     claimNotice: (key: string) => ipcRenderer.invoke('desktop:claim-notice', key),
     notify: (value: { title: string; body: string; path: string }) => ipcRenderer.invoke('desktop:notify', value),
     onCommand: (listener: (request: CommandRequest) => Promise<void>) => {

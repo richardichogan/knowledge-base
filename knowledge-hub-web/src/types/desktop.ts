@@ -73,6 +73,8 @@ export interface DesktopSkippedFile {
 export interface AthenaDesktopBridge {
   version: string;
   idleSeconds?(): Promise<number>;
+  /** Whether a program other than Athena (Teams, Zoom and so on) is recording from a microphone. Desktop 0.1.34 and later. */
+  microphoneInUse?(): Promise<boolean>;
   claimNotice?(key: string): Promise<boolean>;
   notify?(value: { title: string; body: string; path: string }): Promise<boolean>;
   clipboardSource?(text: string): Promise<{ app: string | null; document: string | null; url: string | null } | null>;

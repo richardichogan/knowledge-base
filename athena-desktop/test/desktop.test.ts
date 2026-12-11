@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { FolderRegistry, folderContaining, guardPath, localKey, type LocalFolder } from '../src/folders';
 import { readText, writeText } from '../src/fileAccess';
+import { otherMicrophoneUsers } from '../src/microphone';
 import { appLinkPath, chatLinkPath, classifyUrl, isAthenaFrame, launchMode } from '../src/navigation';
 import { Scanner } from '../src/scanner';
 
@@ -154,5 +155,19 @@ describe('folders', () => {
     await writeFile(join(allowed, 'notes.md'), '# Notes changed');
     const second = await scanner.scan('dev', folders);
     assert.notEqual(second.files.find((f) => f.path.endsWith('notes.md'))?.hash, notes?.hash);
+  });
+});
+
+describe('microphone', () => {
+  it('reports other programs recording, but not Athena itself or idle sessions', () => {
+    const own = 'C:\\Users\\R\\AppData\\Local\\Programs\\Athena\\Athena.exe';
+    assert.deepEqual(otherMicrophoneUsers([
+      { active: true, exe: 'c:\\users\\r\\appdata\\local\\programs\\athena\\athena.exe' },
+      { active: false, exe: null },
+    ], own), []);
+    assert.deepEqual(otherMicrophoneUsers([
+      { active: true, exe: 'C:\\Program Files\\WindowsApps\\MSTeams_x64\\ms-teams.exe' },
+      { active: true, exe: null },
+    ], own), ['ms-teams.exe', 'an unidentified program']);
   });
 });
