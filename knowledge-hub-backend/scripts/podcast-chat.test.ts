@@ -5,8 +5,20 @@ import { Pool } from 'pg';
 process.env.DATABASE_URL = 'postgresql://isolated.invalid/podcast-chat';
 process.env.NODE_ENV = 'development';
 const { executePodcastTool } = await import('../src/ai/podcastTools.js');
-const { synopsisOpeningFinding } = await import('../src/podcasts/podcastEpisodeStore.js');
+const { synopsisOpeningFinding, parseScriptBrief } = await import('../src/podcasts/podcastEpisodeStore.js');
 const owner = '00000000-0000-0000-0000-000000000001';
+
+test('a brief given with a script request reaches the writer instead of being dropped', async () => {
+  const { getSpecialist } = await import('../src/agents/registry.js');
+  await import('../src/agents/specialists/podcast.js');
+  const writer = getSpecialist('podcast-script-writer');
+  assert.deepEqual(writer?.parseInput?.({ revision: 3, instruction: '  We have covered Fusion before.  ' }), { revision: 3, instruction: 'We have covered Fusion before.' });
+  assert.deepEqual(writer?.parseInput?.({ revision: 3 }), { revision: 3 });
+  assert.equal(parseScriptBrief(''), undefined);
+  assert.throws(() => parseScriptBrief('x'.repeat(4001)), /at most 4000/);
+  assert.throws(() => parseScriptBrief(7), /must be text/);
+  assert.match(writer?.description ?? '', /does not read this chat/);
+});
 
 test('a synopsis must announce its topic, because the presenter shows only "Topic 1", never the title', async t => {
   // The two openings the script writer produced for the 2026-12-11 episode.

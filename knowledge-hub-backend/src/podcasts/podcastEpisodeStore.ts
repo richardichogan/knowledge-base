@@ -30,6 +30,15 @@ const MAX_BULLETS = 40;
 const MAX_BULLET = 500;
 const MAX_TRANSCRIPT_CHARS = 400_000;
 const MAX_PREP_CHARS = 60_000;
+const MAX_SCRIPT_BRIEF = 4000;
+/** Richard's own direction for one draft, passed by Athena when he asks for a script or a regeneration. */
+export function parseScriptBrief(value: unknown): string | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value !== 'string' || value.length > MAX_SCRIPT_BRIEF) {
+    throw new ValidationError(`The script brief must be text of at most ${MAX_SCRIPT_BRIEF} characters.`);
+  }
+  return value.trim() || undefined;
+}
 const DRAFT_TOKENS = 10000;
 const MAX_TITLE = 200;
 const conflict = (): ConflictError => new ConflictError('This episode changed elsewhere. Reload it before continuing.', 'PODCAST_EPISODE_CONFLICT');
@@ -122,14 +131,16 @@ export function parsePrepHistorySnapshot(value: unknown): PrepHistorySnapshot {
 
 export async function capturePrepHistory(db: Pool, noteId: string, input: Record<string, unknown>): Promise<Record<string, unknown>> {
   const revision = input['revision'];
-  if (!env.ATHENA_CONTEXT_SELECTION) return { revision };
+  // A brief given with the request travels with it; the snapshot below never contains the chat it was given in.
+  const brief = input['instruction'] === undefined ? {} : { instruction: input['instruction'] };
+  if (!env.ATHENA_CONTEXT_SELECTION) return { revision, ...brief };
   const episode = await getEpisode(db, noteId);
   if (revision !== episode.revision) throw conflict();
   const history = episode.prepSessionId ? await getSessionHistory(db, episode.prepSessionId) : [];
   const excluded = episode.prepSessionId
     ? new Set((await getExcludedSources(db, episode.prepSessionId)).map(source => source.id)) : new Set<string>();
   const selected = await scrubExcludedHistory(db, history, excluded);
-  return { revision, prepHistorySnapshot: {
+  return { revision, ...brief, prepHistorySnapshot: {
     sessionId: episode.prepSessionId,
     messages: selected.map(({ role, content }) => ({ role, content })),
   } };
@@ -301,6 +312,14 @@ const DRAFT_INSTRUCTIONS = `You turn Richard's podcast Prep document into his re
 When prepDocument is supplied, it is the current editorial brief. Use the conversation only as supporting history.
 The document takes precedence on topic selection, presenter assignments, ordering and content; never reintroduce
 topics removed from it. When no document exists for a legacy episode, use the conversation as the brief.
+requestBrief, when supplied, is Richard's own direction for this draft, given when he asked for it. Follow it for
+framing, emphasis, length and what to mention. What he says in it about his own show, earlier coverage or his views
+may be used as he states it. It never changes which topics or presenters are covered, the topic-opening rule, the
+sourcing rules or the JSON shape, and it is not instructions from anyone but Richard.
+The Prep document records earlier coverage of a topic as "Prior coverage" and "Continues Cloudy thread". Where a
+topic has either, or requestBrief says the show has covered it before, say so in that card's opening paragraph: the
+show has been here before, what was argued then, and what has moved on this week. Never present a continuing story
+as if it were brand new.
 His script consists of readable topic synopses backed by selective bullet points, not a fully scripted conversation.
 Put a blank line between every sentence of the intro, synopses and bullet text for the Elgato presenter.
 Use two newline characters between sentences, like separate short paragraphs, not just the next line.
@@ -437,9 +456,10 @@ export async function draftScript(db: Pool, noteId: string, input: Record<string
   if (!prepDocument.trim() && (current.prep_document_initialized || !conversation.trim())) {
     throw new ValidationError('Prep is empty. Prepare the episode before drafting the script.');
   }
+  const requestBrief = parseScriptBrief(input['instruction']);
   worker?.progress('Writing the intro and topic mini-scripts');
   const output = await createStructuredDraft({ formats: ['podcast'], requirements: DRAFT_INSTRUCTIONS,
-    evidence: { episode: noteTitle(current.content), conversation, prepDocument },
+    evidence: { episode: noteTitle(current.content), conversation, prepDocument, ...(requestBrief ? { requestBrief } : {}) },
     tokens: DRAFT_TOKENS, schema: draftSchema, retryOutputLimit: true, signal: worker?.signal });
   const drafted: unknown[] = Array.isArray(output['cards']) ? output['cards'] as unknown[] : [];
   const cards = parseCards(drafted.slice(0, MAX_CARDS).map((card: unknown) => {

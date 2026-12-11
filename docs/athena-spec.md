@@ -484,6 +484,16 @@ it comes from; it never opens on a reference that depends on the title ("This on
 "The big change here"). The script speaks as Richard in the first person and never
 addresses him as "you". The script writer, its light synopsis pass (which rewrites
 only a title-dependent opening sentence) and Athena's own script edits share this rule.
+Where Prep records "Prior coverage" or "Continues Cloudy thread" for a topic, the card
+says in its opening paragraph that the show has been here before, what was argued and
+what has moved on; a continuing story is never presented as new.
+
+The script writer does not read the chat it is requested from: it reads the Prep
+document, the Prep conversation and the request's **instruction**. Athena passes
+Richard's own direction for a draft or regeneration (framing, emphasis, what to
+mention, earlier coverage he refers to, which she retrieves first) in that instruction,
+and never says a brief was included unless she passed it. The writer follows it for
+framing and emphasis; it never changes topics, presenters, sourcing or the opening rule.
 
 On an episode, a saved script or campaign change made with its own tool is the
 requested write: Athena is not then also required to edit the Prep note, and a script

@@ -1,4 +1,4 @@
-import { capturePrepHistory, draftScript, getEpisode, parsePrepHistorySnapshot } from '../../podcasts/podcastEpisodeStore.js';
+import { capturePrepHistory, draftScript, getEpisode, parsePrepHistorySnapshot, parseScriptBrief } from '../../podcasts/podcastEpisodeStore.js';
 import { ValidationError } from '../../types/errors.js';
 import { registerSpecialist } from '../registry.js';
 import { createPodcastShowNotes } from '../../ai/podcastShowNotes.js';
@@ -53,7 +53,7 @@ registerSpecialist({
 registerSpecialist({
   id: 'podcast-script-writer',
   name: 'Podcast script writer',
-  description: 'Drafts a Podcast episode script from its edited Prep document and supporting conversation history, including a light synopsis style pass. Requires the current episode revision and confirmation before replacing an existing script.',
+  description: 'Drafts a Podcast episode script from its edited Prep document and supporting Prep conversation, including a light synopsis style pass. It does not read this chat: put Richard\'s own direction for the draft (framing, emphasis, what to mention, earlier coverage he refers to) in instruction, in his words, or it is lost. Requires the current episode revision and confirmation before replacing an existing script.',
   subjectType: 'podcast-episode',
   resolveSubject: async (db, id) => {
     const episode = await getEpisode(db, id);
@@ -65,7 +65,8 @@ registerSpecialist({
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
       throw new ValidationError('The current episode revision is required to draft its script.');
     }
-    return { revision, ...(input['prepHistorySnapshot'] !== undefined
+    const instruction = parseScriptBrief(input['instruction']);
+    return { revision, ...(instruction ? { instruction } : {}), ...(input['prepHistorySnapshot'] !== undefined
       ? { prepHistorySnapshot: parsePrepHistorySnapshot(input['prepHistorySnapshot']) } : {}) };
   },
   captureInput: capturePrepHistory,
