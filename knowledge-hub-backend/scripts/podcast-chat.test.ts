@@ -5,7 +5,22 @@ import { Pool } from 'pg';
 process.env.DATABASE_URL = 'postgresql://isolated.invalid/podcast-chat';
 process.env.NODE_ENV = 'development';
 const { executePodcastTool } = await import('../src/ai/podcastTools.js');
+const { synopsisOpeningFinding } = await import('../src/podcasts/podcastEpisodeStore.js');
 const owner = '00000000-0000-0000-0000-000000000001';
+
+test('a synopsis must announce its topic, because the presenter shows only "Topic 1", never the title', async t => {
+  // The two openings the script writer produced for the 2026-12-11 episode.
+  assert.equal(synopsisOpeningFinding('The big change here is that Microsoft is no longer just talking about its own approach.\n\nIt now wants law.').length, 1);
+  assert.equal(synopsisOpeningFinding('This one sounds like a web search story on the surface, but that is not the real point.').length, 1);
+  assert.equal(synopsisOpeningFinding('## Chapter label\n\n[colour=teal]It\'s[/colour] a bigger shift than it looks.').length, 1);
+  assert.deepEqual(synopsisOpeningFinding('First up, Microsoft\'s call for governments to set the rules for advanced AI.\n\nThe big change here is the legal framing.'), []);
+  assert.deepEqual(synopsisOpeningFinding('And then the third story is Copilot Fusion.\n\nNow, this one is not a brand new argument.'), []);
+  const f = fixture(t);
+  const result = await f.read();
+  assert.ok(result && typeof result === 'object' && 'instructions' in result);
+  assert.match(String(result.instructions), /first sentence of every synopsis must announce the topic/);
+  assert.match(String(result.instructions), /Never address him as "you"/);
+});
 
 function fixture(t: TestContext) {
   const db = new Pool({ connectionString: 'postgresql://isolated.invalid/podcast-chat' });

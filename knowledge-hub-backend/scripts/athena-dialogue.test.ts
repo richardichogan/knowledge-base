@@ -3,7 +3,7 @@ import { mock, test } from 'node:test';
 import { assembleMessages, assembleSmallTalkMessages } from '../src/ai/contextBuilder.js';
 import { activeTopicHistory, excludeUnrelatedPage, excludeUnrelatedWorkstream, startRoutingShadow, topicShiftInstruction } from '../src/ai/routingShadow.js';
 import { env } from '../src/config/env.js';
-import { DIALOGUE_POLICY_PROMPT, buildDialogueTurnPrompt, dialogueRepairInstruction, dialogueTurnMode, executionFollowThroughRepair, inViewReviewScope, isDialogueOnlyTurn, requestsOpenNoteEdit, unconfirmedNoteEditClaim } from '../src/ai/dialoguePolicy.js';
+import { DIALOGUE_POLICY_PROMPT, buildDialogueTurnPrompt, dialogueRepairInstruction, dialogueTurnMode, episodeStageSaved, executionFollowThroughRepair, inViewReviewScope, isDialogueOnlyTurn, requestsOpenNoteEdit, unconfirmedNoteEditClaim } from '../src/ai/dialoguePolicy.js';
 import { DIALOGUE_SCENARIOS, SYNTHETIC_DIALOGUE_CONTEXT, dialogueFindings } from './athena-dialogue-fixtures.js';
 import { blogSkill } from './skill-test-fixture.js';
 import { skillInstructions } from '../src/ai/skillConfig.js';
@@ -152,6 +152,12 @@ test('requested note updates cannot be replaced by prose or an unsupported save 
   assert.equal(requestsOpenNoteEdit([], 'Compare these two documents.'), false);
   assert.ok(executionFollowThroughRepair([], 'Update the note', 'Here is the revised article.', new Set(), true));
   assert.equal(executionFollowThroughRepair([], 'Update the note', 'Prepared the edits.', new Set(['propose_note_edit']), true, true), null);
+  // On a Podcast episode a saved script edit is the requested write, and a missing write is steered to the stage's own tool.
+  assert.equal(episodeStageSaved(new Set(['read_podcast_script', 'update_podcast_script'])), true);
+  assert.equal(episodeStageSaved(new Set(['read_podcast_script', 'search_past_chats'])), false);
+  const stageRepair = executionFollowThroughRepair([], 'Rewrite the Copilot Fusion script', 'Here is the rewrite.', new Set(), 'propose_note_edit', false, true) ?? '';
+  assert.match(stageRepair, /update_podcast_script after read_podcast_script/);
+  assert.doesNotMatch(stageRepair, /call propose_note_edit now/);
   for (const claim of ['Done. I have updated the note.', 'Replaced the giveaway answers.', 'I’ve saved the changes.']) {
     assert.equal(unconfirmedNoteEditClaim(claim), true, claim);
   }

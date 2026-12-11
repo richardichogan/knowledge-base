@@ -477,7 +477,18 @@ conversational British English, natural contractions, short speakable sentences 
 explanations, with technical detail limited to what explains the key features and constraints.
 The presentation display labels cards **Topic 1**, **Topic 2**, etc. in their current
 order instead of showing full topic titles. Saved titles and script-editor headings
-remain unchanged.
+remain unchanged. Because the title is never shown or read out, the first sentence of
+every synopsis announces the topic to a listener who has heard nothing about it, as a
+short handover ("First up, …", "Next, …") naming the product or announcement and who
+it comes from; it never opens on a reference that depends on the title ("This one",
+"The big change here"). The script speaks as Richard in the first person and never
+addresses him as "you". The script writer, its light synopsis pass (which rewrites
+only a title-dependent opening sentence) and Athena's own script edits share this rule.
+
+On an episode, a saved script or campaign change made with its own tool is the
+requested write: Athena is not then also required to edit the Prep note, and a script
+request is never steered into the Prep note. If a Prep-note edit fails after a stage
+save, her reply says the stage change is saved and only the Prep note was left alone.
 
 Each topic card targets a three-to-five-minute segment, no more than five minutes including
 its synopsis and supporting discussion, with room for conversation rather than padding.

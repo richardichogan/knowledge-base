@@ -285,6 +285,18 @@ export async function saveScript(db: Pool, noteId: string, input: Record<string,
   return getEpisode(db, noteId);
 }
 
+/**
+ * The presenter display labels cards "Topic 1", "Topic 2": the card title is never shown or read out, so the spoken
+ * text must announce each topic itself. Shared by the script writer and Athena's own script edits.
+ */
+export const PODCAST_TOPIC_OPENING = `The Elgato presenter shows only "Topic 1", "Topic 2" above each card: the card title is never displayed or spoken.
+So the first sentence of every synopsis must announce the topic to a listener who has heard nothing about it: name the
+product, announcement or change and who it comes from, in plain words, as a short handover such as "First up, ..." or
+"Next, ...". Only then give the news and the angle. Never open on a reference that depends on the title or the previous
+card, such as "This one", "Here", "The big change here", "It" or "That".
+Richard reads the script aloud in the first person. Never address him as "you" or "your"; his earlier work is "my post"
+or "what we said on the show".`;
+
 const DRAFT_INSTRUCTIONS = `You turn Richard's podcast Prep document into his recording script for ${SHOW_NAME}.
 When prepDocument is supplied, it is the current editorial brief. Use the conversation only as supporting history.
 The document takes precedence on topic selection, presenter assignments, ordering and content; never reintroduce
@@ -325,8 +337,9 @@ show as live-streamed, promise it is entirely unedited or turn this into a lengt
 Then return one card per topic Richard chose in the conversation (in the order discussed; if he did not narrow the
 list, use the brief's topics for his section only, excluding any assigned to David or Cyrus). Do not add an Outro,
 closing or wrap-up card, and do not number the cards or their titles.
-Each synopsis is a spoken mini-script with up to three paragraphs' worth of content, using the sentence spacing above. Open by
-introducing the topic naturally so a listener understands what it is before covering the news, why it matters and
+Each synopsis is a spoken mini-script with up to three paragraphs' worth of content, using the sentence spacing above.
+${PODCAST_TOPIC_OPENING}
+After that opening, cover the news, why it matters and
 Richard's supported angle. It must flow well enough to read verbatim if he chooses, rather than dumping information.
 Keep the supporting bullets selective and concise, not an exhaustive list or a repeat of the synopsis. Highlight
 key features and constraints, what has not yet been seen or demonstrated, and plausible enterprise uses. Distinguish
@@ -352,13 +365,27 @@ const synopsisRevisionSchema: LlmJsonSchema = { name: 'podcast_synopsis_revision
 // The article policy permits factual lists, ordinary comparisons and occasional rhetorical contrasts.
 const synopsisTropes = (synopsis: string): string[] => findBlogTropes('article', '', '', '', synopsis);
 
+const TITLE_DEPENDENT_OPENING = /\b(?:this one|here)\b|^(?:it|this|that|these|those)(?:['’]s|\s+(?:is|was|are|were|sounds|looks|feels|might|may|could|has|have))\b/i;
+/** Reports an opening sentence that only makes sense to someone who can see the card title, which the presenter never shows. */
+export function synopsisOpeningFinding(synopsis: string): string[] {
+  const spoken = synopsis.split('\n').map(line => line.replace(/\[[^\]]*\]/g, '').trim()).find(line => line && !line.startsWith('#')) ?? '';
+  const first = spoken.split(/(?<=[.!?])\s/)[0] ?? '';
+  return TITLE_DEPENDENT_OPENING.test(first)
+    ? [`The opening sentence ("${first.slice(0, OPENING_QUOTE_CHARS)}") does not announce the topic: it leans on a title the listener never hears.`] : [];
+}
+const OPENING_QUOTE_CHARS = 120;
+
 async function refineSynopses(cards: ScriptCard[], signal?: AbortSignal): Promise<ScriptCard[]> {
-  const flagged = cards.map(card => ({ id: card.id, title: card.title, synopsis: card.synopsis, findings: synopsisTropes(card.synopsis) }))
+  const flagged = cards.map(card => ({ id: card.id, title: card.title, synopsis: card.synopsis,
+    findings: [...synopsisTropes(card.synopsis), ...synopsisOpeningFinding(card.synopsis)] }))
     .filter(card => card.findings.length > 0);
   if (!flagged.length) return cards;
   const output = await createStructuredDraft({ formats: ['podcast'], requirements: `Lightly edit these podcast synopses to remove the specific AI-writing tropes reported for each one.
 Change only the phrasing needed to resolve those findings. Preserve every fact, qualification, product name and
 supported opinion; do not add information. Keep natural spoken British English, contractions and Richard's voice.
+Where a finding says the opening does not announce the topic, rewrite or add only the first sentence so it names the
+topic, using the supplied title to know what the topic is and adding no fact beyond the title and the synopsis.
+${PODCAST_TOPIC_OPENING}
 Each synopsis must remain a readable mini-script with a natural introduction to its topic and up to three paragraphs' worth of content.
 Keep a blank line between every sentence (two newline characters) for the Elgato presenter.
 Preserve the conversational podcast voice, short speakable sentences and accessible explanations, not blog-style prose.

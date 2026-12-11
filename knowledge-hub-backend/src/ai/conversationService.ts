@@ -82,7 +82,7 @@ import { deferredTurnTraceRecorder, recordTurnTrace, setTraceProject, withTurnTr
 import { guardArgumentLinks, guardLinks, linkBlockedMessage, linkFixNote, linkRepairInstruction, toolEvidence, type LinkFix } from './linkFinder.js';
 import { activeTopicHistory, excludeUnrelatedPage, excludeUnrelatedWorkstream, startRoutingShadow, type RoutingPrediction } from './routingShadow.js';
 import { readStructuredResult } from './knowledge/structuredReading.js';
-import { chatDraftNoteAction, draftRequestedInChat, executionFollowThroughRepair, isConversationalTurn, isDiscussionOnlyTurn, requestsOpenNoteEdit, requestsWholePieceRewrite, requestsWrittenContent, unconfirmedNoteEditClaim, workingDraftNoteId } from './dialoguePolicy.js';
+import { chatDraftNoteAction, draftRequestedInChat, episodeStageSaved, executionFollowThroughRepair, isConversationalTurn, isDiscussionOnlyTurn, requestsOpenNoteEdit, requestsWholePieceRewrite, requestsWrittenContent, unconfirmedNoteEditClaim, workingDraftNoteId } from './dialoguePolicy.js';
 
 const RAG_USED_LIMIT = 10;
 const TOOL_ERROR_LOG_CHARS = 400;
@@ -766,6 +766,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   let noteEditRejectedAfterQueue = false;
   let noteClaimRepaired = false;
   const calledTools = new Set<string>();
+  const succeededTools = new Set<string>();
   const pendingReads = new Map<string, PendingRead>();
   let readingMs = 0;
   const failedDocumentReads = new Set<string>();
@@ -913,14 +914,18 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         }
         return NOTE_EDITS_ON_THEIR_WAY;
       }
+      // An episode's script and campaign are saved by their own tools: once one has saved, the Prep note is not also owed an edit.
+      const episode = Boolean(toolContext.podcastOwner);
       const expectedNoteEdit = Boolean(toolContext.noteId)
         && !toolContext.noteId?.startsWith('doc:') && !toolContext.noteId?.startsWith('map:')
         && permittedTools.some(tool => tool.function.name === 'propose_note_edit')
+        && !(episode && episodeStageSaved(succeededTools))
         && requestsOpenNoteEdit(safeHistory, userMessage);
       const expectedWriteTool = expectedNoteEdit ? 'propose_note_edit' : chatDraft?.tool ?? null;
       const writeMissing = expectedWriteTool !== null && !calledTools.has(expectedWriteTool)
         && (expectedWriteTool === 'propose_note_edit' || !(calledTools.has('create_note_draft') || calledTools.has('update_note')));
-      const executionRepair = executionFollowThroughRepair(safeHistory, userMessage, reply, calledTools, writeMissing ? expectedWriteTool : false, queuedNoteEdits > 0);
+      const episodeWrite = episode && expectedWriteTool === 'propose_note_edit';
+      const executionRepair = executionFollowThroughRepair(safeHistory, userMessage, reply, calledTools, writeMissing ? expectedWriteTool : false, queuedNoteEdits > 0, episodeWrite);
       if (executionRepair) {
         if (executionRepaired || wrapUp || i >= maxRounds - 1) {
           hooks.onReset?.();
@@ -933,8 +938,12 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         hooks.onReset?.();
         messages.push({ role: 'user', content: `[Runtime execution check: ${executionRepair}]` });
         if (writeMissing && expectedWriteTool) {
-          catalog.load([expectedWriteTool]);
-          nextRoundTool = { type: 'function', function: { name: expectedWriteTool } };
+          // On an episode the stage decides the tool, so the script is never forced into the Prep note.
+          if (episodeWrite) catalog.loadPermitted(['propose_note_edit', 'read_podcast_script', 'update_podcast_script']);
+          else {
+            catalog.load([expectedWriteTool]);
+            nextRoundTool = { type: 'function', function: { name: expectedWriteTool } };
+          }
         }
         continue;
       }
@@ -1338,6 +1347,8 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         }
         toolErrorCount++;
         console.warn(`[ai] tool ${call.function.name} returned an error: ${String((result as { error: unknown }).error).slice(0, TOOL_ERROR_LOG_CHARS)}`);
+      } else {
+        succeededTools.add(call.function.name);
       }
       recordDiagramAction(diagramEvidence, call.function.name, result, requestedArgs['specialist']);
       const receipt = diagramReceipt(call.function.name, result);
@@ -1438,6 +1449,10 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       nextRoundTool = 'none';
     } else if (noteEditFailures >= NOTE_EDIT_MAX_FAILURES) {
       hooks.onReset?.();
+      // Never say nothing changed when an episode stage was already saved in this turn.
+      if (toolContext.podcastOwner && episodeStageSaved(succeededTools)) {
+        return 'That change is saved on the episode. I also tried to update the Prep note to match, but couldn\'t get those edits to line up after three goes, so I\'ve left the Prep note as it was.';
+      }
       return 'I couldn\'t get those edits to line up with the note after three goes, so I\'ve left it alone rather than keep guessing. Point me at the bit that\'s tripping me up and I\'ll try again.';
     }
     if (roundImages.length > 0) {

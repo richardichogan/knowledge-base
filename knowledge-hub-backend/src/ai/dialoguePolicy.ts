@@ -225,9 +225,15 @@ export function unconfirmedNoteEditClaim(reply: string): boolean {
 }
 
 /** A bounded runtime backstop for replies that promise work instead of executing it. */
+/** A Podcast episode keeps its script and campaign outside the note body, so a successful save there is the requested write. */
+const EPISODE_STAGE_WRITE_TOOLS = ['update_podcast_script', 'update_podcast_recording_teaser', 'update_podcast_campaign_image', 'replace_podcast_youtube_link'];
+export function episodeStageSaved(succeededTools: ReadonlySet<string>): boolean {
+  return EPISODE_STAGE_WRITE_TOOLS.some(tool => succeededTools.has(tool));
+}
+
 export function executionFollowThroughRepair(
   history: ConversationMessage[], userMessage: string, reply: string, calledTools: ReadonlySet<string>,
-  expectedNoteEdit: boolean | string = false, noteEditsQueued = false,
+  expectedNoteEdit: boolean | string = false, noteEditsQueued = false, episode = false,
 ): string | null {
   const expectedTool = expectedNoteEdit === true ? 'propose_note_edit' : expectedNoteEdit || null;
   if (noteEditsQueued) return null;
@@ -246,7 +252,9 @@ export function executionFollowThroughRepair(
     'An accepted read is not permission to write. Do not repeat a mutation with an existing success receipt, an accepted live-editor note batch or work already queued. ' +
     'If truly blocked or the intended action is materially ambiguous, state the concrete blocker or ask one necessary question. ' +
     'Do not finish with a promise, a second offer to do the same work, or an unsupported completion claim.' +
-    (missingNoteEdit ? ` The requested writing belongs in the note: call ${expectedTool} now with the content integrated into the full piece, not a standalone fragment in chat. Only "in chat" or "don't change the note" keeps writing out of the note.` : '');
+    (!missingNoteEdit ? ''
+      : episode ? ' This is a Podcast episode, so the writing belongs in the stage the request concerns: script content (the intro or a topic card) is saved with update_podcast_script after read_podcast_script; only Prep-note content uses propose_note_edit. Use that one tool now. Never copy script content into the Prep note, or Prep material into the script.'
+        : ` The requested writing belongs in the note: call ${expectedTool} now with the content integrated into the full piece, not a standalone fragment in chat. Only "in chat" or "don't change the note" keeps writing out of the note.`);
 }
 
 export function referencesOtherMaterial(message: string): boolean {
