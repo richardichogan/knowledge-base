@@ -18,7 +18,7 @@ import { QuickSparkModal } from '../components/sparks/QuickSparkModal';
 import { fetchNotesPage, fetchNote, createNote, deleteNote, extractNoteBlockText, buildPreview } from './noteStorage';
 import { preparePresentationScript } from '../features/autocue/preparePresentationScript';
 import { SCRIPT_KIND_LABELS, scriptKind, scriptKindShows, type ScriptSectionBlock } from '../../../knowledge-hub-backend/src/utils/scriptSections';
-import { PRESENTATION_SCRIPT_PLAYBOOK } from '../../../knowledge-hub-backend/src/utils/presentationPlaybook';
+import { PRESENTATION_SCRIPT_PLAYBOOK, SCRIPT_WRITING_RULES } from '../../../knowledge-hub-backend/src/utils/presentationPlaybook';
 import { openPresentationVisuals, presentedVisualIssue, recordPresentedVisuals, desktopVisualIssue } from '../features/autocue/presentedVisuals';
 import { scriptVideoContext } from '../features/autocue/scriptVideoState';
 import { annotatedPresentation } from '../features/podcasts/scriptAnnotations';
@@ -744,9 +744,11 @@ export const NotesPage: React.FC = () => {
           type: 'note',
           title: doc.title,
           detail: `Content type: ${doc.contentType}${imageNote}${doc.contentType === 'script'
-            ? `. Script kind: ${SCRIPT_KIND_LABELS[scriptKind((liveScriptEditor()?.document ?? (Array.isArray(blocks) ? blocks : [])) as ScriptSectionBlock[])]} (chosen in Script tools; it decides whether the visuals and demo areas are shown, and hidden areas keep their saved content)${scriptKindShows(scriptKind((liveScriptEditor()?.document ?? (Array.isArray(blocks) ? blocks : [])) as ScriptSectionBlock[])).presentation ? `. ${PRESENTATION_SCRIPT_PLAYBOOK}` : ''}`
+            ? `. Script kind: ${SCRIPT_KIND_LABELS[scriptKind((liveScriptEditor()?.document ?? (Array.isArray(blocks) ? blocks : [])) as ScriptSectionBlock[])]} (chosen in Script tools; it decides whether the visuals and demo areas are shown, and hidden areas keep their saved content)`
             : ''}${doc.contentType === 'script'
             ? '. Script section cards: headings are editor-only titles; their nested child blocks are the spoken body. Each card has a stable block id, included below. Titles are excluded from the autocue. Preserve heading levels when editing. [colour=teal|yellow|pink]...[/colour] describes visual emphasis; [pause]/[beat] are nonspoken delivery cues. For replace_text, find the exact visible wording without colour markers; replacement may use these annotations. Read the saved note for full content if this context is partial.'
+            : ''}${doc.contentType === 'script'
+            ? `\n\n${SCRIPT_WRITING_RULES}${scriptKindShows(scriptKind((liveScriptEditor()?.document ?? (Array.isArray(blocks) ? blocks : [])) as ScriptSectionBlock[])).presentation ? `\n\n${PRESENTATION_SCRIPT_PLAYBOOK}` : ''}`
             : ''}${bodyBlock()}`,
           id: doc.id,
           ...(['deliverable-brief', 'email-draft'].includes(doc.contentType) ? { workContentId: doc.id } : {}),

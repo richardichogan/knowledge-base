@@ -82,7 +82,8 @@ import { deferredTurnTraceRecorder, recordTurnTrace, setTraceProject, withTurnTr
 import { guardArgumentLinks, guardLinks, linkBlockedMessage, linkFixNote, linkRepairInstruction, toolEvidence, type LinkFix } from './linkFinder.js';
 import { activeTopicHistory, excludeUnrelatedPage, excludeUnrelatedWorkstream, startRoutingShadow, type RoutingPrediction } from './routingShadow.js';
 import { readStructuredResult } from './knowledge/structuredReading.js';
-import { chatDraftNoteAction, draftRequestedInChat, episodeStageSaved, executionFollowThroughRepair, isConversationalTurn, isDiscussionOnlyTurn, requestsOpenNoteEdit, requestsWholePieceRewrite, requestsWrittenContent, unconfirmedNoteEditClaim, workingDraftNoteId } from './dialoguePolicy.js';
+import { chatDraftNoteAction, draftRequestedInChat, episodeStageSaved, executionFollowThroughRepair, isConversationalTurn, isDiscussionOnlyTurn, requestsOpenNoteEdit, requestsScript, requestsWholePieceRewrite, requestsWrittenContent, unconfirmedNoteEditClaim, workingDraftNoteId } from './dialoguePolicy.js';
+import { SCRIPT_WRITING_RULES } from '../utils/presentationPlaybook.js';
 
 const RAG_USED_LIMIT = 10;
 const TOOL_ERROR_LOG_CHARS = 400;
@@ -319,6 +320,17 @@ export async function resolveSkillContext(db: Pool, persona: string | undefined,
   if (available.length) sections.push(['## Available skills', 'When a skill is relevant to the request, use read_skills with its id to load its complete instructions before applying it. Do not invent skill content or activate a skill for an unrelated request.',
     ...available.map(skill => `- ${skill.id}: ${skill.config.description}`)].join('\n'));
   return sections.join('\n\n');
+}
+
+/** Whether a saved Think note is a Script. An unreadable note is treated as not one. */
+async function isScriptNote(db: Pool, noteId: string): Promise<boolean> {
+  try {
+    const { rows } = await db.query<{ content: unknown }>('SELECT content FROM notes WHERE id::text = $1', [noteId]);
+    const content = typeof rows[0]?.content === 'string' ? JSON.parse(rows[0].content) as unknown : rows[0]?.content;
+    return (content as { contentType?: unknown } | null | undefined)?.contentType === 'script';
+  } catch {
+    return false;
+  }
 }
 
 async function conversationTurn(
@@ -644,6 +656,9 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     && (mapId === undefined || pageExcluded) && (!design || pageExcluded) && (!toolContext.podcastOwner || pageExcluded)
     ? chatDraftNoteAction(safeHistory, userMessage) : null;
   const chatDraft = chatDraftCandidate && permittedTools.some(tool => tool.function.name === chatDraftCandidate.tool) ? chatDraftCandidate : null;
+  // A script drafted with no note open follows the same rules as one written in an open Script note.
+  const scriptDraft = chatDraft?.tool === 'create_note_draft' ? requestsScript(userMessage)
+    : chatDraft?.tool === 'update_note' ? await isScriptNote(db, chatDraft.noteId) : false;
   const explicitNewDraft = /\b(?:new|another|separate|second)\s+(?:note|document|draft|newsletter|blog|article|post|script)\b/i.test(userMessage);
   const requestsDraftUpdate = requestsWrittenContent(userMessage) || requestsOpenNoteEdit(safeHistory, userMessage);
   let researchDraftId = !discussionOnly && requestsDraftUpdate && !explicitNewDraft
@@ -699,6 +714,9 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       : chatDraft?.tool === 'update_note'
         ? `Writing destination: this conversation is drafting into Think note ${chatDraft.noteId}. Apply requested additions or changes with update_note (noteId ${chatDraft.noteId}, mode "replace") carrying the complete revised piece, then give the Link line. Do not reply with a standalone fragment.`
         : 'Writing destination: with no note open, a requested blog post, article, LinkedIn post, script or similar long-form piece goes into a new Think note with create_note_draft (the complete piece; not save_output), then give the Link line. Later revisions in this conversation update that note with update_note (mode "replace", complete revised piece).',
+    ...(scriptDraft ? [chatDraft?.tool === 'update_note'
+      ? `Script rules: the note this conversation is drafting into is a script he will speak. ${SCRIPT_WRITING_RULES}`
+      : `Script rules: if the requested piece is a script he will speak (a talk, presentation, video or voiceover script, not code), create it with contentType "script" and follow these rules. ${SCRIPT_WRITING_RULES}`] : []),
     `Diagram design: ${permittedTools.some(tool => tool.function.name === 'hand_off_to_specialist') ? 'Ariadne is available through hand_off_to_specialist (load the schema if needed). For creating/redrawing diagrams, matching reference images or substantial layout work, hand off to Ariadne (specialist id "daedalus") with the full instruction, source revision and selected screen/reference IDs. It creates a separate editable candidate and reports back here. A queued handoff is not a completed drawing. Only apply_diagram_candidate after explicit user approval of that candidate. Minor shape edits may use update_diagram.' : 'specialist handoff unavailable in this turn'}`,
     'A permitted capability may need load_tools; not being loaded is not being unavailable. Never claim editing is unavailable just because the schema has not been loaded. Report diagram changes only from successful save results, not proposed specifications or earlier conversation claims.',
     visualGuidance({
@@ -1391,12 +1409,14 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         deterministicComplete = incompleteQueries.size === 0;
       }
       if (canDraft) publicDrafts.admit(call.function.name, requestedArgs, result);
-      if (publicCommission && result !== null && typeof result === 'object' && !failedRead) {
-        if (call.function.name === 'hand_off_to_specialist' && isDraftHandoff(requestedArgs) && 'status' in result) {
+      if (result !== null && typeof result === 'object' && !failedRead) {
+        if (publicCommission && call.function.name === 'hand_off_to_specialist' && isDraftHandoff(requestedArgs) && 'status' in result) {
           if (['started', 'already_running'].includes(String(result.status)) && 'note' in result) {
             draftReceipt = String(result.note);
           } else if (result.status === 'needs_confirmation' && 'message' in result) draftReceipt = String(result.message);
         }
+        // A reviewed draft she commissioned unprompted is delivered just as one he asked for outright: without this
+        // receipt the turn kept demanding a delivery that had already succeeded, then reported it as not delivered.
         if (usedReviewedCopy) {
           if (['create_note_draft', 'update_note'].includes(call.function.name) && 'success' in result && result.success === true
             && 'note' in result && result.note && typeof result.note === 'object' && 'url' in result.note) {

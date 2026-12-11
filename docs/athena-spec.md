@@ -622,18 +622,42 @@ kind only hides areas: saved visuals and demo cues stay in the note and return
 with their kind, and presenting still uses whatever is saved. Athena is told
 the current kind in the page context; changing it is done in Script tools.
 
-A script whose kind includes a presentation follows the **presentation
-playbook**, the McKinsey structure Richard requires
-(<https://www.supernormal.com/blog/mckinsey-presentation-playbook>); a plain
-script, such as a podcast, is exempt. For the script, Athena is given the
-rules in the page context: a scene-setting opening that gives the situation,
-the complication and what is at stake room before the answer (so the audience
-feels the problem first), then the answer with its 3-5 supporting points; one
-concrete example carried through every chapter; nothing described only by what
-it is not; answer first within each chapter; one chapter per
-supporting point with a heading that states it, MECE groupings, a closing
-next-steps section, and direct language without hedging. For the visuals,
-Ariadne applies the playbook in every theme: action titles that state the
+Every script follows the **script rules**. Athena is given them in the page
+context whenever a Script note is open, and in the chat when she drafts a
+script with no note open. They set Richard's four parts, in order: **Intro**
+(a statement, a story and a real figure, in that order), **Problem** (the
+problem defined in one sentence, then its cause, its cost and why it will not
+fix itself), **Solution** (the solution defined in one sentence, then shown
+removing the problem on the Intro's story) and **How to proceed** (one ask,
+then the Intro's story closed). They also set how the words sound, because
+the audience hears each line once: contractions and everyday words, varied
+sentence rhythm, the concrete case before the principle, points joined by
+"but" and "so", a position taken in "you" and "I", lists and product names
+kept short (a longer list belongs on the slide), numbers rounded for the ear,
+no brochure or stock AI wording, and at most one counted list and one "not
+this, but that" turn. A stated length is budgeted at about 150 words a minute.
+Nothing is invented: a figure, name or quote comes from his material or a
+source Athena has read, a story is his or is framed openly as an example, and
+a missing figure is reported to him, never estimated or left as a placeholder
+in spoken text. Athena tests a script against the rules before delivering it
+and tells him which it still does not meet. The rules govern writing,
+rewriting and review: a targeted edit changes only what he asked for, and a
+structure he gives for a particular script wins.
+
+A script whose kind includes a presentation also follows the **presentation
+playbook** inside those four parts, the McKinsey structure Richard requires
+(<https://www.supernormal.com/blog/mckinsey-presentation-playbook>). The Intro
+and the Problem set the scene, giving the situation, the complication and what
+is at stake (so the audience feels the problem first); the Solution opens with
+the answer and its 3-5 supporting points and is answer first from there, with
+one chapter per supporting point and a heading that states it; the Intro's
+story is the one concrete example carried through every chapter; the slide
+carries the claim and any list while the spoken words carry the scene and the
+evidence; groupings are
+MECE; How to proceed is the closing next-steps section; and the language is
+direct, without hedging. For the visuals,
+Ariadne applies the playbook in every theme: a deck structure that follows the
+script's four parts, action titles that state the
 conclusion, one idea per scene, at most 30 visible words, 3-5 parallel
 supporting points, no dense tables (at most 4 rows and 3 columns), the picture
 that makes the conclusion unavoidable, and no decoration. She also fits each scene

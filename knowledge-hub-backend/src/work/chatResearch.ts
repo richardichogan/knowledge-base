@@ -130,6 +130,14 @@ function webUrl(value: unknown): string {
   return url.href;
 }
 
+/**
+ * A search result's address when it is a usable public source. Search indexes return malformed ones (an email address
+ * turned into a URL with a user name), which are left out instead of failing the whole research job.
+ */
+function candidateUrl(value: unknown): string | null {
+  try { return webUrl(value); } catch { return null; }
+}
+
 function list<T>(value: unknown, maximum: number, parse: (item: unknown) => T): T[] {
   if (!Array.isArray(value) || value.length > maximum) throw new ValidationError('Invalid research batch.');
   return value.map(parse);
@@ -484,8 +492,8 @@ export function researchSearchUrls(value: unknown, allowedDomains?: string[]): s
     throw new AiError(detail ? `Public search failed: ${detail.slice(0, MAX_FAILURE_CHARS)}`
       : 'Web search returned no readable result list. Its response is retained in the research trace; no source was claimed as read.');
   }
-  const urls = payload['results'].slice(0, MAX_CANDIDATES).map(item => webUrl(record(item, 'Web search result')['url']))
-    .filter(url => permittedSource(url, allowedDomains));
+  const urls = payload['results'].slice(0, MAX_CANDIDATES).map(item => candidateUrl(record(item, 'Web search result')['url']))
+    .filter((url): url is string => url !== null && permittedSource(url, allowedDomains));
   if (!urls.length) throw new AiError('No public sources were found for this topic. Earlier research batches remain saved.');
   return [...new Set(urls)];
 }
@@ -497,10 +505,10 @@ function searchCandidates(response: unknown, topic: ResearchTopic): SearchCandid
   if (!Array.isArray(payload['results'])) throw new ValidationError('Invalid public search candidates.');
   const results = list(payload['results'].slice(0, MAX_CANDIDATES), MAX_CANDIDATES, item => {
     const result = record(item, 'Search candidate');
-    return { url: webUrl(result['url']),
+    return { url: candidateUrl(result['url']),
       title: typeof result['title'] === 'string' ? result['title'].slice(0, MAX_CANDIDATE_TITLE_CHARS) : '',
       excerpt: typeof result['content'] === 'string' ? result['content'].slice(0, MAX_CANDIDATE_EXCERPT_CHARS) : '' };
-  }).filter(item => urls.includes(item.url));
+  }).filter((item): item is SearchCandidate => item.url !== null && urls.includes(item.url));
   return results;
 }
 

@@ -144,7 +144,7 @@ export function requestsOpenNoteEdit(history: ConversationMessage[], userMessage
   return requestsWrittenContent(request);
 }
 
-const IN_CHAT_ONLY = /\b(?:in (?:the |this )?chat|here in (?:the )?chat|in your reply|just (?:tell|show) me|(?:don['’]?t|do not|without) (?:edit(?:ing)?|chang(?:e|ing)|updat(?:e|ing)|touch(?:ing)?|sav(?:e|ing)|overwrit(?:e|ing)|add(?:ing)? (?:it )?to) (?:the |my |this )?(?:note|document|article|post))\b/i;
+const IN_CHAT_ONLY = /\b(?:in (?:the |this )?chat|here in (?:the )?chat|in your reply|(?:in|into|to|is) this (?:[\w-]+ ){0,2}window|just (?:tell|show) me|(?:don['’]?t|do not|without) (?:edit(?:ing)?|chang(?:e|ing)|updat(?:e|ing)|touch(?:ing)?|sav(?:e|ing)|overwrit(?:e|ing)|add(?:ing)? (?:it )?to) (?:the |my |this )?(?:note|document|article|post))\b/i;
 const OTHER_DESTINATION = /\b(?:sparks?|tasks?|plan\s+board|to-?do|calendar|remember|from\s+now\s+on)\b/i;
 export const draftRequestedInChat = (message: string): boolean => IN_CHAT_ONLY.test(dialogueRequestText(message));
 const CONTENT_VERB = /\b(?:draft|write|rewrite|re-write|redraft|regenerate|redo|create|produce|generate|compose|add|include|incorporate|integrate|insert|append|put|weave|expand|extend|shorten|condense|tighten|trim|polish|improve|rework|restructure|reorder|rephrase|reword|amend|update|edit|change|fix|correct|replace|remove|delete|apply|merge|make)\b/i;
@@ -189,6 +189,12 @@ export function requestsWholePieceRewrite(userMessage: string): boolean {
 
 const LONG_FORM = /\b(?:blog(?:\s+post)?|article|post|linkedin|newsletter|op-?ed|essay|script|thought[- ]leadership|white\s?paper|press release|show notes|long[- ]form)\b/i;
 const DRAFT_VERB = /\b(?:draft|write|rewrite|redraft|regenerate|redo|create|produce|generate|compose)\b|\bi need (?:a|an)\b/i;
+
+/** The requested piece is called a script, so the script rules are offered for it. */
+export function requestsScript(userMessage: string): boolean {
+  return /\bscripts?\b/i.test(dialogueRequestText(userMessage));
+}
+
 const WORKING_DRAFT_LINK = /Link:\s*\S*\/think\?noteId=([0-9a-f-]{36})/gi;
 const WORKING_DRAFT_RECENT_MESSAGES = 8;
 

@@ -361,6 +361,11 @@ test('public search candidates are explicit URLs, not search snippets masqueradi
     error: 'Search failed', status: 429, detail: { error: 'Your request has been blocked due to excessive requests.' },
   }) }), /rate-limited \(HTTP 429\).*excessive requests.*Saved batches are retained/);
   assert.throws(() => researchSearchUrls({ result: JSON.stringify({ results: [] }) }), /No public sources/);
-  assert.throws(() => researchSearchUrls({ result: JSON.stringify({ results: [{ url: 'file:///private/file' }] }) }), /HTTP/);
-  assert.throws(() => researchSearchUrls({ result: JSON.stringify({ results: [{ url: 'https://user:pass@example.com/' }] }) }), /credentials/);
+  // A search index can return an email address as a URL with a user name. That one result is left out; it is never
+  // fetched and it no longer fails the whole job.
+  assert.deepEqual(researchSearchUrls({ result: JSON.stringify({ results: [
+    { url: 'https://ai.engineer/europe/2027' }, { url: 'https://sponsors@ai.engineer/llms' }, { url: 'file:///private/file' },
+  ] }) }, ['ai.engineer']), ['https://ai.engineer/europe/2027']);
+  assert.throws(() => researchSearchUrls({ result: JSON.stringify({ results: [{ url: 'file:///private/file' }] }) }), /No public sources/);
+  assert.throws(() => researchSearchUrls({ result: JSON.stringify({ results: [{ url: 'https://user:pass@example.com/' }] }) }), /No public sources/);
 });

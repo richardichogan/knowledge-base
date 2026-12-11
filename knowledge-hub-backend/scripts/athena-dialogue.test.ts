@@ -3,7 +3,7 @@ import { mock, test } from 'node:test';
 import { assembleMessages, assembleSmallTalkMessages } from '../src/ai/contextBuilder.js';
 import { activeTopicHistory, excludeUnrelatedPage, excludeUnrelatedWorkstream, startRoutingShadow, topicShiftInstruction } from '../src/ai/routingShadow.js';
 import { env } from '../src/config/env.js';
-import { DIALOGUE_POLICY_PROMPT, buildDialogueTurnPrompt, dialogueRepairInstruction, dialogueTurnMode, episodeStageSaved, executionFollowThroughRepair, inViewReviewScope, isDialogueOnlyTurn, requestsOpenNoteEdit, unconfirmedNoteEditClaim } from '../src/ai/dialoguePolicy.js';
+import { DIALOGUE_POLICY_PROMPT, buildDialogueTurnPrompt, dialogueRepairInstruction, dialogueTurnMode, draftRequestedInChat, episodeStageSaved, executionFollowThroughRepair, inViewReviewScope, isDialogueOnlyTurn, requestsOpenNoteEdit, unconfirmedNoteEditClaim } from '../src/ai/dialoguePolicy.js';
 import { DIALOGUE_SCENARIOS, SYNTHETIC_DIALOGUE_CONTEXT, dialogueFindings } from './athena-dialogue-fixtures.js';
 import { blogSkill } from './skill-test-fixture.js';
 import { skillInstructions } from '../src/ai/skillConfig.js';
@@ -162,6 +162,10 @@ test('requested note updates cannot be replaced by prose or an unsupported save 
     assert.equal(unconfirmedNoteEditClaim(claim), true, claim);
   }
   assert.equal(unconfirmedNoteEditClaim('Prepared the edits; the editor will report whether they saved.'), false);
+  // Naming the chat window as the place for the copy is a chat-only request; a window that is the subject is not.
+  assert.equal(draftRequestedInChat('the location is this bloody window, get on with it'), true);
+  assert.equal(draftRequestedInChat('Just put the pitch in this window.'), true);
+  assert.equal(draftRequestedInChat('Write a post about this maintenance window.'), false);
 });
 
 test('accepting an offered saved-state check requires a read, not speculation or another offer', () => {

@@ -71,6 +71,38 @@ for (const outcome of ['reviewed', 'author failed', 'critic rejected', 'unrelate
   assert.ok(!queries.some(sql => /\bINSERT INTO (?:notes|chat_outputs|chat_output_versions|agent_assignments|agent_jobs)\b/i.test(sql)));
 });
 
+test('a reviewed draft she commissioned unprompted is reported as saved, not as undelivered', async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  t.mock.method(db, 'query', async () => ({ rows: [] }));
+  t.mock.method(db, 'connect', async () => ({ release() {}, query: async (sql: string) => ({
+    rows: sql.includes('INSERT INTO chat_outputs') ? [{ id: outputId }] : sql.includes('INSERT INTO chat_output_versions') ? [{ version: 1 }] : [],
+  }) }));
+  const idea = 'Teams should name an owner for every recurring task.';
+  t.mock.method(getFoundryClient('content-draft-author'), 'chatBulk', async () => 'Give recurring work a named owner.');
+  t.mock.method(getFoundryClient('discover-editorial'), 'chat', async () => JSON.stringify({ pass: true, reason: 'Supported.' }));
+  let rounds = 0;
+  t.mock.method(FoundryClient.prototype, 'chatWithToolsStream', async (_m, messages) => {
+    if (++rounds === 1) return { content: null, finishReason: 'tool_calls', toolCalls: [{ id: 'author', type: 'function', function: {
+      name: 'draft_public_content', arguments: JSON.stringify({ format: 'linkedin', sources: [], userMaterial: idea, instruction: 'Sharpen the pitch.' }),
+    } }] };
+    if (rounds === 2) {
+      const result = JSON.parse(String(messages.filter(message => message.role === 'tool').at(-1)?.content));
+      return { content: null, finishReason: 'tool_calls', toolCalls: [{ id: 'save', type: 'function', function: {
+        name: 'save_output', arguments: JSON.stringify({ title: 'Pitch', kind: 'document', format: 'markdown', content: result.draftRef }),
+      } }] };
+    }
+    return { content: 'Saved the pitch.', finishReason: 'stop', toolCalls: [] };
+  });
+  // Not worded as a commission, so only the save itself can show that the draft reached its destination.
+  const reply = await handleConversationTurn(db, [], `Precisely, so sharpen this for the conference. My view: ${idea}`, 'standard', 'general', sessionId, undefined, undefined, { userId: 'owner' },
+    { allowedTools: ['draft_public_content', 'save_output'], initialTools: ['draft_public_content'],
+      routing: { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false, workstreamUnrelated: false },
+      onDelta() {}, onAudit() {} });
+  assert.equal(reply, 'The reviewed draft is saved in Outputs as version 1.');
+  assert.equal(rounds, 2, 'the turn ends on the receipt instead of asking the model to deliver again');
+});
+
 test('external integrations respect mixed collection and strict project scopes', async t => {
   const db = new Pool();
   t.after(() => db.end());
