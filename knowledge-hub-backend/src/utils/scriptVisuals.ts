@@ -439,6 +439,24 @@ export function readSectionVisuals(section: VisualScriptBlock): ScriptVisuals | 
   const raw = section.props?.scriptVisuals;
   return typeof raw === 'string' && raw ? parseScriptVisuals(raw) : null;
 }
+/**
+ * The theme a script is in. Its slides carry the theme they are shown in, so a script with slides uses theirs; a
+ * script with none uses the theme chosen in Script tools, which is why it can be chosen before the first design.
+ */
+export function scriptThemeOf(blocks: VisualScriptBlock[]): ScriptTheme {
+  let slides = false;
+  for (const section of blocks) {
+    if (section.type !== 'heading' || !section.props?.['scriptSection']) continue;
+    try {
+      const scenes = readSectionVisuals(section)?.scenes ?? [];
+      slides ||= scenes.length > 0;
+      const theme = scenes[0]?.theme;
+      if (theme) return theme;
+    } catch { /* Unreadable saved visuals are redesigned, not a reason to lose the theme. */ }
+  }
+  return slides ? 'carbon' : chosenScriptTheme(blocks) ?? 'carbon';
+}
+import { chosenScriptTheme, type ScriptTheme } from './scriptSections.js';
 import type { VisualComposition, VisualNode, VisualNodeState, VisualLink, VisualPattern } from '../types/visualComposition.js';
 import { layoutVisualPattern, parseVisualPattern, VISUAL_PATTERN_GUIDE, VISUAL_PATTERN_KINDS } from './visualPatterns.js';
 import { parseVisualDeck, VISUAL_DECK_GUIDE } from './visualDeck.js';

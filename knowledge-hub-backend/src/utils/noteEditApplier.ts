@@ -9,8 +9,8 @@ import { nextMatch } from './textMatches.js';
 import { passageTagKeys } from './passageTagModel.js';
 import { scriptInlineContent } from '../podcasts/scriptAnnotations.js';
 import { scriptNoteBlocks } from './scriptNoteContent.js';
-import { groupScriptSections, ungroupScriptSections, SCRIPT_KINDS, splitScriptSectionTail, splitScriptTitle } from './scriptSections.js';
-import { parseScriptVisuals, visualSourceCurrent, type ScriptVisuals } from './scriptVisuals.js';
+import { groupScriptSections, ungroupScriptSections, SCRIPT_KINDS, SCRIPT_THEMES, splitScriptSectionTail, splitScriptTitle } from './scriptSections.js';
+import { parseScriptVisuals, scriptThemeOf, visualSourceCurrent, type ScriptVisuals } from './scriptVisuals.js';
 import { parseScriptDemo, type ScriptDemo } from './scriptDemo.js';
 import { parseScriptDirection } from './scriptDirections.js';
 
@@ -517,6 +517,9 @@ export function applyNoteEdits(
       && edits.some(edit => edit.action !== 'replace_text' && edit.action !== 'replace_every'
         && edit.action !== 'set_script_visuals' && edit.action !== 'set_script_demo' && edit.action !== 'set_script_direction');
     const kind = cards ? chosenScriptKind(editor.document) : undefined;
+    // The theme is kept the same way. A script whose slides predate the stored choice is in their theme, so that is
+    // what its new sections keep: a rewrite that removes the slides no longer loses the theme with them.
+    const theme = cards ? scriptThemeOf(editor.document) : 'carbon';
     if (cards) editor.replaceBlocks(editor.document, ungroupScriptSections(editor.document));
     // The first heading is the note's title, which body edits never change. A script's section cards are not titles:
     // only a standalone Script title is, so its first section can be rewritten, replaced or removed like any other.
@@ -540,10 +543,15 @@ export function applyNoteEdits(
         type: 'heading', props: { level: 2, scriptSection: true, scriptDirection: '' },
         content: [], children: [],
       }), { markedOnly: true });
-      // Her edits never change the kind chosen in Script tools. Sections she writes take it, so replacing or removing
-      // the section that carried it cannot silently turn a presentation into a plain script.
-      const sections = kind === undefined ? grouped : grouped.map(block => block.type === 'heading' && block.props?.scriptSection
-        && !SCRIPT_KINDS.some(item => item === block.props.scriptKind) ? { ...block, props: { ...block.props, scriptKind: kind } } : block);
+      // Her edits never change the kind or theme chosen in Script tools. Sections she writes take them, so replacing
+      // or removing the section that carried one cannot silently turn a presentation into a plain script.
+      const sections = grouped.map(block => {
+        if (block.type !== 'heading' || !block.props?.scriptSection) return block;
+        const keepKind = kind !== undefined && !SCRIPT_KINDS.some(item => item === block.props.scriptKind);
+        const keepTheme = theme !== 'carbon' && !SCRIPT_THEMES.some(item => item === block.props.scriptTheme);
+        return keepKind || keepTheme ? { ...block, props: { ...block.props,
+          ...(keepKind && { scriptKind: kind }), ...(keepTheme && { scriptTheme: theme }) } } : block;
+      });
       editor.replaceBlocks(current, [...sections, ...tail]);
     }
   };

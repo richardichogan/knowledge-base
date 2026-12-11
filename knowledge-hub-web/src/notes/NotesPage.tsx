@@ -17,7 +17,8 @@ import { expandTagIds, useTaxonomy } from '../hooks/useTaxonomy';
 import { QuickSparkModal } from '../components/sparks/QuickSparkModal';
 import { fetchNotesPage, fetchNote, createNote, deleteNote, extractNoteBlockText, buildPreview } from './noteStorage';
 import { preparePresentationScript } from '../features/autocue/preparePresentationScript';
-import { SCRIPT_KIND_LABELS, scriptKind, scriptKindShows, type ScriptSectionBlock } from '../../../knowledge-hub-backend/src/utils/scriptSections';
+import { SCRIPT_KIND_LABELS, SCRIPT_THEME_LABELS, scriptKind, scriptKindShows, type ScriptSectionBlock } from '../../../knowledge-hub-backend/src/utils/scriptSections';
+import { scriptThemeOf } from '../../../knowledge-hub-backend/src/utils/scriptVisuals';
 import { PRESENTATION_SCRIPT_PLAYBOOK, SCRIPT_WRITING_RULES } from '../../../knowledge-hub-backend/src/utils/presentationPlaybook';
 import { openPresentationVisuals, presentedVisualIssue, recordPresentedVisuals, desktopVisualIssue } from '../features/autocue/presentedVisuals';
 import { scriptVideoContext } from '../features/autocue/scriptVideoState';
@@ -740,15 +741,19 @@ export const NotesPage: React.FC = () => {
         const imageNote = imageUrls.length > 0
           ? `. Contains ${imageUrls.length.toString()} embedded image(s)`
           : '';
+        const scriptBlocks = (liveScriptEditor()?.document ?? (Array.isArray(blocks) ? blocks : [])) as ScriptSectionBlock[];
+        const presentation = doc.contentType === 'script' && scriptKindShows(scriptKind(scriptBlocks)).presentation;
         setAthenaContext({
           type: 'note',
           title: doc.title,
           detail: `Content type: ${doc.contentType}${imageNote}${doc.contentType === 'script'
-            ? `. Script kind: ${SCRIPT_KIND_LABELS[scriptKind((liveScriptEditor()?.document ?? (Array.isArray(blocks) ? blocks : [])) as ScriptSectionBlock[])]} (chosen in Script tools; it decides whether the visuals and demo areas are shown, and hidden areas keep their saved content)`
+            ? `. Script kind: ${SCRIPT_KIND_LABELS[scriptKind(scriptBlocks)]} (chosen in Script tools; it decides whether the visuals and demo areas are shown, and hidden areas keep their saved content)`
+            : ''}${presentation
+            ? `. Visual theme: ${SCRIPT_THEME_LABELS[scriptThemeOf(scriptBlocks)]} (chosen in Script tools, not by you or Ariadne; new slides are designed in it)`
             : ''}${doc.contentType === 'script'
             ? '. Script section cards: headings are editor-only titles; their nested child blocks are the spoken body. Each card has a stable block id, included below. Titles are excluded from the autocue. Preserve heading levels when editing. [colour=teal|yellow|pink]...[/colour] describes visual emphasis; [pause]/[beat] are nonspoken delivery cues. For replace_text, find the exact visible wording without colour markers; replacement may use these annotations. Read the saved note for full content if this context is partial.'
             : ''}${doc.contentType === 'script'
-            ? `\n\n${SCRIPT_WRITING_RULES}${scriptKindShows(scriptKind((liveScriptEditor()?.document ?? (Array.isArray(blocks) ? blocks : [])) as ScriptSectionBlock[])).presentation ? `\n\n${PRESENTATION_SCRIPT_PLAYBOOK}` : ''}`
+            ? `\n\n${SCRIPT_WRITING_RULES}${presentation ? `\n\n${PRESENTATION_SCRIPT_PLAYBOOK}` : ''}`
             : ''}${bodyBlock()}`,
           id: doc.id,
           ...(['deliverable-brief', 'email-draft'].includes(doc.contentType) ? { workContentId: doc.id } : {}),

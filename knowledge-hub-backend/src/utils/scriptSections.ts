@@ -31,6 +31,24 @@ export function scriptKindShows(kind: ScriptKind): { presentation: boolean; demo
   return { presentation: kind === 'presentation' || kind === 'presentation-demo', demo: kind === 'demo' || kind === 'presentation-demo' };
 }
 
+export const SCRIPT_THEMES = ['carbon', 'keynote', 'imagine'] as const;
+export type ScriptTheme = typeof SCRIPT_THEMES[number];
+export const SCRIPT_THEME_LABELS: Record<ScriptTheme, string> = { carbon: 'Carbon', keynote: 'Keynote', imagine: 'Imagine' };
+
+/**
+ * The visual theme chosen in Script tools. Like the kind it is stored on the section headings, so it can be chosen
+ * before any slides exist and stays with the script when its sections are rewritten. Undefined when none was chosen,
+ * which leaves a script with the theme its existing slides were designed in.
+ */
+export function chosenScriptTheme(blocks: ReadonlyArray<{ type?: string | undefined; props?: Record<string, unknown> | undefined }>): ScriptTheme | undefined {
+  for (const block of blocks) {
+    if (block.type !== 'heading' || !block.props?.['scriptSection']) continue;
+    const chosen = SCRIPT_THEMES.find(theme => theme === block.props?.['scriptTheme']);
+    if (chosen) return chosen;
+  }
+  return undefined;
+}
+
 /** BlockNote requires an empty root paragraph after a nonempty final card. */
 export function splitScriptSectionTail<T extends ScriptSectionBlock>(blocks: T[]): { body: T[]; tail: T[] } {
   const last = blocks.at(-1);

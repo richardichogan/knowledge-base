@@ -12,13 +12,13 @@ import { scriptRichDocument, scriptRichText } from '../src/features/podcasts/scr
 import { scriptAnnotationRuns, scriptInlineContent, scriptReadingText, spokenScriptText } from '../../knowledge-hub-backend/src/podcasts/scriptAnnotations';
 import { annotatedPresentation } from '../src/features/podcasts/scriptAnnotations';
 import { SCRIPT_COLOUR_VALUES } from '../src/features/podcasts/scriptRichText';
-import { parseScriptVisuals, parseVisualArtwork, parseVisualComposition, scriptVisualSource, visualSourceCurrent, VISUAL_ASSET_IDS, VISUAL_GRAMMAR, VISUAL_ICON_IDS, type VisualScriptBlock } from '../../knowledge-hub-backend/src/utils/scriptVisuals';
+import { parseScriptVisuals, parseVisualArtwork, parseVisualComposition, scriptThemeOf, scriptVisualSource, visualSourceCurrent, VISUAL_ASSET_IDS, VISUAL_GRAMMAR, VISUAL_ICON_IDS, type VisualScriptBlock } from '../../knowledge-hub-backend/src/utils/scriptVisuals';
 import { PRESENTATION_ASSET_IDS, parsePresentationVisuals, parsePresentationDemo } from '../../athena-desktop/src/elgatoProtocol';
 import { parseScriptDemo, scriptWalkthroughFromPhrases } from '../../knowledge-hub-backend/src/utils/scriptDemo';
 import { DECK_IMAGES, parseVisualDeck, visualDeckText } from '../../knowledge-hub-backend/src/utils/visualDeck';
 import { VISUAL_LIBRARY } from '../../athena-desktop/assets/visualLibrary.js';
 import { evenColumns } from '../../athena-desktop/assets/visualDeck.js';
-import { scriptKind, scriptKindShows } from '../../knowledge-hub-backend/src/utils/scriptSections';
+import { chosenScriptTheme, scriptKind, scriptKindShows } from '../../knowledge-hub-backend/src/utils/scriptSections';
 import { VISUAL_ASSETS } from '../../athena-desktop/assets/visualAssets.js';
 import { desktopVisualIssue, openPresentationVisuals, presentedVisualIssue, recordPresentedVisuals, visualAssetsIssue, visualBrandingIssue } from '../src/features/autocue/presentedVisuals';
 
@@ -168,6 +168,21 @@ test('a script shows only the areas of its kind: chosen in Script tools, otherwi
   assert.equal(scriptKind([section({ scriptKind: 'plain', scriptVisuals: '{}', scriptDemo: '{}' })]), 'plain');
   assert.equal(scriptKind([section({ scriptKind: 'slides', scriptDemo: '{}' })]), 'demo');
   assert.deepEqual(scriptKindShows('demo'), { presentation: false, demo: true });
+});
+
+test('a script keeps the theme chosen in Script tools before it has slides; once it has slides it is in their theme', () => {
+  const section = (props: Record<string, unknown>): VisualScriptBlock => ({ id: 'section', type: 'heading', props: { scriptSection: true, ...props }, children: [
+    { id: 'spoken', type: 'paragraph', content: [{ type: 'text', text: 'Put your AI strategy to work.' }] },
+  ] });
+  const slides = (theme?: string): string => JSON.stringify({ version: 1, source: scriptVisualSource(section({})), scenes: [{
+    id: 'open', template: 'title', title: 'Put your AI strategy to work', subtitle: '', cue: { blockId: 'spoken', quote: '' },
+    items: [], imageUrl: '', imageAlt: '', ...(theme && { theme }), composition: { label: 'Opening', imagePrompt: '', nodes: [], links: [] } }] });
+  assert.equal(chosenScriptTheme([section({})]), undefined);
+  assert.equal(chosenScriptTheme([section({ scriptTheme: 'neon' }), section({ scriptTheme: 'imagine' })]), 'imagine', 'an unknown value is not a choice');
+  assert.equal(scriptThemeOf([section({})]), 'carbon');
+  assert.equal(scriptThemeOf([section({ scriptTheme: 'imagine' })]), 'imagine', 'chosen before any slides exist');
+  assert.equal(scriptThemeOf([section({}), section({ scriptVisuals: slides('keynote') })]), 'keynote', 'slides designed before the choice was stored keep their theme');
+  assert.equal(scriptThemeOf([section({ scriptTheme: 'imagine', scriptVisuals: slides() })]), 'carbon', 'slides show the theme they carry');
 });
 
 test('the Imagine visual theme is stored, presented and gated on a Desktop that can draw it', () => {

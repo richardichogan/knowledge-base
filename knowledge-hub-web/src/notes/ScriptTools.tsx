@@ -5,7 +5,7 @@ import type { BlockNoteEditor } from '@blocknote/core';
 import type { editorSchema } from './editorSchema';
 import { SCRIPT_COLOURS } from '../features/podcasts/scriptAnnotations';
 import { SCRIPT_COLOUR_VALUES } from '../features/podcasts/scriptRichText';
-import { groupScriptSections, SCRIPT_KINDS, SCRIPT_KIND_LABELS, scriptKind, scriptKindShows, splitScriptSectionTail, splitScriptTitle, type ScriptKind } from '../../../knowledge-hub-backend/src/utils/scriptSections';
+import { chosenScriptTheme, groupScriptSections, SCRIPT_KINDS, SCRIPT_KIND_LABELS, SCRIPT_THEMES, SCRIPT_THEME_LABELS, scriptKind, scriptKindShows, splitScriptSectionTail, splitScriptTitle, type ScriptKind, type ScriptTheme } from '../../../knowledge-hub-backend/src/utils/scriptSections';
 import { preserveScriptSelection } from './scriptSectionSelection';
 import { applyNoteEdits } from '../utils/noteEditApplier';
 import { getDesktop } from '../types/desktop';
@@ -40,7 +40,7 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
   const [sectionError, setSectionError] = useState<string | null>(null);
   const [openingVisuals, setOpeningVisuals] = useState(false);
   const [presenterLayout, setPresenterLayout] = useState(false);
-  const [visualTheme, setVisualTheme] = useState<'carbon' | 'keynote' | 'imagine'>('carbon');
+  const [visualTheme, setVisualTheme] = useState<ScriptTheme>('carbon');
   const [hasVisuals, setHasVisuals] = useState(false);
   const [kind, setKind] = useState<ScriptKind>(() => scriptKind(editor.document));
   const shows = scriptKindShows(kind);
@@ -91,7 +91,9 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
         setHasVisuals(scenes.length > 0);
         setPresenterLayout(scenes.length > 0 && scenes.every(scene => scene.presenterLayout));
         const shared = scenes[0]?.theme;
-        setVisualTheme(shared && scenes.every(scene => scene.theme === shared) ? shared : 'carbon');
+        // Slides show the theme they carry; with no slides yet, the theme is the one stored on the script.
+        setVisualTheme(scenes.length ? shared && scenes.every(scene => scene.theme === shared) ? shared : 'carbon'
+          : chosenScriptTheme(editor.document) ?? 'carbon');
       } catch (error) {
         setHasVisuals(false);
         setSectionError(error instanceof Error ? error.message : 'Could not read the visual layout.');
@@ -126,7 +128,7 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
         if (sectionBody.length && sectionBody.every(block => block.type === 'heading' && block.props.scriptSection && block.children.length > 0)) return;
         const sections = groupScriptSections(body, (): Editor['document'][number] => ({
           id: crypto.randomUUID(), type: 'heading', props: {
-            level: 2, isToggleable: false, scriptSection: true, scriptDirection: '', scriptVisuals: '', scriptDemo: '', scriptKind: '',
+            level: 2, isToggleable: false, scriptSection: true, scriptDirection: '', scriptVisuals: '', scriptDemo: '', scriptKind: '', scriptTheme: '',
             textColor: 'default', backgroundColor: 'default', textAlignment: 'left',
           }, content: [], children: [],
         })).map(section => section.type !== 'heading' || !section.props.scriptSection || section.children.length ? section : { ...section, children: [{
@@ -204,10 +206,10 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
         }
       }}><UserAvatar size={18} aria-hidden="true" /></ScriptToolButton>
     <label className="kh-script-tools__style kh-script-tools__theme">Theme
-      <select aria-label="Visual theme" value={visualTheme} disabled={disabled || !hasVisuals}
+      <select aria-label="Visual theme" value={visualTheme} disabled={disabled}
         onChange={event => {
-          const theme = event.target.value === 'keynote' ? ('keynote' as const)
-            : event.target.value === 'imagine' ? ('imagine' as const) : undefined;
+          const chosen = SCRIPT_THEMES.find(item => item === event.target.value) ?? 'carbon';
+          const theme = chosen === 'carbon' ? undefined : chosen;
           try {
             const edits = editor.document.flatMap(block => {
               if (block.type !== 'heading' || !block.props.scriptSection) return [];
@@ -219,11 +221,17 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
                   const { theme: _previous, ...rest } = scene;
                   return theme ? { ...rest, theme } : rest;
                 }) },
-                summary: `Use the ${theme === 'keynote' ? 'Keynote' : theme === 'imagine' ? 'Imagine' : 'Carbon'} visual theme`,
+                summary: `Use the ${SCRIPT_THEME_LABELS[chosen]} visual theme`,
               }] : [];
             });
             const result = applyNoteEdits(editor, edits, { script: true });
             if (result.failed.length) throw new Error(result.failed.join('; '));
+            // The choice is stored on the script as well as its slides, so it can be made before the first design
+            // and is still there after a rewrite has replaced the sections.
+            for (const block of editor.document) {
+              if (block.type === 'heading' && block.props.scriptSection) editor.updateBlock(block, { props: { ...block.props, scriptTheme: chosen } });
+            }
+            setVisualTheme(chosen);
             setSectionError(null);
             // Restyling keeps each scene's existing diagram; the pack's layouts need Ariadne to redesign the content.
             if (theme === 'imagine' && edits.length) {
@@ -234,9 +242,7 @@ export function ScriptTools({ editor, disabled, noteId, save, onPresent, onPlayb
             setSectionError(error instanceof Error ? error.message : 'Could not change the visual theme.');
           }
         }}>
-        <option value="carbon">Carbon</option>
-        <option value="keynote">Keynote</option>
-        <option value="imagine">Imagine</option>
+        {SCRIPT_THEMES.map(item => <option key={item} value={item}>{SCRIPT_THEME_LABELS[item]}</option>)}
       </select>
     </label>
     <label className="kh-script-tools__style kh-script-tools__video">Video

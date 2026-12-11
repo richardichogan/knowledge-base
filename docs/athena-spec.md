@@ -570,7 +570,12 @@ Cards have no separate delivery-direction field. Switching away from Script rest
 ordinary heading/body layout. Her existing
 requested note edits apply through the protected live editor, preserve untouched rich content
 and section metadata, and translate script annotations into native content when applied. Saved-note creation
-and updates use the same conversion. Non-script notes keep their existing Markdown
+and updates use the same conversion. In a script only a standalone Script title is the
+protected note title: its section cards are sections, so her edits can rewrite, replace or
+remove the first section like any other, and a full rewrite replaces every section
+instead of leaving the old first heading behind as an empty card. The section markers
+she is shown (`[Script section id: …]`) describe the note and are never written back as
+spoken text. Non-script notes keep their existing Markdown
 behaviour. Both the Present action and desktop command save pending edits before
 retrieving the current script; standalone colours and cues use the existing Elgato
 annotation protocol and older-desktop compatibility warning.
@@ -681,7 +686,14 @@ the script: **Carbon** (default, dark g100), **Keynote** (navy gradient, gold
 accent) or **Imagine** (the IBM Imagine Enterprise deck). A theme changes
 appearance only: layout, colour meanings, type scale, cues and motion are
 shared. Ariadne never chooses a theme and carries the section's existing choice
-forward on redesign. Imagine uses a white stage fading to pale blue, dark type,
+forward on redesign. The choice is also stored on the script's sections, as
+the kind is, so it can be made before any slides exist: a script with slides
+is in the theme they carry, and one without uses the stored theme, which
+Generate then designs in. Athena's edits keep both the kind and the theme on
+the sections she writes, so a full rewrite that replaces every section (and
+its slides) leaves the script a presentation in the same theme. Athena is told
+the theme in the page context; changing it is done in Script tools. Imagine
+uses a white stage fading to pale blue, dark type,
 white bordered cards and darker grades of the same tone colours. It places the
 deck's IBM | Microsoft lockup upper-right on every scene and adds
 `© <current year> IBM Corporation` to the footer. A typographic title scene

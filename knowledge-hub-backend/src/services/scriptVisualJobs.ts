@@ -3,7 +3,7 @@ import { getAgentJob, handOff, type HandOffResult } from '../agents/engine.js';
 import type { SpecialistContext, SpecialistResult } from '../agents/registry.js';
 import { NotFoundError, ValidationError } from '../types/errors.js';
 import { parseNoteContent } from '../utils/noteContent.js';
-import { readSectionVisuals, visualSourceBlocks, visualSpokenText, SCRIPT_VISUAL_INSTRUCTION_LIMIT, type ScriptVisualScene, type VisualScriptBlock } from '../utils/scriptVisuals.js';
+import { scriptThemeOf, visualSourceBlocks, visualSpokenText, SCRIPT_VISUAL_INSTRUCTION_LIMIT, type ScriptVisualScene, type VisualScriptBlock } from '../utils/scriptVisuals.js';
 import { parseScriptVisualJobResult, SCRIPT_VISUAL_MAX_SECTIONS, SCRIPT_VISUAL_SPECIALIST, scriptVisualSnapshot, type ScriptVisualDraft, type ScriptVisualJobResult } from '../utils/scriptVisualJobs.js';
 import { designScriptVisuals, scriptVisualGraphContext, type ScriptVisualPriorForm } from './scriptVisualDesigner.js';
 import type { VisualRecipeType } from '../utils/visualRecipes.js';
@@ -23,15 +23,13 @@ export async function resolveScriptVisualSubject(db: Pool, noteId: string): Prom
     sections: (parsed.blocks as VisualScriptBlock[]).filter(block => block.props?.scriptSection === true) };
 }
 
-/** The theme set in Script tools applies to the whole script, so a section without visuals inherits it from its neighbours. */
+/**
+ * The theme set in Script tools applies to the whole script. Slides carry the theme they are shown in, so a section
+ * without visuals inherits it from its neighbours; a script with no slides yet uses the theme stored on the script.
+ */
 function scriptVisualTheme(sections: VisualScriptBlock[]): ScriptVisualScene['theme'] {
-  for (const section of sections) {
-    try {
-      const theme = readSectionVisuals(section)?.scenes[0]?.theme;
-      if (theme) return theme;
-    } catch { /* Unreadable saved visuals are redesigned, not a reason to refuse the job. */ }
-  }
-  return undefined;
+  const theme = scriptThemeOf(sections);
+  return theme === 'carbon' ? undefined : theme;
 }
 
 const SKIPPED_NAME_LIMIT = 200;

@@ -316,7 +316,7 @@ test('an authorised whole-body redraft preserves the original title heading', ()
 
 test('a script section is never the protected title: a full rewrite replaces the first section, keeps the chosen kind and drops section markers', () => {
   const cards = (): Block[] => [
-    { id: 'one', type: 'heading', props: { level: 2, scriptSection: true, scriptKind: 'presentation' }, content: [text('Old opening')],
+    { id: 'one', type: 'heading', props: { level: 2, scriptSection: true, scriptKind: 'presentation', scriptTheme: 'imagine' }, content: [text('Old opening')],
       children: [{ id: 'one-body', type: 'paragraph', content: [text('Old words.')] }] },
     { id: 'two', type: 'heading', props: { level: 2, scriptSection: true, scriptKind: '' }, content: [text('Old proof')],
       children: [{ id: 'two-body', type: 'paragraph', content: [text('More old words.')] }] },
@@ -329,6 +329,7 @@ test('a script section is never the protected title: a full rewrite replaces the
   assert.deepEqual(rewritten.editor.document.map(block => block.children?.map(child => child.content[0]?.text)), [['New words.'], ['New proof words.']],
     'section markers shown to Athena never become spoken text');
   assert.deepEqual(rewritten.editor.document.map(block => block.props?.['scriptKind']), ['presentation', 'presentation']);
+  assert.deepEqual(rewritten.editor.document.map(block => block.props?.['scriptTheme']), ['imagine', 'imagine'], 'the theme survives a rewrite that removes every slide');
 
   const removed = fixture(cards());
   assert.equal(removed.apply([{ action: 'delete_section', heading: 'Old opening', summary: 'Remove the first section' }], true).applied, 1);
