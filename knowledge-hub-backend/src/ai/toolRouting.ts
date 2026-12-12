@@ -56,6 +56,7 @@ const DISCOVER_INTENT_PATTERN =
   /\b(?:discover(?:y)?|feeds?|rss|atom|subscri\w*|sources?|digest|weekly|monday|articles?|shelve\w*|restore|dismiss\w*|park(?:ed|ing)?|later|newsletters?|podcasts?|blog)\b/i;
 const NOTE_ATTACHMENT_TOOLS = new Set(['attach_document_to_note', 'detach_document_from_note']);
 const NOTE_ATTACHMENT_INTENT_PATTERN = /\b(?:attach\w*|detach\w*|documents?|docs?|files?|uploads?|pdfs?|decks?|spreadsheets?)\b/i;
+const FREEFORM_INTENT_PATTERN = /\b(?:free-?form|looks?|guidelines?|styles?|themes?|visuals?|slides?|presentation)\b/i;
 const DECISION_REVIEW_INTENT_PATTERN =
   /\b(?:decisions?|decided|supersed\w*|assumptions?|revisit|re-?consider|still\s+(?:valid|hold|stand)s?|review\s+(?:date|due)|approval\s+gate)\b/i;
 
@@ -94,6 +95,7 @@ export function focusTools(
     if (name === 'manage_decide_queue' && !/\b(?:decide|decision\w*|queue|approv\w*|picks?|waiting\s+on|waiting|held|promis\w*|proposals?|drafts?|unsent|today|open\s+questions?)\b/i.test(text)) return false;
     if (name === 'manage_goals' && !/\b(?:goals?|brief|scorecard|moves?|tidy|tidy-up|on track|slipping|at risk|proposals?|cfps?|specialisation|specialization|this week|priorit\w*|focus|overdue|inbox|today|adjust\w*|link\w*|workstreams?|targets?|deadlines?|review)\b/i.test(text)) return false;
     if (name === 'create_design') return wantsDesign;
+    if (name === 'read_freeform_look' || name === 'update_freeform_look') return FREEFORM_INTENT_PATTERN.test(text);
     if (STRUCTURED_TOOL_NAMES.has(name)) return wantsStructured;
     if (name === 'traverse_relationships') return wantsTraversal;
     if (name === 'read_record_relationships') return wantsRelationships;
