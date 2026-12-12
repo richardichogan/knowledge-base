@@ -220,7 +220,7 @@ export async function startRoutingShadow(input: ShadowInput): Promise<RoutingPre
       body: JSON.stringify({ model: env.DECISION1_DEPLOYMENT, state: shadowState(input), questions: shadowQuestions() }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    const body = await response.json().catch(() => null) as { answers?: Record<string, DecisionAnswer>; usage?: unknown; error?: { message?: string } } | null;
+    const body = await response.json().catch(() => null) as { model?: string; answers?: Record<string, DecisionAnswer>; usage?: unknown; error?: { message?: string } } | null;
     if (!response.ok || !body?.answers) {
       await record?.('routing.shadow', { version: SHADOW_VERSION, status: 'error', latencyMs: Date.now() - startedAt,
         reason: body?.error?.message ?? `HTTP ${response.status}` });
@@ -241,7 +241,7 @@ export async function startRoutingShadow(input: ShadowInput): Promise<RoutingPre
     const workstreamUnrelated = input.workstream !== undefined && typeof workstreamScore === 'number'
       && Number.isFinite(workstreamScore) && workstreamScore >= UNRELATED_PAGE_THRESHOLD && workstreamScore <= 1;
     await record?.('routing.shadow', {
-      version: SHADOW_VERSION, status: 'ok', latencyMs: Date.now() - startedAt, threshold: PREDICT_THRESHOLD,
+      version: SHADOW_VERSION, model: body.model ?? env.DECISION1_DEPLOYMENT, status: 'ok', latencyMs: Date.now() - startedAt, threshold: PREDICT_THRESHOLD,
       topicShiftThreshold: TOPIC_SHIFT_THRESHOLD,
       families, authorisesEdit: Number(body.answers['authorises_edit']?.noul ?? 0), topicShift, pageUnrelated, pageScore, workstreamUnrelated, workstreamScore,
       longTask, turnMode: mode?.choice ?? null, turnModeConfidence: mode?.confidence ?? null, usage: body.usage ?? null,

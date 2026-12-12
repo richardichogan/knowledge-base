@@ -222,7 +222,7 @@ export const env = {
 
   // Microsoft Decision-1 shadow routing (trace review only). Disabled unless the key is set.
   DECISION1_ENDPOINT: optionalWithDefault('DECISION1_ENDPOINT', 'https://fdy-imagine-demo.services.ai.azure.com/providers/microsoft/v1/systemone'),
-  DECISION1_DEPLOYMENT: optionalWithDefault('DECISION1_DEPLOYMENT', 'decision-1'),
+  DECISION1_DEPLOYMENT: optionalWithDefault('DECISION1_DEPLOYMENT', 'Decision-1.1'),
   DECISION1_API_KEY: optional('DECISION1_API_KEY'),
   ATHENA_CONTEXT_SELECTION: optional('ATHENA_CONTEXT_SELECTION') === 'true',
 
