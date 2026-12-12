@@ -38,6 +38,7 @@ import { invalidateDefinitions } from '../ai/definitions.js';
 import { getFoundryClient } from '../ai/foundryClient.js';
 import { prepareAutomaticTaskAssistance } from '../work/taskAssistanceQueue.js';
 import { queueScriptVisuals } from '../services/scriptVisualJobs.js';
+import { readFreeformDesign, resetFreeformDesign, setFreeformGuidelines } from '../services/freeformDesign.js';
 import { ensureNoteInsights, dismissNoteInsight } from '../ai/noteInsights.js';
 import { assertBlogNote, assertNoteBlogNotPublished, getNoteBlogPublication, loadNoteBlogPackage } from '../services/noteBlogPackage.js';
 import { parsePublishBody, sendToBlog } from '../services/blogPublisher.js';
@@ -54,6 +55,36 @@ const PASSAGE_SEARCH_MAX_RESULTS = 100;
 const FOLLOWUP_PASSAGE_MAX_LENGTH = 3000;
 const FOLLOWUP_TITLE_MAX_LENGTH = 300;
 const FOLLOWUP_BODY_MAX_LENGTH = 5000;
+
+// Freeform script visuals share one global look; these routes sit before /:id handlers.
+function freeformRevision(body: unknown): number {
+  const value = body && typeof body === 'object' && 'expectedRevision' in body ? body.expectedRevision : undefined;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) throw new ValidationError('Provide the expected Freeform look revision.');
+  return value;
+}
+
+router.get('/script-visuals/freeform-design', (_req, res, next) => {
+  void (async (): Promise<void> => {
+    try { res.json({ success: true, data: await readFreeformDesign(getDb()) }); } catch (error) { next(error); }
+  })();
+});
+
+router.post('/script-visuals/freeform-design/reset', (req, res, next) => {
+  void (async (): Promise<void> => {
+    try { res.json({ success: true, data: await resetFreeformDesign(getDb(), freeformRevision(req.body)) }); } catch (error) { next(error); }
+  })();
+});
+
+router.put('/script-visuals/freeform-design/guidelines', (req, res, next) => {
+  void (async (): Promise<void> => {
+    try {
+      const body: unknown = req.body;
+      const guidelines = body && typeof body === 'object' && 'guidelines' in body ? body.guidelines : undefined;
+      if (typeof guidelines !== 'string') throw new ValidationError('Provide the Freeform guidelines as text.');
+      res.json({ success: true, data: await setFreeformGuidelines(getDb(), guidelines, freeformRevision(body)) });
+    } catch (error) { next(error); }
+  })();
+});
 
 router.post('/:id/editor-presence', (req, res, next) => {
   void (async (): Promise<void> => {

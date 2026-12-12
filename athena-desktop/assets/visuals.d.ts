@@ -10,6 +10,7 @@ export interface VisualPacket {
     presenterLayout?: boolean;
     brandMark?: PresentationVisualScene['brandMark'];
     theme?: PresentationVisualScene['theme'];
+    svg?: string;
     section?: number;
   } | null;
   revealed: number;

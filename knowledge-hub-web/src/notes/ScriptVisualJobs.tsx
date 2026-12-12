@@ -173,14 +173,16 @@ export function useScriptVisualJobs({ editor, noteId, save, disabled, ready, aut
       setParams(next, { replace: true });
     }
   };
-  const generate = (imagine = false): void => {
+  const generate = (theme?: string): void => {
     if (submittingRef.current || active || disabled) return;
     submittingRef.current = true; setSubmitting(true); setError(null);
     requestCompletionNotifications();
     void (async () => {
       if (!await save()) throw new Error('Save the current script successfully before queuing visuals.');
       if (getActiveNoteId() !== noteId || getActiveBlockNoteEditor() !== editor) throw new Error('The open script changed. No visual job was queued.');
-      const queued = requireApiData(await api.queueScriptVisuals(noteId, imagine
+      const queued = requireApiData(await api.queueScriptVisuals(noteId, theme === 'freeform'
+        ? 'Design every requested section as Freeform slides in the shared Freeform look: tell the story and golden thread visually, one striking idea per slide, built in step with the narration. Include a distinct opening title for the first script section only. Preserve the spoken script.'
+        : theme === 'imagine'
         ? 'Redesign every requested section for the Imagine theme: voice-led scenes with action titles, one clear picture each, and a varied mix of drawn pictures and Imagine deck layouts. Include a distinct opening title for the first script section only. Preserve the spoken script.'
         : 'Design fresh visuals for the requested sections using structured Carbon patterns (cycle, tree, tiers, converge, flow, compare, hub, branch, stack) with drawn graphics, icons, panels or tiered blocks that best explain each section\'s concepts, varying the pattern across sections. Use sparse labels, not the talk track. Do not mix static images into animated scenes. Imagery is optional and only for a purposeful separate full-screen or blended static header. Include a distinct opening title for the first script section only. Preserve the spoken script.'));
       if (queued.status === 'needs_confirmation') throw new Error(queued.message);

@@ -18,6 +18,7 @@ export interface DesktopPresentation {
   scriptVisualAssets?: boolean;
   scriptVisualThemes?: boolean;
   scriptVisualImagineTheme?: boolean;
+  scriptVisualFreeformTheme?: boolean;
   scriptVisualDeckStages?: boolean;
   scriptVisualVideo?: boolean;
   scriptDemo?: boolean;

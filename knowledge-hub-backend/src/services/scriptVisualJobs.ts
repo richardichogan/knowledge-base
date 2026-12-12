@@ -6,6 +6,7 @@ import { parseNoteContent } from '../utils/noteContent.js';
 import { scriptThemeOf, visualSourceBlocks, visualSpokenText, SCRIPT_VISUAL_INSTRUCTION_LIMIT, type ScriptVisualScene, type VisualScriptBlock } from '../utils/scriptVisuals.js';
 import { parseScriptVisualJobResult, SCRIPT_VISUAL_MAX_SECTIONS, SCRIPT_VISUAL_SPECIALIST, scriptVisualSnapshot, type ScriptVisualDraft, type ScriptVisualJobResult } from '../utils/scriptVisualJobs.js';
 import { designScriptVisuals, scriptVisualGraphContext, type ScriptVisualPriorForm } from './scriptVisualDesigner.js';
+import { ensureFreeformDesign } from './freeformDesign.js';
 import type { VisualRecipeType } from '../utils/visualRecipes.js';
 import { resolveCanonical } from './knowledge/reader.js';
 import { isExcluded } from './knowledge/exclusions.js';
@@ -44,7 +45,7 @@ export function parseScriptVisualInput(input: Record<string, unknown>): Record<s
   catch (error) { throw new ValidationError(error instanceof Error ? error.message : 'The script source could not be captured.'); }
   if (new Set(sections.map(section => section.id)).size !== sections.length) throw new ValidationError('Choose unique script sections.');
   if (input['closingSectionId'] !== undefined && typeof input['closingSectionId'] !== 'string') throw new ValidationError('Invalid closing script section.');
-  if (input['theme'] !== undefined && input['theme'] !== 'keynote' && input['theme'] !== 'imagine') throw new ValidationError('Invalid visual theme.');
+  if (input['theme'] !== undefined && input['theme'] !== 'keynote' && input['theme'] !== 'imagine' && input['theme'] !== 'freeform') throw new ValidationError('Invalid visual theme.');
   const skipped = input['skipped'] ?? [];
   if (!Array.isArray(skipped) || skipped.length > SCRIPT_VISUAL_MAX_SECTIONS
     || skipped.some(name => typeof name !== 'string' || !name || name.length > SKIPPED_NAME_LIMIT)) throw new ValidationError('Invalid skipped script sections.');
@@ -124,15 +125,23 @@ export async function runScriptVisualJob(context: SpecialistContext): Promise<Sp
   context.progress('Reading the script\'s knowledge-graph relationships.');
   const graphNeighbours = await scriptVisualGraphContext(context.db, context.subjectId, initialExcluded);
   const priorDeckForms: ScriptVisualPriorForm[] = [];
+  const freeform = input['theme'] === 'freeform';
+  const outline = freeform ? (await resolveScriptVisualSubject(context.db, context.subjectId)).sections
+    .map(section => visualSpokenText(section.content).trim()).filter(Boolean) : [];
+  if (freeform) {
+    context.progress('Preparing the shared Freeform look.');
+    await ensureFreeformDesign(context.db, outline[0] ?? 'Presentation', outline, context.signal);
+  }
   for (const [index, section] of snapshots.entries()) {
     context.signal.throwIfAborted();
     context.progress(`Designing section ${index + 1} of ${snapshots.length}.`);
     const recipeScenes = new Map<string, VisualRecipeType>();
     const visuals = await designScriptVisuals(section, String(input['instruction']), context.signal,
       section.id === input['openingSectionId'], graphNeighbours, section.id === input['closingSectionId'], priorDeckForms,
-      context.db, initialExcluded, input['theme'] as ScriptVisualScene['theme'], recipeScenes);
+      context.db, initialExcluded, input['theme'] as ScriptVisualScene['theme'], recipeScenes, outline);
     await assertUnchanged();
     for (const scene of visuals.scenes) {
+      if (scene.svg) priorDeckForms.push({ sectionTitle: visualSpokenText(section.content).trim(), sceneTitle: scene.title, patternType: 'freeform' });
       const recipe = recipeScenes.get(scene.id);
       if (recipe) priorDeckForms.push({ sectionTitle: String(section.content ?? ''), sceneTitle: scene.title, patternType: `recipe:${recipe}` });
       const deck = scene.composition?.deck;

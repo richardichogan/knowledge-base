@@ -23,6 +23,7 @@ import { ACTIVITY_GROUPS, queryApplicationActivity } from '../services/applicati
 import { readRepoTagMappings } from '../routes/repoMappings.js';
 import { readRepoProjectMappingConfig } from '../routes/repoProjectMappings.js';
 import { queueScriptVisuals, readScriptVisualJob } from '../services/scriptVisualJobs.js';
+import { readFreeformDesign, resetFreeformDesign, setFreeformGuidelines } from '../services/freeformDesign.js';
 import { scriptVisualJobEdits, scriptVisualResultOutdated, SCRIPT_VISUAL_SPECIALIST } from '../utils/scriptVisualJobs.js';
 import { listAgentJobs } from '../agents/engine.js';
 import { readAgents } from '../agents/agentProfiles.js';
@@ -1054,6 +1055,24 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
         name: 'apply_script_visuals',
         description: 'Apply a chosen completed Ariadne visual job (for example an earlier result) to the open Script ONLY after the user explicitly approves applying that result. The newest result is placed automatically when the script is open, so never call just because generation finished. Read the job first. Uses normal protected live-editor edits, revisions and persistence; refuses changed source sections or visuals.',
         parameters: { type: 'object', properties: { jobId: { type: 'string' } }, required: ['jobId'] },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'read_freeform_look',
+        description: 'Read the shared Freeform presentation look that Ariadne invented and every Freeform script reuses: its design system (concept, palette, typography, motifs, composition, motion), Richard\'s Freeform guidelines and the revision needed to change them. system null means the next Freeform design invents a new look.',
+        parameters: { type: 'object', properties: {} },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'update_freeform_look',
+        description: 'Change the shared Freeform look for EVERY Freeform script. Read it first and pass its revision. guidelines replaces Richard\'s Freeform guidelines (full text, max 8000 characters; send the complete updated text, not a fragment) — use only when he asks to add or change a Freeform guideline. reset:true forgets the current look so the next Freeform design invents a new one — ONLY after Richard explicitly confirms a new look. Existing slides are not redrawn until visuals are regenerated.',
+        parameters: { type: 'object', properties: {
+          expectedRevision: { type: 'integer' }, guidelines: { type: 'string' }, reset: { type: 'boolean' },
+        }, required: ['expectedRevision'], additionalProperties: false },
       },
     },
     {
@@ -2238,6 +2257,26 @@ export async function executeToolCall(
           return { error: error instanceof Error ? error.message : 'Visual operation failed. No completion is confirmed.' };
         }
       }
+    case 'read_freeform_look':
+    case 'update_freeform_look': {
+      try {
+        if (name === 'read_freeform_look') return { ...(await readFreeformDesign(db)),
+          note: 'Shared by every Freeform script. guidelines are Richard\'s rules for Ariadne; empty means none yet.' };
+        if (turn.readOnly) throw new ValidationError('This turn is read-only. The Freeform look was not changed.');
+        const revision = args['expectedRevision'];
+        if (typeof revision !== 'number' || !Number.isInteger(revision)) throw new ValidationError('Read the Freeform look first and pass its revision.');
+        const guidelines = args['guidelines'];
+        const reset = args['reset'] === true;
+        if (guidelines === undefined && !reset) throw new ValidationError('Provide guidelines or reset:true.');
+        if (guidelines !== undefined && typeof guidelines !== 'string') throw new ValidationError('Guidelines must be text.');
+        let current = typeof guidelines === 'string' ? await setFreeformGuidelines(db, guidelines, revision) : await readFreeformDesign(db);
+        if (reset) current = await resetFreeformDesign(db, typeof guidelines === 'string' ? current.revision : revision);
+        return { ...current, saved: true,
+          note: reset ? 'Saved. The next Freeform design invents a new shared look; existing slides change only when regenerated.' : 'Saved. Guidelines apply to the next Freeform designs; existing slides change only when regenerated.' };
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : 'Freeform look operation failed. Nothing is confirmed as changed.' };
+      }
+    }
     case 'read_note_layout': {
       if (turn.noteId === undefined || turn.noteId === '' || turn.noteId.startsWith('doc:') || turn.noteId.startsWith('map:')) {
         return { error: 'No editable Think note is open next to this chat.' };

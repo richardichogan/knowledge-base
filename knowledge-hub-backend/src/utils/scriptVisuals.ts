@@ -1,6 +1,8 @@
+import { parseFreeformSvg } from './freeformSvg.js';
 export const VISUAL_TEMPLATES = ['title', 'statistic', 'comparison', 'steps', 'concept', 'image', 'close'] as const;
 export const SCRIPT_VISUAL_SOURCE_BUDGET = 60_000;
 export const SCRIPT_VISUAL_INSTRUCTION_LIMIT = 4000;
+const SCENE_THEMES = new Set(['keynote', 'imagine', 'freeform']);
 const LIMITS = {
   subjects: 24, id: 100, nodeId: 80, nodeLabel: 120, nodeDetail: 240, kicker: 40,
   sceneLabel: 100, imagePrompt: 1800, shapes: 32, description: 500,
@@ -76,8 +78,10 @@ export interface ScriptVisualScene {
   composition?: VisualComposition;
   presenterLayout?: boolean;
   brandMark?: 'ibm-8bar';
-  /** Renderer skin. Absent = Carbon dark; 'keynote' = navy gradient with gold accents; 'imagine' = light IBM deck stage with the IBM | Microsoft lockup. */
-  theme?: 'keynote' | 'imagine';
+  /** Renderer skin. Absent = Carbon dark; 'keynote' = navy gradient with gold accents; 'imagine' = light IBM deck stage with the IBM | Microsoft lockup; 'freeform' = Ariadne's own drawing in `svg`. */
+  theme?: 'keynote' | 'imagine' | 'freeform';
+  /** Freeform only: the whole slide as one allowlisted SVG (viewBox 0 0 1600 900); elements with data-reveal="n" appear at item n's cue. */
+  svg?: string;
 }
 export interface ScriptVisuals { version: 1; source: string; scenes: ScriptVisualScene[] }
 export interface VisualScriptBlock {
@@ -365,18 +369,20 @@ export function parseScriptVisuals(value: unknown, section?: VisualScriptBlock):
     const scene = object(value);
     const template = VISUAL_TEMPLATES.find(template => template === scene.template);
     if (!template || !Array.isArray(scene.items) || scene.items.length > LIMITS.items) throw new Error('Invalid visual template or item list.');
-    if (!scene.composition && template === 'comparison' && scene.items.length !== LIMITS.comparisonSides) throw new Error('A comparison requires exactly two sides.');
-    if (!scene.composition && ['concept', 'steps', 'statistic'].includes(template) && !scene.items.length) throw new Error('This visual template requires content items.');
+    const drawn = scene.svg !== undefined;
+    if (!drawn && !scene.composition && template === 'comparison' && scene.items.length !== LIMITS.comparisonSides) throw new Error('A comparison requires exactly two sides.');
+    if (!drawn && !scene.composition && ['concept', 'steps', 'statistic'].includes(template) && !scene.items.length) throw new Error('This visual template requires content items.');
     const id = text(scene.id, LIMITS.id, 'scene id');
     if (ids.has(id)) throw new Error('Visual scene ids must be unique.');
     ids.add(id);
     const imageUrl = text(scene.imageUrl, LIMITS.imageUrl, 'image URL', true);
     if (scene.layout !== undefined && !['hero', 'split', 'diagram'].includes(String(scene.layout))) throw new Error('Invalid visual layout.');
     if (scene.presenterLayout !== undefined && typeof scene.presenterLayout !== 'boolean') throw new Error('Invalid presenter layout.');
-    if (scene.theme !== undefined && scene.theme !== 'keynote' && scene.theme !== 'imagine') throw new Error('Invalid visual theme.');
+    if (scene.theme !== undefined && !SCENE_THEMES.has(String(scene.theme))) throw new Error('Invalid visual theme.');
+    if (scene.svg !== undefined && scene.theme !== 'freeform') throw new Error(`Scene "${id}" carries a Freeform drawing but is not on the Freeform theme. Redesign it before changing theme.`);
     if (scene.brandMark !== undefined && (scene.brandMark !== 'ibm-8bar' || template !== 'close')) throw new Error('Invalid closing brand mark.');
     if (imageUrl && !/^https:\/\//i.test(imageUrl)) throw new Error('Visual images require an HTTPS URL.');
-    if (template === 'image' && !imageUrl && !scene.composition) throw new Error('An image scene requires an existing image.');
+    if (template === 'image' && !imageUrl && !scene.composition && !drawn) throw new Error('An image scene requires an existing image.');
     let composition: VisualComposition | undefined;
     try {
       composition = scene.composition === undefined ? undefined
@@ -387,6 +393,12 @@ export function parseScriptVisuals(value: unknown, section?: VisualScriptBlock):
     }
     if (composition?.deck && scene.theme !== 'imagine') {
       throw new Error(`Scene "${id}" uses a deck layout, which only the Imagine theme draws. Keep the script on Imagine, or ask Athena to redesign this scene before changing theme.`);
+    }
+    let svg: string | undefined;
+    if (scene.svg !== undefined) {
+      try { svg = parseFreeformSvg(scene.svg, scene.items.length); }
+      catch (error) { throw new Error(`Scene "${id}": ${error instanceof Error ? error.message : 'Invalid Freeform drawing.'}`); }
+      if (composition || scene.artwork !== undefined) throw new Error(`Scene "${id}": a Freeform drawing replaces composition and artwork; give only "svg".`);
     }
     if (composition?.deck && (scene.artwork !== undefined || imageUrl)) throw new Error(`Scene "${id}": a deck layout cannot carry imagery or artwork.`);
     if (composition?.imageTreatment && (!['title', 'image'].includes(template) || (!imageUrl && !composition.imagePrompt) || scene.artwork)) {
@@ -409,8 +421,9 @@ export function parseScriptVisuals(value: unknown, section?: VisualScriptBlock):
       ...(composition === undefined ? {} : { composition }),
       ...(scene.layout === undefined ? {} : { layout: scene.layout as NonNullable<ScriptVisualScene['layout']> }),
       ...(scene.presenterLayout === undefined ? {} : { presenterLayout: scene.presenterLayout }),
-      ...(scene.theme === undefined ? {} : { theme: scene.theme }),
+      ...(scene.theme === undefined ? {} : { theme: scene.theme as NonNullable<ScriptVisualScene['theme']> }),
       ...(scene.brandMark === undefined ? {} : { brandMark: scene.brandMark }),
+      ...(svg === undefined ? {} : { svg }),
       items };
   });
   if (resolve) {

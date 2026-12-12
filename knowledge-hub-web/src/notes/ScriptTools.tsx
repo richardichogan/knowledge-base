@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Tooltip } from '@carbon/react';
-import { Add, ApplicationWeb, Erase, Launch, MagicWand, Pause, PlayFilled, PresentationFile, Renew, StopFilled, TextColor, Time, UserAvatar, View } from '@carbon/icons-react';
+import { Add, ApplicationWeb, ColorPalette, Erase, Launch, MagicWand, Pause, PlayFilled, PresentationFile, Renew, StopFilled, TextColor, Time, UserAvatar, View } from '@carbon/icons-react';
 import type { BlockNoteEditor } from '@blocknote/core';
 import type { editorSchema } from './editorSchema';
 import { SCRIPT_COLOURS } from '../features/podcasts/scriptAnnotations';
@@ -14,6 +14,8 @@ import { readSectionVisuals } from '../../../knowledge-hub-backend/src/utils/scr
 import { useScriptVisualJobs } from './ScriptVisualJobs';
 import { createScriptCueMarkerPlugin, scriptCueMarkerKey } from './scriptCueMarkers';
 import { confirmDialog } from '../services/appDialogs';
+import { api } from '../services/api';
+import { describeApiError, requireApiData } from '../services/apiError';
 import { setScriptVideoMode, useScriptVideoState } from '../features/autocue/scriptVideoState';
 
 type Editor = BlockNoteEditor<typeof editorSchema.blockSchema, typeof editorSchema.inlineContentSchema, typeof editorSchema.styleSchema>;
@@ -39,6 +41,7 @@ export function ScriptTools({ editor, disabled, ready, noteId, save, onPresent, 
   const [colour, setColour] = useState('');
   const [sectionError, setSectionError] = useState<string | null>(null);
   const [openingVisuals, setOpeningVisuals] = useState(false);
+  const [resettingLook, setResettingLook] = useState(false);
   const [presenterLayout, setPresenterLayout] = useState(false);
   const [visualTheme, setVisualTheme] = useState<ScriptTheme>('carbon');
   const [hasVisuals, setHasVisuals] = useState(false);
@@ -220,8 +223,10 @@ export function ScriptTools({ editor, disabled, ready, noteId, save, onPresent, 
                 action: 'set_script_visuals' as const, sectionId: block.id,
                 expectedVisuals: block.props.scriptVisuals,
                 visuals: { ...visuals, scenes: visuals.scenes.map(scene => {
-                  const { theme: _previous, ...rest } = scene;
-                  return theme ? { ...rest, theme } : rest;
+                  // A drawn slide exists only in Freeform; other themes render the scene's structured content.
+                  const { theme: _previous, svg, ...rest } = scene;
+                  const kept = theme === 'freeform' && svg ? { ...rest, svg } : rest;
+                  return theme ? { ...kept, theme } : kept;
                 }) },
                 summary: `Use the ${SCRIPT_THEME_LABELS[chosen]} visual theme`,
               }] : [];
@@ -238,7 +243,11 @@ export function ScriptTools({ editor, disabled, ready, noteId, save, onPresent, 
             // Restyling keeps each scene's existing diagram; the pack's layouts need Ariadne to redesign the content.
             if (theme === 'imagine' && edits.length) {
               void confirmDialog('The Imagine theme is applied to your existing scenes. Ask Ariadne to redesign every section in the Imagine pack layouts (tables, cards, KPIs, roadmap and more)? Her slides go into the script when she finishes, and History keeps the current version.',
-                { title: 'Redesign in Imagine layouts', confirmLabel: 'Redesign' }).then(confirmed => { if (confirmed) visualJobs.generate(true); });
+                { title: 'Redesign in Imagine layouts', confirmLabel: 'Redesign' }).then(confirmed => { if (confirmed) visualJobs.generate('imagine'); });
+            }
+            if (theme === 'freeform' && edits.length) {
+              void confirmDialog('Freeform slides are drawn by Ariadne in the shared Freeform look. Ask her to redesign every section now? Until then your existing scenes keep their current drawing. Her slides go into the script when she finishes, and History keeps the current version.',
+                { title: 'Redesign in Freeform', confirmLabel: 'Redesign' }).then(confirmed => { if (confirmed) visualJobs.generate('freeform'); });
             }
           } catch (error) {
             setSectionError(error instanceof Error ? error.message : 'Could not change the visual theme.');
@@ -247,6 +256,21 @@ export function ScriptTools({ editor, disabled, ready, noteId, save, onPresent, 
         {SCRIPT_THEMES.map(item => <option key={item} value={item}>{SCRIPT_THEME_LABELS[item]}</option>)}
       </select>
     </label>
+    {visualTheme === 'freeform' && <ScriptToolButton type="button" className="kh-btn-ghost"
+      title={resettingLook ? 'Clearing the Freeform look…' : 'New Freeform look'} aria-label="New Freeform look"
+      aria-busy={resettingLook} disabled={disabled || resettingLook} onClick={() => {
+        void confirmDialog('Every Freeform script shares one look. Ariadne will invent a new look the next time Freeform visuals are generated, and every Freeform script then uses it when its visuals are regenerated. Your Freeform guidelines are kept.',
+          { title: 'New Freeform look for every script', confirmLabel: 'New look', tone: 'danger' }).then(async confirmed => {
+          if (!confirmed) return;
+          setResettingLook(true); setSectionError(null);
+          try {
+            const current = requireApiData(await api.getFreeformDesign());
+            requireApiData(await api.resetFreeformDesign(current.revision));
+          } catch (error) {
+            setSectionError(describeApiError(error));
+          } finally { setResettingLook(false); }
+        });
+      }}><ColorPalette size={18} aria-hidden="true" /></ScriptToolButton>}
     <label className="kh-script-tools__style kh-script-tools__video">Video
       <select aria-label="Presenter video mode" value={video.mode}
         disabled={videoBusy || video.loading || (!presenterLayout && video.mode !== 'camera')}
@@ -285,7 +309,7 @@ export function ScriptTools({ editor, disabled, ready, noteId, save, onPresent, 
     {shows.presentation && <>
     <ScriptToolButton type="button" className="kh-btn-ghost" title={designing ? 'Ariadne is designing visuals…' : 'Generate visuals'}
       aria-label={designing ? 'Ariadne is designing visuals' : 'Generate visuals'} aria-busy={designing}
-      disabled={disabled || designing} onClick={() => { visualJobs.generate(visualTheme === 'imagine'); }}>{designing ? <Renew size={18} aria-hidden="true" /> : <MagicWand size={18} aria-hidden="true" />}</ScriptToolButton>
+      disabled={disabled || designing} onClick={() => { visualJobs.generate(visualTheme); }}>{designing ? <Renew size={18} aria-hidden="true" /> : <MagicWand size={18} aria-hidden="true" />}</ScriptToolButton>
     <ScriptToolButton type="button" className="kh-btn-ghost" title={visualJobs.loading ? 'Loading visual results…' : 'Review visuals'}
       aria-label="Review visuals" disabled={!visualJobs.hasResult} onClick={visualJobs.review}><View size={18} aria-hidden="true" /></ScriptToolButton>
     <ScriptToolButton type="button" className="kh-btn-ghost" title={openingVisuals ? 'Opening browser visuals…' : 'Open browser visuals'} aria-label="Open browser visuals"

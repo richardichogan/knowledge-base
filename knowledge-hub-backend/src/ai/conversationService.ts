@@ -210,6 +210,7 @@ const NOTE_EDIT_MAX_TOKENS = 14_000;
 const WRITE_TOOLS = new Set([...WORK_WRITE_TOOLS, ...BUILD_WRITE_TOOLS, ...USE_CASE_WRITE_TOOLS, ...DESIGN_READINESS_WRITE_TOOLS, 'apply_diagram_candidate', 'generate_project_progress_review', 'update_podcast_script', 'replace_podcast_youtube_link', 'save_design_documents', 'set_content_plan', 'create_task', 'update_task', 'create_note_draft', 'create_spark', 'propose_note_edit', 'propose_map_changes', 'propose_local_file_write', 'remember', 'update_memory', 'create_feature_guidance', 'forget_memory', 'save_output', 'manage_scheduled_jobs', 'manage_publishing_feeds', 'manage_goals', 'manage_proactive', 'manage_decide_queue', 'refresh_discover_picks', 'hand_off_to_specialist', 'import_meeting_list', 'create_design', 'create_image', ...ASSET_WRITE_TOOLS]);
 WRITE_TOOLS.add('design_script_visuals');
 WRITE_TOOLS.add('apply_script_visuals');
+WRITE_TOOLS.add('update_freeform_look');
 WRITE_TOOLS.add('publish_blog_note');
 WRITE_TOOLS.add('propose_watchlist_update');
 WRITE_TOOLS.add('propose_shared_watchlist_draft_update');
@@ -602,7 +603,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     .filter(t => !explicitlyExcludedPage || ![
       ...DESIGN_CHAT_TOOLS.map(tool => tool.function.name), ...PODCAST_CHAT_TOOLS.map(tool => tool.function.name),
       ...BUILD_CHAT_TOOLS.map(tool => tool.function.name), ...USE_CASE_CHAT_TOOLS.map(tool => tool.function.name),
-      'propose_note_edit', 'read_note_layout', 'read_script_visuals', 'design_script_visuals', 'apply_script_visuals',
+      'propose_note_edit', 'read_note_layout', 'read_script_visuals', 'design_script_visuals', 'apply_script_visuals', 'read_freeform_look', 'update_freeform_look',
       'propose_map_changes', 'read_open_watchlist_draft',
     ].includes(t.function.name))
     .filter(t => hooks.allowedTools === undefined || hooks.allowedTools.includes(t.function.name))
@@ -616,7 +617,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     .filter((t) => t.function.name !== 'read_open_watchlist_draft' || pageContext?.type === 'watchlist' && !!pageContext.watchlistDraft)
     .filter((t) => !['publish_blog_note', 'read_note_blog_publication'].includes(t.function.name) || noteOpen && !design && !toolContext.podcastOwner)
     .filter((t) => !discussionOnly || t.function.name !== 'propose_note_edit')
-    .filter((t) => !['read_script_visuals', 'design_script_visuals', 'apply_script_visuals'].includes(t.function.name) || noteOpen && !design && !toolContext.podcastOwner)
+    .filter((t) => !['read_script_visuals', 'design_script_visuals', 'apply_script_visuals', 'read_freeform_look', 'update_freeform_look'].includes(t.function.name) || noteOpen && !design && !toolContext.podcastOwner)
     .filter((t) => t.function.name !== 'propose_map_changes' || mapOutlineResult !== null);
   const catalog = new ToolCatalog(permittedTools);
   catalog.loadPermitted(['read_skills']);
@@ -639,7 +640,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     ...(pageContext?.type === 'watchlist' && pageContext.watchlistDraft ? ['read_open_watchlist_draft'] : []),
     ...(pageContext?.type === 'watchlist' ? ['read_shared_watchlist_draft', 'propose_shared_watchlist_draft_update', 'propose_watchlist_update'] : []),
     ...(openDiagram ? ['update_diagram', 'set_diagram_projects', 'hand_off_to_specialist', 'check_specialist_jobs', 'apply_diagram_candidate'] : []),
-    ...(noteOpen ? ['propose_note_edit', 'read_note_layout', 'read_note_blog_publication', 'read_script_visuals', 'design_script_visuals', 'apply_script_visuals', 'attach_document_to_note', 'detach_document_from_note'] : []),
+    ...(noteOpen ? ['propose_note_edit', 'read_note_layout', 'read_note_blog_publication', 'read_script_visuals', 'design_script_visuals', 'apply_script_visuals', 'read_freeform_look', 'update_freeform_look', 'attach_document_to_note', 'detach_document_from_note'] : []),
     ...(mapOutlineResult ? ['propose_map_changes'] : []),
     ...(design ? ['save_design_documents'] : []),
     ...(toolContext.podcastOwner ? ['update_podcast_script'] : []),

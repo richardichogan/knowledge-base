@@ -1001,6 +1001,48 @@ function arrowHead(end, tip) {
         { duration: sectionChange ? 700 : ENTRANCE_MS, delay: sectionChange ? 300 : 200, easing: EASE, fill: 'backwards' });
     }
   }
+  // Freeform slides arrive as Ariadne's own SVG, already allowlisted by the protocol parser. The parsed DOM is checked
+  // again before drawing so nothing active (script, handlers, foreign content, outside references) can reach the page.
+  const FREEFORM_BLOCKED = new Set(['script', 'style', 'foreignobject', 'image', 'iframe', 'a', 'animate', 'set', 'animatemotion', 'animatetransform', 'feimage']);
+  function freeformDrawing(markup) {
+    if (typeof markup !== 'string' || !markup) return null;
+    const parsed = new DOMParser().parseFromString(markup, 'image/svg+xml');
+    const root = parsed.documentElement;
+    if (!root || root.localName !== 'svg' || root.namespaceURI !== 'http://www.w3.org/2000/svg' || parsed.querySelector('parsererror')) return null;
+    for (const element of [root, ...root.querySelectorAll('*')]) {
+      if (element.namespaceURI !== 'http://www.w3.org/2000/svg' || FREEFORM_BLOCKED.has(element.localName.toLowerCase())) return null;
+      for (const attribute of [...element.attributes]) {
+        const name = attribute.name.toLowerCase();
+        const value = attribute.value;
+        if (name.startsWith('on') || name === 'style') return null;
+        if ((name === 'href' || name === 'xlink:href') && !/^#[\w-]+$/.test(value)) return null;
+        if (/javascript:|data:|expression\(|@import/i.test(value) || /url\(\s*['"]?(?!#)/i.test(value)) return null;
+      }
+    }
+    const drawing = document.importNode(root, true);
+    drawing.setAttribute('width', '1600');
+    drawing.setAttribute('height', '900');
+    drawing.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+    return drawing;
+  }
+  function setFreeformReveals(frame, revealed) {
+    frame.querySelectorAll('[data-reveal]').forEach(element => {
+      const hidden = Number(element.getAttribute('data-reveal')) > revealed;
+      element.classList.toggle('freeform__pending', hidden);
+      element.setAttribute('aria-hidden', String(hidden));
+    });
+  }
+  function freeformScene(scene, revealed) {
+    const drawing = freeformDrawing(scene.svg);
+    if (!drawing) { legacy(scene, revealed); return; }
+    const frame = document.createElement('div');
+    frame.className = 'freeform';
+    frame.setAttribute('role', 'img');
+    frame.setAttribute('aria-label', [scene.title, ...scene.items.map(item => item.label)].filter(Boolean).join('. '));
+    frame.append(drawing);
+    layer.append(frame);
+    setFreeformReveals(frame, revealed);
+  }
   function render(packet) {
     if (!packet || typeof packet !== 'object') return;
     const scene = packet.scene;
@@ -1015,6 +1057,9 @@ function arrowHead(end, tip) {
     presenterVideo.update(presenter, packet.video);
     slide.classList.toggle('visual-slide--presenter', presenter);
     slide.classList.toggle('visual-slide--keynote', scene?.theme === 'keynote');
+    // A drawn Freeform slide paints the whole frame itself, including its own background.
+    const drawn = scene?.theme === 'freeform' && typeof scene.svg === 'string' && !!scene.svg;
+    slide.classList.toggle('visual-slide--freeform', drawn);
     const imagine = scene?.theme === 'imagine';
     // A typographic title becomes the deck's blue section divider; image headers keep the light stage.
     const divider = imagine && scene.template === 'title' && !scene.composition?.imageTreatment
@@ -1031,12 +1076,13 @@ function arrowHead(end, tip) {
     copyright.textContent = imagine ? `\u00a9 ${new Date().getFullYear()} IBM Corporation` : '';
     presentationTitle.textContent = packet.presentationTitle || '';
     pageNumber.textContent = total && page ? `${pad(page)} / ${pad(total)}` : '';
-    footer.hidden = !scene;
-    progress.hidden = !scene || !total || !page;
+    footer.hidden = !scene || drawn;
+    progress.hidden = !scene || drawn || !total || !page;
     progressFill.style.transform = `scaleX(${total ? Math.min(1, page / total) : 0})`;
     wantsMotion = packet.animate !== false;
     setLive();
     if (signature === key) {
+      if (drawn) { const frame = layer?.querySelector('.freeform'); if (frame) { setFreeformReveals(frame, packet.revealed); return; } }
       if (scene?.template === 'close') { setCloseMarks(packet.revealed); return; }
       if (scene?.composition?.deck) { const deck = layer?.querySelector('.deck'); if (deck) setDeckReveals(deck, packet.revealed, wantsMotion); return; }
       if (scene?.composition) { setReveals(packet.revealed, wantsMotion); return; }
@@ -1062,7 +1108,10 @@ function arrowHead(end, tip) {
     openingDelay = transition ? sectionChange ? 420 : 320 : 0;
     replaceLayer(transition, !!scene, sectionChange);
     if (!scene) return;
-    if (scene.template === 'close') {
+    if (drawn) {
+      freeformScene(scene, packet.revealed);
+      return;
+    } else if (scene.template === 'close') {
       closeScene(scene, packet.revealed);
     } else if (scene.composition?.imageTreatment || scene.template === 'title' && (!scene.composition || scene.composition.nodes.length === 0)) {
       titleScene(scene, page);

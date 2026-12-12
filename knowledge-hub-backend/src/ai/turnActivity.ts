@@ -51,6 +51,8 @@ const LABELS: Record<string, string> = {
   set_script_directions: 'Updating presenter directions',
   design_script_visuals: 'Queuing Ariadne’s background visual design',
   apply_script_visuals: 'Applying reviewed script visuals',
+  read_freeform_look: 'Reading the shared Freeform look',
+  update_freeform_look: 'Updating the shared Freeform look',
   propose_map_changes: 'Drafting changes to the canvas',
   remember: 'Saving to memory',
   save_output: 'Saving to Outputs',

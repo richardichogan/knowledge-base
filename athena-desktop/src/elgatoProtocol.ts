@@ -1,5 +1,6 @@
 import { DEMO_STEPS, type DemoStep } from './demoSteps';
 import { parseVisualDeck } from './visualDeck';
+import { parseFreeformSvg } from './freeformSvg';
 export const ELGATO_PORT = 43129;
 export const COMMANDS = [
   'open-athena', 'new-note', 'new-diagram', 'speak', 'present-note',
@@ -47,8 +48,10 @@ export interface PresentationVisualScene {
   composition?: VisualComposition;
   presenterLayout?: boolean;
   brandMark?: 'ibm-8bar';
-  /** Renderer skin. Absent = Carbon dark; 'keynote' = navy gradient with gold accents; 'imagine' = light IBM deck stage with the IBM | Microsoft lockup. */
-  theme?: 'keynote' | 'imagine';
+  /** Renderer skin. Absent = Carbon dark; 'keynote' = navy gradient with gold accents; 'imagine' = light IBM deck stage with the IBM | Microsoft lockup; 'freeform' = Ariadne's shared look. */
+  theme?: 'keynote' | 'imagine' | 'freeform';
+  /** Freeform only: the whole slide drawn as one allowlisted SVG; elements with data-reveal appear on that reveal. */
+  svg?: string;
   /** Index of the script section the scene belongs to; a change of section lengthens the visual cross-fade. */
   section?: number;
 }
@@ -296,7 +299,9 @@ export function parsePresentationVisuals(value: unknown, length: number): Presen
     if (imageUrl && !/^https:\/\//i.test(imageUrl)) throw new Error('Invalid presentation image URL.');
     if (scene.layout !== undefined && !['hero', 'split', 'diagram'].includes(String(scene.layout))) throw new Error('Invalid presentation layout.');
     if (scene.presenterLayout !== undefined && typeof scene.presenterLayout !== 'boolean') throw new Error('Invalid presenter layout.');
-    if (scene.theme !== undefined && scene.theme !== 'keynote' && scene.theme !== 'imagine') throw new Error('Invalid visual theme.');
+    if (scene.theme !== undefined && scene.theme !== 'keynote' && scene.theme !== 'imagine' && scene.theme !== 'freeform') throw new Error('Invalid visual theme.');
+    if (scene.svg !== undefined && (scene.theme !== 'freeform' || scene.composition !== undefined || scene.artwork !== undefined)) throw new Error('A drawn slide needs the Freeform theme, without a composition or artwork.');
+    const svg = scene.svg === undefined ? undefined : parseFreeformSvg(scene.svg, scene.items.length);
     if (scene.brandMark !== undefined && (scene.brandMark !== 'ibm-8bar' || template !== 'close')) throw new Error('Invalid closing brand mark.');
     if (scene.section !== undefined && (typeof scene.section !== 'number' || !Number.isSafeInteger(scene.section) || scene.section < 0)) throw new Error('Invalid presentation section.');
     const composed = scene.composition === undefined ? undefined
@@ -310,6 +315,7 @@ export function parsePresentationVisuals(value: unknown, length: number): Presen
       ...(scene.layout === undefined ? {} : { layout: scene.layout as NonNullable<PresentationVisualScene['layout']> }),
       ...(scene.presenterLayout === undefined ? {} : { presenterLayout: scene.presenterLayout }),
       ...(scene.theme === undefined ? {} : { theme: scene.theme }),
+      ...(svg === undefined ? {} : { svg }),
       ...(scene.brandMark === undefined ? {} : { brandMark: scene.brandMark }),
       ...(scene.section === undefined ? {} : { section: scene.section as number }),
       at: at(scene.at), items: scene.items.map((raw: unknown) => {

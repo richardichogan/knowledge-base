@@ -31,9 +31,9 @@ export function scriptKindShows(kind: ScriptKind): { presentation: boolean; demo
   return { presentation: kind === 'presentation' || kind === 'presentation-demo', demo: kind === 'demo' || kind === 'presentation-demo' };
 }
 
-export const SCRIPT_THEMES = ['carbon', 'keynote', 'imagine'] as const;
+export const SCRIPT_THEMES = ['carbon', 'keynote', 'imagine', 'freeform'] as const;
 export type ScriptTheme = typeof SCRIPT_THEMES[number];
-export const SCRIPT_THEME_LABELS: Record<ScriptTheme, string> = { carbon: 'Carbon', keynote: 'Keynote', imagine: 'Imagine' };
+export const SCRIPT_THEME_LABELS: Record<ScriptTheme, string> = { carbon: 'Carbon', keynote: 'Keynote', imagine: 'Imagine', freeform: 'Freeform' };
 
 /**
  * The visual theme chosen in Script tools. Like the kind it is stored on the section headings, so it can be chosen

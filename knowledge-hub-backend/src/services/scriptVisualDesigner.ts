@@ -1,12 +1,13 @@
 import { getFoundryClient, type FoundryClient } from '../ai/foundryClient.js';
 import { NotFoundError, ValidationError } from '../types/errors.js';
-import { parseScriptVisuals, readSectionVisuals, scriptVisualSource, visualSourceBlocks, SCRIPT_VISUAL_SOURCE_BUDGET, SCRIPT_VISUAL_INSTRUCTION_LIMIT, VISUAL_GRAMMAR, type ScriptVisuals, type ScriptVisualScene, type VisualScriptBlock } from '../utils/scriptVisuals.js';
+import { parseScriptVisuals, readSectionVisuals, scriptVisualSource, visualSourceBlocks, visualSpokenText, SCRIPT_VISUAL_SOURCE_BUDGET, SCRIPT_VISUAL_INSTRUCTION_LIMIT, VISUAL_GRAMMAR, type ScriptVisuals, type ScriptVisualScene, type VisualScriptBlock } from '../utils/scriptVisuals.js';
 import { VISUAL_PATTERN_GUIDE } from '../utils/visualPatterns.js';
 import { VISUAL_DECK_GUIDE, VISUAL_DECK_LAYOUTS, visualDeckText } from '../utils/visualDeck.js';
 import { expandVisualRecipe, VISUAL_RECIPE_GUIDE, type VisualRecipeType } from '../utils/visualRecipes.js';
 import { PRESENTATION_VISUAL_PLAYBOOK } from '../utils/presentationPlaybook.js';
 import { graphicsRoute } from '../ai/modelChoices.js';
 import { generateScriptVisualImage } from './scriptVisualImages.js';
+import { designFreeformScriptVisuals, ensureFreeformDesign } from './freeformDesign.js';
 import { getDb } from '../db/db.js';
 import { findLinkTargets, linkPreview, resolveNoteLinks } from './noteLinks.js';
 import { readGraphAtlas } from './graphAtlas.js';
@@ -126,7 +127,9 @@ export async function designScriptVisuals(section: VisualScriptBlock, instructio
   graphNeighbours: ScriptVisualNeighbour[] = [], closing = false, priorDeckForms: ScriptVisualPriorForm[] = [],
   db: Pool = getDb(), excluded: ReadonlySet<string> = new Set(), scriptTheme?: ScriptVisualScene['theme'],
   /** Filled with the scenes designed as builds (scene id to build type), which the saved scene no longer records. */
-  recipeScenes: Map<string, VisualRecipeType> = new Map()): Promise<ScriptVisuals> {
+  recipeScenes: Map<string, VisualRecipeType> = new Map(),
+  /** Freeform only: the whole presentation's section titles, so each section continues one story. */
+  scriptOutline: string[] = []): Promise<ScriptVisuals> {
   const budget = AbortSignal.timeout(DESIGN_TIMEOUT_MS);
   signal = signal ? AbortSignal.any([signal, budget]) : budget;
   const blocks = visualSourceBlocks(section);
@@ -139,6 +142,12 @@ export async function designScriptVisuals(section: VisualScriptBlock, instructio
   const targetedSceneEdit = Boolean(existing?.scenes.some(scene => instruction.includes(scene.id)) || /\bscene\s+[a-z0-9_-]+/i.test(instruction));
   const spokenBlocks = await scriptVisualNarration(section, db, excluded);
   const linkedSubjects = await scriptVisualLinkedSubjects(db, section, excluded);
+  if (sectionTheme === 'freeform') {
+    const design = await ensureFreeformDesign(db, visualSpokenText(section.content).trim(), scriptOutline, signal);
+    return designFreeformScriptVisuals({ section, source, instruction, blocks, spokenBlocks,
+      supportingContext: { linkedSubjects, graphNeighbours }, existing, targetedSceneEdit, opening, closing,
+      outline: scriptOutline, priorScenes: priorDeckForms.map(form => `${form.sectionTitle}: ${form.sceneTitle}`), design }, signal);
+  }
   // The deck-wide limit on each layout is enforced below, so the designer is told which layouts are spent instead of having to count.
   const openLayouts = (used: Array<string | undefined>): string[] => VISUAL_DECK_LAYOUTS
     .filter(layout => used.filter(form => form === `deck:${layout}`).length < MAX_FORM_USES);

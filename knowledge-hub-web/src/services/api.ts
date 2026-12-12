@@ -1184,6 +1184,14 @@ export class KnowledgeHubApi {
     return (await this.client.post(`/api/notes/${encodeURIComponent(noteId)}/script-visuals/jobs`, { instruction })).data;
   }
 
+  async getFreeformDesign(): Promise<ApiResponse<{ system: unknown; guidelines: string; revision: number; updatedAt: string }>> {
+    return (await this.client.get('/api/notes/script-visuals/freeform-design')).data;
+  }
+
+  async resetFreeformDesign(expectedRevision: number): Promise<ApiResponse<{ system: unknown; guidelines: string; revision: number; updatedAt: string }>> {
+    return (await this.client.post('/api/notes/script-visuals/freeform-design/reset', { expectedRevision })).data;
+  }
+
   async listScriptVisualJobs(noteId: string): Promise<ApiResponse<AgentJob[]>> {
     return (await this.client.get('/api/agent-jobs', { params: { subjectType: 'script-visuals', subjectId: noteId, limit: 20 } })).data;
   }

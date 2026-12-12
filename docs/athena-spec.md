@@ -688,8 +688,8 @@ and keeps only the warning tone distinct, so saved scenes follow it too.
 
 The **Theme** control in Script tools sets one renderer skin on every scene of
 the script: **Carbon** (default, dark g100), **Keynote** (navy gradient, gold
-accent) or **Imagine** (the IBM Imagine Enterprise deck). A theme changes
-appearance only: layout, colour meanings, type scale, cues and motion are
+accent), **Imagine** (the IBM Imagine Enterprise deck) or **Freeform** (below). A theme changes
+appearance only, except Freeform: layout, colour meanings, type scale, cues and motion are
 shared. Ariadne never chooses a theme and carries the section's existing choice
 forward on redesign. The choice is also stored on the script's sections, as
 the kind is, so it can be made before any slides exist: a script with slides
@@ -707,6 +707,24 @@ lower left and the reversed lockup; image headers keep the light stage. The
 Imagine close scene omits the lower-right white IBM mark because the lockup
 already brands it. Imagine audience output requires Desktop's
 `scriptVisualImagineTheme` capability (0.1.32); the web preview needs no update.
+
+**Freeform** has no house style. Ariadne (on the graphics model) draws each slide as
+one SVG (viewBox 0 0 1600 900, under 60,000 characters) that paints the whole frame;
+`data-reveal="n"` on an element shows it when item n's cue is spoken. The markup is
+accepted only through an allowlist (`freeformSvg.ts`, mirrored in `athena-desktop/src`):
+no scripts, styles, event handlers, foreign content, images or outside references, and
+`href`/`url()` only to `#id`. Desktop re-checks the parsed DOM before drawing and falls
+back to the scene's structured content if it fails. All Freeform scripts share one
+look (`freeform_design_system`): Ariadne invents it on the first Freeform design and
+every later script reuses it, so the deck-wide style is consistent. **New Freeform
+look** in Script tools (shown only in Freeform, confirmed because it affects every
+script) clears it; the next Freeform design invents a new one. Richard's Freeform
+guidelines (empty until he approves rules) are given to Ariadne with the look. Athena
+reads both with `read_freeform_look` and changes guidelines, or resets the look after
+explicit confirmation, with `update_freeform_look` (revision-checked). Scene title and
+items stay the readable description of each drawing. Switching away from Freeform drops
+the drawings; switching to it offers a redesign. Audience output requires Desktop's
+`scriptVisualFreeformTheme` capability.
 
 Imagine is voice-led: the narration carries the argument and each scene
 supports it with one clear picture, within the same 30-word budget as the other
