@@ -88,6 +88,8 @@ export const env = {
   AZURE_OPENAI_DEPLOYMENT_GPT54: optionalWithDefault('AZURE_OPENAI_DEPLOYMENT_GPT54', 'gpt-5.4'),
   // 'responses' for deployments (e.g. gpt-6-astra) that only accept tools via the Responses API.
   AZURE_OPENAI_GPT54_API: optionalWithDefault('AZURE_OPENAI_GPT54_API', 'chat'),
+  // Graphics agents (script visuals, diagrams, design visuals): a Responses-API deployment on the reasoning endpoint/key.
+  AZURE_OPENAI_DEPLOYMENT_GRAPHICS: optionalWithDefault('AZURE_OPENAI_DEPLOYMENT_GRAPHICS', 'gpt-6.2-astra'),
   // Demo Designer screen reads; defaults to the reasoning deployment. Same endpoint/key.
   AZURE_OPENAI_DEPLOYMENT_SCREEN_READ: optional('AZURE_OPENAI_DEPLOYMENT_SCREEN_READ'),
   /** Internal screenshot service (kh-prod-shot): renders pages / mock-ups to images for Athena. */

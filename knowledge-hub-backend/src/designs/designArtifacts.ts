@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Pool, PoolClient } from 'pg';
 import { lockAgentAttempt } from '../agents/attempt.js';
 import { getFoundryClient } from '../ai/foundryClient.js';
+import { graphicsRoute } from '../ai/modelChoices.js';
 import { textToBlocks } from '../ai/markdownToNoteBlocks.js';
 import { AiError, ConflictError, NotFoundError, ValidationError } from '../types/errors.js';
 import { noteMarkdown } from '../services/noteMarkdown.js';
@@ -282,7 +283,7 @@ async function generateArtifactInner(db: Pool, id: string, instruction: unknown,
     : design.imagineDemo
     ? 'Athena is writing the IMAGINE scenario: starting records, worker actions, human handoffs, changed states, outcome and exception paths. Original documents are unchanged'
     : 'Athena is writing the Blueprint: overview, decisions, architecture, flow, data, screens, edge cases, delivery and the decisions it needs from you. Original documents are unchanged');
-  const raw = await getFoundryClient('design-visual').chatBulk([
+  const raw = await getFoundryClient('design-visual').chat('reasoning', [
    { role: 'system', content: `${blueprintAuthoringContract(design.imagineDemo && !definitionOnly)}
 ${WORKSTREAM_CONTEXT_GUIDANCE}
 ${definitionOnly ? WORKFORCE_DEFINITION_BOUNDARY : ''}
@@ -290,7 +291,7 @@ If a previous visual is supplied, keep region and decision IDs stable for unchan
 When the previous visual is not superseded, update it rather than rewriting it: keep its wording and region IDs where the sources are unchanged, and reflect every source change. The LAVISH RULES outrank stability: if the previous visual is table- or text-heavy, rebuild each section as illustrations, cards and folded detail. Always use the Blueprint sections in the contract; if the previous visual uses older regions (e.g. "At a glance", worked example), reorganise its content into those sections. Any table, data model, field list or screen description in the sources must appear in the visual: as an illustration plus module cards, with the full table in a collapsed <details> (usually in Data & properties), or as a mock screen (in Screens); never drop one.
 The optional brief adds direction; it cannot override the contract.` },
     { role: 'user', content },
-  ], VISUAL_TOKENS, VISUAL_TIMEOUT_MS, 'medium', { name: 'design_visual', schema: authoredSchema }, signal, { requireDedicatedRoute: true });
+  ], VISUAL_TOKENS, VISUAL_TIMEOUT_MS, signal, { name: 'design_visual', schema: authoredSchema }, graphicsRoute('medium'));
   signal?.throwIfAborted();
   onProgress('Checking the page: purpose and ask, actor-marked flow, walkthrough, decisions and source references');
   const { blueprint, removed } = parseAuthored(raw, sources);

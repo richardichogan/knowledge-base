@@ -5,7 +5,7 @@ import { VISUAL_PATTERN_GUIDE } from '../utils/visualPatterns.js';
 import { VISUAL_DECK_GUIDE, VISUAL_DECK_LAYOUTS, visualDeckText } from '../utils/visualDeck.js';
 import { expandVisualRecipe, VISUAL_RECIPE_GUIDE, type VisualRecipeType } from '../utils/visualRecipes.js';
 import { PRESENTATION_VISUAL_PLAYBOOK } from '../utils/presentationPlaybook.js';
-import { findModelChoice } from '../ai/modelChoices.js';
+import { graphicsRoute } from '../ai/modelChoices.js';
 import { generateScriptVisualImage } from './scriptVisualImages.js';
 import { getDb } from '../db/db.js';
 import { findLinkTargets, linkPreview, resolveNoteLinks } from './noteLinks.js';
@@ -233,12 +233,11 @@ Deck scenes carry no imagery: imageUrl "", imagePrompt "". Title and close scene
   };
   collect(section);
   collect(existing?.scenes);
-  const choice = findModelChoice('gpt-6-astra');
-  if (!choice?.route) throw new ValidationError('The configured Astra visual-design route is unavailable.');
+  const route = graphicsRoute();
   let plan: ScriptVisuals | undefined;
   for (let attempt = 0; attempt < PLAN_ATTEMPTS; attempt++) {
     const reply = await getFoundryClient('script-visual-designer').scoped({ persona: 'ariadne' })
-      .chat(choice.model, messages, PLAN_MAX_TOKENS, PLAN_TIMEOUT_MS, signal, undefined, choice.route);
+      .chat('reasoning', messages, PLAN_MAX_TOKENS, PLAN_TIMEOUT_MS, signal, undefined, route);
     try {
       const parsed: unknown = JSON.parse(reply.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
       const drafted: unknown = parsed && typeof parsed === 'object' && 'scenes' in parsed ? parsed.scenes : undefined;

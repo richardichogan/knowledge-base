@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import { getFoundryClient, type LlmMessage } from '../ai/foundryClient.js';
+import { graphicsRoute } from '../ai/modelChoices.js';
 import { getScreenImage, listScreens } from '../ai/chatScreens.js';
 import { getExcludedSources } from '../ai/contextUsage.js';
 import { scrubExcludedHistory } from './knowledge/historyScrub.js';
@@ -350,8 +351,8 @@ export async function runDiagramDesigner(context: SpecialistContext): Promise<Sp
   for (let attempt = 0; attempt < MAX_DESIGN_ATTEMPTS; attempt++) {
     signal.throwIfAborted();
     progress(attempt ? 'Correcting the specific structural or routing problem' : 'Composing groups, readable labels, primary flow and return paths');
-    const response = await client.chatWithTools('standard', messages, [DIAGRAM_PLAN_TOOL], MAX_OUTPUT,
-      { type: 'function', function: { name: DIAGRAM_PLAN_TOOL.function.name } }, undefined, signal);
+    const response = await client.chatWithTools('reasoning', messages, [DIAGRAM_PLAN_TOOL], MAX_OUTPUT,
+      { type: 'function', function: { name: DIAGRAM_PLAN_TOOL.function.name } }, undefined, signal, graphicsRoute());
     const call = response.toolCalls[0];
     if (response.finishReason === 'length' || response.toolCalls.length !== 1 || call?.function.name !== DIAGRAM_PLAN_TOOL.function.name) {
       throw new ValidationError('Ariadne did not return a complete diagram plan. No candidate was saved.');

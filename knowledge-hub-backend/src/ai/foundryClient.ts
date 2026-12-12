@@ -594,7 +594,7 @@ export class FoundryClient {
     const { endpoint, apiKey } = this.getConnection(model);
     const timeoutMs = timeoutMsOverride ?? this.getDefaultTimeoutMs(model);
     if (model === 'reasoning' && (route?.api ?? env.AZURE_OPENAI_GPT54_API) === 'responses') {
-      return this.requestViaResponses(model, deployment, endpoint, apiKey, messages, tools, maxTokens, toolChoice, timeoutMs, signal, jsonSchema);
+      return this.requestViaResponses(model, deployment, endpoint, apiKey, messages, tools, maxTokens, toolChoice, timeoutMs, signal, jsonSchema, route?.effort);
     }
     const url = `${endpoint}/openai/deployments/${deployment}/chat/completions?api-version=${env.AZURE_OPENAI_API_VERSION}`;
     const effort = this.chatReasoning(tools, deployment);
@@ -661,8 +661,9 @@ export class FoundryClient {
     timeoutMs: number,
     signal?: AbortSignal,
     jsonSchema?: LlmJsonSchema,
+    routeEffort?: ModelRoute['effort'],
   ): Promise<ChatCompletionResponse> {
-    const effort = this.chatReasoning(tools, deployment);
+    const effort = routeEffort ?? this.chatReasoning(tools, deployment);
     const body = {
       ...responsesBody(deployment, messages, tools, maxTokens, toolChoice),
       ...(jsonSchema ? { text: { format: { type: 'json_schema', ...jsonSchema, strict: true } } } : {}),
@@ -671,15 +672,23 @@ export class FoundryClient {
     return this.traced(deployment, 'responses', body, async () => {
     let response: Response;
     try {
-      response = await fetch(`${endpoint}/openai/v1/responses`, {
-        method: 'POST',
+      const options = {
+        method: 'POST' as const,
         headers: {
           'Content-Type': 'application/json',
           ...(apiKey !== undefined && { 'api-key': apiKey }),
         } as Record<string, string>,
         body: JSON.stringify(body),
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
-      });
+      };
+      const url = `${endpoint}/openai/v1/responses`;
+      if (timeoutMs > NATIVE_FETCH_HEADERS_TIMEOUT_MS) {
+        // Native fetch has a separate five-minute headers deadline; AbortSignal alone cannot extend it.
+        const result = await requestHttp(url, { ...options, headersTimeout: timeoutMs, bodyTimeout: timeoutMs });
+        response = new Response(await result.body.text(), { status: result.statusCode, statusText: STATUS_CODES[result.statusCode] ?? '' });
+      } else {
+        response = await fetch(url, options);
+      }
     } catch (err) {
       const isTimeout = err instanceof Error && err.name === 'TimeoutError';
       throw isTimeout

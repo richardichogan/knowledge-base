@@ -13,6 +13,13 @@ import { env } from '../config/env.js';
 export interface ModelRoute {
   deployment: string;
   api: 'chat' | 'responses';
+  /** Reasoning effort for this route's Responses calls; omitted uses the caller's default. */
+  effort?: 'low' | 'medium' | 'high';
+}
+
+/** The route every graphics agent (presentation visuals, diagrams, design visuals) designs on. */
+export function graphicsRoute(effort?: ModelRoute['effort']): ModelRoute {
+  return { deployment: env.AZURE_OPENAI_DEPLOYMENT_GRAPHICS, api: 'responses', ...(effort ? { effort } : {}) };
 }
 
 export interface ModelChoice {
