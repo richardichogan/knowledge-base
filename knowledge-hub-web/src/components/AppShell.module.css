@@ -1,0 +1,10 @@
+/* AppShell — layout uses Carbon's built-in Header positioning.
+   Topnav sits immediately below the fixed Header (3rem = 48px). */
+
+/* Full-width content area — no sidebar needed */
+.main {
+  flex: 1;
+  overflow-y: auto;
+  padding: 24px;
+  background: var(--color-background);
+}

@@ -1,0 +1,12 @@
+**
+!screenshot-service/
+!screenshot-service/Dockerfile
+!screenshot-service/package*.json
+!screenshot-service/server.mjs
+!screenshot-service/slideFit.mjs
+!athena-desktop/
+!athena-desktop/assets/
+!athena-desktop/assets/visual*.js
+!athena-desktop/assets/visuals.css
+!athena-desktop/assets/fonts/
+!athena-desktop/assets/fonts/*

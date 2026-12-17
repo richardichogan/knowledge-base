@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en-GB" spellcheck="true">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <link rel="icon" type="image/png" href="/athena/ribbon-favicon.png" />
+    <link rel="apple-touch-icon" href="/athena/png/athena-app-icon-180.png" />
+    <link rel="manifest" href="/manifest.json" />
+    <meta name="theme-color" content="#161616" />
+    <title>Athena</title>
+    <script>
+      // Register the (no-op, network-passthrough) service worker so Android
+      // Chrome's PWA install criteria are met, after first clearing out any
+      // old/stale registration from a previous deployment.
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.getRegistrations().then(function (regs) {
+          regs.forEach(function (r) {
+            if (!r.active || r.active.scriptURL.indexOf('/sw.js') === -1) r.unregister();
+          });
+        });
+        window.addEventListener('load', function () {
+          navigator.serviceWorker.register('/sw.js').catch(function () {});
+        });
+      }
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script defer src="/athena/athena-ribbon.js?v=20261025"></script>
+    <script defer src="/athena/atlas-graph.js?v=20261023"></script>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

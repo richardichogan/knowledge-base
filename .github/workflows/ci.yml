@@ -1,0 +1,97 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: knowledge-hub-backend/package-lock.json
+      - run: npm ci
+        working-directory: knowledge-hub-backend
+      - name: Check cross-package imports, router dependencies and cycles
+        run: node scripts/check-source-boundaries.mjs
+      - name: Check boundary detection, test registration and selection
+        run: node --test scripts/source-boundaries.test.mjs scripts/isolated-test-files.test.mjs scripts/release-manifest.test.mjs
+      - run: npm run typecheck
+        working-directory: knowledge-hub-backend
+      - name: Type-check backend scripts and regression proofs without running them
+        run: npx --no-install tsc --noEmit -p tsconfig.proofs.json
+        working-directory: knowledge-hub-backend
+      - run: npm run build
+        working-directory: knowledge-hub-backend
+      - run: npm run lint:check
+        working-directory: knowledge-hub-backend
+      - run: npm run test:isolated
+        working-directory: knowledge-hub-backend
+  frontend:
+    name: Frontend checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            knowledge-hub-backend/package-lock.json
+            knowledge-hub-web/package-lock.json
+      - run: npm ci
+        working-directory: knowledge-hub-backend
+      - run: npm ci
+        working-directory: knowledge-hub-web
+      - run: npm run typecheck
+        working-directory: knowledge-hub-web
+      - name: Type-check web regression proofs
+        run: npx --no-install tsc --noEmit -p tests/tsconfig.json
+        working-directory: knowledge-hub-web
+      - run: npm run build
+        working-directory: knowledge-hub-web
+      - run: npm run lint:check
+        working-directory: knowledge-hub-web
+      - run: npm run test:isolated
+        working-directory: knowledge-hub-web
+  browser:
+    name: Browser checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            knowledge-hub-backend/package-lock.json
+            knowledge-hub-web/package-lock.json
+      - run: npm ci
+        working-directory: knowledge-hub-backend
+      - run: npm ci
+        working-directory: knowledge-hub-web
+      - name: Check browser viewport scope
+        run: node --test scripts/browser-viewports.test.mjs
+      - name: Run isolated browser journeys
+        working-directory: knowledge-hub-web
+        env:
+          TODAY_BROWSER_PATH: /usr/bin/google-chrome
+          TODAY_ARTIFACT_DIR: ${{ runner.temp }}/athena-browser-artifacts
+        run: node ../scripts/run-browser-checks.mjs --modes=navigation,discover,today,note-recovery,note-history,markdown-export,note-links,watchlists,chat,share-email
+      - name: Upload browser diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-diagnostics
+          path: ${{ runner.temp }}/athena-browser-artifacts
+          if-no-files-found: ignore
+          retention-days: 7

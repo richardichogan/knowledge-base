@@ -1,0 +1,38 @@
+[
+  {
+    "id": "example-work",
+    "name": "Example Work Project",
+    "colour": "blue",
+    "category": "work",
+    "description": "An example work project. Replace this file with your own projects before seeding.",
+    "gitlabPaths": [],
+    "githubRepos": [],
+    "links": [],
+    "tags": ["example", "work"],
+    "priority": "high"
+  },
+  {
+    "id": "example-blog",
+    "name": "Example Blog",
+    "colour": "teal",
+    "category": "personal",
+    "description": "An example personal blog project.",
+    "gitlabPaths": [],
+    "githubRepos": ["your-account/your-blog"],
+    "links": [],
+    "tags": ["example", "content"],
+    "priority": "medium"
+  },
+  {
+    "id": "example-side-project",
+    "name": "Example Side Project",
+    "colour": "purple",
+    "category": "side-hustle",
+    "description": "An example side project.",
+    "gitlabPaths": ["your-group/your-side-project"],
+    "githubRepos": [],
+    "links": [],
+    "tags": ["example"],
+    "priority": "low"
+  }
+]

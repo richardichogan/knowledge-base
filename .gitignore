@@ -1,0 +1,41 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+.vite/
+
+# Environment files — never commit secrets
+.env
+.env.local
+.env.*.local
+
+# macOS
+.DS_Store
+
+# Logs
+*.log
+npm-debug.log*
+
+# Editor
+.vscode/settings.json
+
+# Azure deploy artefacts
+*.zip
+.azure/
+
+# Local tool caches
+.impeccable/hook.cache.json
+
+# Deployment scripts — contain environment-specific config, never push
+scripts/deploy-*.sh
+scripts/provision.sh
+scripts/setup-auth.sh
+scripts/migrate-data-to-prod.sh
+scripts/.env.deploy
+
+node_modules_backup/
+
+# Athena Desktop build output
+athena-desktop/build/
+athena-desktop/release/

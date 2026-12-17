@@ -1,0 +1,3 @@
+UPDATE publishing_feeds
+SET policy = jsonb_set(policy, '{hashtagWords}', '["Microsoft","GitHub","Copilot","Azure","OpenAI","Anthropic","Google","Amazon","AWS","Apple","Meta","Cloudflare","GitLab","Oracle","IBM","NVIDIA","Intel","Cisco","VMware","RedHat","Salesforce","Adobe","SAP","ServiceNow","Atlassian","Databricks","Dataverse","SharePoint","OneDrive","Teams","Outlook","Windows","Linux","Kubernetes","Docker","DevOps","PowerShell","TypeScript","JavaScript","Python","Java","Rust","DotNet","Entra","Purview","Intune","Dynamics","Fabric","Foundry","PowerBI","M365","MCP","GenAI","AI"]'::jsonb)
+WHERE id = 'bluesky' AND NOT (policy ? 'hashtagWords');

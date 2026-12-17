@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><title>Athena slide</title>
+<script>
+// Shell for one Freeform slide page in the browser output. It is served sandboxed, with a policy that allows no
+// network, and replaces itself with the page the visuals renderer sends.
+addEventListener('message', function (event) {
+  var data = event.data;
+  if (event.source !== parent || !data || data.type !== 'athena-slide' || typeof data.html !== 'string') return;
+  document.open(); document.write(data.html); document.close();
+});
+parent.postMessage({ type: 'athena-slide-shell' }, '*');
+</script>
