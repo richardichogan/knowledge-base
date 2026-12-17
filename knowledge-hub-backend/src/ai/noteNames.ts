@@ -4,6 +4,7 @@ import { applyNamedReferences, exactNamedTargets, isDistinctiveLinkTitle, linkHr
   namePattern, plainMentionText, type LinkTarget } from '../services/noteLinks.js';
 import { parseWriting, writeNoteInTransaction } from '../services/noteVersionService.js';
 import { contactTransaction, createNamedPerson } from '../services/people.js';
+import { meetingRoster, type Attendee, type MeetingRoster } from '../services/meetingRoster.js';
 import { saveCompanyInTransaction } from '../services/companies.js';
 import { ConflictError, NotFoundError, ValidationError } from '../types/errors.js';
 import type { Note } from '../types/index.js';
@@ -11,13 +12,15 @@ import { effectiveOperationalGuidance } from './operationalGuidance.js';
 import { getFoundryClient } from './foundryClient.js';
 
 export interface NoteName { type: 'person' | 'company'; name: string }
+type MatchKind = 'display-name' | 'first-name' | 'surname' | 'spelling';
+type NameTarget = LinkTarget & { matchedName?: string; matchKind?: MatchKind; attendeeMatch?: Attendee['via'] };
 interface Scan {
   signature: string; status: 'pending' | 'done' | 'failed'; candidates: NoteName[];
   dismissed: string[]; attempt: string; revision: number; stale: boolean;
 }
 interface NameView {
   revision: number; status: Scan['status'] | 'unchecked'; candidates: NoteName[];
-  signature: string; existing: LinkTarget[]; creation: 'owner-only';
+  signature: string; existing: NameTarget[]; attendees?: Attendee[]; creation: 'owner-only';
 }
 const CHUNK_SIZE = 24_000;
 const MAX_NAME = 200;
@@ -68,9 +71,76 @@ async function detect(db: Pool, id: string, attempt: string, text: string, guida
 
 const readScan = `SELECT *, updated_at < now() - interval '5 minutes' AS stale FROM note_name_suggestions WHERE note_id=$1`;
 const staleSuggestion = (): ConflictError => new ConflictError('The saved note or its suggestions changed. Refresh before trying again.', 'NOTE_NAMES_STALE');
-function writingText(content: string): string {
-  return plainMentionText(JSON.parse(parseWriting(content).contentJson) as unknown).join('\n')
+function writingText(blocks: unknown): string {
+  return plainMentionText(blocks).join('\n')
     .replace(/(?:https?:\/\/|www\.)\S+|(?<!\S)\S+@\S+/gi, '\n').trim();
+}
+
+const foldName = (value: string): string => value.trim().toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+
+/** Allow a doubled letter, one missing letter or a transposition, not arbitrary similar-sounding names. */
+function spellingVariant(a: string, b: string): boolean {
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  if (short.length < 5 || short[0] !== long[0] || long.length - short.length > 1) return false;
+  const singleLetters = (word: string): string => word.replace(/(\p{L})\1+/gu, '$1');
+  if (singleLetters(short) === singleLetters(long)) return true;
+  let i = 0;
+  while (i < short.length && short[i] === long[i]) i++;
+  if (short.length !== long.length) return short.slice(i) === long.slice(i + 1);
+  return short[i] === long[i + 1] && short[i + 1] === long[i] && short.slice(i + 2) === long.slice(i + 2);
+}
+
+function personMatch(key: string, label: string): MatchKind | undefined {
+  const full = foldName(label);
+  if (key === full) return 'display-name';
+  if (!/^[\p{L}\p{M}'’-]+$/u.test(key)) return;
+  const parts = full.split(/\s+/);
+  if (parts[0] === key) return 'first-name';
+  if (parts.at(-1) === key) return 'surname';
+  if (spellingVariant(key, parts[0]!)) return 'spelling';
+  return;
+}
+
+/** Only resolve grounded person mentions, never arbitrary words in the editor or organisation names. */
+export async function resolveNoteNameTargets(db: Pick<Pool, 'query'>, id: string, names: NoteName[], roster?: MeetingRoster): Promise<NameTarget[]> {
+  const exact = await exactNamedTargets(db, id, names.map(item => item.name));
+  const aliases = new Set(roster?.attendees.filter(attendee => attendee.via !== 'name'
+    && attendee.contacts.some(person => foldName(person.name) !== foldName(attendee.name))).map(attendee => foldName(attendee.name)));
+  const known = new Set(exact.map(target => target.title.toLowerCase()));
+  const unresolved = names.filter(item => item.type === 'person' && (!known.has(item.name.toLowerCase()) || aliases.has(foldName(item.name)))
+    && (roster || /^[\p{L}\p{M}'’-]+$/u.test(item.name)));
+  if (!unresolved.length) return exact;
+
+  const people = roster?.people ?? (await db.query<{ id: string; name: string }>(
+    'SELECT id::text, name FROM people ORDER BY lower(name), id')).rows;
+  const resolving = new Set(unresolved.map(item => item.name.toLowerCase()));
+  const targets: NameTarget[] = exact.filter(target => !resolving.has(target.title.toLowerCase()));
+  for (const { name } of unresolved) {
+    const key = foldName(name);
+    const matches = new Map<string, NameTarget>();
+    let best = 0;
+    const consider = (person: { id: string; name: string }, label: string, attendeeMatch?: Attendee['via']): void => {
+      const matchKind = personMatch(key, label);
+      if (!matchKind) return;
+      // Within each confidence level, only offer attendees when they can disambiguate a directory match.
+      const rank = (matchKind === 'display-name' ? 4 : matchKind === 'spelling' ? 0 : 2) + (attendeeMatch ? 1 : 0);
+      if (rank < best) return;
+      if (rank > best) { matches.clear(); best = rank; }
+      matches.set(person.id, { type: 'person', id: person.id, title: person.name, href: linkHref('person', person.id),
+        matchedName: name, matchKind, ...(attendeeMatch && { attendeeMatch }) });
+    };
+    for (const person of people) consider(person, person.name);
+    for (const attendee of roster?.attendees ?? []) {
+      for (const person of attendee.contacts) {
+        consider(person, person.name, attendee.via);
+        if (attendee.name !== person.name) consider(person, attendee.name, attendee.via);
+      }
+    }
+    for (const match of matches.values()) {
+      targets.push({ ...match, requiresClarification: matches.size > 1 || match.matchKind === 'spelling' });
+    }
+  }
+  return targets;
 }
 
 /** A chat read never starts a model request or mutates the cache. */
@@ -79,8 +149,12 @@ export async function noteNames(db: Pool, id: string, mode: 'read' | 'ensure' | 
     "SELECT content,revision FROM notes WHERE id=$1 AND status='active'", [id])).rows[0];
   if (!note) throw new NotFoundError('Note');
   if (namedLinkMode(note.content) !== 'live') return null;
-  const text = writingText(note.content);
+  const writing = parseWriting(note.content);
+  const blocks: unknown = JSON.parse(writing.contentJson);
+  const text = writingText(blocks);
   const view: NameView = { revision: note.revision, status: 'done', signature: '', candidates: [], existing: [], creation: 'owner-only' };
+  const roster = await meetingRoster(db, writing.contentType, blocks);
+  if (roster) view.attendees = roster.attendees.filter(attendee => attendee.contacts.length);
   if (!text) return view;
   const guidance = (await effectiveOperationalGuidance(db, 'think-note-names')).trim();
   if (!guidance) throw new ValidationError('Think name detection guidance is unavailable.');
@@ -112,8 +186,8 @@ export async function noteNames(db: Pool, id: string, mode: 'read' | 'ensure' | 
   view.status = row.status;
   if (row.status !== 'done') return view;
   const visible = row.candidates.filter(candidate => !row.dismissed.includes(candidate.name.toLowerCase()));
-  const existing = await exactNamedTargets(db, id, visible.map(candidate => candidate.name));
-  const known = new Set(existing.map(target => target.title.toLowerCase()));
+  const existing = await resolveNoteNameTargets(db, id, visible, roster);
+  const known = new Set(existing.map(target => (target.matchedName ?? target.title).toLowerCase()));
   view.candidates = visible.filter(candidate => !known.has(candidate.name.toLowerCase()));
   view.existing = existing;
   return view;
@@ -126,8 +200,9 @@ export function queueNoteNames(db: Pool, note: { id: string; content: string }):
 
 /** Only the authenticated editor calls this; it is not an Athena mutation tool. */
 export async function decideNoteName(db: Pool, id: string, input: Record<string, unknown>): Promise<{ note: Note; publish: boolean } | null> {
-  const { action, revision, signature, type, name } = input;
-  if ((action !== 'dismiss' && action !== 'create') || typeof revision !== 'number' || !Number.isSafeInteger(revision)
+  const { action, revision, signature, type, name, targetId } = input;
+  if ((action !== 'dismiss' && action !== 'create' && action !== 'link') || typeof revision !== 'number' || !Number.isSafeInteger(revision)
+    || (action === 'link' && (type !== 'person' || typeof targetId !== 'string' || !targetId))
     || typeof signature !== 'string' || typeof name !== 'string' || (type !== 'person' && type !== 'company')) {
     throw new ValidationError('Choose a current name suggestion.');
   }
@@ -143,13 +218,25 @@ export async function decideNoteName(db: Pool, id: string, input: Record<string,
       await client.query('UPDATE note_name_suggestions SET dismissed=array_append(dismissed,$2) WHERE note_id=$1', [id, name.toLowerCase()]);
       return null;
     }
-    const existing = await exactNamedTargets(client, id, [name]);
-    if (existing.length > 1 || (existing[0] && existing[0].type !== type)) throw staleSuggestion();
-    const record = existing[0] ?? (type === 'person' ? await createNamedPerson(client, name) : await saveCompanyInTransaction(client, { name }));
-    const target = { type, title: name, id: record.id, href: linkHref(type, record.id) } satisfies LinkTarget;
-    const wrapper = JSON.parse(saved.content) as { contentJson: string };
+    const wrapper = JSON.parse(saved.content) as { contentType: string; contentJson: string };
     const blocks: unknown = JSON.parse(wrapper.contentJson);
-    const linked = JSON.stringify(applyNamedReferences(blocks, [target]));
+    const roster = await meetingRoster(client, wrapper.contentType, blocks);
+    const existing = await resolveNoteNameTargets(client, id, [{ type, name }], roster);
+    let record: { id: string };
+    if (action === 'link') {
+      const selected = existing.find(target => target.type === 'person' && target.matchedName === name && target.id === targetId);
+      if (!selected) throw staleSuggestion();
+      record = selected;
+    } else {
+      if (existing.length > 1 || existing[0]?.matchedName || (existing[0] && existing[0].type !== type)) throw staleSuggestion();
+      record = existing[0] ?? (type === 'person' ? await createNamedPerson(client, name) : await saveCompanyInTransaction(client, { name }));
+    }
+    const target = { type, title: name, id: record.id, href: linkHref(type, record.id) } satisfies LinkTarget;
+    // Reserve longer detected names first: linking "Alex" must not change "Alex Green".
+    const longerNames = new Set([...scan.candidates, ...(roster?.attendees ?? [])].map(other => other.name));
+    const reserved = [...longerNames].filter(title => title.length > name.length && namePattern(name).test(title))
+      .map(title => ({ title, requiresClarification: true as const }));
+    const linked = JSON.stringify(applyNamedReferences(blocks, [target, ...reserved]));
     if (linked === JSON.stringify(blocks)) throw staleSuggestion();
     return writeNoteInTransaction(client, id, { expectedRevision: revision, content: JSON.stringify({ ...wrapper, contentJson: linked }) });
   });

@@ -1223,8 +1223,13 @@ Meeting. The web client sends only filenames the server has not already imported
 (at most five files and about 400,000 characters per run; a larger backlog
 continues on the next run). Mnemosyne, the Meeting Scribe, summarises the
 transcript (overview, decisions, actions, discussion, who said what) and the note
-holds that summary above the full timestamped transcript. Attendees who match
-exactly one saved person by name are linked as mentions; others stay as text.
+holds that summary above the full timestamped transcript. Think matches the
+attendee header against saved People IDs, email addresses and full names. A
+unique email match lets a Teams display name differ from the contact name.
+On import, that full display name links to the same contact throughout the
+meeting, including speaker labels, while retaining the source wording. A
+shared display name is not automatically assigned to either person. Short
+names and spelling variants remain suggestions for the owner.
 The project is inferred from the content and tags come from the normal
 auto-tagger. The filename is the identity: the note id derives from it, a file is
 imported once, and an existing note is never overwritten, even if the file later
@@ -1743,9 +1748,21 @@ Athena checks saved, unlinked writing separately, using editable **Think:
 people and organisations in notes** guidance. Migration 211 seeds that guidance
 and the per-note cache, not a backfill. The cache follows writing and guidance
 changes; a failed scan offers **Retry** without blocking the note. The suggestions
-bar offers **Create** and **Dismiss** for grounded, unknown names. Creation and
-linking all occurrences share a revision-checked transaction. A stale decision
-cannot create an orphan record. Dismissal persists across edits to this note
+bar offers **Create** and **Dismiss** for grounded, unknown names. For a detected
+person, Think checks the current People directory even on a cached scan. Exact
+titles take priority, then first names and surnames, then close first-name
+spellings. For equally strong matches, a meeting's attendees take precedence
+over other contacts. The roster is read from the saved header, including
+existing person mentions, not from email addresses in the discussion.
+Display names are local to that meeting. `read_note_layout` exposes matching
+attendee names, contact IDs and how they matched independently of dismissed
+suggestions. The bar shows the original mention and previews of the matching
+contacts instead of offering to create a duplicate. The owner chooses **Link
+all** or **Dismiss**; Think never guesses between contacts or rewrites a note
+on open. Linking checks the selected contact again, preserves the original
+wording and skips longer detected names. Creation and linking all occurrences
+share a revision-checked transaction. A stale decision cannot create an orphan
+record. Dismissal persists across edits to this note
 only, without changing the writing. Athena can inspect saved suggestions with
 `read_note_layout` but cannot approve or create these records in chat.
 

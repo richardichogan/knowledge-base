@@ -3,6 +3,7 @@ import { CANONICAL_UUID_PARAM_SQL } from '../db/uuidSql.js';
 import { NotFoundError, ValidationError } from '../types/errors.js';
 import { parseNoteContent } from '../utils/noteContent.js';
 import { parseWriting } from '../utils/noteWriting.js';
+import { meetingRoster } from './meetingRoster.js';
 
 export const LINK_TYPES = ['note', 'spark', 'diagram', 'project', 'task', 'usecase', 'article', 'person', 'company'] as const;
 export type LinkType = typeof LINK_TYPES[number];
@@ -120,7 +121,7 @@ function eligibleSpan(item: unknown): item is Record<string, unknown> & { text: 
 }
 
 /** Only plain inline writing is linked: existing links, code and embedded assets remain intact. */
-export function applyNamedReferences(value: unknown, targets: LinkTarget[]): unknown {
+export function applyNamedReferences(value: unknown, targets: (LinkTarget | { title: string; requiresClarification: true })[]): unknown {
   if (!targets.length) return value;
   if (Array.isArray(value)) {
     const output: unknown[] = [];
@@ -138,6 +139,11 @@ export function applyNamedReferences(value: unknown, targets: LinkTarget[]): unk
           reserved.push({ start, end });
           if (!target.requiresClarification) matches.push({ start, end, target });
         }
+      }
+      if (!matches.length) {
+        output.push(...run);
+        run = [];
+        return;
       }
       matches.sort((a, b) => a.start - b.start);
       const copy = (from: number, to: number): void => {
@@ -190,6 +196,16 @@ export async function linkNamedReferences(db: Pick<Pool, 'query'>, content: stri
   if (!Array.isArray(blocks)) throw new ValidationError('Named-reference linking requires valid note blocks.');
   const writing = plainMentionText(blocks).join('\n');
   const targets = await namedTargets(db, writing, exclude);
+  const attendees = (await meetingRoster(db, writingContent.contentType, blocks))?.attendees ?? [];
+  // A Teams display name belongs to this meeting only. Never auto-link a bare first name as an alias.
+  for (const attendee of attendees) {
+    const title = attendee.name;
+    const id = attendee.contacts[0]?.id;
+    if (!id || attendee.via !== 'email' || !/\S\s+\S/.test(title) || !isDistinctiveLinkTitle(title, true)) continue;
+    const ambiguous = attendees.some(other => other.name.toLowerCase() === title.toLowerCase()
+      && (other.contacts.length !== 1 || other.contacts[0]?.id !== id));
+    targets.unshift({ type: 'person', title, id, href: linkHref('person', id), requiresClarification: ambiguous });
+  }
   return JSON.stringify({ ...writingContent, ...(wrapped ?? {}), automaticNamedLinks: true, namedLinkVersion: 1,
     contentJson: JSON.stringify(applyNamedReferences(blocks, targets)) });
 }

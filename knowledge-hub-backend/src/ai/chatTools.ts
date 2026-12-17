@@ -1183,6 +1183,7 @@ export async function executeToolCall(
       });
       return { ...noteLayoutPage(saved.blocks, offset, limit, args['headingsOnly'] === true), script: saved.script,
         ...(names && { nameSuggestions: 'candidates' in names ? { ...names, candidates: names.candidates.slice(offset, offset + limit),
+          ...(names.attendees && { attendees: names.attendees.slice(offset, offset + limit), attendeeTotal: names.attendees.length }),
           total: names.candidates.length, existing: names.existing.slice(offset, offset + limit), existingTotal: names.existing.length } : names }),
         note: 'Saved layout only: numbers identify blocks for format_blocks and move_section. Pending unsaved editor changes are not included.' };
     }

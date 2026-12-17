@@ -112,9 +112,13 @@ export const NotesPage: React.FC = () => {
   const nameScan = useQuery<NoteNames | null>({
     queryKey: ['note-names', openDoc?.id, openDoc?.revision ?? 0], queryFn: skipToken,
   });
+  const savedNames = nameScan.isError ? undefined : nameScan.data;
   const nameContext = openDoc?.namedLinkVersion === 1 ? JSON.stringify({
-    revision: openDoc.revision ?? 0, status: nameScan.isError ? 'unavailable' : nameScan.data?.status ?? 'unchecked',
-    candidates: nameScan.data?.candidates.slice(0, 20), total: nameScan.data?.candidates.length,
+    revision: openDoc.revision ?? 0, status: nameScan.isError ? 'unavailable' : savedNames?.status ?? 'unchecked',
+    candidates: savedNames?.candidates.slice(0, 20), total: savedNames?.candidates.length,
+    existing: savedNames?.existing.slice(0, 20).map(({ type, id, title, matchedName, matchKind, attendeeMatch, requiresClarification }) =>
+      ({ type, id, title, matchedName, matchKind, attendeeMatch, requiresClarification })), existingTotal: savedNames?.existing.length,
+    attendees: savedNames?.attendees?.slice(0, 20), attendeeTotal: savedNames?.attendees?.length,
     creation: 'owner-only', location: 'Think suggestions bar', source: 'read_note_layout',
   }) : '';
   const [loadingNoteId, setLoadingNoteId] = useState<string | null>(null);

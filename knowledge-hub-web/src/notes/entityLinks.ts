@@ -2,9 +2,15 @@ export const ENTITY_LINK_TYPES = ['note', 'spark', 'diagram', 'project', 'task',
 export type EntityLinkType = typeof ENTITY_LINK_TYPES[number];
 export interface EntityLinkTarget { type: EntityLinkType; id: string; title: string; href: string; requiresClarification?: boolean }
 export interface NoteName { type: 'person' | 'company'; name: string }
+export type NoteNameDecision = (NoteName & { action: 'create' | 'dismiss' })
+  | { type: 'person'; name: string; action: 'link'; targetId: string };
+interface MeetingAttendee { name: string; contacts: { id: string; name: string }[]; via: 'email' | 'mention' | 'name' }
+export type NoteNameTarget = EntityLinkTarget & {
+  matchedName?: string; matchKind?: 'display-name' | 'first-name' | 'surname' | 'spelling'; attendeeMatch?: MeetingAttendee['via'];
+};
 export interface NoteNames {
   revision: number; status: 'pending' | 'done' | 'failed'; signature: string;
-  candidates: NoteName[]; existing: EntityLinkTarget[]; creation: 'owner-only';
+  candidates: NoteName[]; existing: NoteNameTarget[]; attendees?: MeetingAttendee[]; creation: 'owner-only';
 }
 export const ENTITY_LINK_LABELS: Record<EntityLinkType, string> = {
   note: 'Note', spark: 'Spark', diagram: 'Diagram', project: 'Workstream', task: 'Task', usecase: 'Use case', article: 'Article',

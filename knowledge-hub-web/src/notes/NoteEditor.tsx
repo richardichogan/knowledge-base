@@ -56,7 +56,7 @@ import { ExtractionMarks } from './ExtractionMarks';
 import { EntityLinkMenu } from './EntityLinkMenu';
 import { LinkSuggestionBar } from './LinkSuggestionBar';
 import { LiveNoteLinks } from './liveNoteLinks';
-import type { NoteName, NoteNames } from './entityLinks';
+import type { NoteNameDecision, NoteNames } from './entityLinks';
 import type { Transaction } from '@tiptap/pm/state';
 import { inlineText, prepareEntityLinkExport } from './linkLabels';
 import { DocumentHtmlView, DocumentViewToggle, type DocumentViewMode } from '../components/DocumentView';
@@ -906,7 +906,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
       await work();
       setHistoryRefresh(value => value + 1);
     } catch (err) {
-      if (isAxiosError(err) && err.response?.status === 409 && !String(err.response.data?.error?.code).startsWith('GITHUB_')) {
+      if (isAxiosError(err) && err.response?.status === 409 && err.response.data?.error?.code !== 'NOTE_NAMES_STALE'
+        && !String(err.response.data?.error?.code).startsWith('GITHUB_')) {
         conflictRef.current = true;
         if (mountedRef.current) setSaveConflict(true);
       }
@@ -918,15 +919,15 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
     }
   }, []);
 
-  const decideName = async (action: 'create' | 'dismiss', candidate: NoteName, view: NoteNames): Promise<void> => {
+  const decideName = async (decision: NoteNameDecision, view: NoteNames): Promise<void> => {
     if (!await doSave()) throw new Error('Save your writing before acting on a name.');
     await runExclusive(async () => {
       if (isDirtyRef.current || view.revision !== (savedDocRef.current.revision ?? 0)) {
         throw new Error('The writing changed. Choose a name again once Athena has checked the saved note.');
       }
-      const response = await api.decideNoteName(doc.id, { ...candidate, action, revision: view.revision, signature: view.signature });
+      const response = await api.decideNoteName(doc.id, { ...decision, revision: view.revision, signature: view.signature });
       if (!response.success) throw new Error(response.error.message);
-      if (action === 'dismiss') return;
+      if (decision.action === 'dismiss') return;
       if (!response.data) throw new Error('The linked note was not returned. Reopen it before continuing.');
       for (const key of ['people', 'companies', 'entity-link-search', 'note-backlinks', 'unlinked-mentions', 'link-preview']) {
         void queryClient.invalidateQueries({ queryKey: [key] });

@@ -78,7 +78,7 @@ export interface EveningReflectionStatus {
   /** Set while away mode is on; `until` is the return date. */
   away: { until: string } | null;
 }
-import type { BacklinkPage, EntityLinkTarget, EntityLinkType, NoteName, NoteNames } from '../notes/entityLinks';
+import type { BacklinkPage, EntityLinkTarget, EntityLinkType, NoteNameDecision, NoteNames } from '../notes/entityLinks';
 import type { AgendaItem, Person, PersonInput } from '../types/people';
 import type { Company, CompanyInput, CompanyPerson, PersonRelationships } from '../types/companies';
 
@@ -1069,7 +1069,7 @@ export class KnowledgeHubApi {
     return (await this.client.post<ApiResponse<NoteNames | null>>(`/api/notes/${encodeURIComponent(id)}/name-suggestions`, { retry })).data;
   }
 
-  async decideNoteName(id: string, input: NoteName & { action: 'create' | 'dismiss'; revision: number; signature: string }): Promise<ApiResponse<Note | null>> {
+  async decideNoteName(id: string, input: NoteNameDecision & { revision: number; signature: string }): Promise<ApiResponse<Note | null>> {
     return (await this.client.post<ApiResponse<Note | null>>(`/api/notes/${encodeURIComponent(id)}/name-suggestions/decide`, input)).data;
   }
 

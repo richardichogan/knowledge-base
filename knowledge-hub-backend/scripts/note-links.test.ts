@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { mock, test } from 'node:test';
+import { mock, test, type TestContext } from 'node:test';
 import express from 'express';
 import { PGlite } from '@electric-sql/pglite';
 import { getDb } from '../src/db/db.js';
@@ -9,7 +9,7 @@ import { noteLinksRouter } from '../src/routes/noteLinks.js';
 import { errorHandler } from '../src/middleware/errorHandler.js';
 import { noteMarkdown } from '../src/services/noteMarkdown.js';
 import { renderNoteAsText } from '../src/services/noteTextService.js';
-import { decideNoteName, groundedNames, noteNames } from '../src/ai/noteNames.js';
+import { decideNoteName, groundedNames, noteNames, resolveNoteNameTargets } from '../src/ai/noteNames.js';
 import { getFoundryClient } from '../src/ai/foundryClient.js';
 import { writeNoteInTransaction } from '../src/services/noteVersionService.js';
 import { insertNoteRecord } from '../src/services/noteRecords.js';
@@ -118,7 +118,7 @@ test('new imports link repeated short identities, but not URLs or parts of an am
     { type: 'person', name: 'Alexan' }, { type: 'company', name: 'Review' }], 'Alex and Alexander: Review'), [{ type: 'person', name: 'Alex' }]);
 });
 
-test('only new notes are scanned; cached, grounded decisions are revision-checked and recorded atomically', async t => {
+async function nameSuggestionDb(t: TestContext) {
   const db = new PGlite();
   t.after(async () => db.close());
   await db.exec(`
@@ -127,18 +127,20 @@ test('only new notes are scanned; cached, grounded decisions are revision-checke
       linked_items text[] DEFAULT '{}', project_id text);
     CREATE TABLE athena_memories(id uuid PRIMARY KEY,kind text,content text,scope_type text,scope_value text,
       status text,origin text,created_at timestamptz DEFAULT now());
+    CREATE TABLE people(id uuid PRIMARY KEY,name text NOT NULL,emails text[] NOT NULL DEFAULT '{}');
     CREATE TABLE companies(id uuid PRIMARY KEY,name text,description text,website text);
     CREATE TABLE projects(id text);
     CREATE TABLE company_projects(company_id uuid, project_id text);
     CREATE TABLE note_github_publications(note_id uuid,status text,error text,updated_at timestamptz);
   `);
   await db.exec(await readFile(new URL('../src/db/migrations/211_think_note_names.sql', import.meta.url), 'utf8'));
+  await db.query("INSERT INTO people VALUES ($1, 'Known Person')", [id(7)]);
   const pool = getDb();
   const query = async (sql: string, args?: unknown[]) => {
     if (sql.includes('WITH targets AS')) {
-      const names = args?.[0];
-      return { rows: Array.isArray(names) && names.includes('known person')
-        ? [{ type: 'person', id: id(7), title: 'Known Person' }] : [] };
+      if (sql.includes('AS title_count')) return db.query(`SELECT 'person' AS type, id::text, name AS title, 1 AS title_count
+        FROM people WHERE strpos(lower($1),lower(name)) > 0`, [args?.[0]]);
+      return db.query("SELECT 'person' AS type, id::text, name AS title FROM people WHERE lower(name) = ANY($1::text[])", [args?.[0]]);
     }
     if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
     const result = await db.query(sql, args);
@@ -146,6 +148,11 @@ test('only new notes are scanned; cached, grounded decisions are revision-checke
   };
   t.mock.method(pool, 'query', query);
   t.mock.method(pool, 'connect', async () => ({ query, release() {} }));
+  return { db, pool };
+}
+
+test('only new notes are scanned; cached, grounded decisions are revision-checked and recorded atomically', async t => {
+  const { db, pool } = await nameSuggestionDb(t);
   const company = { type: 'company', name: 'Newco' };
   const person = { type: 'person', name: 'New Person' };
   const model = t.mock.method(getFoundryClient('note-insights'), 'chatBulk', async () =>
@@ -191,6 +198,123 @@ test('only new notes are scanned; cached, grounded decisions are revision-checke
   assert.equal((await db.query('SELECT id FROM companies')).rows.length, 1);
   assert.equal(result?.note.content.match(/entityMention/g)?.length, 2);
   assert.match(result!.note.content, /visited/);
+});
+
+test('person matches prefer exact titles, then first and last names, then conservative spelling variants', async t => {
+  const { db, pool } = await nameSuggestionDb(t);
+  await db.query(`INSERT INTO people VALUES ($1,'Mírella Vale'), ($2,'Vale Stone'), ($3,'Known'), ($4,'Mirellas Lake')`,
+    [id(2), id(3), id(4), id(5)]);
+  const names = ['MIRELLA', 'Mirrela', 'Mirela', 'Mirelal', 'Vale', 'Known', 'Mirellas', 'Mirella Brown', 'Mira']
+    .map(name => ({ type: 'person' as const, name }));
+  const matches = await resolveNoteNameTargets(pool, id(1), [...names, { type: 'company', name: 'Stone' }]);
+  assert.deepEqual(matches.map(target => [target.id, target.matchedName, target.matchKind]), [
+    [id(4), undefined, undefined],
+    [id(2), 'MIRELLA', 'first-name'], [id(2), 'Mirrela', 'spelling'], [id(2), 'Mirela', 'spelling'],
+    [id(2), 'Mirelal', 'spelling'], [id(2), 'Vale', 'surname'], [id(3), 'Vale', 'first-name'],
+    [id(5), 'Mirellas', 'first-name'],
+  ]);
+});
+
+test('cached person mentions resolve against current contacts without creating duplicates or guessing between people', async t => {
+  const { db, pool } = await nameSuggestionDb(t);
+  const names = ['Alex', 'Alex Green', 'Unknown', 'Mirell'].map(name => ({ type: 'person', name }));
+  const company = { type: 'company', name: 'North' };
+  const model = t.mock.method(getFoundryClient('note-insights'), 'chatBulk', async () =>
+    JSON.stringify({ names: [...names, company] }));
+  const existingLink = mention(12);
+  const content = JSON.stringify({ namedLinkVersion: 1, title: 'Meeting', contentType: 'note',
+    contentJson: JSON.stringify([{ type: 'paragraph', content: [
+      { type: 'text', text: 'Mirell and Unknown met North. Alex called ALEX and Alex Green. ' },
+      existingLink,
+    ] }]) });
+  await db.query('INSERT INTO notes(id,content) VALUES($1,$2)', [id(1), content]);
+  let first = await noteNames(pool, id(1), 'ensure');
+  for (let i = 0; first?.status === 'pending' && i < 5; i++) first = await noteNames(pool, id(1));
+  assert.ok(first?.candidates.some(item => item.name === 'Alex'));
+  await db.query(`INSERT INTO people VALUES ($1,'Mirella Vale'), ($2,'Alex North'), ($3,'Alex South')`, [id(2), id(3), id(4)]);
+  const view = await noteNames(pool, id(1));
+  assert.ok(view && view.status === 'done');
+  assert.deepEqual(view.candidates, [{ type: 'person', name: 'Alex Green' }, { type: 'person', name: 'Unknown' }, company]);
+  assert.ok(view.existing.some(target => target.matchedName === 'Mirell' && target.requiresClarification));
+  const choices = view.existing.filter(target => target.matchedName === 'Alex');
+  assert.deepEqual(choices.map(target => target.id), [id(3), id(4)]);
+  assert.ok(choices.every(target => target.requiresClarification));
+  const decision = { revision: view.revision, signature: view.signature, type: 'person', name: 'Alex' };
+  await assert.rejects(decideNoteName(pool, id(1), { ...decision, action: 'create' }), /changed/);
+  await assert.rejects(decideNoteName(pool, id(1), { ...decision, action: 'link', targetId: id(2) }), /changed/);
+  await db.query("UPDATE people SET name='Other South' WHERE id=$1", [id(4)]);
+  await assert.rejects(decideNoteName(pool, id(1), { ...decision, action: 'link', targetId: id(4) }), /changed/);
+  await decideNoteName(pool, id(1), { ...decision, action: 'dismiss', name: 'Mirell' });
+  assert.equal((await noteNames(pool, id(1)))?.existing.some(target => target.matchedName === 'Mirell'), false);
+  assert.deepEqual((await db.query('SELECT content, revision FROM notes')).rows, [{ content, revision: 0 }]);
+  assert.equal(model.mock.callCount(), 1);
+  await db.query("UPDATE people SET name='Alex South' WHERE id=$1", [id(4)]);
+  const saved = await decideNoteName(pool, id(1), { ...decision, action: 'link', targetId: id(4) });
+  assert.equal(saved?.note.revision, 1);
+  const wrapper = JSON.parse(saved!.note.content) as { contentJson: string };
+  const blocks = JSON.parse(wrapper.contentJson) as { content: unknown[] }[];
+  assert.deepEqual(blocks[0]?.content, [
+    { type: 'text', text: 'Mirell and Unknown met North. ' },
+    { type: 'entityMention', props: { entityType: 'person', entityId: id(4), originalText: 'Alex' } },
+    { type: 'text', text: ' called ' },
+    { type: 'entityMention', props: { entityType: 'person', entityId: id(4), originalText: 'ALEX' } },
+    { type: 'text', text: ' and Alex Green. ' }, existingLink,
+  ]);
+  assert.equal((await db.query('SELECT id FROM people')).rows.length, 4);
+});
+
+test('a meeting email identifies the full display name and speaker, never a bare nickname or an unrelated note', async t => {
+  const { db, pool } = await nameSuggestionDb(t);
+  await db.query(`INSERT INTO people VALUES ($1,'Leon Grove',ARRAY['other@example.org','lg@example.org']),
+    ($2,'Lee Field',ARRAY['lf@example.org'])`, [id(2), id(3)]);
+  const meeting = (header: string, contentType = 'meeting') => JSON.stringify({ title: 'Planning', contentType,
+    contentJson: JSON.stringify([
+      { type: 'paragraph', content: [{ type: 'text', text: 'Attendees: ' }, { type: 'text', text: header }] },
+      { type: 'paragraph', content: '[09:10] Lee Grove: Lee agreed.' },
+    ]) });
+  const header = 'Lee Grove <LG@example.org>';
+  const linked = await linkNamedReferences(pool, meeting(header));
+  const body = (JSON.parse(linked) as { contentJson: string }).contentJson;
+  assert.equal(body.split(id(2)).length - 1, 2);
+  assert.equal(body.match(/"originalText":"Lee Grove"/g)?.length, 2);
+  assert.match(body, /<LG@example.org>/);
+  assert.match(body, /: Lee agreed\./);
+  assert.doesNotMatch(await linkNamedReferences(pool, meeting(header, 'note')), /entityMention/);
+  assert.doesNotMatch(await linkNamedReferences(pool, meeting(`${header}; Lee Grove <lf@example.org>`)), /entityMention/);
+});
+
+test('saved meeting suggestions use the roster, recheck email on confirmation and preserve existing attendee links', async t => {
+  const { db, pool } = await nameSuggestionDb(t);
+  await db.query(`INSERT INTO people VALUES ($1,'Leon Grove',ARRAY['lg@example.org']), ($2,'Lee Field','{}'),
+    ($3,'Alex North','{}'), ($4,'Alex South','{}')`, [id(2), id(3), id(4), id(5)]);
+  const linked = { type: 'entityMention', props: { entityType: 'person', entityId: id(5) } };
+  const source = JSON.stringify({ title: 'Planning', contentType: 'meeting', namedLinkVersion: 1,
+    contentJson: JSON.stringify([
+      { type: 'paragraph', content: [{ type: 'text', text: 'Attendees: Lee Grove <lg@example.org>; ' }, linked] },
+      { type: 'paragraph', content: '[09:10] Lee Grove: Lee and Alex agreed.' },
+    ]) });
+  await db.query('INSERT INTO notes(id, content) VALUES ($1,$2)', [id(1), source]);
+  const names = ['Lee Grove', 'Lee', 'Alex'].map(name => ({ type: 'person', name }));
+  t.mock.method(getFoundryClient('note-insights'), 'chatBulk', async () => JSON.stringify({ names }));
+  let view = await noteNames(pool, id(1), 'ensure');
+  for (let i = 0; view?.status === 'pending' && i < 5; i++) view = await noteNames(pool, id(1));
+  assert.ok(view && view.status === 'done');
+  assert.deepEqual(view.candidates, []);
+  assert.deepEqual(view.existing.map(match => [match.matchedName, match.id, match.attendeeMatch]), [
+    ['Lee Grove', id(2), 'email'], ['Lee', id(2), 'email'], ['Alex', id(5), 'mention'],
+  ]);
+  assert.doesNotMatch(JSON.stringify(view), /@example/);
+  const decision = { revision: view.revision, signature: view.signature, type: 'person', name: 'Lee Grove', action: 'link', targetId: id(2) };
+  await db.query("UPDATE people SET emails='{}' WHERE id=$1", [id(2)]);
+  await assert.rejects(decideNoteName(pool, id(1), decision), /changed/);
+  assert.deepEqual((await db.query('SELECT content FROM notes')).rows, [{ content: source }]);
+  await db.query("UPDATE people SET emails=ARRAY['lg@example.org'] WHERE id=$1", [id(2)]);
+  const saved = await decideNoteName(pool, id(1), decision);
+  assert.ok(saved);
+  assert.ok(saved.note.content.includes(id(5)));
+  assert.equal(saved.note.content.split(id(2)).length - 1, 2);
+  const refreshed = await noteNames(pool, id(1));
+  assert.deepEqual(refreshed?.attendees?.[0], { name: 'Lee Grove', contacts: [{ id: id(2), name: 'Leon Grove' }], via: 'mention' });
 });
 
 test('automatically linked notes surface only ambiguous destinations for clarification', async () => {

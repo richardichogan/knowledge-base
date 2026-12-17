@@ -25,6 +25,11 @@ only in the backend database, not in the website bundle or the repository.
   Select a **Person** result to insert a stable entity mention, with a preview
   and a link to their People record. Renames resolve automatically; deleted
   contacts show as unavailable. Notes mentioning people are indexed for backlinks.
+- In meeting transcripts, Think uses the **Attendees** line to match Teams
+  display names to saved email addresses. A different display name can point
+  to the same person without renaming them or creating a global nickname.
+  The suggestions bar favours attendees for short names and lets you choose
+  when more than one person matches.
 - In Athena chat, type `@` and start the name. Use the arrow keys and Enter/Tab,
   or click a result. The inserted Markdown link stores the person's stable ID.
   On a chat turn the backend resolves up to ten explicitly mentioned contacts
