@@ -1,5 +1,5 @@
 import { scriptReadingRuns } from '../../../../knowledge-hub-backend/src/podcasts/scriptAnnotations';
-import type { PresentationRun } from '../../../../athena-desktop/src/elgatoProtocol';
+import type { PresentationRun } from '../../types/desktop';
 export { SCRIPT_COLOURS } from '../../../../knowledge-hub-backend/src/podcasts/scriptAnnotations';
 export type { ScriptColour, ScriptCue } from '../../../../knowledge-hub-backend/src/podcasts/scriptAnnotations';
 

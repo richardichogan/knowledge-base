@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { parsePresentationBrand, type PresentationBrand } from '../../../../athena-desktop/src/elgatoProtocol';
+import { parsePresentationBrand, type PresentationBrand } from './presentationScript';
 import { api } from '../../services/api';
 import { requireApiData } from '../../services/apiError';
 

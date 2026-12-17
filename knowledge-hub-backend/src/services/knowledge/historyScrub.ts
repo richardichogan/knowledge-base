@@ -3,7 +3,7 @@ export const WITHHELD_TURN_NOTICE = 'Some earlier messages associated with docum
 /** Older Show Notes turns embedded the viewed document in a user message. */
 export function excludedSafeUserContent(content: string): string | null {
   if (!content.startsWith('[Viewing ')) return content;
-  const marker = /^\[Viewing ([^\n]*)"\]\n/.exec(content);
+  const marker = /^\[Viewing ([^\n]*?)"(?: \(id:[0-9a-f-]{36}\))?\]\n/i.exec(content);
   if (!marker || content.indexOf('"]\n') !== content.lastIndexOf('"]\n')) return null;
   const rest = content.slice(marker[0].length);
   if (!marker[1]?.startsWith('document:')) return rest;

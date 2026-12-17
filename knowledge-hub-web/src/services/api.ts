@@ -1419,8 +1419,9 @@ export class KnowledgeHubApi {
     return r.data;
   }
 
-  async dismissSessionTurn(sessionId: string): Promise<void> {
-    await this.client.delete(`/api/ai/session/${sessionId}/turn`);
+  async dismissSessionTurn(sessionId: string, turnId: string): Promise<void> {
+    const r = await this.client.delete<ApiResponse<{ cleared: boolean }>>(`/api/ai/session/${sessionId}/turn`, { params: { turnId } });
+    if (!r.data.success || r.data.data.cleared !== true) throw new Error('The interrupted request was not dismissed.');
   }
 
   async ackNoteFlush(turnId: string, flushId: string, saved: boolean): Promise<void> {
@@ -1583,14 +1584,14 @@ export class KnowledgeHubApi {
     return r.data;
   }
 
-  /** Re-answers a reply with another model, in the background; follow it with followChatTurn. */
-  async askAnotherModel(sessionId: string, messageId: string, model: string): Promise<ApiResponse<{ turnId: string }>> {
-    const r = await this.client.post<ApiResponse<{ turnId: string }>>(`/api/ai/session/${sessionId}/messages/${messageId}/alternates`, { model });
+  /** Older servers assign the alternative's ID only after generation. */
+  async askAnotherModel(sessionId: string, messageId: string, model: string): Promise<ApiResponse<{ turnId: string; alternateId?: string }>> {
+    const r = await this.client.post<ApiResponse<{ turnId: string; alternateId?: string }>>(`/api/ai/session/${sessionId}/messages/${messageId}/alternates`, { model });
     return r.data;
   }
 
-  async listAlternates(sessionId: string): Promise<ApiResponse<ChatAlternate[]>> {
-    const r = await this.client.get<ApiResponse<ChatAlternate[]>>(`/api/ai/session/${sessionId}/alternates`);
+  async listAlternates(sessionId: string, turnId?: string): Promise<ApiResponse<ChatAlternate[]>> {
+    const r = await this.client.get<ApiResponse<ChatAlternate[]>>(`/api/ai/session/${sessionId}/alternates`, { params: { turnId } });
     return r.data;
   }
 
@@ -1632,12 +1633,13 @@ export class KnowledgeHubApi {
     return r.data;
   }
 
-  /** Fetches (and lazily creates) a session's persisted message history, so a reload/reopen can restore it. */
+  /** Full history can initialise a chat. A scoped recovery read never creates one. */
   async getSessionHistory(
     sessionId: string,
+    turnId?: string,
   ): Promise<ApiResponse<{ sessionId: string; messages: ChatMessage[]; persona?: AthenaPersona; projectId: string | null; skillId: string | null }>> {
     const r = await this.client.get<ApiResponse<{ sessionId: string; messages: ChatMessage[]; persona?: AthenaPersona; projectId: string | null; skillId: string | null }>>(
-      `/api/ai/session/${sessionId}/history`,
+      `/api/ai/session/${sessionId}/history`, turnId === undefined ? undefined : { params: { turnId } },
     );
     return r.data;
   }

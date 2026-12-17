@@ -1,7 +1,6 @@
 private source: athena-streamdeck/src/plugin.ts -> athena-desktop/src/elgatoProtocol.ts
 private source: knowledge-hub-web/src/components/athena/ChatImageCard.tsx -> knowledge-hub-backend/src/utils/chatImages.ts
 private source: knowledge-hub-web/src/components/athena/DemoBookendsCard.tsx -> knowledge-hub-backend/src/utils/demoBookends.ts
-private source: knowledge-hub-web/src/features/autocue/Presenter.tsx -> athena-desktop/src/elgatoProtocol.ts
 private source: knowledge-hub-web/src/features/autocue/ScriptVisualPreview.tsx -> knowledge-hub-backend/src/utils/scriptVisuals.ts
 private source: knowledge-hub-web/src/features/autocue/ScriptVisualPreview.tsx -> knowledge-hub-backend/src/utils/visualDeck.ts
 private source: knowledge-hub-web/src/features/autocue/preparePresentationScript.ts -> knowledge-hub-backend/src/utils/scriptDemoPackage.ts
@@ -10,9 +9,6 @@ private source: knowledge-hub-web/src/features/autocue/presentationScript.ts -> 
 private source: knowledge-hub-web/src/features/autocue/presentationScript.ts -> knowledge-hub-backend/src/utils/scriptDemo.ts
 private source: knowledge-hub-web/src/features/autocue/presentationScript.ts -> knowledge-hub-backend/src/utils/scriptDemoPackage.ts
 private source: knowledge-hub-web/src/features/autocue/presentationScript.ts -> knowledge-hub-backend/src/utils/scriptVisuals.ts
-private source: knowledge-hub-web/src/features/autocue/presentedVisuals.ts -> athena-desktop/src/elgatoProtocol.ts
-private source: knowledge-hub-web/src/features/autocue/scriptVideoState.ts -> athena-desktop/src/elgatoProtocol.ts
-private source: knowledge-hub-web/src/features/podcasts/scriptAnnotations.ts -> athena-desktop/src/elgatoProtocol.ts
 private source: knowledge-hub-web/src/features/podcasts/scriptAnnotations.ts -> knowledge-hub-backend/src/podcasts/scriptAnnotations.ts
 private source: knowledge-hub-web/src/features/podcasts/scriptRichText.ts -> knowledge-hub-backend/src/podcasts/scriptAnnotations.ts
 private source: knowledge-hub-web/src/notes/NoteEditor.tsx -> knowledge-hub-backend/src/utils/scriptSections.ts

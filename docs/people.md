@@ -189,9 +189,13 @@ URL and Athena context, and an unsaved name through filtering, refetch and
 save rejection. It submits from `AIChatPage`, checks the selected contact
 on the request, and supplies an in-memory agenda write and a simulated
 server-sent completion event. The real chat handler must refresh the agenda
-and display one attributed item without a second submission. Neither fixture
-proves Microsoft sign-in or a live Athena answer. Execution, runtime equivalence
-and cutover remain unverified.
+and display one attributed item without a second submission. When the stream
+is lost, both an open chat and the launcher use the exact saved turn's
+`manage_person_agenda` source to refresh the agenda, contact, Today and
+meeting preparation. They do not resubmit the action or use the reply text as
+a receipt. An unrelated or ambiguous history result triggers no refresh.
+The isolated reader comparisons and reversal are recorded in `operations.md`;
+they do not prove Microsoft sign-in, a live Athena answer or an editor refresh.
 
 ## Diagram and image controls
 

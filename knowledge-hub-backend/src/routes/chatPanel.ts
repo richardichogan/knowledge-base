@@ -22,8 +22,8 @@
  * DELETE /screens/:screenId/annotation
  * DELETE /screens/:screenId
  * GET    /models                              models offered for "Ask another model"
- * POST   /session/:sessionId/messages/:messageId/alternates  { model } — re-answer in the background → { turnId }
- * GET    /session/:sessionId/alternates       alternatives, by reply
+ * POST   /session/:sessionId/messages/:messageId/alternates  { model } — re-answer in the background → { turnId, alternateId }
+ * GET    /session/:sessionId/alternates       alternatives, optionally scoped to one turnId
  * POST   /alternates/:alternateId/use         swap it into the chat
  * GET    /session/:sessionId/exclusions       items not to use in this chat
  * POST   /session/:sessionId/exclusions       { id, kind, title, url? } — "Don't use this"
@@ -36,10 +36,10 @@ import type { Request, Response, NextFunction } from 'express';
 import { getDb } from '../db/db.js';
 import { listOutputs, getOutput, saveOutputVersion, renameOutput, deleteOutput } from '../ai/chatOutputs.js';
 import { listDecisions, addDecision, updateDecision, deleteDecision, isTrackingDecisions, setTrackingDecisions, type DecisionStatus } from '../ai/chatDecisions.js';
-import { getSessionProjectId } from '../ai/chatSessionStore.js';
+import { getSessionProjectId, getTurnForAlternate, optionalChatTurnId } from '../ai/chatSessionStore.js';
 import { randomUUID } from 'node:crypto';
 import { handleConversationTurn } from '../ai/conversationService.js';
-import { getTurnForAlternate, replaceMessageContent } from '../ai/chatSessionStore.js';
+import { listAlternates, saveAlternate, useAlternate } from '../ai/chatAlternates.js';
 import { startTurnJob } from '../ai/turnJobs.js';
 import { offeredModelChoices, findModelChoice, defaultModelIdForPersona } from '../ai/modelChoices.js';
 import { AI_BACKGROUND_TURN_BUDGET_MS } from '../config/constants.js';
@@ -263,46 +263,23 @@ router.post('/session/:sessionId/messages/:messageId/alternates', route(async (r
         reply = `${reply.trim()}\n\n${WITHHELD_TURN_NOTICE}`;
         hooks.onDelta?.(`\n\n${WITHHELD_TURN_NOTICE}`);
       }
-      const { rows } = await db.query<{ id: string }>(
-        `INSERT INTO chat_alternates (session_id, message_id, model, content) VALUES ($1, $2, $3, $4) RETURNING id::text`,
-        [sessionId, messageId, choice.id, reply],
-      );
-      return { id: rows[0]!.id, messageId, model: choice.id, label: choice.label, content: reply };
+      hooks.signal?.throwIfAborted();
+      return saveAlternate(db, sessionId, messageId, turnId, choice.id, reply);
     },
     () => { /* nothing to clear */ },
     false,
   );
-  ok(res, { turnId });
+  ok(res, { turnId, alternateId: turnId });
 }));
 
 router.get('/session/:sessionId/alternates', route(async (req, res) => {
-  const { rows } = await getDb().query<{ id: string; message_id: string; model: string; content: string; created_at: Date }>(
-    `SELECT id::text, message_id::text, model, content, created_at FROM chat_alternates WHERE session_id = $1 ORDER BY created_at`,
-    [param(req, 'sessionId')],
-  );
-  ok(res, rows.map((r) => ({
-    id: r.id, messageId: r.message_id, model: r.model,
-    label: r.model === 'original' ? 'Original' : findModelChoice(r.model)?.label ?? r.model,
-    content: r.content, createdAt: r.created_at.toISOString(),
-  })));
+  const turnId = optionalChatTurnId(req.query['turnId']);
+  ok(res, await listAlternates(getDb(), param(req, 'sessionId'), turnId));
 }));
 
 router.post('/alternates/:alternateId/use', route(async (req, res) => {
   const db = getDb();
-  const { rows } = await db.query<{ session_id: string; message_id: string; content: string; current: string }>(
-    `SELECT a.session_id::text, a.message_id::text, a.content, m.content AS current
-       FROM chat_alternates a JOIN ai_chat_messages m ON m.id = a.message_id WHERE a.id = $1`,
-    [param(req, 'alternateId')],
-  );
-  const alt = rows[0];
-  if (alt === undefined) throw new NotFoundError('Alternative answer');
-  // Keep the answer being replaced, then swap; the used one leaves the alternatives.
-  await db.query(
-    `INSERT INTO chat_alternates (session_id, message_id, model, content) VALUES ($1, $2, 'original', $3)`,
-    [alt.session_id, alt.message_id, alt.current],
-  );
-  await replaceMessageContent(db, alt.message_id, alt.content);
-  await db.query(`DELETE FROM chat_alternates WHERE id = $1`, [param(req, 'alternateId')]);
+  const alt = await useAlternate(db, param(req, 'alternateId'));
   recordAiDecision(db, { kind: 'prefer-alternate', agent: 'athena', targetType: 'chat-message', targetId: alt.message_id,
     sessionId: alt.session_id, aiContent: alt.current, finalContent: alt.content });
   ok(res, { messageId: alt.message_id, content: alt.content });

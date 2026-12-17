@@ -70,9 +70,9 @@ explicit deployment. Browser work needs separate permission.
 
 | Owner / context | Checks and limits |
 |---|---|
-| Engineering / repository root | Backend CI installs backend dependencies, checks `scripts/check-source-boundaries.mjs` and runs `scripts/source-boundaries.test.mjs` and `scripts/isolated-test-files.test.mjs`. Browser CI owns `scripts/browser-viewports.test.mjs`. Root `npm run dev` starts services, not checks. |
-| API / `knowledge-hub-backend` | `typecheck`, `build`, `lint:check`, `test:isolated` via npm. 136 TS plus `athena-storage-migration.test.mjs` = 137 direct files after adding the Chat guidance migration proof. Build context is this subtree only; the Dockerfile copies schema, migrations and publishing assets. Standard TypeScript checks exclude `scripts`; CI additionally checks `tsconfig.proofs.json` (all `scripts/**/*.ts` and their imports, without execution). |
-| Web / `knowledge-hub-web` | Same four npm gates, with both backend and web dependencies. 88 TS/TSX plus `auth-session.test.mjs` = 74 direct + 15 bundled. `run-diagram-metadata-tests.mjs` is an alternative entry, not additional coverage. Application `tsc` checks `src`; CI additionally checks `tests/tsconfig.json` (all TS/TSX tests and browser fixtures). |
+| Engineering / repository root | Backend CI installs backend dependencies, checks `scripts/check-source-boundaries.mjs` and runs `scripts/source-boundaries.test.mjs`, `scripts/isolated-test-files.test.mjs` and `scripts/release-manifest.test.mjs`. Browser CI owns `scripts/browser-viewports.test.mjs`. Root `npm run dev` starts services, not checks. |
+| API / `knowledge-hub-backend` | `typecheck`, `build`, `lint:check`, `test:isolated` via npm. 138 direct files registered. Build context is this subtree only; the Dockerfile copies schema, migrations and publishing assets. Standard TypeScript checks exclude `scripts`; CI additionally checks `tsconfig.proofs.json` (all `scripts/**/*.ts` and their imports, without execution). |
+| Web / `knowledge-hub-web` | Same four npm gates, with both backend and web dependencies. 90 registered files = 75 direct + 15 bundled. `run-diagram-metadata-tests.mjs` is an alternative entry, not additional coverage. Application `tsc` checks `src`; CI additionally checks `tests/tsconfig.json` (all TS/TSX tests and browser fixtures). |
 | Browser / web fixtures | CI selects 10: navigation, discover, today, note-recovery, note-history, markdown-export, note-links, watchlists, chat, share-email. The other 23 modes are opt-in: people, think-save, panel-typography, project-pickers, watchlist-projects, sparks, podcast-prep, auth-session, auth-callback, note-popout, imagine-brief, diagram-theme, diagram, diagram-properties, diagram-drilldown, diagram-line-jumps, connections, think-search, note-copy, note-github, mural, mural-boards, diagram-appearance. Only chat may use a mobile viewport. Live sign-in is separate. |
 | Desktop / `athena-desktop` | `npm run typecheck`, `npm test` (desktop, Daily Insights), `npm run test:elgato` (protocol, visuals); `test:navigation` needs a permitted interactive environment. Check installed-client compatibility separately. Packaging currently sets `win.signExecutable` and `verifyUpdateCodeSignature` false; signed-release instructions do not establish a signature. Do not change trust policy or publish an installer as part of a web deployment. |
 | Stream Deck / `athena-streamdeck` | `npm run typecheck`, `npm test` builds the plugin and runs `test/runtime.test.mjs`; hardware pairing, revocation and older Desktop interoperability require device evidence. |
@@ -97,6 +97,39 @@ fingerprints. Neither budget increased. The static graph checked 1,116
 TypeScript files with 51 inherited cross-package private imports, no reverse
 router imports and no detected runtime cycles. It does not prove dynamic
 behaviour, test outcomes or a successful release.
+
+**Source boundary register.** `node .\scripts\check-source-boundaries.mjs`
+checks exact edges against `scripts/source-boundaries.txt`. The current scan
+covers 1,128 TS/TSX sources. Its 47 exceptions are all cross-package imports;
+there are no detected eager cycles or reverse router dependencies. This covers
+resolvable source imports, not installed packages, runtime IPC or assets.
+The counts below group the same edges by target. They are retained dependencies,
+not approvals for additional imports.
+
+| Owner | Target modules and edge count | Why retained / condition for removal |
+|---|---|---|
+| Desktop and Stream Deck | `elgatoProtocol` (3) | Web presentation parsing, web bridge types and the plugin use the same protocol. Compare old/new installed clients and hardware commands before moving the contract. |
+| Chat | `chatImages`, `demoBookends` (4) | Both chat and cards must parse saved replies identically. Require the same accepted and rejected payloads. |
+| Script visuals | `scriptVisuals`, `visualDeck`, `scriptVisualJobs` (11) | Keep preview, scene validation and job results aligned; require saved visual and renderer round trips. |
+| Application demos | `scriptDemo`, `scriptDemoPackage` (11) | Retain manifest and cue validation across import, editing and presentation until all supported versions round-trip. |
+| Script editor and podcast | `scriptSections`, `scriptDirections`, `scriptAnnotations` (12) | Retain section IDs, spoken text, cues and directions through editor and presenter round trips. |
+| Think persistence | `noteEditApplier`, `passageTagModel` (2) | One edit engine and tag protection for browser and worker; compare saved output, conflict and undo behaviour before extraction. |
+| Library and integrations | `activity`, `contentItem`, `integrations` (4) | Preserve response types across API, Timeline and Integrations until a published contract replaces the source types. |
+
+Retire an edge only when its last consumer has moved and the existing package
+build contexts still work. Do not copy a second parser or widen the baseline.
+The browser uses `features/autocue/presentationScript.ts` for runtime Desktop
+parsers and `types/desktop.ts` for bridge types. A new direct import from a
+card, hook or presenter must fail the boundary check.
+
+**Compatibility paths still in use.** Keep title-only chat markers for
+unambiguous historical notes; the stable ID wins after a rename. Keep both
+grouped Script cards and flat section bodies for editing. Keep
+`publishing/legacyHistory.ts` while pre-ledger Discover and Jobs receipts may
+still need reconciliation. An unconfirmed receipt is not authority to send.
+Retain migration `verify` mode for compatible fallback images, and the two
+client contracts in [Client assessments](#client-assessments) pending owner
+decisions. None of these paths is a second live writer.
 
 The earlier rebuild candidate run completed 136/136/136 backend files
 (1,478 passed, 24 failed) and 89/89/89 web files (480 passed, 4 failed).
@@ -143,14 +176,16 @@ diagnostics** (`tests/tsconfig.json`). These are diagnostic counts, not
 counts of failed cases or independent defects. Both proof projects now use
 recursive includes. Keep these gates separate from execution under `tsx`:
 neither a passing compiler nor a passing runtime proves the other. The repaired
-projects compiled without diagnostics and now include all 136 backend and 88
-web registered TypeScript files. The web project also includes 32 browser fixtures.
+projects originally compiled without diagnostics with 136 backend and 88
+web registered TypeScript files. The current registration covers 137 backend
+and 89 web TypeScript files, plus one JavaScript file per package.
+The earlier web survey also included 32 browser fixtures.
 These are source files, not journeys. `scripts/browser-fixtures.mjs` maps 33
 modes to 24 distinct HTML pages because some journeys share a page. Five
 pages are explicitly manual: `athena-motion.html`, `atlas.html`,
 `auth-redirect.html`, `script-visuals.html` and `spelling-menu.html`.
 Registration and compilation do not establish that a browser ran.
-The backend includes another 37 TS files (172 total). This is not permission
+The backend scripts include another 37 TS files (174 total). This is not permission
 to run data maintenance. `seed-cert-programme.ts` now reports retirement
 without connecting. Both historical tag-collapse scripts reference the retired
 `cert_output_tags` table; do not run them against the current schema.
@@ -216,7 +251,26 @@ source helper, skill and filename contract.
 - Each file runs in its own transaction, guarded by a Postgres advisory lock, and is recorded in `applied_migrations`. A failed file rolls back and stops startup; the revision will not become ready.
 - Migrations are **forward-only**. There are no down scripts. Write them additive (`IF NOT EXISTS`, new nullable columns or tables) so the previous image keeps working against the new schema.
 - Compatibility rule: the schema may be ahead of the running image by one release, never behind. Deploy order is backend (applies migrations) then frontend.
-- Allocate the next unused prefix from the synced migration directory, not the file count. The release candidate adds migration 213; the pre-release baseline had 209 files through prefix 212. Never edit an applied file.
+- Allocate the next unused prefix from the synced migration directory, not the file count. File counts are not evidence of a database's applied ledger. Never edit an applied file.
+
+**Migration 216, 2026-12-17 19:26:54 UTC.** With v429 serving, the only
+missing packaged file was `216_script_edit_guidance.sql`. The Windows file
+applied (CRLF) had SHA-256
+`a348ddd5a63dc9351b5fdd977e396b851567a689bb005df1ecd75ef5da39092a`;
+the Git blob in `e6ed6f5c` (LF) has SHA-256
+`d422df9b10483b41b2d162f21a547501d3c63e285a3aae7e98111098ca7b9c30`.
+The only difference was line endings.
+The application migration runner applied just that file, without rerunning
+`schema.sql`. The ledger grew from 213 to 214 entries; all 213 packaged
+filenames verified, retaining the historical ledger-only entry
+`156_technical_specs_to_designs.sql`. The four previously absent settings
+each had one active row with the expected ID. The candidate's
+`effectiveOperationalGuidance` returned the exact seeded text for all four.
+This did not update the running application. Compared with `41004879`
+(v429), the migration runner, schema, transaction code and Directory reader
+are unchanged. All filenames required by that reader remain present. This
+establishes ledger compatibility, not a rehearsal of a production rollback.
+Keep 216 in the next package; the ledger prevents a second application.
 
 ## 3. Smoke checks after a deploy
 
@@ -232,6 +286,27 @@ source helper, skill and filename contract.
 2. Before release, rehearse on disposable fixtures: read old data, apply an additive change, write a new record once, return to the previous reader and compare IDs, content, counts and history. Write with the previous column set and verify both records after resuming the newer reader. Deliberately fail a separate fixture change and check the transaction, migration ledger and disposal of the failed connection. `runtime.test.ts` covers database mechanics, not production restore or every reader.
 3. On authorised rollback, route back to the last **compatible** implementation or previous verified image and matched frontend. Keep exactly one writer. Image rollback does not undo schema, data, configuration or external effects. If compatibility is uncertain, keep writes paused; do not drop new columns, reverse migrations or restore over production.
 4. Recheck readiness, old and new records, outstanding work, saved approvals and editor recovery. Record the serving identities and reconciliation result before resuming. A restore requires a separate decision.
+
+### Receipt reconciliation before switching writers
+
+Capture a read-only inventory before stopping the old writer and again after
+its last in-flight operation settles. Compare the same identities after the
+switch. Keep the detailed ledger in the authorised environment; the release
+record needs counts by outcome, opaque references, owner and disposition,
+not message bodies, draft text or credentials.
+
+| Owner | Match by | Required decision |
+|---|---|---|
+| Chat | Session ID, turn ID and assistant message ID | Compare `pending_turn` with the scoped history read. One nonblank matching reply is display evidence. An absent or ambiguous match is not permission to rerun the turn. Stop, detach and interruption are distinct. |
+| Think | Assistant message ID, note ID, expected revision and any returned version ID | Compare `note_edit_receipt` with the persisted revision and history. Pending, malformed, blocked and partial results are not complete saves. Preserve the local draft; do not reapply the batch from history. |
+| Jobs | Job revision, occurrence key, run ID, step and lease owner | Compare completed steps and provider records before releasing a claim. For an uncertain delivery use the supported Jobs reconciliation action only after establishing delivery or definite non-delivery; retain the audit entry. |
+| Publishing | Delivery identity and destination, draft version, approved account, slot and provider receipt | Keep an existing send and its receipt. Hold uncertain attempts for the channel owner. Do not reapprove, rerun readiness checks on assigned slots or resend to discover whether delivery happened. |
+
+Account for each identity once, including work accepted after the first
+inventory. A missing record, duplicate effect, changed approved version,
+unexplained revision or unresolved delivery prevents resuming that writer.
+Record the before/after totals and each exception separately. This procedure
+is not evidence of a live reconciliation or restore.
 
 ## 5. Backup and restore
 
@@ -340,6 +415,11 @@ applicability decisions or evidence block switching the affected operation.
 | Agenda / directory | Private reminders and cadence; owner or explicitly requested scoped tool action, not a read-only turn | V2.2.2, V8.2.1, V8.2.2 | `people.test.ts`: one attributed receipt and same ID on HTTP read; check actual editor refresh, pending edits, invalid target and denied action | Unverified |
 | Contacts and relationships / directory | Owner form or confirmed import only; report snapshots, employer, project assignments | V2.2.1, V2.2.2, V8.2.2 | `people.test.ts`, `company-relationships.test.ts`: alias conflicts and absent projects roll back; preserve handwritten fields, earlier links and cadence | Unverified |
 | Diagnostics / runtime | Maintainer incident metadata, not a second contact store | V16.2.1, V16.5.1 | Correlate rejected and failed operations with actor, operation, time and outcome; inspect redacted owner and anonymous responses, logs and traces without private fields | Unverified |
+| Chat recovery / Chat | Owner reads one turn in the original session; no new session, model request or tool execution during recovery | V8.2.1, V8.2.2, V14.1.1 | `chat-session-store.test.ts`, `runtime.test.ts`, `turn-jobs.test.ts`, `athenaReplies.test.ts`, `noteEditDelivery.test.ts`: interrupt after persistence, compare foreground and launcher, reject wrong or duplicate replies, stale dismissals and repeat resends, confirm at most one completion and rollback a failed alternate swap | Unverified |
+| Note edits / Think | Owner-authorised changes to saved writing; revision and receipt required | V2.2.2, V8.2.1, V8.2.2 | `note-history.test.ts`, `focused-context.test.ts`, `noteEditApplier.test.ts`, `note-recovery.browser.tsx`: compare the addressed card and unrelated content before edit, during conflict and after reload. Prove rejected replacements never save | Unverified |
+| Source retrieval / Knowledge | Owner-scoped source content and derived index; no change to the original | V8.2.1, V8.2.2, V14.1.1 | `knowledge-safety.test.ts`, `knowledge-indexing-switch.test.ts`: compare exclusions and aliases, authorised rebuild, canonical IDs and revisions, provenance and cursor continuity | Unverified |
+| Work and delivery / Jobs and Publishing | Authorised run, approved version, destination and provider evidence | V2.2.2, V8.2.2, V16.2.1 | `managed-jobs.test.ts`, `publishing.test.ts`, `podcast-campaigns.test.ts`: compare occurrence, campaign decision, approved slot and receipt across interruption using the reconciliation procedure above | Unverified |
+| Presentation / Desktop and renderer | Owner-selected content and paired-device commands; bounded render input and output | V2.2.1, V8.2.1, V14.1.1 | `presentation.test.ts`, `elgato.test.ts`, Stream Deck `runtime.test.mjs`, `slideFit.test.mjs`: supplement fixture results with installed-client, physical-device and Chromium evidence, including cancellation and cleanup | Unverified |
 
 **Isolated evidence, not live acceptance.** The initial 23 Directory and
 recovery cases passed after correcting fixture assumptions about pre-seeded
@@ -350,6 +430,12 @@ The v425 resource reported production mode, no `SKIP_AUTH` override, a JWT
 secret reference and Microsoft sign-in configuration names. Its migration
 ledger contained 210 entries covering all 209 packaged filenames. Neither
 check proves owner sign-in, a browser edit, backup recovery or a new release.
+
+The v429 configuration check at migration 216 confirmed production mode,
+`apply` mode, database and JWT secret references, an explicit CORS origin,
+the fallback Microsoft client and tenant settings and both owner allow-list
+settings. This is configuration evidence only, not a successful login,
+issuer decision, recovery of a backup or proof of a new client.
 
 **Authentication and privilege boundary (source and configuration metadata only).**
 `app.ts` leaves `/health`, `/ready` and OAuth routes outside `/api` authentication,

@@ -3,6 +3,7 @@ import { noteDraftIdentity } from '../services/auth';
 import { applyNoteEdits } from './noteEditApplier';
 import { isNoteEditReceipt } from './noteEditReceipt';
 import { getActiveBlockNoteEditor, getActiveNoteId, isActiveScriptEditor, runNoteAction } from './activeBlockNoteEditor';
+import { prepareEntityLinkExport, resolveMentionText } from '../notes/linkLabels';
 
 const active = new Map<string, Promise<NoteEditDeliveryResult>>();
 type Receipt = NoteEditDeliveryResult | { state: 'applying' };
@@ -57,10 +58,11 @@ export async function deliverNoteEdits(messageId: string | undefined, noteId: st
       if (previous) return previous.state === 'applying' ? interrupted() : previous;
       const editor = getActiveBlockNoteEditor();
       if (!editor || getActiveNoteId() !== noteId) throw new Error('That note isn’t open any more, so I left it alone. Open it and ask again.');
+      await prepareEntityLinkExport(editor.document);
       // Mark before mutating: reconnecting must not duplicate an append or overwrite a later user edit.
       sessionStorage.setItem(key, JSON.stringify({ state: 'applying' }));
       await runNoteAction(noteId, true, () => {
-        const result = applyNoteEdits(editor, edits, { script: isActiveScriptEditor() });
+        const result = applyNoteEdits(editor, edits, { script: isActiveScriptEditor(), resolveMention: resolveMentionText });
         applied = result.applied; failed = result.failed;
         if (!applied) throw new Error(failed[0] ?? 'No changes were applied to the note.');
       }, editRevision(edits));

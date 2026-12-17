@@ -4,8 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
-import { presentationScript, requiresVisualAssets, requiresVisualCraft, requiresVisualMotion } from '../src/features/autocue/presentationScript';
-import { isVoiceExitRequest, submitVoiceTranscript, spokenReply } from '../src/services/voiceTranscript';
+import { parsePresentationBrand, presentationScript, requiresVisualAssets, requiresVisualCraft, requiresVisualMotion } from '../src/features/autocue/presentationScript';
+import { canSendVoiceInterruption, isVoiceExitRequest, submitVoiceTranscript, spokenReply } from '../src/services/voiceTranscript';
 import { parseScriptBullets, scriptSentenceLines } from '../src/features/podcasts/scriptFormatting';
 import { episodeScriptText } from '../src/types/podcastEpisodes';
 import { scriptRichDocument, scriptRichText } from '../src/features/podcasts/scriptRichText';
@@ -14,7 +14,7 @@ import { annotatedPresentation } from '../src/features/podcasts/scriptAnnotation
 import { SCRIPT_COLOUR_VALUES } from '../src/features/podcasts/scriptRichText';
 import { FREEFORM_HTML_LIMIT, freeformHtmlText, parseFreeformHtml } from '../../knowledge-hub-backend/src/utils/freeformHtml';
 import { parseScriptVisuals, parseVisualArtwork, parseVisualComposition, scriptThemeOf, scriptVisualSource, visualSourceCurrent, VISUAL_ASSET_IDS, VISUAL_GRAMMAR, VISUAL_ICON_IDS, type VisualScriptBlock } from '../../knowledge-hub-backend/src/utils/scriptVisuals';
-import { PRESENTATION_ASSET_IDS, parsePresentationAppDemo, parsePresentationBrand, parsePresentationVisuals, parsePresentationDemo } from '../../athena-desktop/src/elgatoProtocol';
+import { PRESENTATION_ASSET_IDS, parsePresentationAppDemo, parsePresentationVisuals, parsePresentationDemo } from '../../athena-desktop/src/elgatoProtocol';
 import { parseScriptDemo, scriptDemoFromPhrases, scriptWalkthroughFromPhrases } from '../../knowledge-hub-backend/src/utils/scriptDemo';
 import { buildDemoPackageNote } from '../../knowledge-hub-backend/src/utils/scriptDemoPackage';
 import { strToU8, zipSync } from 'fflate';
@@ -941,6 +941,15 @@ test('voice submission sends through the composer exactly once, preserving the c
   await assert.rejects(submitVoiceTranscript('retained speech', '', true, value => { draft = value; },
     async () => { throw new Error('Send failed'); }), /Send failed/);
   assert.equal(draft, 'retained speech');
+});
+
+test('voice interruptions cannot replay the previous action or auto-send unconfirmed or edited drafts', () => {
+  const speech = 'Wait\nUse the other document';
+  assert.equal(canSendVoiceInterruption(true, speech, speech), true);
+  assert.equal(canSendVoiceInterruption(false, speech, speech), false);
+  assert.equal(canSendVoiceInterruption(true, `Save a note\n${speech}`, speech), false);
+  assert.equal(canSendVoiceInterruption(true, 'Edited while stopping', speech), false);
+  assert.equal(canSendVoiceInterruption(true, '', ''), false);
 });
 
 test('spoken replies mention approvals waiting on screen', () => {

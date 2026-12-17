@@ -102,11 +102,13 @@ test('SAFE-03 exclusions withhold prior assistant replies and summaries without 
     { role: 'user', content: '[Viewing document: "Source"]\nprivate document\n\n---\n\nMy question' },
     { role: 'user', content: '[Viewing document: "Source"]\nprivate\n\n---\n\nambiguous\n\n---\n\nMy question' },
     { role: 'user', content: '[Viewing note: "Source"]\nA follow-up' },
+    { role: 'user', content: '[Viewing note: "Source" (id:123e4567-e89b-12d3-a456-426614174000)]\nA linked follow-up' },
     { role: 'user', content: '[Viewing document: "Source"]\nA regular question\n\n---\n\nwith a separator' },
     { role: 'user', content: '[Viewing document: "Source"]\nA document or question without a separator' },
   ];
   assert.deepEqual(scrubExcludedHistory(decorated, new Set([NODE_A])), [
     { role: 'user', content: 'A follow-up' },
+    { role: 'user', content: 'A linked follow-up' },
   ]);
   assert.deepEqual(scrubExcludedHistory(decorated, new Set()), decorated);
   assert.equal(needsWithheldTurnNotice(decorated), true);

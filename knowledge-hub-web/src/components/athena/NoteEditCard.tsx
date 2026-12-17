@@ -11,6 +11,7 @@ import { editRevision } from '../../utils/noteEditDelivery';
 import { getActiveBlockNoteEditor, getActiveNoteId, isActiveScriptEditor, runNoteAction } from '../../utils/activeBlockNoteEditor';
 import { ScriptVisualPreview } from '../../features/autocue/ScriptVisualPreview';
 import { useAthenaContext } from '../../context/AthenaContext';
+import { prepareEntityLinkExport, resolveMentionText } from '../../notes/linkLabels';
 
 const ACTION_LABEL: Record<NoteEdit['action'], string> = {
   append: 'Add to end',
@@ -71,11 +72,12 @@ export const NoteEditCard: React.FC<{ edits: NoteEdit[]; noteId: string; result?
     setApplying(true);
     setError(null);
     try {
+      await prepareEntityLinkExport(editor.document);
       const protect = edits.some(edit => ['replace_all', 'replace_section', 'replace_text', 'delete_section',
         'set_script_visuals', 'set_script_demo', 'set_script_direction'].includes(edit.action));
       let failed: string[] = [];
       await runNoteAction(noteId, protect, () => {
-        const outcome = applyNoteEdits(editor, edits, { script: isActiveScriptEditor() });
+        const outcome = applyNoteEdits(editor, edits, { script: isActiveScriptEditor(), resolveMention: resolveMentionText });
         if (!outcome.applied) throw new Error(outcome.failed.join('; ') || 'No changes were applied.');
         failed = outcome.failed;
       }, editRevision(edits));

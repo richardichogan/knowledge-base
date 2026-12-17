@@ -1,7 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import type { PresentationVideoState } from '../../../../athena-desktop/src/elgatoProtocol';
 import type { VisualVideoMode } from '../../../../knowledge-hub-backend/src/types/visualComposition';
-import { desktopErrorMessage, getDesktop } from '../../types/desktop';
+import { desktopErrorMessage, getDesktop, type PresentationVideoState } from '../../types/desktop';
 
 interface VideoSnapshot extends PresentationVideoState { loading: boolean }
 let snapshot: VideoSnapshot = { mode: 'guide', status: 'idle', error: null, requestId: '',

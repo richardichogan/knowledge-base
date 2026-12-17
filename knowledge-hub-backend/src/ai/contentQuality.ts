@@ -20,6 +20,12 @@ export interface QualityReviewInput {
   content: string;
   request: string;
   history: readonly ConversationMessage[];
+  scriptEdit?: {
+    scope: 'full' | 'changed-sections';
+    changedContent?: unknown;
+    previousSections?: unknown;
+    previousFindings: string[];
+  };
   rules?: string;
   evidence?: string;
   signal?: AbortSignal | undefined;
@@ -64,13 +70,16 @@ export async function reviewContentQuality(input: QualityReviewInput): Promise<Q
 async function runQualityReview(input: QualityReviewInput): Promise<QualityVerdict> {
   // Empty criteria still leave the brief, rules and evidence to review against.
   const [role, criteria] = await Promise.all([
-    promptGuidance('content-quality-reviewer', {}, getDb()),
-    promptGuidance('content-quality-review', {}, getDb()),
+    promptGuidance(input.scriptEdit ? 'script-edit-quality-reviewer' : 'content-quality-reviewer', {}, getDb()),
+    input.scriptEdit ? Promise.resolve('') : promptGuidance('content-quality-review', {}, getDb()),
   ]);
+  if (input.scriptEdit && !role.trim()) throw new AiError('Script edit review guidance is unavailable.');
+  if (input.scriptEdit && input.content.length > CONTENT_CHARS) throw new AiError('The Script edit exceeds the review limit.');
   const payload = {
     criteria,
     kind: input.kind,
     brief: conversationBrief(input.history, input.request),
+    ...(input.scriptEdit && { scriptEdit: input.scriptEdit }),
     rules: input.rules ?? '',
     evidence: (input.evidence ?? '').slice(-EVIDENCE_CHARS),
     content: input.content.slice(0, CONTENT_CHARS),
@@ -89,6 +98,10 @@ async function runQualityReview(input: QualityReviewInput): Promise<QualityVerdi
     }
     const value = result as { pass?: unknown; findings?: unknown; requestsMissingInput?: unknown };
     if (typeof value?.pass !== 'boolean' || !Array.isArray(value.findings)) throw new AiError('The quality reviewer returned an incomplete review.');
+    if (input.scriptEdit && (typeof value.requestsMissingInput !== 'boolean'
+      || value.findings.some(item => typeof item !== 'string' || !item.trim()) || value.requestsMissingInput && value.pass)) {
+      throw new AiError('The Script reviewer returned an inconsistent verdict.');
+    }
     const findings = value.findings.filter((item): item is string => typeof item === 'string' && item.trim() !== '').map(item => item.trim());
     const pass = value.pass && findings.length === 0;
     return { pass, findings: pass ? [] : findings.length ? findings : ['The reviewer rejected the content without a specific finding; check it against every part of the brief.'],

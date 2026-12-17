@@ -4,6 +4,8 @@ import { scriptTextColour } from '../../../../knowledge-hub-backend/src/podcasts
 import { parseScriptDemo, type AppDemoAction, type ScriptAppDemo, type ScriptDemo } from '../../../../knowledge-hub-backend/src/utils/scriptDemo';
 import type { DemoManifest } from '../../../../knowledge-hub-backend/src/utils/scriptDemoPackage';
 
+export { isWorkforceDemo, parsePresentationBrand, type PresentationBrand } from '../../../../athena-desktop/src/elgatoProtocol';
+
 const PRESENTATION_STYLES = ['bold', 'italic', 'underline', 'strike', 'code'] satisfies PresentationStyle[];
 
 interface PresentationOptions {

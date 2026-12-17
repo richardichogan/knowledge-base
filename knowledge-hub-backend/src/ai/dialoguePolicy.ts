@@ -303,8 +303,8 @@ export function inViewReviewScope(message: string, page?: ChatPageContext, histo
   for (let i = history.length - 1; i >= Math.max(0, history.length - REVIEW_SCOPE_HISTORY_MESSAGES); i--) {
     const prior = history[i]!;
     if (prior.role !== 'user') continue;
-    const viewedTitle = /^\s*\[Viewing (?:note|document):\s*"?(.+?)"?\]\s*/i.exec(prior.content)?.[1];
-    if (viewedTitle !== undefined && viewedTitle !== page.title) break;
+    const [, viewedTitle, viewedId] = /^\s*\[Viewing (?:note|document):\s*"?([^\n]+?)"?(?: \(id:([0-9a-f-]{36})\))?\]\s*/i.exec(prior.content) ?? [];
+    if (viewedId && page.id ? viewedId.toLowerCase() !== page.id.toLowerCase() : viewedTitle !== undefined && viewedTitle !== page.title) break;
     const priorScope = chosenReviewScope(dialogueRequestText(prior.content), history[i - 1]);
     if (priorScope !== undefined) return priorScope;
   }

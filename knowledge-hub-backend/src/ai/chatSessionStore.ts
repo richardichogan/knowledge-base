@@ -13,7 +13,7 @@
  */
 
 import type { Pool } from 'pg';
-import { ConflictError } from '../types/errors.js';
+import { ConflictError, ValidationError } from '../types/errors.js';
 import {
   AI_ROLLING_SUMMARY_TRIGGER_MESSAGES,
   AI_ROLLING_SUMMARY_KEEP_TAIL,
@@ -21,6 +21,14 @@ import {
 } from '../config/constants.js';
 import type { ConversationMessage } from '../types/aiContext.js';
 import { excludedSafeUserContent } from '../services/knowledge/historyScrub.js';
+
+export function optionalChatTurnId(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)) {
+    throw new ValidationError('Expected a single chat turn ID.');
+  }
+  return value;
+}
 
 export interface StoredChatMessage {
   /** Row id (as text) — lets the UI refer to a reply (e.g. "Ask another model"). */
@@ -114,8 +122,8 @@ export async function setSessionProjectId(db: Pool, sessionId: string, projectId
   );
 }
 
-/** Reads a session's full message history in chronological order — used for display, not for the model call. */
-export async function getSessionHistory(db: Pool, sessionId: string): Promise<StoredChatMessage[]> {
+/** A recovery read returns at most two matches so callers can reject an ambiguous receipt. */
+export async function getSessionHistory(db: Pool, sessionId: string, turnId?: string): Promise<StoredChatMessage[]> {
   const { rows } = await db.query<{
     id: string;
     role: 'user' | 'assistant';
@@ -128,8 +136,9 @@ export async function getSessionHistory(db: Pool, sessionId: string): Promise<St
     note_edit_receipt: unknown;
   }>(
     `SELECT id::text, role, content, created_at, persona, sources, context_used, next_steps, note_edit_receipt FROM ai_chat_messages
-      WHERE session_id = $1 ORDER BY created_at ASC, ai_chat_messages.id ASC`,
-    [sessionId],
+      WHERE session_id = $1${turnId === undefined ? '' : " AND role = 'assistant' AND context_used->>'turnId' = $2"}
+      ORDER BY created_at ASC, ai_chat_messages.id ASC${turnId === undefined ? '' : ' LIMIT 2'}`,
+    turnId === undefined ? [sessionId] : [sessionId, turnId],
   );
   return rows.map(r => {
     const receipt = r.role === 'assistant' ? storedNoteEditReceipt(r.note_edit_receipt) : null;
@@ -245,6 +254,7 @@ export interface NoteEditReceipt {
   /** Saved on the server by a background task, with a "Before Athena task" version kept. */
   background?: boolean;
   versionId?: string;
+  noteId?: string;
 }
 
 const MAX_RECEIPT_FAILURES = 20;
@@ -284,6 +294,8 @@ export function parseNoteEditReceipt(value: unknown): NoteEditReceipt | null {
     || ('error' in v && typeof v['error'] !== 'string')
     || ('background' in v && typeof v['background'] !== 'boolean')
     || ('versionId' in v && (typeof v['versionId'] !== 'string' || !v['versionId'].trim() || v['versionId'].length > MAX_RECEIPT_VERSION_ID))
+    || ('noteId' in v && (v['background'] !== true || !v['versionId'] || v['state'] === 'blocked'
+      || typeof v['noteId'] !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(v['noteId'])))
     || (v['state'] === 'saved' && (!v['applied'] || v['failed'].length || v['error']))
     || (v['state'] === 'partial' && (!v['applied'] || !v['failed'].length))) return null;
   const failed = v['failed'].slice(0, MAX_RECEIPT_FAILURES).map(f => f.slice(0, MAX_RECEIPT_DETAIL));
@@ -292,6 +304,7 @@ export function parseNoteEditReceipt(value: unknown): NoteEditReceipt | null {
     ...(typeof v['error'] === 'string' ? { error: v['error'].slice(0, MAX_RECEIPT_DETAIL) } : {}),
     ...(v['background'] === true ? { background: true } : {}),
     ...(typeof v['versionId'] === 'string' ? { versionId: v['versionId'] } : {}),
+    ...(typeof v['noteId'] === 'string' ? { noteId: v['noteId'] } : {}),
   };
 }
 
@@ -327,11 +340,6 @@ export async function setNoteEditReceipt(db: Pick<Pool, 'query'>, messageId: str
     [messageId, JSON.stringify(receipt), PENDING_NOTE_EDIT],
   );
   return rows.length === 1;
-}
-
-/** Replaces a stored message's text (an alternative answer chosen with "Use this one"). */
-export async function replaceMessageContent(db: Pool, messageId: string, content: string): Promise<void> {
-  await db.query(`UPDATE ai_chat_messages SET content = $2 WHERE id = $1`, [messageId, content]);
 }
 
 /** Converts stored history into the plain {role, content} shape the LLM/conversation service expects. */
@@ -388,6 +396,85 @@ export async function countUserTurns(db: Pool, sessionId: string): Promise<numbe
     [sessionId],
   );
   return Number(rows[0]?.n ?? '0');
+}
+
+const BRIEF_TURN_LIMIT = 8;
+const BRIEF_TURN_CHARS = 12_000;
+const BRIEF_HISTORY_CHARS = 20_000;
+
+/**
+ * Recovers a bounded set of user instructions previously given while viewing
+ * this note. Stable IDs are used for new history; legacy title markers are
+ * accepted only when the active note title is unique.
+ */
+export async function getNoteLinkedBriefHistory(
+  db: Pool,
+  noteId: string,
+  currentSessionId?: string,
+  current: readonly ConversationMessage[] = [],
+): Promise<ConversationMessage[]> {
+  const { rows: noteRows } = await db.query<{ title: string | null }>(
+    `SELECT note_list_metadata(content)->>'title' AS title
+       FROM notes
+      WHERE id::text = $1 AND status = 'active'`,
+    [noteId],
+  );
+  if (!noteRows.length) return [];
+  const title = noteRows[0]?.title;
+
+  const { rows: duplicateRows } = await db.query<{ duplicate: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM notes
+        WHERE id::text <> $1
+          AND note_list_metadata(content)->>'title' = $2
+     ) AS duplicate`,
+    [noteId, title],
+  );
+  const idSuffix = `" (id:${noteId.toLowerCase()})]`;
+  const legacyPrefix = `[Viewing note: "${title}"]\n`;
+  const allowLegacyTitle = Boolean(title) && duplicateRows[0]?.duplicate === false;
+  const { rows } = await db.query<{ content: string }>(
+    `SELECT content FROM (
+       SELECT m.content, m.created_at, m.id
+         FROM ai_chat_sessions s JOIN ai_chat_messages m ON m.session_id = s.id
+        WHERE s.note_id::text = $1 AND m.role = 'user'
+          AND ($2::text IS NULL OR m.session_id::text <> $2)
+          AND NOT starts_with(m.content, '[Viewing ')
+          AND char_length(m.content) <= $6
+       UNION ALL
+       SELECT m.content, m.created_at, m.id
+         FROM ai_chat_messages m
+        WHERE m.role = 'user' AND ($2::text IS NULL OR m.session_id::text <> $2)
+          AND to_tsvector('english', m.content) @@ plainto_tsquery('english', 'Viewing note')
+          AND starts_with(m.content, '[Viewing note: "')
+          AND char_length(m.content) <= $6
+          AND (lower(right(split_part(m.content, chr(10), 1), char_length($3))) = $3
+            OR ($4::boolean AND starts_with(m.content, $5)))
+     ) linked
+      ORDER BY created_at DESC, id DESC
+      LIMIT 24`,
+    [noteId, currentSessionId ?? null, idSuffix, allowLegacyTitle, legacyPrefix, BRIEF_TURN_CHARS],
+  );
+  const chronological = rows.reverse();
+  const candidates = chronological.length <= BRIEF_TURN_LIMIT
+    ? chronological
+    : [chronological[0]!, ...chronological.slice(1 - BRIEF_TURN_LIMIT)];
+  const selected: ConversationMessage[] = [];
+  let chars = 0;
+  for (const row of candidates) {
+    if (row.content.length > BRIEF_TURN_CHARS || chars + row.content.length > BRIEF_HISTORY_CHARS) continue;
+    selected.push({ role: 'user', content: row.content });
+    chars += row.content.length;
+  }
+  // Apply the same identity check to recent turns without filtering the ordinary chat transcript.
+  const recent = current.filter(message => {
+    if (message.role !== 'user') return false;
+    if (!message.content.startsWith('[Viewing ')) return true;
+    const [marker] = message.content.split('\n', 1);
+    return marker?.startsWith('[Viewing note: "') && (marker.toLowerCase().endsWith(idSuffix)
+      || allowLegacyTitle && message.content.startsWith(legacyPrefix));
+  });
+  return [...selected, ...recent];
 }
 
 /**
@@ -823,6 +910,35 @@ export interface PendingTurn {
   status?: 'running' | 'interrupted';
 }
 
+export const PENDING_MESSAGE_CHARS = 2_000;
+
+const NO_SAVED_REPLY = `NOT EXISTS (
+  SELECT 1 FROM ai_chat_messages m WHERE m.session_id = s.id AND m.role = 'assistant'
+    AND m.context_used->>'turnId' = s.pending_turn->>'turnId' AND btrim(m.content) <> ''
+)`;
+
+/** Resend replaces the precise interrupted marker in one claim, never a newer request. */
+export async function claimInterruptedTurn(db: Pool, sessionId: string, previousId: string, turn: PendingTurn): Promise<void> {
+  if (turn.message.length > PENDING_MESSAGE_CHARS) throw new ValidationError('A shortened request cannot be resent.');
+  const { rows } = await db.query(
+    `UPDATE ai_chat_sessions s SET pending_turn = $4
+     WHERE s.id = $1 AND s.pending_turn->>'status' = 'interrupted'
+       AND s.pending_turn->>'turnId' = $2 AND s.pending_turn->>'message' = $3 AND ${NO_SAVED_REPLY}
+     RETURNING s.id`,
+    [sessionId, previousId, turn.message, JSON.stringify({ ...turn, status: 'running' })],
+  );
+  if (!rows.length) throw new ConflictError('The interrupted request has changed. Reopen the chat before resending.', 'TURN_CHANGED');
+}
+
+export async function dismissInterruptedTurn(db: Pool, sessionId: string, turnId?: string): Promise<boolean> {
+  const { rows } = await db.query(
+    `UPDATE ai_chat_sessions SET pending_turn = NULL
+     WHERE id = $1 AND pending_turn->>'status' = 'interrupted'
+       AND ($2::text IS NULL OR pending_turn->>'turnId' = $2) RETURNING id`, [sessionId, turnId ?? null],
+  );
+  return rows.length > 0;
+}
+
 /** Records (or clears, with null) the turn currently running for a session. */
 export async function setPendingTurn(db: Pool, sessionId: string, turn: PendingTurn | null, expectedTurnId?: string): Promise<void> {
   if (turn === null) {
@@ -844,11 +960,7 @@ export async function setPendingTurn(db: Pool, sessionId: string, turn: PendingT
 export async function getPendingTurn(db: Pool, sessionId: string): Promise<PendingTurn | null> {
   // A restart can fall between persisting the reply and clearing its pending marker.
   const { rows } = await db.query<{ pending_turn: PendingTurn | null }>(
-    `SELECT pending_turn FROM ai_chat_sessions s WHERE s.id = $1 AND s.pending_turn IS NOT NULL
-       AND NOT EXISTS (
-         SELECT 1 FROM ai_chat_messages m WHERE m.session_id = s.id AND m.role = 'assistant'
-           AND m.context_used->>'turnId' = s.pending_turn->>'turnId' AND btrim(m.content) <> ''
-       )`,
+    `SELECT pending_turn FROM ai_chat_sessions s WHERE s.id = $1 AND s.pending_turn IS NOT NULL AND ${NO_SAVED_REPLY}`,
     [sessionId],
   );
   return rows[0]?.pending_turn ?? null;

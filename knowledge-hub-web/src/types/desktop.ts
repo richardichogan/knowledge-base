@@ -6,7 +6,10 @@
 
 import type { CommandRequest, DesktopCommandState, PresentationDisplay, PresentationScript, PresentationVideoState } from '../../../athena-desktop/src/elgatoProtocol';
 import type { VisualVideoMode } from '../../../knowledge-hub-backend/src/types/visualComposition';
-export type { DesktopCommand, CommandRequest, DesktopCommandState } from '../../../athena-desktop/src/elgatoProtocol';
+export type {
+  DesktopCommand, CommandRequest, DesktopCommandState, PresentationDisplay, PresentationRun,
+  PresentationVideoState, PresentationVisualScene,
+} from '../../../athena-desktop/src/elgatoProtocol';
 
 export interface DesktopPresentation {
   scriptAnnotations?: boolean;

@@ -76,6 +76,10 @@ export const OPERATIONAL_GUIDANCE = [
   { id: 'script-writing', name: 'Script writing', agent: 'athena', defaultGuidance: '' },
   { id: 'script-advice', name: 'Script advice', agent: 'athena', defaultGuidance: '' },
   { id: 'presentation-script-playbook', name: 'Presentation script playbook', agent: 'athena', defaultGuidance: '' },
+  { id: 'note-edit-consistency', name: 'Think note edit consistency', agent: 'momus', defaultGuidance: '' },
+  { id: 'script-edit-quality-reviewer', name: 'Script edit quality reviewer', agent: 'momus', defaultGuidance: '' },
+  { id: 'content-quality-review-repair', name: 'Content quality review repair', agent: 'athena', defaultGuidance: '' },
+  { id: 'script-length-completion', name: 'Script length completion', agent: 'athena', defaultGuidance: '' },
   { id: 'content-quality-review', name: 'Content quality review', agent: 'momus', defaultGuidance: '' },
   { id: 'content-quality-reviewer', name: 'Content quality reviewer: role and verdict', agent: 'momus', defaultGuidance: '' },
   // Owner-specific background: kept only in the running instance's guidance, never in code.

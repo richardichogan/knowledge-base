@@ -61,6 +61,8 @@ export interface ChatPageContext {
 }
 
 export interface ChatRequest {
+  /** Only an explicit Resend of this session's interrupted turn. */
+  retryOf?: string;
   backgroundWork?: import('./agentJobs').BackgroundWorkContext;
   /** Current UI identity for diagnostics, even when unchanged context is not sent to the model. */
   uiContext?: {
@@ -290,6 +292,7 @@ export interface NoteEditDeliveryResult {
   /** Saved on the server by a background task, with a "Before Athena task" version kept. */
   background?: boolean;
   versionId?: string;
+  noteId?: string;
 }
 
 /** A standing instruction just saved via chat. */
@@ -411,7 +414,7 @@ export interface BackgroundChatTask {
 /** A chat's turn still running on the server, or one cut off by a restart. */
 export type SessionTurnState =
   | { status: 'running'; turnId: string; message: string; startedAt: string }
-  | { status: 'interrupted'; turnId: string; message: string; startedAt: string }
+  | { status: 'interrupted'; turnId: string; message: string; startedAt: string; canResend?: boolean }
   | null;
 
 export interface ChatSessionSummary {

@@ -39,14 +39,33 @@ export function isChatReply(value: unknown, turnId: string, sessionId?: string):
   return true;
 }
 
-export function isAlternateReply(value: unknown): value is Omit<ChatAlternate, 'createdAt'> {
+export type AlternateTarget = { messageId: string; model: string; alternateId?: string | undefined };
+
+export function isAlternateReply(value: unknown, target?: AlternateTarget): value is Omit<ChatAlternate, 'createdAt'> {
   return !!value && typeof value === 'object' && 'content' in value && typeof value.content === 'string' && !!value.content.trim()
-    && 'messageId' in value && typeof value.messageId === 'string' && 'id' in value && typeof value.id === 'string'
-    && 'model' in value && typeof value.model === 'string' && 'label' in value && typeof value.label === 'string';
+    && 'messageId' in value && typeof value.messageId === 'string' && !!value.messageId.trim()
+    && 'id' in value && typeof value.id === 'string' && !!value.id.trim()
+    && 'model' in value && typeof value.model === 'string' && !!value.model.trim()
+    && 'label' in value && typeof value.label === 'string' && !!value.label.trim()
+    && (!target || value.messageId === target.messageId && value.model === target.model
+      && (target.alternateId === undefined || value.id === target.alternateId));
 }
 
-export function confirmedReply(data: ChatResponse): boolean {
-  if (typeof data.reply !== 'string' || !data.reply.trim() || data.contextUsed?.turnIncomplete) return false;
+/** A late list response and the live stream can both contain the same alternative. */
+export function mergeAlternates(first: ChatAlternate[], second: ChatAlternate[]): Record<string, ChatAlternate[]> {
+  const grouped: Record<string, ChatAlternate[]> = {};
+  const seen = new Set<string>();
+  for (const reply of [...first, ...second]) {
+    if (seen.has(reply.id)) continue;
+    seen.add(reply.id);
+    (grouped[reply.messageId] ??= []).push(reply);
+  }
+  return grouped;
+}
+
+export function confirmedReply(data: ChatResponse | ChatMessage): boolean {
+  const text = 'reply' in data ? data.reply : data.role === 'assistant' ? data.content : '';
+  if (typeof text !== 'string' || !text.trim() || data.contextUsed?.turnIncomplete) return false;
   if (data.noteEditResult) return isNoteEditReceipt(data.noteEditResult) && data.noteEditResult.state === 'saved';
   return !data.noteEdits?.some(edit => edit.delivery !== 'preview');
 }
@@ -54,8 +73,28 @@ export function confirmedReply(data: ChatResponse): boolean {
 /** History can contain several simultaneous background replies, even to identical prompts. */
 export function savedTurnReply(history: ChatMessage[], turnId: string | undefined): ChatMessage | undefined {
   if (!turnId) return undefined;
-  return history.find(message => message.role === 'assistant' && message.id && typeof message.content === 'string' && message.content.trim()
-    && message.contextUsed?.turnId === turnId);
+  const matches = history.filter(message => message.role === 'assistant' && message.contextUsed?.turnId === turnId);
+  const [reply] = matches;
+  if (matches.length !== 1 || typeof reply?.id !== 'string' || !reply.id.trim()
+    || typeof reply.content !== 'string' || !reply.content.trim()
+    || reply.noteEdits || reply.localFileWrites || reply.mapChanges
+    || reply.noteEditResult !== undefined && !isNoteEditReceipt(reply.noteEditResult)) return undefined;
+  return reply;
+}
+
+/** A live receipt may arrive after the history row, while a late history read must not erase live metadata. */
+export function mergeChatMessage(messages: ChatMessage[], incoming: ChatMessage, source: 'live' | 'history'): ChatMessage[] {
+  const index = incoming.role === 'assistant' && incoming.id ? messages.findIndex(item => item.id === incoming.id) : -1;
+  if (index < 0) return [...messages, incoming];
+  const prior = messages[index]!;
+  const merged = messages.slice();
+  if (source === 'history') {
+    if (!incoming.noteEditResult || prior.noteEditResult && prior.noteEditResult.state !== 'blocked') return messages;
+    merged[index] = { ...prior, noteEditResult: incoming.noteEditResult };
+  } else {
+    merged[index] = { ...prior, ...incoming, timestamp: prior.timestamp };
+  }
+  return merged;
 }
 
 export interface PendingReply { turnId: string; sessionId: string; prompt: string; startedAt: number }

@@ -232,6 +232,12 @@ test('review-scope compatibility helpers and model-led prompts preserve the chos
       { role: 'assistant', content: 'Understood. I will keep to that depth.' },
     ];
     assert.equal(inViewReviewScope('What do you think?', page, agreed), scope, 'use the review depth already chosen');
+    const id = '123e4567-e89b-12d3-a456-426614174000';
+    const identified: ConversationMessage[] = [
+      { role: 'user', content: `[Viewing note: "Original title" (id:${id})]\nA ${scope === 'concept' ? 'quick concept' : 'full'} review please.` },
+    ];
+    assert.equal(inViewReviewScope('What do you think?', { ...page, id }, identified), scope);
+    assert.equal(inViewReviewScope('What do you think?', { ...page, id: 'different', title: 'Original title' }, identified), 'clarify');
     assert.equal(inViewReviewScope('What do you think?', { ...page, title: 'Another document' }, agreed), 'clarify',
       'a depth choice for a different document is not carried over blindly');
   }

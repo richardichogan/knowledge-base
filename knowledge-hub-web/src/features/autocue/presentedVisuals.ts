@@ -1,4 +1,4 @@
-import type { PresentationVisualScene } from '../../../../athena-desktop/src/elgatoProtocol';
+import type { PresentationVisualScene } from '../../types/desktop';
 import { requiresVisualAssets, requiresVisualCraft, requiresVisualMotion } from './presentationScript';
 
 let presented: { noteId: string; issue: string | null } | null = null;

@@ -17740,7 +17740,8 @@ fieldset.proj-modal-body {
   font: inherit;
   cursor: pointer;
 
-  &:hover { background: var(--cds-layer-hover-01); }
+  &:disabled { color: var(--cds-text-disabled); border-color: var(--cds-border-disabled); cursor: default; }
+  &:hover:not(:disabled) { background: var(--cds-layer-hover-01); }
   &:focus-visible { outline: 2px solid var(--kh-accent); outline-offset: 1px; }
 }
 

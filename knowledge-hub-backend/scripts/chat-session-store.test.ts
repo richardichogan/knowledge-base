@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import type { Pool } from 'pg';
-import { appendTurn, getModelHistory, getSessionHistory, getTurnForAlternate, readPastChat, rollUpExcludedUserSummaryIfNeeded, rollUpSummaryIfNeeded, searchPastChats, searchReferencedPastChats } from '../src/ai/chatSessionStore.js';
+import { appendTurn, getModelHistory, getNoteLinkedBriefHistory, getSessionHistory, getTurnForAlternate, readPastChat, rollUpExcludedUserSummaryIfNeeded, rollUpSummaryIfNeeded, searchPastChats, searchReferencedPastChats } from '../src/ai/chatSessionStore.js';
 import { AI_ROLLING_SUMMARY_TRIGGER_MESSAGES } from '../src/config/constants.js';
-import { parseNoteEditReceipt, noteEditReceiptText, setNoteEditReceipt, toConversationMessages } from '../src/ai/chatSessionStore.js';
+import { optionalChatTurnId, parseNoteEditReceipt, noteEditReceiptText, setNoteEditReceipt, toConversationMessages } from '../src/ai/chatSessionStore.js';
+import { listAlternates, saveAlternate, useAlternate } from '../src/ai/chatAlternates.js';
 
 test('note receipts require coherent counts and cannot replace a confirmed verdict', async () => {
   const receipt = { state: 'saved' as const, applied: 1, failed: [] };
+  const background = { ...receipt, noteId: '123e4567-e89b-42d3-a456-426614174000', background: true, versionId: 'version' };
+  assert.deepEqual(parseNoteEditReceipt(background), background);
+  assert.equal(parseNoteEditReceipt({ ...background, background: false }), null);
+  assert.equal(parseNoteEditReceipt({ ...background, noteId: 'not-a-note' }), null);
   for (const invalid of [{ applied: -1 }, { applied: 0 }, { applied: 0.5 }, { failed: [null] },
     { failed: ['Skipped'] }, { state: 'partial' }, { error: 'Save failed' }]) {
     assert.equal(parseNoteEditReceipt({ ...receipt, ...invalid }), null);
@@ -38,16 +44,20 @@ test('a reply interrupted before editor delivery stays unconfirmed until its own
   t.after(() => db.close());
   const pool = db as unknown as Pool;
   const session = '00000000-0000-0000-0000-000000000003';
-  const { assistantMessageId } = await appendTurn(pool, session, 'Append text', 'I added it.', { awaitingNoteEdit: true });
+  const turnId = '123e4567-e89b-12d3-a456-426614174000';
+  const { assistantMessageId } = await appendTurn(pool, session, 'Append text', 'I added it.', { awaitingNoteEdit: true, contextUsed: { turnId } });
   const history = await getSessionHistory(pool, session);
   const interrupted = history.find(message => message.id === assistantMessageId);
   assert.equal(interrupted?.noteEditResult?.state, 'blocked');
   assert.equal(interrupted?.noteEditResult?.applied, 0);
+  assert.deepEqual(await getSessionHistory(pool, session, turnId), [interrupted]);
+  assert.deepEqual(await getSessionHistory(pool, '00000000-0000-0000-0000-000000000001', turnId), []);
   assert.ok(history.every(message => message.role === 'assistant' || !message.noteEditResult));
   assert.match((await getModelHistory(pool, session)).at(-1)!.content, /No saved edit was confirmed/);
   assert.equal(parseNoteEditReceipt({ state: 'pending' }), null);
   const receipt = { state: 'saved' as const, applied: 1, failed: [] };
   assert.equal(await setNoteEditReceipt(pool, assistantMessageId, receipt), true);
+  assert.deepEqual((await getSessionHistory(pool, session, turnId))[0]?.noteEditResult, receipt);
   assert.deepEqual((await getSessionHistory(pool, session)).find(message => message.id === assistantMessageId)?.noteEditResult, receipt);
   assert.match((await getModelHistory(pool, session)).at(-1)!.content, /applied and saved/);
 });
@@ -121,11 +131,59 @@ test('same-time turns retain numeric order and one editor verdict in alternate a
   assert.equal((await getSessionHistory(pool, session)).find(m => m.id === '10')?.content, answer);
 });
 
+test('script brief history resolves stable note IDs and only falls back to unique legacy titles', async t => {
+  const db = await fixture();
+  t.after(() => db.close());
+  const pool = db as unknown as Pool;
+  const noteId = '123e4567-e89b-12d3-a456-426614174000';
+  const currentSession = '00000000-0000-0000-0000-000000000003';
+  await db.exec(`
+    CREATE TABLE notes (id uuid PRIMARY KEY, status text NOT NULL, content text NOT NULL);
+    CREATE FUNCTION note_list_metadata(saved text) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
+      SELECT jsonb_build_object('title', COALESCE(NULLIF((saved::jsonb)->>'title', ''), 'Untitled'))
+    $$;
+    CREATE INDEX idx_ai_chat_messages_fts ON ai_chat_messages USING GIN (to_tsvector('english', content));
+  `);
+  await db.query(`INSERT INTO notes (id,status,content) VALUES ($1,'active',$2)`,
+    [noteId, JSON.stringify({ title: 'Launch script' })]);
+  await db.query(`INSERT INTO ai_chat_messages (session_id,role,content) VALUES
+    ('00000000-0000-0000-0000-000000000001','user',$1),
+    ('00000000-0000-0000-0000-000000000002','user',$2),
+    ($3,'user',$1)`,
+  [`[Viewing note: "Launch script" (id:${noteId})]\nWrite a 30 minute script`,
+    '[Viewing note: "Launch script"]\nKeep the examples practical', currentSession]);
+
+  assert.deepEqual(await getNoteLinkedBriefHistory(pool, noteId, currentSession), [
+    { role: 'user', content: `[Viewing note: "Launch script" (id:${noteId})]\nWrite a 30 minute script` },
+    { role: 'user', content: '[Viewing note: "Launch script"]\nKeep the examples practical' },
+  ]);
+  await db.query(`INSERT INTO notes (id,status,content) VALUES ($1,'active',$2)`,
+    ['123e4567-e89b-12d3-a456-426614174001', JSON.stringify({ title: 'Launch script' })]);
+  assert.deepEqual(await getNoteLinkedBriefHistory(pool, noteId, currentSession), [
+    { role: 'user', content: `[Viewing note: "Launch script" (id:${noteId})]\nWrite a 30 minute script` },
+  ]);
+  await db.query(`UPDATE notes SET content=$2 WHERE id=$1`, [noteId, JSON.stringify({ title: 'Renamed' })]);
+  await db.query(`UPDATE ai_chat_sessions SET note_id=$1 WHERE id=$2`, [noteId, '00000000-0000-0000-0000-000000000002']);
+  await db.query(`INSERT INTO ai_chat_messages (session_id,role,content) VALUES ($1,'user',$2)`,
+    ['00000000-0000-0000-0000-000000000002', '[Viewing note: "Renamed" (id:123e4567-e89b-12d3-a456-426614174001)]\nUnrelated brief']);
+  const recovered = await getNoteLinkedBriefHistory(pool, noteId, currentSession);
+  assert.ok(recovered.some(turn => turn.content.endsWith('Write a 30 minute script')));
+  assert.ok(!recovered.some(turn => turn.content.endsWith('Unrelated brief')));
+  const correction = { role: 'user' as const, content: `[Viewing note: "Old title" (id:${noteId})]\nMake it 20 minutes` };
+  assert.deepEqual(await getNoteLinkedBriefHistory(pool, noteId, currentSession, [
+    correction,
+    { role: 'assistant', content: 'Try 40 minutes' },
+    { role: 'user', content: '[Viewing note: "Renamed" (id:123e4567-e89b-12d3-a456-426614174001)]\nUse 60 minutes' },
+    { role: 'user', content: '[Viewing document: "Renamed"]\nUse 10 minutes' },
+  ]), [...recovered, correction]);
+});
+
 async function fixture(): Promise<PGlite> {
   const db = new PGlite();
   await db.exec(`
     CREATE TABLE ai_chat_sessions (
       id uuid PRIMARY KEY,
+      note_id uuid,
       title text,
       updated_at timestamptz NOT NULL,
       summary text,
@@ -162,6 +220,44 @@ async function fixture(): Promise<PGlite> {
   `);
   return db;
 }
+
+test('an alternative is recoverable only by its own session and turn; a failed switch preserves both answers', async t => {
+  const db = await fixture();
+  t.after(() => db.close());
+  await db.exec(await readFile(new URL('../src/db/migrations/045_chat_alternates.sql', import.meta.url), 'utf8'));
+  const query = db.query.bind(db);
+  const pool = { query, connect: async () => ({ query, release() {} }) } as unknown as Pool;
+  const session = '00000000-0000-0000-0000-000000000001';
+  const other = '00000000-0000-0000-0000-000000000002';
+  const turn = '123e4567-e89b-42d3-a456-426614174000';
+  const adjacent = '123e4567-e89b-42d3-a456-426614174001';
+  for (const invalid of ['', [turn, adjacent], 'not-a-turn']) assert.throws(() => optionalChatTurnId(invalid), /single chat turn/);
+  const initial = await getSessionHistory(pool, session);
+  await assert.rejects(saveAlternate(pool, other, '2', turn, 'other', 'Wrong chat'), /not found/);
+  await assert.rejects(saveAlternate(pool, session, '1', turn, 'other', 'User message'), /not found/);
+  const first = await saveAlternate(pool, session, '2', turn, 'other', 'Answer A');
+  const second = await saveAlternate(pool, session, '2', adjacent, 'other', 'Answer B');
+  assert.deepEqual(await listAlternates(pool, other, turn), []);
+  assert.deepEqual(await listAlternates(pool, session, optionalChatTurnId(turn)), [first]);
+  await db.exec(`CREATE FUNCTION reject_removal() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'removal failed'; END; $$;
+    CREATE TRIGGER fail_removal BEFORE DELETE ON chat_alternates FOR EACH ROW EXECUTE FUNCTION reject_removal();`);
+  await assert.rejects(useAlternate(pool, turn), /removal failed/);
+  assert.deepEqual(await getSessionHistory(pool, session), initial);
+  assert.deepEqual(await listAlternates(pool, session), [first, second]);
+  await db.exec('DROP TRIGGER fail_removal ON chat_alternates');
+  await useAlternate(pool, turn);
+  await assert.rejects(useAlternate(pool, turn), /not found/);
+  assert.deepEqual(await listAlternates(pool, session, turn), []);
+  assert.deepEqual(await getSessionHistory(pool, session), [initial[0], { ...initial[1], content: first.content }]);
+  const remaining = await listAlternates(pool, session);
+  assert.equal(remaining.length, 2);
+  assert.deepEqual(remaining.find(item => item.id === adjacent), second);
+  const original = remaining.find(item => item.model === 'original')!;
+  assert.equal(original.content, initial[1]!.content);
+  await useAlternate(pool, original.id);
+  assert.deepEqual(await getSessionHistory(pool, session), initial);
+});
 
 test('alternative replies retain the original decorated message for exclusion checks', async () => {
   const db = await fixture();

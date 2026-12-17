@@ -2,6 +2,11 @@ export function appendVoiceTranscript(draft: string, transcript: string): string
   return draft.trim() ? `${draft}\n${transcript}` : transcript;
 }
 
+/** Stop can arrive after a tool has already written. Only the new speech can go out hands-free. */
+export function canSendVoiceInterruption(stopped: boolean, draft: string, newSpeech: string): boolean {
+  return stopped && !!newSpeech.trim() && draft === newSpeech;
+}
+
 const VOICE_EXIT = /\b(?:exit|end|stop|leave|close|quit|finish|turn off|switch off)\b[\w\s'’]{0,30}\bvoice(?:\s+(?:conversation|chat|mode))?\b|\bstop listening\b/i;
 
 /** A short request, spoken or typed, to end the hands-free voice conversation, e.g. "exit voice mode". */

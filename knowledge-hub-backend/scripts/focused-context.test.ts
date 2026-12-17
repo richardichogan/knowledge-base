@@ -5,15 +5,16 @@ import { Pool } from 'pg';
 import { PGlite } from '@electric-sql/pglite';
 import { buildAiContext, assembleMessages } from '../src/ai/contextBuilder.js';
 import { buildOutputsBlock, readOutputForChat, saveOutputVersion } from '../src/ai/chatOutputs.js';
-import { executeToolCall, getToolDefinitions } from '../src/ai/chatTools.js';
+import { executeToolCall, getToolDefinitions, type NoteEditTurnState } from '../src/ai/chatTools.js';
 import '../src/agents/index.js';
 import { readClarityAnalytics } from '../src/ai/externalAnalyticsTools.js';
 import { handleConversationTurn } from '../src/ai/conversationService.js';
+import { reviewContentQuality, type QualityReviewInput } from '../src/ai/contentQuality.js';
 import { FoundryClient, getFoundryClient, type LlmMessage, type LlmToolDefinition } from '../src/ai/foundryClient.js';
 import { emptyContextUsed } from '../src/ai/contextUsage.js';
 import { focusTools, selectRequiredToolChoice, selectKnowledgeRetrievalChoice } from '../src/ai/toolRouting.js';
 import type { NoteEditProposal } from '../src/ai/noteEdits.js';
-import { allowsStructuralNoteEdits, checkEditsAgainstNote, noteEditRepairContext } from '../src/ai/noteEdits.js';
+import { allowsFullNoteRewrite, allowsScriptSectionDeletion, allowsStructuralNoteEdits, checkEditsAgainstNote, noteEditRepairContext } from '../src/ai/noteEdits.js';
 import { blocksToTextWithImages, blockContentSpans } from '../src/utils/noteContent.js';
 import { scriptNoteBlocks } from '../src/utils/scriptNoteContent.js';
 import { getDb } from '../src/db/db.js';
@@ -1189,7 +1190,112 @@ test('ordinary requested note edits are delivered automatically and previews rem
   } finally { query.mock.restore(); await db.end(); }
 });
 
+test('Script retries use the current reviewer setting and prior findings, never a default pass', async t => {
+  let guidance = 'First custom review';
+  t.mock.method(getDb(), 'query', async (_sql: string, args: unknown[]) => ({
+    rows: args[0] === 'script-edit-quality-reviewer' && guidance ? [{ content: guidance }] : [],
+  }));
+  const input: QualityReviewInput = { kind: 'spoken script', content: 'Revised opening.', request: 'Fix the opening.', history: [],
+    scriptEdit: { scope: 'changed-sections', previousFindings: ['Opening is missing its example.'] } };
+  const review = t.mock.method(getFoundryClient('discover-editorial'), 'chat', async (_model: unknown, messages: LlmMessage[]) => {
+    assert.equal(messages[0]?.content, guidance);
+    assert.match(JSON.stringify(messages[1]), /Opening is missing its example/);
+    return JSON.stringify({ pass: true, findings: [], requestsMissingInput: false });
+  });
+  assert.ok((await reviewContentQuality(input)).pass);
+  guidance = 'Changed custom review';
+  assert.ok((await reviewContentQuality(input)).pass);
+  guidance = '';
+  await assert.rejects(reviewContentQuality(input), /guidance is unavailable/);
+  assert.equal(review.mock.callCount(), 2);
+});
+
+for (const repeat of [false, true]) test(`a rejected Script replacement is discarded after ${repeat ? 'an unchanged repair' : 'three verdicts'}`, async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  const note = { contentType: 'script', contentJson: JSON.stringify([
+    { id: 'opening', type: 'heading', props: { level: 2, scriptSection: true }, content: [{ type: 'text', text: 'Opening' }],
+      children: [{ id: 'body', type: 'paragraph', content: [{ type: 'text', text: 'Original example.' }] }] },
+  ]) };
+  t.mock.method(db, 'query', async (sql: string, args?: unknown[]) => {
+    if (sql.includes('SELECT content, revision FROM notes')) return { rows: [{ revision: 7, content: note }] };
+    if (args?.[0] === 'note-edit-consistency') return { rows: [{ content: 'Fixture consistency' }] };
+    if (args?.[0] === 'content-quality-review-repair') return { rows: [{ content: 'Fixture repair {{findings}}' }] };
+    return { rows: [] };
+  });
+  t.mock.method(getDb(), 'query', async (_sql: string, args?: unknown[]) => ({
+    rows: args?.[0] === 'script-edit-quality-reviewer' ? [{ content: 'Fixture reviewer' }] : [],
+  }));
+  t.mock.method(getFoundryClient('note-edit-consistency'), 'chat', async () => JSON.stringify({ ready: true, reason: '' }));
+  const reviewed: string[] = [];
+  t.mock.method(getFoundryClient('discover-editorial'), 'chat', async (_model: unknown, messages: LlmMessage[]) => {
+    const payload = JSON.parse(String(messages[1]?.content)) as { content: string; scriptEdit: { previousFindings: string[] } };
+    assert.deepEqual(payload.scriptEdit.previousFindings, reviewed.length ? [`Finding ${reviewed.length}`] : []);
+    reviewed.push(payload.content);
+    return JSON.stringify({ pass: false, findings: [`Finding ${reviewed.length}`], requestsMissingInput: false });
+  });
+  let calls = 0;
+  t.mock.method(FoundryClient.prototype, 'chatWithTools', async () => {
+    const step = calls++;
+    return { content: null, toolCalls: [{ id: `edit-${step}`, type: 'function' as const,
+      function: step === 0 ? { name: 'load_tools', arguments: '{"names":["propose_note_edit"]}' }
+        : { name: 'propose_note_edit', arguments: JSON.stringify({ editMode: 'structural', edits: [
+          { action: 'replace_all', markdown: `## Opening\n\nRevision ${repeat ? 1 : step}.`, summary: `Revision ${step}` },
+        ] }) } }], finishReason: 'tool_calls' };
+  });
+  const noteEdits: NoteEditProposal[] = [];
+  const contextUsed = emptyContextUsed();
+  const reply = await handleConversationTurn(db, [], 'Rewrite this entire script with a better example.',
+    'standard', 'demo_designer', sessionId, { type: 'note', title: 'Script', detail: 'Original example.' },
+    undefined, { noteId: outputId, noteEdits }, { budgetMs: 120_000, contextUsed });
+  assert.equal(reviewed.length, repeat ? 1 : 3);
+  assert.equal(calls, repeat ? 3 : 4);
+  assert.ok(reply.includes(`Finding ${reviewed.length}`));
+  assert.equal(contextUsed.turnIncomplete, true);
+  assert.deepEqual(noteEdits, []);
+});
+
+test('Script calls share the measured length and stop retrying rejected rewrites across fresh invocation contexts', async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  const content = { contentType: 'script', contentJson: JSON.stringify([
+    { id: 'card', type: 'heading', props: { level: 2, scriptSection: true }, content: [{ type: 'text', text: 'Opening' }],
+      children: [{ id: 'words', type: 'paragraph', content: [{ type: 'text', text: 'Original words.' }] }] },
+  ]) };
+  t.mock.method(db, 'query', async (_sql: string, args?: unknown[]) => ({ rows: args?.[0] === 'note-edit-consistency'
+    ? [{ content: 'Owner consistency setting' }] : [{ revision: 1, content }] }));
+  const consistency = t.mock.method(getFoundryClient('note-edit-consistency'), 'chat', async () =>
+    JSON.stringify({ ready: false, reason: 'Unresolved contradiction.' }));
+  const noteEditState: NoteEditTurnState = {};
+  const noteEdits: NoteEditProposal[] = [];
+  const propose = (edit: NoteEditProposal) => executeToolCall(db, 'propose_note_edit', JSON.stringify({ edits: [edit] }),
+    undefined, { noteId: outputId, noteEdits, noteEditState, allowStructuralNoteEdits: true, allowFullNoteRewrite: true,
+      scriptRewrite: true, scriptDuration: { minMinutes: 5, maxMinutes: 5 } });
+  await propose({ action: 'replace_text', sectionId: 'card', find: 'Original', markdown: 'Two new', summary: 'Update opening' });
+  assert.equal(noteEditState.scriptLength?.words, 3);
+  assert.equal(noteEditState.scriptMarkdown, '## Opening\n\nTwo new words.');
+  const rewrite: NoteEditProposal = { action: 'replace_all', markdown: '## Opening\nDifferent words.', summary: 'Rewrite' };
+  await propose(rewrite);
+  await propose(rewrite);
+  assert.match(JSON.stringify(await propose(rewrite)), /already rejected twice/);
+  assert.equal(consistency.mock.callCount(), 2);
+  assert.equal(noteEdits.length, 1);
+  assert.equal(noteEditState.scriptLength?.words, 3);
+});
+
 test('ordinary review and repair requests cannot be widened into whole-note rewrites', async () => {
+  assert.equal(allowsFullNoteRewrite('Rewrite this note with the agreed synthetic data'), true);
+  for (const request of ['Do not rewrite the script.', 'Rewrite the script opening.', 'Rewrite this section from scratch.', 'Turn the second paragraph into bullets.',
+    'Rewrite this script conclusion.', 'Do not turn this script into an article.', 'No full script rewrite.', 'Rewrite this script but preserve its structure.']) {
+    assert.equal(allowsFullNoteRewrite(request), false, request);
+  }
+  for (const request of ['Replace the entire script.', 'Turn this document into a script.', 'Regenerate this note.']) {
+    assert.equal(allowsFullNoteRewrite(request) && allowsStructuralNoteEdits(request), true, request);
+  }
+  assert.equal(allowsScriptSectionDeletion('Do not delete the opening section.'), false);
+  assert.equal(allowsScriptSectionDeletion('Remove the example from the opening section.'), false);
+  assert.equal(allowsScriptSectionDeletion('In that section, delete the second line.'), false);
+  assert.equal(allowsScriptSectionDeletion('Delete the opening section.'), true);
   for (const request of ['Review and update where appropriate.', 'do it properly!!!!!', 'Fix the wording without changing formatting.', 'Rewrite this but preserve the existing formatting.']) {
     assert.equal(allowsStructuralNoteEdits(request), false, request);
   }
@@ -1243,13 +1349,15 @@ test('a repair after a formatting complaint uses exact edits instead of conversa
     assert.equal(noteEdits[0]?.action, 'replace_text');
     assert.equal(noteEdits[0]?.expectedRevision, 12);
     assert.equal(calls, 2, 'accepted edits are delivered without another model round');
-    assert.match(reply, /on their way into the note/);
+    assert.match(reply, /Queued 1 edit.*Correct typo without changing formatting/);
+    assert.doesNotMatch(reply, /saved|applied/i);
   } finally { review.mock.restore(); completion.mock.restore(); query.mock.restore(); await db.end(); }
 });
 
 test('time limit after RTR-style edit production preserves the preview without claiming completion or requesting a retry', async () => {
   const db = new Pool();
-  const query = mock.method(db, 'query', async (sql: string) => ({ rows: sql.includes('SELECT content, revision FROM notes') ? [{
+  const query = mock.method(db, 'query', async (sql: string, args?: unknown[]) => ({ rows: args?.[0] === 'note-edit-consistency'
+    ? [{ content: 'Fixture consistency setting' }] : sql.includes('SELECT content, revision FROM notes') ? [{
     revision: 0,
     content: { contentJson: JSON.stringify([{ type: 'paragraph', content: [{ text: 'Existing requirements' }] }]) },
   }] : [] }));
@@ -1299,7 +1407,8 @@ test('a mismatched assessment stem and answer batch is rejected before the edito
     { type: 'paragraph', content: [{ text: '16. Which description explains the lifecycle?' }] },
     { type: 'paragraph', content: [{ text: 'A. Discover, operate and improve.' }] },
   ];
-  const query = mock.method(db, 'query', async () => ({ rows: [{ revision: 0, content: { contentJson: JSON.stringify(blocks) } }] }));
+  const query = mock.method(db, 'query', async (_sql: string, args?: unknown[]) => ({ rows: args?.[0] === 'note-edit-consistency'
+    ? [{ content: 'Fixture consistency setting' }] : [{ revision: 0, content: { contentJson: JSON.stringify(blocks) } }] }));
   const consistency = mock.method(FoundryClient.prototype, 'chat', async (_model: unknown, messages: LlmMessage[]) => {
     assert.match(JSON.stringify(messages), /Which description explains the lifecycle/);
     assert.match(JSON.stringify(messages), /Digital Worker holds a role/);

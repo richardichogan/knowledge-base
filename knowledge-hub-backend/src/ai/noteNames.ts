@@ -24,6 +24,9 @@ interface NameView {
 }
 const CHUNK_SIZE = 24_000;
 const MAX_NAME = 200;
+const MIN_SPELLING_LENGTH = 5;
+const TRANSPOSED_PAIR_LENGTH = 2;
+const MATCH_RANK: Record<MatchKind, number> = { 'display-name': 4, 'first-name': 2, surname: 2, spelling: 0 };
 const RESPONSE_TOKENS = 4_000;
 const DETECTION_TIMEOUT_MS = 120_000;
 const RESPONSE = {
@@ -81,13 +84,14 @@ const foldName = (value: string): string => value.trim().toLowerCase().normalize
 /** Allow a doubled letter, one missing letter or a transposition, not arbitrary similar-sounding names. */
 function spellingVariant(a: string, b: string): boolean {
   const [short, long] = a.length <= b.length ? [a, b] : [b, a];
-  if (short.length < 5 || short[0] !== long[0] || long.length - short.length > 1) return false;
+  if (short.length < MIN_SPELLING_LENGTH || short[0] !== long[0] || long.length - short.length > 1) return false;
   const singleLetters = (word: string): string => word.replace(/(\p{L})\1+/gu, '$1');
   if (singleLetters(short) === singleLetters(long)) return true;
   let i = 0;
   while (i < short.length && short[i] === long[i]) i++;
   if (short.length !== long.length) return short.slice(i) === long.slice(i + 1);
-  return short[i] === long[i + 1] && short[i + 1] === long[i] && short.slice(i + 2) === long.slice(i + 2);
+  const afterPair = i + TRANSPOSED_PAIR_LENGTH;
+  return short[i] === long[i + 1] && short[i + 1] === long[i] && short.slice(afterPair) === long.slice(afterPair);
 }
 
 function personMatch(key: string, label: string): MatchKind | undefined {
@@ -123,7 +127,7 @@ export async function resolveNoteNameTargets(db: Pick<Pool, 'query'>, id: string
       const matchKind = personMatch(key, label);
       if (!matchKind) return;
       // Within each confidence level, only offer attendees when they can disambiguate a directory match.
-      const rank = (matchKind === 'display-name' ? 4 : matchKind === 'spelling' ? 0 : 2) + (attendeeMatch ? 1 : 0);
+      const rank = MATCH_RANK[matchKind] + (attendeeMatch ? 1 : 0);
       if (rank < best) return;
       if (rank > best) { matches.clear(); best = rank; }
       matches.set(person.id, { type: 'person', id: person.id, title: person.name, href: linkHref('person', person.id),

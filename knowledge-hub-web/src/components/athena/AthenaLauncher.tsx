@@ -6,10 +6,11 @@
  * The badge pulses once when the count rises. Opening Athena from a badged launcher shows "What's new".
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { AthenaMark } from './AthenaMark';
 import { useAthenaContext, type AthenaNewsItem } from '../../context/AthenaContext';
 import { useProactive } from '../today/Proactive';
-import { followChatTurn, type LiveTurnHandlers } from '../../services/chatTurns';
+import { followChatTurn, refreshTurnQueries, TurnDetachedError, TurnStoppedError, type LiveTurnHandlers } from '../../services/chatTurns';
 import { dismissReplies, isViewed, useAthenaReplies } from '../../services/athenaReplies';
 import type { ProactiveOverview } from '../../types/goals';
 
@@ -49,6 +50,7 @@ function proactiveNews(data: ProactiveOverview | undefined): AthenaNewsItem[] {
 /** Follows answers nobody is watching, so they're marked unread when they land. */
 function useHeadlessReplies(): ReturnType<typeof useAthenaReplies> {
   const replies = useAthenaReplies();
+  const queryClient = useQueryClient();
   const following = useRef(new Map<string, AbortController>());
   useEffect(() => {
     const wanted = new Map(replies.pending.filter((p) => !isViewed(p.turnId)).map((p) => [p.turnId, p.sessionId]));
@@ -60,10 +62,15 @@ function useHeadlessReplies(): ReturnType<typeof useAthenaReplies> {
       const controller = new AbortController();
       following.current.set(turnId, controller);
       void followChatTurn(turnId, QUIET, controller.signal, { headless: true, sessionId })
-        .catch(() => undefined)
+        .then(result => refreshTurnQueries(queryClient, result, true))
+        .catch((error: unknown) => {
+          if (!(error instanceof TurnDetachedError || error instanceof TurnStoppedError)) {
+            console.error('[Athena] Could not follow a background reply', error);
+          }
+        })
         .finally(() => { if (following.current.get(turnId) === controller) following.current.delete(turnId); });
     }
-  }, [replies.version, replies.pending]);
+  }, [queryClient, replies.version, replies.pending]);
   useEffect(() => {
     const map = following.current;
     return () => { for (const controller of map.values()) controller.abort(); map.clear(); };

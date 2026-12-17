@@ -295,7 +295,13 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   // Show Notes works from a whole transcript over several turns (and revisions afterwards), so the document it
   // is shown is kept in the chat once; every other persona stores only a marker (see below). When the chat
   // already holds it, the copy in view is not sent a second time.
-  const documentMarker = pageContext !== undefined ? `[Viewing ${pageContext.type}: "${pageContext.title}"]` : '';
+  const candidateNoteHistoryId = pageContext?.type === 'note' ? openNoteId ?? pageContext.id : undefined;
+  const noteHistoryId = candidateNoteHistoryId && /^[0-9a-f-]{36}$/i.test(candidateNoteHistoryId)
+    ? candidateNoteHistoryId
+    : undefined;
+  const documentMarker = pageContext !== undefined
+    ? `[Viewing ${pageContext.type}: "${pageContext.title}"${noteHistoryId ? ` (id:${noteHistoryId})` : ''}]`
+    : '';
   const keepsDocument = !routingPageExcluded && persona === 'podcast_show_notes' && pageContext?.type === 'document'
     && typeof pageContext.detail === 'string' && pageContext.detail !== '';
   const alreadyHeld = keepsDocument

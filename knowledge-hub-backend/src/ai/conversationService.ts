@@ -1,4 +1,4 @@
-import { projectedNoteMarkdown, type NoteEditProposal } from './noteEdits.js';
+import { projectedNoteMarkdown, noteEditRepairContext, scriptSectionReviewContext, type NoteEditProposal, allowsStructuralNoteEdits, allowsFullNoteRewrite, allowsScriptSectionDeletion } from './noteEdits.js';
 import { noteInsightsContextBlock } from './noteInsights.js';
 import { noteDocumentsContextBlock } from '../services/noteDocuments.js';
 import { randomUUID } from 'node:crypto';
@@ -45,7 +45,7 @@ import { buildOutputsBlock } from './chatOutputs.js';
 import { buildDecisionsBlock } from './chatDecisions.js';
 import { buildScreensBlock } from './chatScreens.js';
 import type { LlmMessage, LlmToolChoice } from './foundryClient.js';
-import type { ToolImages } from './chatTools.js';
+import type { NoteEditTurnState, ToolImages } from './chatTools.js';
 import { buildAiContext, assembleMessages, assembleSmallTalkMessages, loadChatGuidance, chatGuidanceText } from './contextBuilder.js';
 import type { ChatPromptId } from './promptGuidance/chat.js';
 import { getToolDefinitions } from './chatToolDefinitions.js';
@@ -60,7 +60,7 @@ import { env } from '../config/env.js';
 import type { ConversationMessage } from '../types/aiContext.js';
 import type { AiModel, ChatPageContext } from '../types/aiContext.js';
 import { ConflictError, KnowledgeHubError, ValidationError } from '../types/errors.js';
-import { getSessionProjectId } from './chatSessionStore.js';
+import { getNoteLinkedBriefHistory, getSessionProjectId } from './chatSessionStore.js';
 import { ToolCatalog, LOAD_TOOLS } from './toolCatalog.js';
 import { getSessionSkill } from './chatSessionStore.js';
 import { listSkills } from './skills.js';
@@ -87,15 +87,17 @@ import { guardArgumentLinks, guardLinks, linkBlockedMessage, linkFixNote, linkRe
 import { activeTopicHistory, excludeUnrelatedPage, excludeUnrelatedWorkstream, startRoutingShadow, type RoutingPrediction } from './routingShadow.js';
 import { readStructuredResult } from './knowledge/structuredReading.js';
 import { type QualityVerdict, qualityFindingsText, reviewContentQuality, hasWrittenContent } from './contentQuality.js';
-import { type ScriptDuration, type ScriptLengthCheck, describeDuration, parseScriptDuration, requestedScriptDuration, scriptTooShort } from './scriptLength.js';
+import { type ScriptDuration, describeDuration, parseScriptDuration, requestedScriptDuration, scriptTooShort } from './scriptLength.js';
 import { chatDraftNoteAction, dialogueRequestText, draftRequestedInChat, episodeStageSaved, executionFollowThroughRepair, isConversationalTurn, requestsOpenNoteEdit, requestsScript, requestsWholePieceRewrite, requestsWrittenContent, unconfirmedNoteEditClaim, workingDraftNoteId } from './dialoguePolicy.js';
-import { effectiveOperationalGuidance } from './operationalGuidance.js';
+import { effectiveOperationalGuidance, promptGuidance } from './operationalGuidance.js';
 import { scriptKind, scriptKindShows, type ScriptSectionBlock } from '../utils/scriptSections.js';
 import { coHostList, ownerHostName } from '../podcasts/podcastHosts.js';
 
 const RAG_USED_LIMIT = 10;
 const TOOL_ERROR_LOG_CHARS = 400;
 const NOTE_EDIT_MAX_FAILURES = 3;
+const NOTE_EDIT_QUALITY_REVIEW_MAX_ATTEMPTS = 3;
+const NOTE_EDIT_BLOCKER_CHARS = 500;
 const MAX_ROUND_SCREENSHOTS = 6;
 const NOTE_SUMMARY_MAX_TOKENS = 400;
 const ROLLUP_MAX_TOKENS = 400;
@@ -128,9 +130,6 @@ function parseToolArgs(argsJson: string): Record<string, unknown> {
 
 
 /** Live hooks for a background chat turn. */
-/** The editor card confirms what was saved, so the reply only needs to say the edits are on their way. */
-export const NOTE_EDITS_ON_THEIR_WAY = 'Changes are on their way into the note. The card below will show what landed.';
-
 export interface TurnHooks {
   /** Frontend build reported by the active browser, for diagnostics. */
   loadedWebBuild?: string;
@@ -220,7 +219,6 @@ const NO_OUTPUTS_PANEL_NOTE = [
 /** Output budget for a turn that edits the open note: a long redraft must not be cut off. */
 const NOTE_EDIT_MAX_TOKENS = 14_000;
 const SCRIPT_REWRITE_MAX_ROUNDS = 18;
-const SCRIPT_REWRITE = /\b(?:re-?write|redraft|re-?create|regenerate|re-?do|start (?:again|over)|from scratch|(?:whole|full|complete|entire) (?:script|session))\b/i;
 
 /** Tools that change something; left out when a turn must only read. */
 const WRITE_TOOLS = new Set([...WORK_WRITE_TOOLS, ...BUILD_WRITE_TOOLS, ...USE_CASE_WRITE_TOOLS, ...DESIGN_READINESS_WRITE_TOOLS, 'apply_diagram_candidate', 'generate_project_progress_review', 'update_podcast_script', 'replace_podcast_youtube_link', 'save_design_documents', 'set_content_plan', 'create_task', 'update_task', 'create_note_draft', 'create_spark', 'propose_note_edit', 'propose_map_changes', 'propose_local_file_write', 'remember', 'update_memory', 'create_feature_guidance', 'forget_memory', 'save_output', 'manage_scheduled_jobs', 'manage_publishing_feeds', 'manage_goals', 'manage_proactive', 'manage_decide_queue', 'refresh_discover_picks', 'hand_off_to_specialist', 'import_meeting_list', 'create_design', 'create_image', ...ASSET_WRITE_TOOLS]);
@@ -389,8 +387,10 @@ async function conversationTurn(
     browserOrigin?: string | undefined;
     noteId?: string | undefined; designOwner?: string | undefined; designState?: DesignTurnState;
     podcastOwner?: string | undefined; podcastState?: PodcastTurnState;
-    noteEdits?: NoteEditProposal[]; mapChanges?: MapChangeProposal[];
-    scriptDuration?: ScriptDuration | null | undefined; scriptLength?: ScriptLengthCheck | undefined; scriptRewrite?: boolean | undefined;
+    noteEdits?: NoteEditProposal[];
+    allowStructuralNoteEdits?: boolean; allowFullNoteRewrite?: boolean; allowDeleteScriptSection?: boolean;
+    mapChanges?: MapChangeProposal[];
+    scriptDuration?: ScriptDuration | null | undefined; scriptRewrite?: boolean | undefined;
     workState?: WorkTurnState | undefined;
     buildSpecId?: string | undefined; buildState?: BuildTurnState;
     useCaseId?: string | undefined; useCaseState?: UseCaseTurnState;
@@ -610,12 +610,28 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   const volatileExtras = [hooks.referenceBlock ?? '', clientBuildContext, dateBlock, decisionsBlock, hooks.spokenReply === true ? SPOKEN_REPLY_NOTE : ''].filter((b) => b !== '').join('\n\n---\n\n');
   const systemExtras = [RETRIEVAL_DICTIONARY, topicShift, reviewBlock, pageExcluded ? '' : designBlock, pageExcluded ? '' : podcastBlock, pageExcluded ? '' : actionBlock, pageIdentity, hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? NO_OUTPUTS_PANEL_NOTE : '', standingBlock, skillContext, peopleBlock, mapBlock, insightsBlock, attachmentsBlock, outputsBlock, screensBlock, sheetsBlock, localFilesPrompt(localFolders), excludedHistoryNotice].filter((b) => b !== '').join('\n\n---\n\n');
   const safeHistory = scrubExcludedHistory(history, excluded);
+  let scriptBrief: ConversationMessage[] = [];
+  let writingHistory = safeHistory;
+  const noteOpen = toolContext.noteId !== undefined && toolContext.noteId !== '' && !toolContext.noteId.startsWith('doc:') && mapId === undefined;
+  const openNote = !pageExcluded && noteOpen ? await loadNoteBlocks(db, toolContext.noteId ?? '', excluded) : null;
   if (toolContext.noteId) {
-    toolContext.scriptDuration = requestedScriptDuration(safeHistory, userMessage);
-    toolContext.scriptRewrite = parseScriptDuration(userMessage) !== null || SCRIPT_REWRITE.test(dialogueRequestText(userMessage));
+    toolContext.allowFullNoteRewrite = allowsFullNoteRewrite(userMessage);
+    if (openNote?.script && !excluded.has(toolContext.noteId.toLowerCase())) {
+      // Exclusion scrubbing has already stripped viewing markers. Match those turns in storage first.
+      const matchInStore = (excluded.size > 0 || routingExcluded.size > 0) && safeHistory.length > 0;
+      const brief = await getNoteLinkedBriefHistory(db, toolContext.noteId,
+        matchInStore ? undefined : sessionId, matchInStore ? [] : safeHistory);
+      scriptBrief = scrubExcludedHistory(brief, new Set([...routingExcluded, ...excluded]));
+      const recent = new Set(safeHistory.filter(turn => turn.role === 'user').map(turn => turn.content));
+      writingHistory = [...scriptBrief.filter(turn => !recent.has(turn.content)), ...safeHistory];
+      toolContext.scriptDuration = requestedScriptDuration(scriptBrief, userMessage);
+      toolContext.scriptRewrite = parseScriptDuration(userMessage) !== null || toolContext.allowFullNoteRewrite;
+    }
+    toolContext.allowStructuralNoteEdits = allowsStructuralNoteEdits(userMessage);
+    toolContext.allowDeleteScriptSection = allowsScriptSectionDeletion(userMessage);
   }
   const chatGuidance = await loadChatGuidance(db);
-  const baseMessages = await assembleMessages(context, safeHistory, userMessage, persona, pageExcluded ? undefined : pageContext, systemExtras, chatGuidance);
+  const baseMessages = await assembleMessages(context, writingHistory, userMessage, persona, pageExcluded ? undefined : pageContext, systemExtras, chatGuidance);
   hooks.signal?.throwIfAborted();
   const messages: LlmMessage[] = baseMessages.map((m) => ({ role: m.role, content: m.content }) as LlmMessage);
   const images = hooks.screenImages ?? [];
@@ -646,7 +662,6 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     ...(toolContext.useCaseId ? USE_CASE_CHAT_TOOLS : []),
     ...(toolContext.podcastOwner ? PODCAST_CHAT_TOOLS : []), ...(localFolders.length > 0 ? LOCAL_FILE_TOOLS : [])];
   hooks.signal?.throwIfAborted();
-  const noteOpen = toolContext.noteId !== undefined && toolContext.noteId !== '' && !toolContext.noteId.startsWith('doc:') && mapId === undefined;
   const discussionOnly = draftDiscussion(userMessage, safeHistory);
   const withheldWriting = (name: string): boolean => discussionOnly
     && [CHAT_DRAFT_TOOL, 'propose_note_edit', 'create_note_draft', 'update_note', 'save_output', 'publish_blog_note',
@@ -715,7 +730,6 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   // A script drafted with no note open follows the same rules as one written in an open Script note.
   const scriptDraft = chatDraft?.tool === 'create_note_draft' ? requestsScript(userMessage)
     : chatDraft?.tool === 'update_note' ? await isScriptNote(db, chatDraft.noteId) : false;
-  const openNote = !pageExcluded && noteOpen ? await loadNoteBlocks(db, toolContext.noteId ?? '') : null;
   const openScript = openNote?.script ? await scriptWritingRules(db, openNote.blocks) : '';
   const explicitNewDraft = /\b(?:new|another|separate|second)\s+(?:note|document|draft|newsletter|blog|article|post|script)\b/i.test(userMessage);
   const requestsDraftUpdate = requestsWrittenContent(userMessage) || requestsOpenNoteEdit(safeHistory, userMessage);
@@ -855,6 +869,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   let replyConstraintRepaired = false;
   let noteEditFailures = 0;
   let noteEditRejectedAfterQueue = false;
+  let noteEditBlocker: string | undefined;
   let noteClaimRepaired = false;
   const calledTools = new Set<string>();
   const succeededTools = new Set<string>();
@@ -865,48 +880,100 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   let maxRounds = hooks.maxToolRounds ?? (hooks.researchMode ? RESEARCH_TURN_BUDGET.maxModelRounds
     : persona === 'podcast_show_notes' ? SHOW_NOTES_MAX_TOOL_ITERATIONS : AI_MAX_TOOL_ITERATIONS);
   const minimumToolRounds = 2;
+  const noteEditState: NoteEditTurnState = {};
+  const noteEditReceipt = (): string => {
+    if (noteEditState.receipt?.trim() && !toolContext.noteEdits?.some(edit => edit.delivery === 'preview')) return noteEditState.receipt.trim();
+    const edits = toolContext.noteEdits ?? [];
+    const details = edits.map(edit => `${edit.action.replace(/_/g, ' ')}${edit.heading ? ` in "${edit.heading}"` : ''}: ${edit.summary}`);
+    const preview = edits.length > 0 && edits.every(edit => edit.delivery === 'preview');
+    return `${preview ? 'Prepared' : 'Queued'} ${String(edits.length)} edit${edits.length === 1 ? '' : 's'}${details.length ? `: ${details.join('; ')}` : ''}.${preview ? ' Nothing has been saved.' : ''}`;
+  };
   const incomplete = (reason: string): string => {
     if (used) used.turnIncomplete = true;
     hooks.onReset?.();
     if (!toolContext.noteEdits?.length) return reason;
-    for (const edit of toolContext.noteEdits) edit.delivery = 'preview';
-    return `${reason} I've left the unfinished edits as a preview below rather than putting them in the note.`;
+    const queued = toolContext.noteEdits;
+    if (noteEditState.scriptMarkdown !== undefined && queued.some(edit => edit.action === 'replace_all')) {
+      // Follow-up patches address the discarded replacement, not the original script.
+      queued.length = 0;
+      return reason;
+    }
+    const lastReplacement = new Map<string, number>();
+    queued.forEach((edit, index) => {
+      if (edit.action === 'replace_section') lastReplacement.set(edit.sectionId ?? edit.heading ?? edit.summary, index);
+    });
+    const safe = queued.filter((edit, index) => edit.action !== 'replace_all' && edit.action !== 'delete_section'
+      && (edit.action !== 'replace_section' || lastReplacement.get(edit.sectionId ?? edit.heading ?? edit.summary) === index));
+    queued.splice(0, queued.length, ...safe);
+    if (!safe.length) return reason;
+    for (const edit of safe) edit.delivery = 'preview';
+    const blocker = noteEditBlocker ? ` Specific blocker: ${noteEditBlocker}` : '';
+    return `${reason}${blocker} I've left only the non-destructive, latest-per-section edits as a preview; the note was not changed.`;
   };
   const unfinished = (): string => incomplete(failures.report(draftFailure || 'I couldn’t finish the whole request. Check the results before repeating any action.'));
   // A full-length script is written a section per call, so it needs room for several writing rounds.
   if (toolContext.scriptDuration && toolContext.scriptRewrite && hooks.maxToolRounds === undefined) maxRounds = Math.max(maxRounds, SCRIPT_REWRITE_MAX_ROUNDS);
   let qualityReviews = 0;
-  let qualityReviewedEdits = -1;
+  let qualityReviewedEdits = '';
+  let qualityReviewPending = false;
+  let lastQualityFindings: string[] = [];
   // Content she creates in the note is held to the user's brief: length first, then an independent review, fixed and re-reviewed until clean.
   const noteContentGate = async (round: number, finalRound: boolean): Promise<string | null> => {
     const edits = toolContext.noteEdits ?? [];
     if (!edits.length || !toolContext.noteId) return null;
     const roomLeft = (): boolean => !finalRound && round < maxRounds - 1
       && turnBudgetMs - (Date.now() - turnStart - readingMs) > REVIEW_REPAIR_MIN_MS;
-    const length = toolContext.scriptLength;
-    if (length && scriptTooShort(length)) {
+    const length = noteEditState.scriptLength;
+    const fullReview = toolContext.scriptRewrite || edits.some(edit => edit.action === 'replace_all');
+    if (length && fullReview && scriptTooShort(length)) {
       await recordTurnTrace('action.script_too_short', { words: length.words, minWords: length.minWords, duration: length.duration });
       hooks.onReset?.();
       if (roomLeft()) {
         maxRounds = Math.max(maxRounds, round + 1 + REVIEW_REPAIR_ROUNDS);
-        messages.push({ role: 'user', content: `[Runtime length check: the script queued so far is about ${length.words} spoken words (≈${length.minutes} minutes). The user asked for ${describeDuration(length.duration)}, which is at least ${length.minWords} words and about ${length.targetWords} words in total. The script is not finished and must not be described as finished. Follow their structure and timings exactly: write every remaining section in full, and expand any section that is thinner than its share of the time. Use propose_note_edit with add_to_section or append (never replace_all), one section per call, each under about 1,200 words. Do not reply until the total reaches the target.]` });
+        const lengthGuidance = await promptGuidance('script-length-completion', {
+          words: length.words, minutes: length.minutes, duration: describeDuration(length.duration),
+          minWords: length.minWords, targetWords: length.targetWords,
+        }, db);
+        if (!lengthGuidance.trim()) return incomplete("The script is shorter than requested, and its editable completion guidance is unavailable. I haven't put a short version into the note.");
+        messages.push({ role: 'user', content: lengthGuidance });
         catalog.load(['propose_note_edit']);
         nextRoundTool = { type: 'function', function: { name: 'propose_note_edit' } };
         return 'continue';
       }
       return incomplete(`I only got the script to about ${length.minutes} minutes of the ${describeDuration(length.duration)} you asked for, so I haven't put a short version into the note.`);
     }
-    if (qualityReviewedEdits === edits.length) return null;
-    if (!toolContext.scriptRewrite && !hasWrittenContent(edits.map(edit => edit.markdown ?? '').join('\n'))) return null;
-    const saved = await loadNoteBlocks(db, toolContext.noteId);
-    if (!saved) return null;
-    qualityReviewedEdits = edits.length;
+    // Repeating a rejected Script under a different edit summary is not a repair.
+    const editFingerprint = noteEditState.scriptMarkdown === undefined ? JSON.stringify(edits)
+      : JSON.stringify([fullReview, noteEditState.scriptMarkdown, fullReview ? [] : [...new Set(edits.map(edit => edit.sectionId ?? edit.heading))]]);
+    if (qualityReviewedEdits === editFingerprint && !qualityReviewPending) return null;
+    if (qualityReviewedEdits === editFingerprint && qualityReviewPending) {
+      return incomplete(`I checked it against your brief and it still falls short on:\n\n${qualityFindingsText(lastQualityFindings)}\n\nI haven't put a version that misses your brief into the note.`);
+    }
+    if (!fullReview && !hasWrittenContent(edits.map(edit => edit.markdown ?? '').join('\n'))) return null;
+    const saved = await loadNoteBlocks(db, toolContext.noteId, excluded);
+    if (!saved || edits.some(edit => edit.expectedRevision !== saved.revision)) {
+      return incomplete("I couldn't confirm the original note revision for review, so I haven't applied these edits.");
+    }
+    if (qualityReviews >= NOTE_EDIT_QUALITY_REVIEW_MAX_ATTEMPTS) {
+      return incomplete("I couldn't complete another quality check within this turn, so I haven't put these edits into the note.");
+    }
+    qualityReviewedEdits = editFingerprint;
     hooks.onActivity?.('Checking it against your brief');
     let verdict: QualityVerdict;
     try {
-      verdict = await reviewContentQuality({ kind: saved.script ? 'spoken script' : 'note', content: projectedNoteMarkdown(edits, saved.blocks),
-        request: userMessage, history: safeHistory, rules: [saved.script ? await scriptWritingRules(db, saved.blocks) : '', skillContext, standingBlock].filter(Boolean).join('\n\n'),
-        evidence: toolEvidence(messages).join('\n\n'), signal: hooks.signal });
+      verdict = await reviewContentQuality({ kind: saved.script ? 'spoken script' : 'note', content: noteEditState.scriptMarkdown ?? projectedNoteMarkdown(edits, saved.blocks),
+        request: userMessage, history: saved.script ? (fullReview ? scriptBrief : []) : safeHistory,
+        ...(saved.script && { scriptEdit: {
+          scope: fullReview ? 'full' : 'changed-sections',
+          ...(!fullReview && { changedContent: {
+            targets: edits.map(({ action, sectionId, heading, find, markdown, summary }) => ({ action, sectionId, heading, find, markdown, summary })),
+            sourceContext: noteEditRepairContext(saved.blocks, edits),
+          } }),
+          ...(fullReview && { previousSections: scriptSectionReviewContext(saved.blocks) }),
+          previousFindings: qualityReviewPending ? lastQualityFindings : [],
+        } }),
+        rules: [saved.script ? await scriptWritingRules(db, saved.blocks) : '', skillContext, standingBlock].filter(Boolean).join('\n\n'),
+        evidence: saved.script && !fullReview ? '' : toolEvidence(messages).join('\n\n'), signal: hooks.signal });
     } catch (error) {
       if (isStopped(hooks)) throw error;
       console.warn('[ai] Content quality review failed:', error);
@@ -915,11 +982,24 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     }
     qualityReviews += 1;
     await recordTurnTrace('quality.review', { attempt: qualityReviews, pass: verdict.pass, findings: verdict.findings });
-    if (verdict.pass) return null;
+    if (verdict.pass) {
+      qualityReviewPending = false;
+      lastQualityFindings = [];
+      return null;
+    }
+    qualityReviewPending = true;
+    lastQualityFindings = verdict.findings;
+    if (qualityReviews >= NOTE_EDIT_QUALITY_REVIEW_MAX_ATTEMPTS) {
+      return incomplete(`I checked it against your brief and it still falls short on:\n\n${qualityFindingsText(verdict.findings)}\n\nI haven't put a version that misses your brief into the note.`);
+    }
     hooks.onReset?.();
     maxRounds = Math.max(maxRounds, round + 1 + REVIEW_REPAIR_ROUNDS);
     if (roomLeft()) {
-      messages.push({ role: 'user', content: `[Runtime quality review: an independent reviewer read the complete piece against everything the user asked for in this conversation and it is not ready. It is not finished and must not be described as finished. Fix every finding below in the note with propose_note_edit: replace_section to rewrite or expand a section, add_to_section or append for missing material, one section per call. Use replace_all only if a finding says the whole piece must be restructured. Do not reply until every finding is fixed; it will be reviewed again.\nFindings:\n${qualityFindingsText(verdict.findings)}]` });
+      const repairGuidance = await promptGuidance('content-quality-review-repair', { findings: qualityFindingsText(verdict.findings) }, db);
+      if (!repairGuidance.trim()) {
+        return incomplete(`The quality review found issues, but its editable repair guidance is unavailable. I haven't put this into the note.\n\n${qualityFindingsText(verdict.findings)}`);
+      }
+      messages.push({ role: 'user', content: repairGuidance });
       catalog.load(['propose_note_edit']);
       nextRoundTool = { type: 'function', function: { name: 'propose_note_edit' } };
       return 'continue';
@@ -1033,6 +1113,9 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       hooks.onReset?.();
       const proposed = toolContext.noteEdits?.length ?? 0;
       if (proposed > 0) {
+        if (noteEditState.scriptMarkdown !== undefined) {
+          return incomplete('The time limit was reached before I could finish checking the script. No edits have been saved.');
+        }
         for (const edit of toolContext.noteEdits ?? []) edit.delivery = 'preview';
         return `There ${proposed === 1 ? 'is 1 proposed edit' : `are ${proposed} proposed edits`} available in the preview. ` +
           'The time limit was reached before I could finish checking the complete request. These are not saved changes: ' +
@@ -1084,7 +1167,10 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     if (roundToolChoice === 'none' && response.toolCalls.length > 0) return unfinished();
     if (response.toolCalls.length === 0) {
       let reply = response.content ?? '';
-      if (draftReceipt) return draftReceipt;
+      const contentGate = await noteContentGate(i, wrapUp);
+      if (contentGate === 'continue') continue;
+      if (contentGate !== null) return contentGate;
+      if (draftReceipt && !toolContext.noteEdits?.length) return draftReceipt;
       const reviewedCopy = inChat ? publicDrafts.resolve(reply) : undefined;
       if (reviewedCopy !== undefined) {
         await checkDraftScope();
@@ -1136,9 +1222,6 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         messages.push({ role: 'user', content: `[Runtime evidence requirement: ${constraint}]` });
         continue;
       }
-      const contentGate = await noteContentGate(i, wrapUp);
-      if (contentGate === 'continue') continue;
-      if (contentGate !== null) return contentGate;
       const replyGate = await replyContentGate(reply, i, wrapUp);
       if (replyGate === 'continue') continue;
       if (replyGate !== null) reply = replyGate;
@@ -1152,7 +1235,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
           nextRoundTool = 'none';
           continue;
         }
-        return NOTE_EDITS_ON_THEIR_WAY;
+        return noteEditReceipt();
       }
       // An episode's script and campaign are saved by their own tools: once one has saved, the Prep note is not also owed an edit.
       const episode = Boolean(toolContext.podcastOwner);
@@ -1447,7 +1530,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
             const started = Date.now();
             try {
               writeDispatched = WRITE_TOOLS.has(name);
-              return await executeToolCall(db, name, argumentsJson, activeProjectId ?? undefined, { sessionId, userMessage, ...toolContext, routing, hasReferenceContext: hooks.hasExplicitReferenceContext, workforceRequestId, retrievalScope, retrievalAudit, excludedIds: excluded, exclusionsFailed, strictProjectId, signal: hooks.signal, mapAliases: mapOutlineResult?.aliases, mapCanvas: openMap ?? undefined, readOnly: hooks.readOnlyTools === true,
+              return await executeToolCall(db, name, argumentsJson, activeProjectId ?? undefined, { sessionId, userMessage, ...toolContext, noteEditState, routing, hasReferenceContext: hooks.hasExplicitReferenceContext, workforceRequestId, retrievalScope, retrievalAudit, excludedIds: excluded, exclusionsFailed, strictProjectId, signal: hooks.signal, mapAliases: mapOutlineResult?.aliases, mapCanvas: openMap ?? undefined, readOnly: hooks.readOnlyTools === true,
                 ...(blogPage && { blogPage }),
                 ...(pageContext?.type === 'watchlist' ? { watchlistDraft: pageContext.watchlistDraft, openWatchlistId: pageContext.id } : {}),
                 ...(openCompanyId ? { openCompanyId } : {}),
@@ -1670,6 +1753,9 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         if (call.function.name === 'propose_note_edit') {
           noteEditFailures++;
           noteEditRejectedAfterQueue ||= (toolContext.noteEdits?.length ?? 0) > 0;
+          const blocker = 'blocker' in result && typeof result.blocker === 'string'
+            ? result.blocker : 'error' in result && typeof result.error === 'string' ? result.error : undefined;
+          if (blocker) noteEditBlocker = blocker.replace(/\s+/g, ' ').slice(0, NOTE_EDIT_BLOCKER_CHARS);
         }
         toolErrorCount++;
         console.warn(`[ai] tool ${call.function.name} returned an error: ${String('error' in result ? result.error : 'unsuccessful result').slice(0, TOOL_ERROR_LOG_CHARS)}`);
@@ -1732,7 +1818,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
           } else if (call.function.name === 'save_output' && 'saved' in result && result.saved === true && 'version' in result) {
             draftReceipt = `The reviewed draft is saved in Outputs as version ${String(result.version)}.`;
           } else if (call.function.name === 'propose_note_edit' && 'proposed' in result && typeof result.proposed === 'number' && result.proposed > 0) {
-            draftReceipt = 'delivery' in result && result.delivery === 'preview' ? 'The reviewed edit is ready to preview; it has not been saved.' : NOTE_EDITS_ON_THEIR_WAY;
+            draftReceipt = 'delivery' in result && result.delivery === 'preview' ? 'The reviewed edit is ready to preview; it has not been saved.' : noteEditReceipt();
           } else if (call.function.name.startsWith('update_podcast_') && 'saved' in result && result.saved === true) {
             draftReceipt = 'The reviewed edit is saved on the episode. Nothing was published.';
           }
@@ -1779,7 +1865,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         hooks.onReset?.();
         return toolContext.noteEdits?.every(edit => edit.delivery === 'preview')
           ? 'Here\'s a preview of the changes. Nothing goes into the note until you apply it.'
-          : NOTE_EDITS_ON_THEIR_WAY;
+          : noteEditReceipt();
       }
       messages.push({ role: 'user', content: '[Runtime edit delivery: a validated note-edit batch is queued. Return a short, relaxed acknowledgement now (one conversational sentence) so the live editor can apply it. No further searches or duplicate edit batches. These are prepared edits, not a save receipt; the editor reports persistence. Do not claim all changes saved.]' });
       nextRoundTool = 'none';

@@ -32,6 +32,7 @@ import { renderNoteAsText } from '../services/noteTextService.js';
 import { parseWriting, writingFingerprint, writeNoteInTransaction } from '../services/noteVersionService.js';
 import { scheduleGitHubPublish } from '../services/noteGitHubService.js';
 import { hasOpenNoteEditors, lockNotePresence } from '../services/noteEditorPresence.js';
+import { resolveMentionLabels } from '../services/noteLinks.js';
 import {
   RESEARCH_LIMITS, CHAT_RESEARCH_SPECIALIST, MAX_CANDIDATES, SOURCES_PER_TOPIC, MAX_SECTION_HEADINGS,
   MAX_REPORT_CHARS, MAX_SOURCE_TITLE_CHARS, MAX_REFERENCE_CHARS, MAX_SYNTHESIS_CHARS, MAX_FAILURE_CHARS,
@@ -568,7 +569,8 @@ async function completeResearchDraft(context: SpecialistContext, input: Research
       const validated = validateNoteEdits(guarded.args['edits']);
       if (!validated.edits.length || validated.problems.length) throw new ValidationError(`Invalid draft edits: ${validated.problems.join(' ')}`);
       const editor = new JsonNoteEditor(blocks);
-      const edits = applyNoteEdits(editor, validated.edits, { script: writing.contentType === 'script' });
+      const resolveMention = await resolveMentionLabels(context.db, editor.document);
+      const edits = applyNoteEdits(editor, validated.edits, { script: writing.contentType === 'script', resolveMention });
       if (edits.failed.length || edits.applied !== validated.edits.length) throw new ValidationError(`Edits could not be applied: ${edits.failed.join(' ')}`);
       if (JSON.stringify(protectedDraftContent(blocks)) !== JSON.stringify(protectedDraftContent(editor.document))) {
         throw new ValidationError('The edit would remove embedded content or mentions. Preserve them with targeted changes.');

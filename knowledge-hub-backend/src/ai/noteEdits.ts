@@ -7,7 +7,8 @@
 
 import { scriptAnnotationRuns } from '../podcasts/scriptAnnotations.js';
 import { replaceMatches } from '../utils/textMatches.js';
-import { inlineText as blockText } from '../utils/noteEditApplier.js';
+import { applyNoteEdits, inlineText as blockText } from '../utils/noteEditApplier.js';
+import { JsonNoteEditor } from '../utils/jsonNoteEditor.js';
 import { spokenWordCount } from './scriptLength.js';
 import { parseScriptVisuals, visualSourceCurrent, type ScriptVisuals } from '../utils/scriptVisuals.js';
 import { parseScriptDemo, type ScriptDemo } from '../utils/scriptDemo.js';
@@ -68,10 +69,31 @@ const REPAIR_MATCH_LIMIT = 12;
 const REPAIR_PRECEDING_PARAGRAPHS = 3;
 const REPAIR_FOLLOWING_PARAGRAPHS = 6;
 
+function protectsNoteStructure(request: string): boolean {
+  return /\b(?:keep|preserve|retain|restore|don['’]t change|do not change|without changing)\b[\s\S]{0,80}\b(?:formatting|format|structure|layout)\b/i.test(request);
+}
+
 export function allowsStructuralNoteEdits(message: string): boolean {
   const request = message.replace(/^\s*\[Viewing (?:note|document):[^\n]*\]\s*/i, '');
-  if (/\b(?:keep|preserve|retain|restore|don't change|do not change|without changing)\b[\s\S]{0,80}\b(?:formatting|format|structure|layout)\b/i.test(request)) return false;
-  return /\b(?:rewrite|redraft|restructure|reformat|reorgani[sz]e|format|convert)\b|\b(?:add|insert|append|prepend|remove|delete)\b[\s\S]{0,80}\b(?:section|paragraph|heading|table|list|content)\b/i.test(request);
+  if (protectsNoteStructure(request)) return false;
+  return allowsFullNoteRewrite(request) || allowsScriptSectionDeletion(request)
+    || /\b(?:rewrite|redraft|restructure|reformat|reorgani[sz]e|format|convert)\b|\b(?:add|insert|append|prepend|remove|delete)\b[\s\S]{0,80}\b(?:section|paragraph|heading|table|list|content)\b/i.test(request);
+}
+
+export function allowsFullNoteRewrite(message: string): boolean {
+  const request = message.replace(/^\s*\[Viewing (?:note|document):[^\n]*\]\s*/i, '');
+  if (protectsNoteStructure(request) || /\b(?:no|not|never|don['’]t|without|avoid)\s+(?:\w+\s+){0,5}(?:rewrit|redraft|recreat|regenerat|redo|restructur|reorgani[sz]|convert|turn|replac|start|begin)/i.test(request)) return false;
+  return /\b(?:rewrite|redraft|recreate|regenerate|redo|restructure|reorgani[sz]e|replace)\s+(?:(?:the|this|my|our)\s+)?(?:(?:whole|entire|full|complete)\s+)?(?:note|script|document)\b(?!['’]s|\s+(?:sections?|headings?|title|intro(?:duction)?|opening|ending|closing|conclusion|paragraphs?|parts?|chapters?|summary|outro)\b)/i.test(request)
+    || /\b(?:turn|convert)\s+(?:(?:the|this|my|our)\s+)?(?:(?:whole|entire|full|complete)\s+)?(?:note|script|document)\s+(?:into|to)\b/i.test(request)
+    || /\b(?:whole|entire|full|complete)\s+(?:note|script|document)\s+(?:rewrite|redraft|replacement)\b/i.test(request);
+}
+
+export function allowsScriptSectionDeletion(message: string): boolean {
+  const request = message.replace(/^\s*\[Viewing (?:note|document):[^\n]*\]\s*/i, '');
+  if (protectsNoteStructure(request) || /\b(?:not|never|don['’]t|without|avoid)\s+(?:\w+\s+){0,3}(?:remov|delet|drop|cut)/i.test(request)) return false;
+  const [, target] = /\b(?:remove|delete|drop|cut)\s+([^.!?\n]{0,60}?)\b(?:sections?|chapters?|parts?)\b(?!['’]s|\s+(?:heading|title|intro|opening|ending|paragraph|text|line|reference)\b)/i.exec(request) ?? [];
+  return (target !== undefined && !/\b(?:from|in|within|of|words?|sentences?|paragraphs?|lines?|references?)\b/i.test(target))
+    || /\b(?:section|chapter|part)(?:\s+\d+)?\s+(?:(?:should|must|can)\s+be\s+)?(?:removed|deleted|dropped|cut)\b/i.test(request);
 }
 
 export function isNoteEditRepairRequest(message: string, recentText: string): boolean {
@@ -91,9 +113,14 @@ export function validateNoteEdits(raw: unknown): { edits: NoteEditProposal[]; pr
     const heading = str('heading');
     const find = str('find');
     const markdown = str('markdown');
+    const sectionId = str('sectionId');
     const summary = (str('summary') ?? action ?? 'Edit').slice(0, SUMMARY_CHARS);
     if (action === undefined) { problems.push(`edit ${String(i + 1)}: unknown action`); return; }
-    if ((action === 'add_to_section' || action === 'replace_section' || action === 'delete_section') && heading === undefined) {
+    const sectionActions = new Set<NoteEditAction>(['add_to_section', 'replace_section', 'delete_section', 'replace_text']);
+    if (sectionId !== undefined && !sectionActions.has(action)) {
+      problems.push(`edit ${String(i + 1)}: sectionId is supported only for section-targeted text edits`); return;
+    }
+    if ((action === 'add_to_section' || action === 'replace_section' || action === 'delete_section') && heading === undefined && sectionId === undefined) {
       problems.push(`edit ${String(i + 1)}: "${action}" needs the exact heading text`); return;
     }
     if (action === 'replace_text' && (find === undefined || markdown === undefined)) {
@@ -145,6 +172,7 @@ export function validateNoteEdits(raw: unknown): { edits: NoteEditProposal[]; pr
       action,
       summary,
       ...(heading !== undefined && { heading: heading.trim() }),
+      ...(sectionId !== undefined && { sectionId: sectionId.trim() }),
       ...(find !== undefined && { find }),
       ...(markdown !== undefined && { markdown }),
     });
@@ -178,7 +206,7 @@ function tableCellTexts(blocks: NoteBlock[]): string[] {
 
 /** Every text unit a find/replace edit can match: block text first (indices match flattenBlocks), then table cells. */
 function searchableTexts(blocks: NoteBlock[]): string[] {
-  return [...flattenBlocks(blocks).map(blockText), ...tableCellTexts(blocks)];
+  return [...flattenBlocks(blocks).map(block => blockText(block)), ...tableCellTexts(blocks)];
 }
 
 const FORMATTABLE_TYPES = new Set(['paragraph', 'heading', 'bulletListItem', 'numberedListItem', 'checkListItem', 'quote']);
@@ -280,11 +308,26 @@ export function resolveMoveEdits(edits: NoteEditProposal[], blocks: NoteBlock[])
 
 /** The note's top-level headings, as the applier sees them. */
 export function noteHeadings(blocks: NoteBlock[]): string[] {
-  return blocks.filter((b) => b.type === 'heading').map(blockText).filter((t) => t.trim() !== '');
+  return blocks.filter((b) => b.type === 'heading').map(block =>
+    `${blockText(block)}${block.props?.scriptSection && block.id ? ` [sectionId: ${block.id}]` : ''}`)
+    .filter((t) => t.trim() !== '');
+}
+
+/** Keep both grouped and flat Script bodies in scope until the next card. */
+function targetedBlocks(blocks: NoteBlock[], edits: NoteEditProposal[], originalIds?: ReadonlySet<string>): NoteBlock[] {
+  if (!edits.length || edits.some(edit => !edit.sectionId)) return blocks;
+  const ids = new Set(edits.map(edit => edit.sectionId));
+  let selected = false;
+  return blocks.filter(block => {
+    if (block.type === 'heading' && block.props?.scriptSection) {
+      selected = ids.has(block.id) || (originalIds !== undefined && !!block.id && !originalIds.has(block.id));
+    }
+    return selected;
+  });
 }
 
 export function noteEditRepairContext(blocks: NoteBlock[], edits: NoteEditProposal[]): { paragraphs: string[]; partial: boolean } {
-  const texts = searchableTexts(blocks).filter(text => text.trim());
+  const texts = searchableTexts(targetedBlocks(blocks, edits)).filter(text => text.trim());
   if (texts.reduce((sum, text) => sum + text.length, 0) <= REPAIR_CONTEXT_CHARS) return { paragraphs: texts, partial: false };
   const terms = edits.flatMap(edit => (edit.find ?? edit.heading ?? '').toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []);
   const ranked = texts.map((text, index) => ({ index, score: terms.reduce((sum, term) => sum + Number(text.toLowerCase().includes(term)), 0) }))
@@ -301,6 +344,36 @@ export function noteEditRepairContext(blocks: NoteBlock[], edits: NoteEditPropos
     chars += text.length;
   }
   return { paragraphs, partial: paragraphs.length !== texts.length };
+}
+
+export function scriptSectionReviewContext(blocks: NoteBlock[]): {
+  headings: string[];
+  sections: Array<{ heading: string; content: string }>;
+  partial: boolean;
+} {
+  const headings: string[] = [];
+  const sections: Array<{ heading: string; content: string }> = [];
+  let current: { heading: string; content: string } | undefined;
+  let remaining = REPAIR_CONTEXT_CHARS;
+  let partial = false;
+  for (const block of flattenBlocks(blocks)) {
+    if (block.type === 'heading' && block.props?.scriptSection) {
+      const heading = blockText(block).trim();
+      headings.push(heading);
+      current = { heading, content: '' };
+      if (!partial) sections.push(current);
+      continue;
+    }
+    if (!current || partial) continue;
+    const text = blockText(block);
+    if (!text.trim()) continue;
+    const line = current.content ? `\n${text}` : text;
+    partial = line.length > remaining;
+    const included = line.slice(0, remaining);
+    current.content += included;
+    remaining -= included.length;
+  }
+  return { headings, sections, partial };
 }
 
 /**
@@ -328,7 +401,11 @@ function titleHeading(blocks: NoteBlock[], script: boolean): NoteBlock | undefin
  * target of edit 2, and one removed by edit 1 can't.
  */
 export function checkEditsAgainstNote(edits: NoteEditProposal[], blocks: NoteBlock[], alreadyProposed = 0, script = false): string[] {
-  let headings = noteHeadings(blocks).map((h) => norm(h));
+  if (edits.some(edit => edit.sectionId !== undefined && !edit.action.startsWith('set_script_'))) {
+    if (!script) return ['Stable section IDs are supported only for Script sections.'];
+    return projectScriptEdits(edits, blocks).failed;
+  }
+  let headings = blocks.filter(block => block.type === 'heading').map(block => norm(blockText(block))).filter(Boolean);
   let texts = searchableTexts(blocks);
   const problems: string[] = [];
   const title = titleHeading(blocks, script);
@@ -390,8 +467,9 @@ export function checkEditsAgainstNote(edits: NoteEditProposal[], blocks: NoteBlo
       const matches = texts.filter(t => t.includes(find));
       if (matches.length !== 1 || matches[0]?.indexOf(find) !== matches[0]?.lastIndexOf(find)) {
         if (reported) problems.push(`edit ${n}: "find" must match exactly once in a single paragraph or list item; copy a unique passage from the note`);
+      } else {
+        texts = texts.map(text => text.includes(find) ? text.replace(find, () => markdown ?? '') : text);
       }
-      else texts = texts.map(text => text.includes(find) ? text.replace(find, () => markdown ?? '') : text);
     }
     // Carry this edit's effect on the headings forward.
     const written = markdownHeadings(e.markdown);
@@ -416,7 +494,7 @@ export function checkEditsAgainstNote(edits: NoteEditProposal[], blocks: NoteBlo
 /** How many places each replace_every edit will change, applying the edits in order. */
 export function countReplaceEvery(edits: NoteEditProposal[], blocks: NoteBlock[], script = false): Array<{ find: string; count: number }> {
   const title = titleHeading(blocks, script);
-  let texts = [...flattenBlocks(blocks).filter(block => block !== title).map(blockText), ...tableCellTexts(blocks)];
+  let texts = [...flattenBlocks(blocks).filter(block => block !== title).map(block => blockText(block)), ...tableCellTexts(blocks)];
   const counts: Array<{ find: string; count: number }> = [];
   for (const edit of edits) {
     if (edit.action !== 'replace_every') continue;
@@ -431,18 +509,16 @@ export function countReplaceEvery(edits: NoteEditProposal[], blocks: NoteBlock[]
   return counts;
 }
 
-/** Approximate spoken words the note will hold once these edits apply (headings and [cues] excluded). */
-export function projectedSpokenWords(edits: NoteEditProposal[], blocks: NoteBlock[]): number {
-  const last = edits.map(edit => edit.action).lastIndexOf('replace_all');
-  let words = last >= 0 ? 0 : flattenBlocks(blocks).filter(block => block.type !== 'heading')
+/** Project on a copy so review and timing see the same ordered changes as the editor, including repeated headings. */
+export function projectScriptEdits(edits: NoteEditProposal[], blocks: NoteBlock[], targeted = false): { markdown: string; words: number; failed: string[] } {
+  const editor = new JsonNoteEditor(blocks);
+  const originalIds = targeted ? new Set(editor.document.map(block => block.id)) : undefined;
+  const { failed } = applyNoteEdits(editor, edits, { script: true });
+  if (failed.length) return { markdown: '', words: 0, failed };
+  const words = flattenBlocks(editor.document).filter(block => block.type !== 'heading')
     .reduce((sum, block) => sum + spokenWordCount(blockText(block)), 0);
-  for (const edit of last >= 0 ? edits.slice(last) : edits) {
-    const added = spokenWordCount(edit.markdown ?? '');
-    if (edit.action === 'replace_all') words = added;
-    else if (edit.action === 'replace_text') words += added - spokenWordCount(edit.find ?? '');
-    else if (['append', 'prepend', 'add_to_section', 'replace_section'].includes(edit.action)) words += added;
-  }
-  return Math.max(0, words);
+  const reviewBlocks = targeted ? targetedBlocks(editor.document, edits, originalIds) : editor.document;
+  return { markdown: projectedNoteMarkdown([], reviewBlocks), words, failed };
 }
 
 /** Approximate markdown of the whole note once these edits apply, so the finished piece can be reviewed as a reader sees it. */

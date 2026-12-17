@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import type { Pool } from 'pg';
+import { noteEditRepairContext, projectScriptEdits, scriptSectionReviewContext, validateNoteEdits } from '../src/ai/noteEdits.js';
 import { JsonNoteEditor } from '../src/utils/jsonNoteEditor.js';
 import { applyNoteEdits } from '../src/utils/noteEditApplier.js';
 import { applyBackgroundNoteEdits } from '../src/services/backgroundNoteEdits.js';
@@ -12,6 +13,72 @@ const body = (title: string, path = 'current.md', bold = false): string => JSON.
   contentJson: JSON.stringify([{ id: title, type: 'heading', props: { level: 1 },
     content: [{ type: 'text', text: title, styles: { bold } }],
     children: [{ id: `${title}-child`, type: 'paragraph', content: 'nested' }] }]),
+});
+
+test('script review context keeps every prior section heading and bounds original section text', () => {
+  const section = (id: string, words: string) => ({
+    id, type: 'heading', props: { scriptSection: true }, content: [{ type: 'text', text: id }],
+    children: [{ id: `${id}-body`, type: 'paragraph', content: [{ type: 'text', text: words }] }],
+  });
+  const context = scriptSectionReviewContext([section('Opening', 'Welcome.'), section('Evidence', 'Use the measured result.')]);
+  assert.deepEqual(context.headings, ['Opening', 'Evidence']);
+  assert.deepEqual(context.sections, [
+    { heading: 'Opening', content: 'Welcome.' },
+    { heading: 'Evidence', content: 'Use the measured result.' },
+  ]);
+  assert.equal(context.partial, false);
+  const { children, ...flat } = section('Evidence', 'Use the measured result.');
+  assert.deepEqual(scriptSectionReviewContext([section('Opening', 'Welcome.'), flat, ...children]), context);
+
+  const bounded = scriptSectionReviewContext([section('Long section', 'x'.repeat(24_001)), section('Closing', 'Thanks.')]);
+  assert.deepEqual(bounded.headings, ['Long section', 'Closing']);
+  assert.equal(bounded.sections.reduce((total, item) => total + item.content.length, 0), 24_000);
+  assert.equal(bounded.partial, true);
+});
+
+test('review and timing project only the addressed card, including later edits to its replacement', () => {
+  const section = (id: string) => ({
+    id, type: 'heading', props: { level: 2, scriptSection: true }, content: [{ type: 'text', text: 'Repeated' }],
+    children: [{ id: `${id}-body`, type: 'paragraph', content: [{ type: 'text', text: 'Same three words.' }] }],
+  });
+  const saved = [section('first'), section('second')];
+  const { edits, problems } = validateNoteEdits([
+    { action: 'replace_section', sectionId: 'second', markdown: 'New words.' },
+    { action: 'replace_text', sectionId: 'second', find: 'New', markdown: 'Revised' },
+  ]);
+  assert.deepEqual(problems, []);
+  assert.deepEqual(projectScriptEdits(edits, saved), {
+    markdown: '## Repeated\n\nSame three words.\n\n## Repeated\n\nRevised words.', words: 5, failed: [],
+  });
+  assert.deepEqual(projectScriptEdits(edits, saved, true), {
+    markdown: '## Repeated\n\nRevised words.', words: 5, failed: [],
+  });
+  assert.deepEqual(noteEditRepairContext(saved, edits).paragraphs, ['Repeated', 'Same three words.']);
+  const expanded = projectScriptEdits([{ action: 'add_to_section', sectionId: 'second',
+    markdown: '## New example\n\nAdditional proof.', summary: 'Expand the second card' }], saved, true);
+  assert.deepEqual(expanded.failed, []);
+  assert.match(expanded.markdown, /New example[\s\S]+Additional proof\./);
+  assert.equal(expanded.markdown.match(/Same three words\./g)?.length, 1);
+  assert.match(projectScriptEdits([{ action: 'delete_section', heading: 'Repeated', summary: 'Ambiguous' }], saved).failed.join(' '), /stable Script section ID/);
+  assert.match(projectScriptEdits([{ action: 'replace_every', find: 'absent', markdown: 'new', summary: 'No match' }], saved).failed.join(' '), /No matching text/);
+  assert.deepEqual(saved, [section('first'), section('second')]);
+  assert.equal(projectScriptEdits(edits, [saved[0]!]).failed.length, 2);
+});
+
+test('a scoped text edit cannot fall through to a table in another card', () => {
+  const editor = new JsonNoteEditor([
+    { id: 'first', type: 'heading', props: { scriptSection: true }, children: [
+      { type: 'table', content: { type: 'tableContent', rows: [{ cells: [[{ type: 'text', text: 'Only here' }]] }] } },
+    ] },
+    { id: 'second', type: 'heading', props: { scriptSection: true }, children: [
+      { type: 'paragraph', content: [{ type: 'text', text: 'Other text' }] },
+    ] },
+  ]);
+  const before = structuredClone(editor.document);
+  const result = applyNoteEdits(editor, [{ action: 'replace_text', sectionId: 'second', find: 'Only here',
+    markdown: 'Wrong target', summary: 'Change text' }], { script: true });
+  assert.equal(result.applied, 0);
+  assert.deepEqual(editor.document, before);
 });
 
 test('canonical writing and exact interval boundaries', () => {
@@ -173,6 +240,7 @@ test('isolated PostgreSQL migration and full transactional policy', async () => 
     [{ content: body('Initial'), revision: 0 }]);
   const success = await applyBackgroundNoteEdits(pool, taskId, [edit], { ...task, messageId: 'message' });
   assert.equal(success.receipt.state, 'saved');
+  assert.equal(success.receipt.noteId, taskId);
   assert.ok(success.receipt.versionId);
   assert.equal((await getNoteVersion(pool, taskId, success.receipt.versionId)).audit?.turnId, task.turnId);
   assert.deepEqual((await db.query('SELECT note_edit_receipt FROM ai_chat_messages')).rows[0].note_edit_receipt, success.receipt);

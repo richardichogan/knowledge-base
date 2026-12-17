@@ -1,4 +1,4 @@
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { CANONICAL_UUID_PARAM_SQL } from '../db/uuidSql.js';
 import { NotFoundError, ValidationError } from '../types/errors.js';
 import { parseNoteContent } from '../utils/noteContent.js';
@@ -40,7 +40,7 @@ export function linkHref(type: LinkType, id: string, url?: string | null): strin
   }
 }
 
-export async function findLinkTargets(db: Pool, query: string, type?: LinkType, id?: string, exclude?: string): Promise<LinkTarget[]> {
+export async function findLinkTargets(db: Pool | PoolClient, query: string, type?: LinkType, id?: string, exclude?: string): Promise<LinkTarget[]> {
   const literal = query.replace(/[\\%_]/g, '\\$&');
   const result = await db.query<TargetRow>(
     `WITH targets AS (${TARGETS}),
@@ -318,16 +318,22 @@ export async function noteBacklinks(db: Pool, id: string, offset: number): Promi
 }
 
 /** Resolve ID references before exports/indexing; never trust a persisted display title. */
-export async function resolveNoteLinks(db: Pool, content: string, literalWriting = false): Promise<unknown[]> {
+export async function resolveNoteLinks(db: Pool, content: string, literalWriting = false, excludedIds?: ReadonlySet<string>): Promise<unknown[]> {
   const { blocks } = parseNoteContent(content);
+  return resolveBlockLinks(db, blocks, literalWriting ? 'literal' : 'export', excludedIds);
+}
+
+/** Review copies keep mentions atomic, unlike exported links whose text is editable. */
+export async function resolveBlockLinks(db: Pool, blocks: unknown[], mode: 'literal' | 'export' | 'review', excludedIds?: ReadonlySet<string>): Promise<unknown[]> {
   const refs = new Map<string, Promise<LinkTarget | undefined>>();
+  const excluded = excludedIds ? new Set([...excludedIds].map(id => id.toLowerCase())) : undefined;
   async function walk(value: unknown): Promise<unknown> {
     if (Array.isArray(value)) return Promise.all(value.map(walk));
     if (value === null || typeof value !== 'object') return value;
     const item = value as Record<string, unknown>;
     if (item['type'] === 'noteMention' || item['type'] === 'entityMention') {
       const props = item['props'] as Record<string, unknown> | undefined;
-      if (literalWriting && typeof props?.['originalText'] === 'string' && props.originalText) {
+      if (mode === 'literal' && typeof props?.['originalText'] === 'string' && props.originalText) {
         return { type: 'text', text: props.originalText, styles: {} };
       }
       const type = item['type'] === 'noteMention' ? 'note' : props?.['entityType'];
@@ -335,9 +341,13 @@ export async function resolveNoteLinks(db: Pool, content: string, literalWriting
       if (typeof type !== 'string' || !LINK_TYPES.some(t => t === type) || typeof id !== 'string') {
         return { type: 'text', text: 'Unavailable link', styles: {} };
       }
+      if (excluded?.has(id.toLowerCase())) {
+        return { type: 'text', text: 'Unavailable linked item', styles: {} };
+      }
       const key = `${type}:${id}`;
       if (!refs.has(key)) refs.set(key, findLinkTargets(db, '', type as LinkType, id).then(targets => targets[0]));
       const target = await refs.get(key);
+      if (mode === 'review') return { ...item, props: { ...props, originalText: target?.title ?? props?.['originalText'] ?? `Unavailable ${type}` } };
       return target ? { type: 'link', href: target.href, content: [{ type: 'text', text: target.title, styles: {} }] }
         : { type: 'text', text: `Unavailable ${type}`, styles: {} };
     }
@@ -346,4 +356,43 @@ export async function resolveNoteLinks(db: Pool, content: string, literalWriting
     return resolved;
   }
   return await walk(blocks) as unknown[];
+}
+
+/** Resolve mention labels for text matching without replacing the editor's linked nodes. */
+export async function resolveMentionLabels(
+  db: Pool | PoolClient,
+  blocks: unknown,
+  excludedIds?: ReadonlySet<string>,
+): Promise<(mention: unknown) => string | undefined> {
+  const refs = new Map<string, { type: LinkType; id: string }>();
+  const excluded = new Set([...(excludedIds ?? [])].map(id => id.toLowerCase()));
+  const readRef = (value: unknown): { type: LinkType; id: string } | undefined => {
+    if (!value || typeof value !== 'object') return undefined;
+    const item = value as Record<string, unknown>;
+    const props = item['props'] as Record<string, unknown> | undefined;
+    const type = item['type'] === 'noteMention' ? 'note' : props?.['entityType'];
+    const id = item['type'] === 'noteMention' ? props?.['noteId'] : props?.['entityId'];
+    return (item['type'] === 'noteMention' || item['type'] === 'entityMention')
+      && typeof type === 'string' && LINK_TYPES.some(candidate => candidate === type)
+      && typeof id === 'string' && !excluded.has(id.toLowerCase())
+      ? { type: type as LinkType, id }
+      : undefined;
+  };
+  const walk = (value: unknown): void => {
+    if (Array.isArray(value)) { value.forEach(walk); return; }
+    if (!value || typeof value !== 'object') return;
+    const ref = readRef(value);
+    if (ref) refs.set(`${ref.type}:${ref.id}`, ref);
+    Object.values(value).forEach(walk);
+  };
+  walk(blocks);
+  const labels = new Map<string, string>();
+  await Promise.all([...refs.entries()].map(async ([key, ref]) => {
+    const target = (await findLinkTargets(db, '', ref.type, ref.id))[0];
+    if (target) labels.set(key, target.title);
+  }));
+  return mention => {
+    const ref = readRef(mention);
+    return ref ? labels.get(`${ref.type}:${ref.id}`) : undefined;
+  };
 }

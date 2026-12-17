@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 
 const migration = await readFile(new URL('../src/db/migrations/213_chat_reading_background_guidance.sql', import.meta.url), 'utf8');
+const scriptGuidance = await readFile(new URL('../src/db/migrations/216_script_edit_guidance.sql', import.meta.url), 'utf8');
 
 async function createDatabase(): Promise<PGlite> {
   const db = new PGlite();
@@ -18,6 +19,26 @@ async function createDatabase(): Promise<PGlite> {
   )`);
   return db;
 }
+
+test('Script edit guidance seeds only missing settings and never reactivates a paused reviewer', async t => {
+  const db = await createDatabase();
+  t.after(() => db.close());
+  await db.exec(`INSERT INTO athena_memories (id, kind, content, scope_type, scope_value, status, origin)
+    VALUES ('f7abf851-bbca-47dc-a1e6-32800c9d2a9c','instruction','Owner review','feature','script-edit-quality-reviewer','paused','manual')`);
+  await db.exec(scriptGuidance);
+  await db.exec(`UPDATE athena_memories SET content='Owner consistency' WHERE scope_value='note-edit-consistency'`);
+  await db.exec(scriptGuidance);
+  const { rows } = await db.query<{ scope_value: string; status: string; content: string }>(
+    `SELECT scope_value, status, content FROM athena_memories WHERE kind='instruction' AND scope_type='feature' ORDER BY scope_value`);
+  assert.deepEqual(rows.map(row => [row.scope_value, row.status]), [
+    ['content-quality-review-repair', 'active'], ['note-edit-consistency', 'active'],
+    ['script-edit-quality-reviewer', 'paused'], ['script-length-completion', 'active'],
+  ]);
+  assert.match(rows[0]!.content, /\{\{findings\}\}/);
+  assert.equal(rows[1]!.content, 'Owner consistency');
+  assert.equal(rows[2]!.content, 'Owner review');
+  assert.match(rows[3]!.content, /\{\{minWords\}\}/);
+});
 
 test('migration 213 restores the previous Chat guidance and preserves existing custom settings', async () => {
   const db = await createDatabase();

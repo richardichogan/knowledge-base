@@ -8,14 +8,15 @@ import type { NoteEdit } from '../types';
 import { passageTagKeys } from '../notes/passageTagModel';
 import { preserveScriptSelection } from '../notes/scriptSectionSelection';
 import { applyNoteEdits as applyShared, flatten, inlineText, type NoteEditOutcome } from '../../../knowledge-hub-backend/src/utils/noteEditApplier';
+import { resolveMentionText } from '../notes/linkLabels';
 
 type BlockInput = Parameters<Editor['updateBlock']>[1];
 
 /** Bounded visual edits must never fall back to a fuzzy match or flatten rich blocks. */
 export function applyReviewedNoteText(editor: Editor, find: string, replacement: string): void {
-  const matches = flatten(editor.document).filter(block => inlineText(block).includes(find));
+  const matches = flatten(editor.document).filter(block => inlineText(block, resolveMentionText).includes(find));
   const target = matches[0];
-  if (!find || !target || matches.length !== 1 || inlineText(target).split(find).length !== 2) {
+  if (!find || !target || matches.length !== 1 || inlineText(target, resolveMentionText).split(find).length !== 2) {
     throw new Error('Select a unique passage within one paragraph or list item. No edits applied.');
   }
   if (target.children?.length || !Array.isArray(target.content)
@@ -37,7 +38,10 @@ export function applyReviewedNoteText(editor: Editor, find: string, replacement:
  * Applies the edits in order. Returns the summaries that failed (e.g. a
  * heading that no longer exists); the rest are applied.
  */
-export function applyNoteEdits(editor: Editor, edits: NoteEdit[], options: { script?: boolean } = {}): { applied: number; failed: string[]; outcomes: NoteEditOutcome[] } {
+export function applyNoteEdits(editor: Editor, edits: NoteEdit[], options: {
+  script?: boolean;
+  resolveMention?: (mention: unknown) => string | undefined;
+} = {}): { applied: number; failed: string[]; outcomes: NoteEditOutcome[] } {
   return applyShared({
     // A later edit in this transaction must see earlier replacements.
     get document() { return editor.document; },

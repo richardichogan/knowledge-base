@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { build } from 'esbuild';
 import { createContext, runInContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { QueryClient } from '@tanstack/react-query';
 import type { ChatTurnEvent, NoteEdit, NoteEditDeliveryResult } from '../src/types/ai';
 
 test('visible and launcher followers await the same editor save but acknowledge their own tokens', async () => {
@@ -17,11 +18,36 @@ test('visible and launcher followers await the same editor save but acknowledge 
           args.path.endsWith('/api') ? `export const api = globalThis.harness;
             export const readChatTurnEvents = api.read; export class ChatStreamAccessError extends Error {}`
             : args.path.endsWith('/authSession') ? 'export class SessionExpiredError extends Error {}'
-              : `export const getActiveNoteId = () => 'note'; export const runNoteAction = globalThis.harness.save;`,
+              : `export const getActiveNoteId = () => 'note'; export const runNoteAction = globalThis.harness.save;
+                 export const reloadOpenNote = globalThis.harness.reload;`,
         }));
       },
     }],
   });
+  for (const outcome of ['saved', 'ambiguous', 'wrong-model', 'legacy', 'stopped'] as const) {
+    let reads = 0;
+    const harness = {
+      read(_turn: string, listener: (event: ChatTurnEvent) => void) {
+        listener(outcome === 'stopped' ? { type: 'error', stopped: true, message: 'Stopped' } : { type: 'gone' });
+      },
+      async listAlternates(sessionId: string, turnId: string) {
+        reads++;
+        assert.equal(sessionId, 'chat');
+        assert.equal(turnId, 'side-job');
+        const reply = { id: turnId, messageId: '42', model: outcome === 'wrong-model' ? 'different' : 'other', label: 'Other', content: 'Answer' };
+        return { success: true, data: outcome === 'ambiguous' ? [reply, reply] : [reply] };
+      },
+    };
+    const module = { exports: {} };
+    runInContext(bundled.outputFiles[0]!.text, createContext({ module, exports: module.exports, harness }));
+    const { followAlternateTurn, TurnStoppedError } = module.exports as typeof import('../src/services/chatTurns');
+    const result = followAlternateTurn('side-job', {
+      sessionId: 'chat', messageId: '42', model: 'other', ...(outcome !== 'legacy' && { alternateId: 'side-job' }),
+    }, { onText() {}, onActivity() {} }, new AbortController().signal);
+    if (outcome === 'stopped') await assert.rejects(result, TurnStoppedError);
+    else assert.equal((await result).success, outcome === 'saved');
+    assert.equal(reads, outcome === 'legacy' || outcome === 'stopped' ? 0 : 1);
+  }
   for (const saved of [false, true]) {
     let finish!: () => void;
     const saving = new Promise<void>((resolve, reject) => {
@@ -60,6 +86,66 @@ test('visible and launcher followers await the same editor save but acknowledge 
     const results = await Promise.all(followers);
     assert.ok(results.every(result => !result.success && result.error.code === 'TURN_GONE'));
     assert.equal(saves, 1);
+  }
+
+  for (const headless of [false, true]) {
+    for (const match of ['exact', 'other', 'ambiguous'] as const) {
+      const module = { exports: {} };
+      const client = new QueryClient();
+      const agenda = ['person-agenda', 'selected'];
+      const contact = ['person', 'selected'];
+      const draft = ['work-drafts'];
+      for (const key of [agenda, contact, draft]) client.setQueryData(key, 'unchanged');
+      const harness = {
+        read(_turn: string, listener: (event: ChatTurnEvent) => void) { listener({ type: 'gone' }); },
+        async getSessionHistory(sessionId: string, turnId: string) {
+          const message = { id: 'one', role: 'assistant', content: 'Saved', sources: ['manage_person_agenda'],
+            contextUsed: { turnId: match === 'other' ? 'different' : turnId } };
+          return { success: true, data: { sessionId, messages: match === 'ambiguous' ? [message, { ...message, id: 'two' }] : [message] } };
+        },
+      };
+      runInContext(bundled.outputFiles[0]!.text, createContext({ module, exports: module.exports, harness }));
+      const { followChatTurn, refreshTurnQueries } = module.exports as typeof import('../src/services/chatTurns');
+      const result = await followChatTurn('agenda', { onText() {}, onActivity() {} }, new AbortController().signal, { sessionId: 'chat', headless });
+      refreshTurnQueries(client, result, headless);
+      assert.equal(client.getQueryState(agenda)?.isInvalidated, match === 'exact');
+      assert.equal(client.getQueryState(contact)?.isInvalidated, match === 'exact');
+      assert.equal(client.getQueryState(draft)?.isInvalidated, false);
+      assert.equal(client.getQueryData(agenda), 'unchanged');
+      client.clear();
+    }
+  }
+
+  for (const [state, headless] of [['saved', true], ['blocked', true], ['partial', true], ['saved', false]] as const) {
+    const module = { exports: {} };
+    const pending = [{ turnId: 'lost', sessionId: 'chat', prompt: 'Edit', startedAt: Date.now() }];
+    const store = new Map([['kh_athena_pending_replies', JSON.stringify(pending)]]);
+    const localStorage = { getItem: (key: string) => store.get(key), setItem: (key: string, value: string) => store.set(key, value) };
+    let reads = 0;
+    const noteId = '123e4567-e89b-42d3-a456-426614174000';
+    const refreshed: string[] = [];
+    const harness = {
+      async reload(id: string) { refreshed.push(id); return true; },
+      read(_turn: string, listener: (event: ChatTurnEvent) => void) { listener({ type: 'gone' }); },
+      async getSessionHistory(sessionId: string, turnId: string) {
+        reads++;
+        assert.equal(sessionId, 'chat');
+        assert.equal(turnId, 'lost');
+        return { success: true, data: { sessionId, messages: [
+          { role: 'assistant', content: 'Recovered answer', id: '42', contextUsed: { turnId },
+            noteEditResult: { state, applied: state === 'blocked' ? 0 : 1, failed: state === 'partial' ? ['Skipped'] : [],
+              background: true, ...(state !== 'blocked' && { noteId, versionId: 'version' }) } },
+        ] } };
+      },
+    };
+    runInContext(bundled.outputFiles[0]!.text, createContext({ module, exports: module.exports, harness, window: { localStorage } }));
+    const { followChatTurn } = module.exports as typeof import('../src/services/chatTurns');
+    const result = await followChatTurn('lost', { onText() {}, onActivity() {} }, new AbortController().signal, { headless, sessionId: 'chat' });
+    assert.ok(!result.success && result.recovered?.id === '42');
+    assert.equal(reads, 1);
+    assert.deepEqual(refreshed, state === 'blocked' ? [] : [noteId]);
+    assert.deepEqual(JSON.parse(store.get('kh_athena_pending_replies')!), []);
+    assert.equal(JSON.parse(store.get('kh_athena_unread_replies')!).length, headless && state === 'saved' ? 1 : 0);
   }
 });
 

@@ -6,6 +6,7 @@ import { groupScriptSections, mergeEmptyScriptSections, ungroupScriptSections, s
 import { Schema } from '@tiptap/pm/model';
 import { EditorState, TextSelection } from '@tiptap/pm/state';
 import { preserveScriptSelection } from '../src/notes/scriptSectionSelection';
+import { resolveMentionText, setLinkLabel } from '../src/notes/linkLabels';
 import { scriptVisualSource } from '../../knowledge-hub-backend/src/utils/scriptVisuals';
 import { parseScriptVisualJobResult, scriptVisualJobEdits, scriptVisualSnapshot } from '../../knowledge-hub-backend/src/utils/scriptVisualJobs';
 
@@ -47,7 +48,8 @@ function fixture(document: Block[]) {
     transact(action: () => void): void { this.transactions++; action(); },
   };
   // This adapter intentionally implements only the editor operations exercised here.
-  const apply = (edits: NoteEdit[], script = false) => applyNoteEdits(editor as unknown as Parameters<typeof applyNoteEdits>[0], edits, { script });
+  const apply = (edits: NoteEdit[], script = false, resolveMention?: (mention: unknown) => string | undefined) =>
+    applyNoteEdits(editor as unknown as Parameters<typeof applyNoteEdits>[0], edits, { script, ...(resolveMention && { resolveMention }) });
   return { editor, apply };
 }
 
@@ -237,6 +239,42 @@ test('Athena exact-body edits preserve the card IDs, stored metadata, cues and r
     text('Hello', { bold: true, textColor: '#f1c21b' }), { type: 'scriptCue', props: { cue: 'beat' } },
   ]);
   assert.equal(editor.document[0]?.props?.['scriptDirection'], 'Warmly');
+});
+
+test('stable Script section IDs scope replacement when section titles repeat', () => {
+  const section = (id: string, wording: string): Block => ({
+    id, type: 'heading', props: { level: 2, scriptSection: true }, content: [text('Repeated')],
+    children: [{ id: `${id}-body`, type: 'paragraph', content: [text(wording)] }],
+  });
+  const first = section('first', 'Same passage.');
+  const second = section('second', 'Same passage.');
+  const { editor, apply } = fixture([first, second]);
+  const result = apply([{ action: 'replace_text', sectionId: 'second', find: 'Same', markdown: 'Updated', summary: 'Update second passage' }], true);
+  assert.deepEqual(counts(result), { applied: 1, failed: [] });
+  assert.deepEqual(editor.document[0], first);
+  assert.equal(editor.document[1]?.children?.[0]?.content.map(item => item.text).join(''), 'Updated passage.');
+  const after = structuredClone(editor.document);
+  assert.equal(apply([{ action: 'replace_text', sectionId: 'second', find: 'Same', markdown: 'Wrong', summary: 'Stale edit' }], true).applied, 0);
+  assert.deepEqual(editor.document, after);
+});
+
+test('linked labels participate in exact text matching without changing the linked mention', () => {
+  const mention: Inline = { type: 'entityMention', props: { entityType: 'person', entityId: 'person-1' } };
+  const paragraph: Block = { id: 'linked', type: 'paragraph', content: [mention, text(' is presenting.') ] };
+  const { editor, apply } = fixture([title(), paragraph]);
+  const resolveMention = (value: unknown) => value === mention || (value && typeof value === 'object'
+    && 'type' in value && value.type === 'entityMention') ? 'Rachel Kendall' : undefined;
+  const result = apply([{ action: 'replace_text', find: 'presenting', markdown: 'hosting', summary: 'Update the sentence' }], false, resolveMention);
+  assert.deepEqual(counts(result), { applied: 1, failed: [] });
+  assert.deepEqual(editor.document[1]?.content, [mention, text(' is hosting.')]);
+});
+
+test('a current canonical link label takes precedence over the mention’s saved alias', () => {
+  const mention = { type: 'entityMention', props: { entityType: 'person', entityId: 'person-1', originalText: 'Stale label' } };
+  setLinkLabel('person', 'person-1', 'Canonical label');
+  assert.equal(resolveMentionText(mention), 'Canonical label');
+  setLinkLabel('person', 'person-1', undefined);
+  assert.equal(resolveMentionText(mention), 'Stale label');
 });
 
 test('card conversion and reordering retain a backwards text selection by stable body IDs in the active transaction', () => {

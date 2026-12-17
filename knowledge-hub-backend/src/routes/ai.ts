@@ -1,10 +1,9 @@
-import { randomUUID } from 'node:crypto';
 import { recordAiDecision } from '../ai/aiLedger.js';
 import { Router } from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { getDb } from '../db/db.js';
 import { summariseSession, formatSessionForThink, summarizeNoteContent } from '../ai/conversationService.js';
-import { getOrCreateSessionHistory, toConversationMessages, listSessions, deleteSession, getSessionPersona, setSessionPersona, getSessionProjectId, setSessionProjectId, getSessionIdForNote, linkSessionToNote, getSessionIdForItem, ITEM_KEY_PATTERN, renameSession, setSessionPinned, searchSessions, setPendingTurn, getPendingTurn, setNoteEditReceipt, parseNoteEditReceipt } from '../ai/chatSessionStore.js';
+import { getOrCreateSessionHistory, toConversationMessages, listSessions, deleteSession, getSessionPersona, setSessionPersona, getSessionProjectId, setSessionProjectId, getSessionIdForNote, linkSessionToNote, getSessionIdForItem, ITEM_KEY_PATTERN, renameSession, setSessionPinned, searchSessions, dismissInterruptedTurn, setNoteEditReceipt, parseNoteEditReceipt } from '../ai/chatSessionStore.js';
 import { proposeWriteAction, confirmWriteAction, cancelWriteAction } from '../ai/writeActionService.js';
 import { textToBlocks } from '../ai/chatTools.js';
 import { draftSpecFromSession } from '../ai/specDraft.js';
@@ -13,19 +12,18 @@ import { chatMentionTargets } from '../ai/chatReferences.js';
 import { getOutputsForThink } from '../ai/thinkOutputExport.js';
 import { deleteSessionScreenBlobs } from '../ai/chatScreens.js';
 import { deleteSessionModelFiles } from '../ai/chatFiles.js';
-import { startTurnJob, subscribeTurnJob, cancelTurnJob, getSessionTurnJob, claimDelivery, requestNoteFlush, ackNoteFlush, listBackgroundJobs, type TurnEvent } from '../ai/turnJobs.js';
-import { applyBackgroundNoteEdits, blocked } from '../services/backgroundNoteEdits.js';
-import { scheduleNoteIndexing } from '../services/noteIndexing.js';
+import { subscribeTurnJob, cancelTurnJob, ackNoteFlush, listBackgroundJobs, type TurnEvent } from '../ai/turnJobs.js';
+import { sessionTurn, startChatTurn } from '../ai/chatTurnLifecycle.js';
 import { uploadBlobAsText } from '../integrations/cms/blobClient.js';
 import { createNoteRecord } from '../services/noteRecords.js';
 import { env } from '../config/env.js';
-import { HTTP_STATUS, AI_BACKGROUND_TURN_BUDGET_MS } from '../config/constants.js';
+import { HTTP_STATUS } from '../config/constants.js';
 import { ValidationError } from '../types/errors.js';
 import { chatRequestError } from '../ai/chatFailures.js';
 import type { ApiSuccess } from '../types/apiResponse.js';
 import type { WriteActionType, WriteActionPayload } from '../types/aiContext.js';
 import { listTurnTraces, readTurnTrace } from '../ai/turnTrace.js';
-import { getSessionSkill, setSessionSkill } from '../ai/chatSessionStore.js';
+import { getSessionHistory, getSessionSkill, optionalChatTurnId, setSessionSkill } from '../ai/chatSessionStore.js';
 import { getSkill } from '../ai/skills.js';
 import { runChatTurn, type ChatTurnResult } from '../ai/chatTurn.js';
 
@@ -33,7 +31,6 @@ const router = Router();
 const MAX_MENTION_QUERY_CHARS = 200;
 const DEFAULT_USAGE_DAYS = 7;
 const MAX_USAGE_DAYS = 90;
-const PENDING_MESSAGE_CHARS = 2_000;
 const EVENT_KEEPALIVE_MS = 15_000;
 
 router.post('/document-review', (req: Request, res: Response, next: NextFunction): void => {
@@ -116,45 +113,9 @@ router.post('/chat/turns', (req: Request, res: Response, next: NextFunction): vo
   void (async (): Promise<void> => {
     try {
       if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) throw new ValidationError('The chat request must be an object.');
-      const reqBody = req.body as Record<string, unknown>;
-      const message = reqBody['message'];
-      if (typeof message !== 'string' || message.trim() === '') throw new ValidationError('message required', { message: 'required' });
-      const sessionId = typeof reqBody['sessionId'] === 'string' && reqBody['sessionId'] !== '' ? reqBody['sessionId'] : randomUUID();
-      const turnId = randomUUID();
-      const db = getDb();
-      const shown = message.length > PENDING_MESSAGE_CHARS ? `${message.slice(0, PENDING_MESSAGE_CHARS)}…` : message;
-      await setPendingTurn(db, sessionId, { turnId, message: shown, startedAt: new Date().toISOString() });
-      const clearPending = (): void => { void setPendingTurn(db, sessionId, null, turnId).catch((err: unknown) => { console.error('[turn] could not clear pending turn:', err); }); };
-      startTurnJob(
-        turnId, sessionId, shown,
-        async (hooks) => {
-          const result = await runChatTurn({ ...reqBody, sessionId }, { ...hooks, budgetMs: AI_BACKGROUND_TURN_BUDGET_MS },
-            'userId' in req && typeof req.userId === 'string' ? req.userId : undefined, req.get('origin'), true);
-          if (claimDelivery(turnId) === 'foreground') return result;
-          const noteId = result.noteEditsFor;
-          // A background task saves its own edits: the chat that asked may have moved on or closed.
-          if (result.contextUsed.turnIncomplete || result.noteEdits.length === 0 || noteId === null || !/^[0-9a-f-]{36}$/i.test(noteId)
-            || result.noteEdits.some(edit => edit.delivery === 'preview')) return { ...result, background: true };
-          hooks.onActivity?.('Saving the changes to the note');
-          const flushed = await requestNoteFlush(turnId, noteId);
-          hooks.signal?.throwIfAborted();
-          const saved = flushed
-            ? await applyBackgroundNoteEdits(db, noteId, result.noteEdits, {
-              turnId, sessionId, request: shown, ...(result.assistantMessageId !== '' && { messageId: result.assistantMessageId }),
-            }, hooks.signal)
-            : blocked(result.noteEdits, 'I couldn’t confirm the open editor had saved your writing, so I left the note unchanged.');
-          if (!saved.note && result.assistantMessageId && !await setNoteEditReceipt(db, result.assistantMessageId, saved.receipt)) {
-            throw new Error('The assistant message for this edit is no longer available.');
-          }
-          if (saved.note !== null) scheduleNoteIndexing(db, saved.note);
-          return { ...result, background: true, noteEditResult: saved.receipt };
-        },
-        clearPending,
-        true,
-        AI_BACKGROUND_TURN_BUDGET_MS,
-        clearPending,
-      );
-      const body: ApiSuccess<{ turnId: string; sessionId: string }> = { success: true, data: { turnId, sessionId } };
+      const data = await startChatTurn(getDb(), req.body as Record<string, unknown>,
+        'userId' in req && typeof req.userId === 'string' ? req.userId : undefined, req.get('origin'));
+      const body: ApiSuccess<{ turnId: string; sessionId: string }> = { success: true, data };
       res.status(HTTP_STATUS.OK).json(body);
     } catch (err) {
       next(chatRequestError(err));
@@ -225,16 +186,8 @@ router.get('/session/:sessionId/turn', (req: Request, res: Response, next: NextF
   void (async (): Promise<void> => {
     try {
       const sessionId = req.params['sessionId'] ?? '';
-      const live = getSessionTurnJob(sessionId);
-      type TurnState = { status: 'running' | 'interrupted'; turnId: string; message: string; startedAt: string } | null;
-      let data: TurnState = null;
-      if (live !== null) {
-        data = { status: 'running', turnId: live.id, message: live.message, startedAt: live.startedAt };
-      } else {
-        const pending = await getPendingTurn(getDb(), sessionId);
-        if (pending !== null) data = { status: 'interrupted', turnId: pending.turnId, message: pending.message, startedAt: pending.startedAt };
-      }
-      const body: ApiSuccess<TurnState> = { success: true, data };
+      const data = await sessionTurn(getDb(), sessionId);
+      const body: ApiSuccess<typeof data> = { success: true, data };
       res.status(HTTP_STATUS.OK).json(body);
     } catch (err) {
       next(err);
@@ -247,11 +200,8 @@ router.delete('/session/:sessionId/turn', (req: Request, res: Response, next: Ne
   void (async (): Promise<void> => {
     try {
       const sessionId = req.params['sessionId'] ?? '';
-      const { rows } = await getDb().query(
-        `UPDATE ai_chat_sessions SET pending_turn = NULL
-         WHERE id = $1 AND pending_turn->>'status' = 'interrupted' RETURNING id`, [sessionId],
-      );
-      const body: ApiSuccess<{ cleared: boolean }> = { success: true, data: { cleared: rows.length > 0 } };
+      const cleared = await dismissInterruptedTurn(getDb(), sessionId, optionalChatTurnId(req.query['turnId']));
+      const body: ApiSuccess<{ cleared: boolean }> = { success: true, data: { cleared } };
       res.status(HTTP_STATUS.OK).json(body);
     } catch (err) {
       next(err);
@@ -511,13 +461,15 @@ router.delete('/session/:sessionId', (req: Request, res: Response, next: NextFun
  * Returns a session's full message history — used by the frontend to
  * restore a conversation after a page reload or reopening the standalone
  * Athena PWA window, instead of always starting from a blank slate.
+ * With turnId, only read matching replies. Never recreate a deleted session during recovery.
  */
 router.get('/session/:sessionId/history', (req: Request, res: Response, next: NextFunction): void => {
   void (async (): Promise<void> => {
     try {
       const { sessionId } = req.params as { sessionId: string };
       const db = getDb();
-      const history = await getOrCreateSessionHistory(db, sessionId);
+      const turnId = optionalChatTurnId(req.query['turnId']);
+      const history = turnId === undefined ? await getOrCreateSessionHistory(db, sessionId) : await getSessionHistory(db, sessionId, turnId);
       const persona = await getSessionPersona(db, sessionId);
       const projectId = await getSessionProjectId(db, sessionId);
       const skillId = await getSessionSkill(db, sessionId);

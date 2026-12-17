@@ -13,6 +13,7 @@ import type { NoteEditProposal } from '../ai/noteEdits.js';
 import { setNoteEditReceipt, type NoteEditReceipt } from '../ai/chatSessionStore.js';
 import { applyNoteEdits, type NoteEditOutcome } from '../utils/noteEditApplier.js';
 import { JsonNoteEditor } from '../utils/jsonNoteEditor.js';
+import { resolveMentionLabels } from './noteLinks.js';
 import { parseWriting, writeNoteInTransaction, type AthenaTaskAudit } from './noteVersionService.js';
 import { scheduleGitHubPublish } from './noteGitHubService.js';
 import { recordAiAuthoredNote } from '../ai/aiLedger.js';
@@ -39,7 +40,8 @@ async function applyLocked(
     }
     const writing = parseWriting(row.content);
     const editor = new JsonNoteEditor(JSON.parse(writing.contentJson) as unknown[]);
-    const result = applyNoteEdits(editor, edits, { script: writing.contentType === 'script' });
+    const resolveMention = await resolveMentionLabels(client, editor.document);
+    const result = applyNoteEdits(editor, edits, { script: writing.contentType === 'script', resolveMention });
     if (result.applied === 0) {
       return { receipt: { state: 'blocked', applied: 0, failed: result.failed, background: true }, outcomes: result.outcomes, note: null };
     }
@@ -54,7 +56,7 @@ async function applyLocked(
     return {
       receipt: {
         state: result.failed.length > 0 ? 'partial' : 'saved', applied: result.applied, failed: result.failed, background: true,
-        versionId: written.taskVersionId,
+        versionId: written.taskVersionId, noteId,
       },
       outcomes: result.outcomes,
       note: written.note,

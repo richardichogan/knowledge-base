@@ -784,12 +784,16 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
 
   // A background Athena task saved edits on the server: show them, unless he's typing.
   useEffect(() => setNoteReloadBridge(doc.id, async () => {
-    if (!mountedRef.current || getActiveBlockNoteEditor() !== editorRef.current) return;
+    const target = editorRef.current;
+    if (!mountedRef.current || getActiveBlockNoteEditor() !== target || draftIdentity === null || noteDraftIdentity.get() !== draftIdentity) return;
     const result = await api.getNote(doc.id);
+    if (!mountedRef.current || editorRef.current !== target || getActiveBlockNoteEditor() !== target
+      || savedDocRef.current.id !== doc.id || noteDraftIdentity.get() !== draftIdentity) return;
     if (!result.success) throw new Error(result.error.message);
+    if (result.data.id !== doc.id) throw new Error('The saved note did not match the open editor.');
     const accepted = fromApiNote(result.data);
     if ((accepted.revision ?? 0) <= (savedDocRef.current.revision ?? 0)) return;
-    if (isDirtyRef.current || saveInFlightRef.current || historyBusyRef.current) {
+    if (isDirtyRef.current || saveInFlightRef.current || historyBusyRef.current || conflictRef.current) {
       conflictRef.current = true;
       setSaveConflict(true);
       setNotification({ kind: 'error', msg: 'Athena saved changes to this note while you were typing. Your writing is kept; resolve it before carrying on.' });
@@ -805,7 +809,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
       onSavedRef.current(accepted);
       setHistoryRefresh(value => value + 1);
     } finally { suppressChangesRef.current = false; }
-  }), [doc.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }), [doc.id, draftIdentity]);
 
   useEffect(() => {
     if (!workEnabled) return;
@@ -1620,6 +1624,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
             <DocumentReview source={editor.blocksToMarkdownLossy(editor.document)} version={JSON.stringify(editor.document)}
                   matchMode="text" disabled={historyBusy || saveConflict || previewHtml === null || previewError !== null}
                   onPendingChange={setReviewPending} onApply={async proposal => {
+                    await prepareEntityLinkExport(editor.document);
                     const matches = (blocks: typeof editor.document): number => blocks.reduce((total, block) =>
                       total + (Array.isArray(block.content) ? inlineText(block.content).split(proposal.find).length - 1 : 0)
                       + matches(block.children), 0);

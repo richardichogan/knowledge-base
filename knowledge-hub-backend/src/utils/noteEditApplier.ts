@@ -45,6 +45,7 @@ export interface EditorBlock extends Block {
 /** The editor operations the applier needs: BlockNote's own API, or the server's JSON stand-in. */
 export interface NoteEditTarget {
   readonly document: EditorBlock[];
+  resolveMention?(mention: unknown): string | undefined;
   updateBlock(block: EditorBlock, update: Partial<Block>): unknown;
   insertBlocks(blocks: Block[], reference: EditorBlock | undefined, placement: 'before' | 'after'): unknown;
   replaceBlocks(remove: EditorBlock[], insert: Block[]): unknown;
@@ -78,18 +79,19 @@ export interface NoteEditOutcome { summary: string; outcome: 'applied' | 'skippe
 type Editor = NoteEditTarget;
 type NoteEdit = ApplicableNoteEdit;
 
-export function inlineText(block: { content?: unknown } | undefined): string {
+export function inlineText(block: { content?: unknown } | undefined, resolveMention?: (mention: unknown) => string | undefined): string {
   const content: unknown = block?.content;
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
   return content.map((c: { type?: string; props?: { cue?: string; originalText?: string }; text?: string; content?: unknown }) =>
     c.type === 'scriptCue' ? `[${c.props?.cue === 'beat' ? 'beat' : 'pause'}]`
-      : c.type === 'noteMention' || c.type === 'entityMention' ? c.props?.originalText ?? ''
-      : c.text ?? inlineText({ content: c.content })).join('');
+      : c.type === 'noteMention' || c.type === 'entityMention' ? resolveMention?.(c) ?? c.props?.originalText ?? ''
+      : c.text ?? inlineText({ content: c.content }, resolveMention)).join('');
 }
 
-function replaceInlineText(content: Inline[], find: string, replacement: string, script = false, from = 0, wholeWord = false): Inline[] {
-  const text = inlineText({ content });
+function replaceInlineText(content: Inline[], find: string, replacement: string, script = false, from = 0, wholeWord = false,
+  resolveMention?: (mention: unknown) => string | undefined): Inline[] {
+  const text = inlineText({ content }, resolveMention);
   const start = from > 0 || wholeWord ? nextMatch(text, find, wholeWord, from) : text.indexOf(find);
   const end = start + find.length;
   let offset = 0;
@@ -107,8 +109,10 @@ function replaceInlineText(content: Inline[], find: string, replacement: string,
     }
     if (item.type === 'noteMention' || item.type === 'entityMention') {
       const from = offset;
-      if (typeof item.props?.originalText === 'string') offset += item.props.originalText.length;
-      if (offset > start && from < end) throw new Error('This passage runs across a link to another note. Select the text on one side of the link.');
+      const mentionText = resolveMention?.(item)
+        ?? (typeof item.props?.originalText === 'string' ? item.props.originalText : '');
+      offset += mentionText.length;
+      if (offset > start && from < end) throw new Error('This passage runs across a linked item. Select the text on one side of the link.');
       return [item];
     }
     if (item.type !== 'text' || typeof item.text !== 'string') {
@@ -144,21 +148,31 @@ function level(block: Block): number {
 }
 
 /** Index of the heading matching `heading` among top-level blocks, or -1. */
-function findHeading(blocks: Block[], heading: string): number {
+function findHeading(blocks: Block[], heading: string, resolveMention?: (mention: unknown) => string | undefined, script = false): number {
   const target = norm(heading);
-  const headings = blocks.map((b, i) => ({ b, i })).filter(({ b }) => b.type === 'heading');
-  const exact = headings.find(({ b }) => norm(inlineText(b)) === target);
-  if (exact) return exact.i;
-  const partial = headings.find(({ b }) => norm(inlineText(b)).includes(target) || target.includes(norm(inlineText(b))));
-  return partial ? partial.i : -1;
+  if (!target) return -1;
+  const headings = blocks.flatMap((block, index) => block.type === 'heading'
+    ? [{ index, text: norm(inlineText(block, resolveMention)) }] : []);
+  const exact = headings.filter(({ text }) => text === target);
+  const matches = exact.length ? exact : headings.filter(({ text }) => text && (text.includes(target) || target.includes(text)));
+  if (script && matches.length > 1) throw new Error('More than one heading matches. Use the stable Script section ID.');
+  return matches[0]?.index ?? -1;
+}
+
+function findSection(blocks: Block[], edit: NoteEdit, script: boolean, resolveMention?: (mention: unknown) => string | undefined): number {
+  if (edit.sectionId === undefined) return findHeading(blocks, edit.heading ?? '', resolveMention, script);
+  if (!script) throw new Error('Stable section IDs are supported only for Script sections.');
+  const index = blocks.findIndex(block => block.id === edit.sectionId && block.type === 'heading' && block.props?.scriptSection);
+  if (index < 0) throw new Error('That Script section changed or was removed. Refresh the note and choose its current section.');
+  return index;
 }
 
 /** A short paragraph used as a label (e.g. "Key points") in notes that have no real headings. */
-function findLabel(blocks: Block[], heading: string): number {
+function findLabel(blocks: Block[], heading: string, resolveMention?: (mention: unknown) => string | undefined): number {
   const target = norm(heading);
   if (target === '') return -1;
   return blocks.findIndex(b => b.type !== 'heading' && !/ListItem$/.test(String(b.type))
-    && inlineText(b).length <= LABEL_LIMIT && norm(inlineText(b)) === target);
+    && inlineText(b, resolveMention).length <= LABEL_LIMIT && norm(inlineText(b, resolveMention)) === target);
 }
 
 /** Last block of the list that directly follows the label at `i`, or the label itself. */
@@ -215,10 +229,10 @@ function occurrences(text: string, find: string): number {
 }
 
 /** Number of times `find` occurs in table cells, which hold their text outside a block's inline content. */
-function cellOccurrences(blocks: Block[], find: string): number {
+function cellOccurrences(blocks: Block[], find: string, resolveMention?: (mention: unknown) => string | undefined): number {
   if (!find) return 0;
   return flatten(blocks).reduce((sum, block) => sum + (tableRows(block) ?? []).reduce((rowSum, row) =>
-    rowSum + row.cells.reduce((cellSum, cell) => cellSum + occurrences(inlineText({ content: cellInline(cell) }), find), 0), 0), 0);
+    rowSum + row.cells.reduce((cellSum, cell) => cellSum + occurrences(inlineText({ content: cellInline(cell) }, resolveMention), find), 0), 0), 0);
 }
 
 /** Rewrites table cells for which `change` returns new inline content; returns how many cells changed. */
@@ -340,7 +354,8 @@ function stripLeadingMarker(content: Inline[]): Inline[] | undefined {
   return text === first.text ? undefined : [...(text ? [{ ...first, text }] : []), ...content.slice(1)];
 }
 
-function applyOne(editor: Editor, edit: NoteEdit, titleBlock: Block | undefined, script: boolean): void {
+function applyOne(editor: Editor, edit: NoteEdit, titleBlock: Block | undefined, script: boolean,
+  resolveMention?: (mention: unknown) => string | undefined): void {
   const blocks = editor.document;
   const md = edit.markdown ?? '';
   const titleId = titleBlock?.id;
@@ -374,9 +389,10 @@ function applyOne(editor: Editor, edit: NoteEdit, titleBlock: Block | undefined,
       return;
     }
     case 'add_to_section': {
-      const i = findHeading(blocks, edit.heading ?? '');
+      const i = findSection(blocks, edit, script, resolveMention);
       if (i < 0) {
-        const label = findLabel(blocks, edit.heading ?? '');
+        if (edit.sectionId !== undefined) throw new Error('That Script section changed or was removed. Refresh the note and choose its current section.');
+        const label = findLabel(blocks, edit.heading ?? '', resolveMention);
         if (label < 0) throw new Error(`Section “${edit.heading ?? ''}” not found`);
         editor.insertBlocks(parse(editor, withoutLeadingHeading(md, edit.heading), script), labelEnd(blocks, label), 'after');
         return;
@@ -387,9 +403,11 @@ function applyOne(editor: Editor, edit: NoteEdit, titleBlock: Block | undefined,
       return;
     }
     case 'replace_section': {
-      const i = findHeading(blocks, edit.heading ?? '');
+      const i = findSection(blocks, edit, script, resolveMention);
       const heading = blocks[i];
-      if (!heading) throw new Error(`Section “${edit.heading ?? ''}” not found`);
+      if (!heading) throw new Error(edit.sectionId === undefined
+        ? `Section “${edit.heading ?? ''}” not found`
+        : 'That Script section changed or was removed. Refresh the note and choose its current section.');
       if (heading.id === titleId) throw new Error('Athena body edits cannot replace the note title. Edit the title directly.');
       const body = sectionBody(blocks, i);
       if (passageTagKeys([heading, ...body]).size > 0) throw new Error('This section contains tagged passages. Edit it directly in the note instead.');
@@ -411,9 +429,11 @@ function applyOne(editor: Editor, edit: NoteEdit, titleBlock: Block | undefined,
       return;
     }
     case 'delete_section': {
-      const i = findHeading(blocks, edit.heading ?? '');
+      const i = findSection(blocks, edit, script, resolveMention);
       const heading = blocks[i];
-      if (!heading) throw new Error(`Section “${edit.heading ?? ''}” not found`);
+      if (!heading) throw new Error(edit.sectionId === undefined
+        ? `Section “${edit.heading ?? ''}” not found`
+        : 'That Script section changed or was removed. Refresh the note and choose its current section.');
       if (heading.id === titleId) throw new Error('Athena body edits cannot delete the note title.');
       const section = [heading, ...sectionBody(blocks, i)];
       if (passageTagKeys(section).size > 0) throw new Error('This section contains tagged passages. Edit it directly in the note instead.');
@@ -428,7 +448,7 @@ function applyOne(editor: Editor, edit: NoteEdit, titleBlock: Block | undefined,
           throw new Error('This note contains tagged passages. Edit it directly in the note instead.');
         }
         if (titleBlock !== undefined) {
-          if (replacement[0]?.type === 'heading' && norm(inlineText(replacement[0])) === norm(inlineText(titleBlock))) replacement.shift();
+          if (replacement[0]?.type === 'heading' && norm(inlineText(replacement[0], resolveMention)) === norm(inlineText(titleBlock, resolveMention))) replacement.shift();
           editor.replaceBlocks(blocks, [titleBlock, ...replacement]);
         } else editor.replaceBlocks(blocks, replacement);
       }
@@ -482,16 +502,16 @@ function applyOne(editor: Editor, edit: NoteEdit, titleBlock: Block | undefined,
       // Validate all table structures before changing any paragraphs.
       const tables = targets.filter(block => tableRows(block) !== null);
       for (const block of targets) {
-        if (block.id === titleId || !Array.isArray(block.content) || nextMatch(inlineText(block), find, wholeWord) < 0) continue;
+        if (block.id === titleId || !Array.isArray(block.content) || nextMatch(inlineText(block, resolveMention), find, wholeWord) < 0) continue;
         try {
           if (!inlineItems(block.content)) throw new Error('Unsupported inline content');
           let content = block.content;
           let replacements = 0;
-          let at = nextMatch(inlineText({ content }), find, wholeWord);
+          let at = nextMatch(inlineText({ content }, resolveMention), find, wholeWord);
           while (at >= 0) {
-            content = replaceInlineText(content, find, md, script, at, wholeWord);
+            content = replaceInlineText(content, find, md, script, at, wholeWord, resolveMention);
             replacements++;
-            at = nextMatch(inlineText({ content }), find, wholeWord, at + md.length);
+            at = nextMatch(inlineText({ content }, resolveMention), find, wholeWord, at + md.length);
           }
           preservePassageTags(block.content, content);
           editor.updateBlock(block, { content });
@@ -501,12 +521,12 @@ function applyOne(editor: Editor, edit: NoteEdit, titleBlock: Block | undefined,
       for (const table of tables) {
         changed += updateTableCells(editor, table, content => {
           try {
-            let at = nextMatch(inlineText({ content }), find, wholeWord);
+            let at = nextMatch(inlineText({ content }, resolveMention), find, wholeWord);
             if (at < 0) return undefined;
             let next = content;
             while (at >= 0) {
-              next = replaceInlineText(next, find, md, script, at, wholeWord);
-              at = nextMatch(inlineText({ content: next }), find, wholeWord, at + md.length);
+              next = replaceInlineText(next, find, md, script, at, wholeWord, resolveMention);
+              at = nextMatch(inlineText({ content: next }, resolveMention), find, wholeWord, at + md.length);
             }
             preservePassageTags(content, next);
             return next;
@@ -514,28 +534,33 @@ function applyOne(editor: Editor, edit: NoteEdit, titleBlock: Block | undefined,
         });
       }
       if (skipped > 0) throw new Error(`Changed ${String(changed)}, but left ${String(skipped)} paragraph${skipped === 1 ? '' : 's'} untouched because the text runs across a link or a tagged passage. Edit those by hand.`);
+      if (changed === 0) throw new Error('No matching text was found outside the note title.');
       return;
     }
     case 'replace_text': {
       const find = edit.find ?? '';
-      const matches = flatten(blocks).filter(b => inlineText(b).includes(find));
+      if (/[\r\n]/.test(md)) throw new Error('Text edits must stay within the existing paragraph or list item.');
+      // Text-only batches keep the cards grouped; structural batches already unwrapped them.
+      const body = edit.sectionId === undefined ? blocks : ungroupScriptSections(blocks);
+      const scope = edit.sectionId === undefined ? body : sectionBody(body, findSection(body, edit, script, resolveMention));
+      const candidates = flatten(scope);
+      const matches = candidates.filter(b => inlineText(b, resolveMention).includes(find));
       const target = matches[0];
-      const inCells = cellOccurrences(blocks, find);
+      const inCells = cellOccurrences(scope, find, resolveMention);
       if (matches.length === 0 && inCells === 1) {
-        for (const table of flatten(blocks).filter(block => tableRows(block) !== null)) {
+        for (const table of candidates.filter(block => tableRows(block) !== null)) {
           if (updateTableCells(editor, table, cell => {
-            if (!inlineText({ content: cell }).includes(find)) return undefined;
-            const content = replaceInlineText(cell, find, md, script);
+            if (!inlineText({ content: cell }, resolveMention).includes(find)) return undefined;
+            const content = replaceInlineText(cell, find, md, script, 0, false, resolveMention);
             preservePassageTags(cell, content);
             return content;
           }) > 0) return;
         }
       }
-      if (!find || !target || matches.length !== 1 || inCells > 0 || occurrences(inlineText(target), find) !== 1) throw new Error('The passage is missing or no longer unique. Ask Athena for a current, exact text edit.');
+      if (!find || !target || matches.length !== 1 || inCells > 0 || occurrences(inlineText(target, resolveMention), find) !== 1) throw new Error('The passage is missing or no longer unique. Ask Athena for a current, exact text edit.');
       if (target.id === titleId) throw new Error('Athena body edits cannot rename the note. Edit its title directly.');
-      if (/[\r\n]/.test(md)) throw new Error('Text edits must stay within the existing paragraph or list item.');
       if (!inlineItems(target.content)) throw new Error('This passage contains embedded content. Select a plain text passage instead.');
-      const content = replaceInlineText(target.content, find, md, script);
+      const content = replaceInlineText(target.content, find, md, script, 0, false, resolveMention);
       preservePassageTags(target.content, content);
       editor.updateBlock(target, { content });
       return;
@@ -561,7 +586,7 @@ function chosenScriptKind(blocks: Block[]): string | undefined {
  */
 export function applyNoteEdits(
   editor: Editor, edits: NoteEdit[],
-  options: { script?: boolean | undefined } = {},
+  options: { script?: boolean | undefined; resolveMention?: (mention: unknown) => string | undefined } = {},
 ): { applied: number; failed: string[]; outcomes: NoteEditOutcome[] } {
   const failed: string[] = [];
   const outcomes: NoteEditOutcome[] = [];
@@ -591,10 +616,10 @@ export function applyNoteEdits(
     // The first heading is the note's title, which body edits never change. A script's section cards are not titles:
     // only a standalone Script title is, so its first section can be rewritten, replaced or removed like any other.
     const titleBlock = sectionCards ? splitScriptTitle(editor.document).title[0]
-      : editor.document.find(block => block.type === 'heading' && inlineText(block).trim());
+      : editor.document.find(block => block.type === 'heading' && inlineText(block, options.resolveMention).trim());
     for (const edit of edits) {
       try {
-        applyOne(editor, edit, titleBlock, options.script === true);
+        applyOne(editor, edit, titleBlock, options.script === true, options.resolveMention);
         applied++;
         outcomes.push({ summary: edit.summary, outcome: 'applied' });
       } catch (err) {

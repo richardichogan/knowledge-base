@@ -16,7 +16,7 @@ import {
 } from '@carbon/react';
 import { Send, Checkmark, Close, Renew, Microphone, StopFilled, VoiceActivate, VolumeUp, VolumeMute, Attachment, Menu, Idea, Notebook, Copy, View, Document as DocumentIcon, Compare, OverflowMenuVertical } from '@carbon/icons-react';
 import { api, type EveningReflectionStatus } from '../services/api';
-import { getActiveNoteId, runNoteAction, reloadOpenNote, prepareBuildChat, prepareDesignChat, prepareDiagramChat, preparePodcastChat, prepareTaskChat, prepareUseCaseChat, prepareWorkChat } from '../utils/activeBlockNoteEditor';
+import { getActiveNoteId, runNoteAction, prepareBuildChat, prepareDesignChat, prepareDiagramChat, preparePodcastChat, prepareTaskChat, prepareUseCaseChat, prepareWorkChat } from '../utils/activeBlockNoteEditor';
 import { deliverNoteEdits } from '../utils/noteEditDelivery';
 import { authSession } from '../services/authSession';
 import { describeApiError, requireApiData } from '../services/apiError';
@@ -51,8 +51,8 @@ import { UsedLine } from '../components/athena/UsedLine';
 import { AtRiskChatCard } from '../features/plan/AtRiskChatCard';
 import type { PaneWidthOptions } from '../hooks/usePersistedState';
 import { useChatDraft } from '../hooks/useChatDraft';
-import { sendChatTurn, followChatTurn, TurnDetachedError, TurnStoppedError, type LiveTurnHandlers } from '../services/chatTurns';
-import { confirmedReply, readSession, savedTurnReply } from '../services/athenaReplies';
+import { sendChatTurn, followChatTurn, refreshTurnQueries, TurnDetachedError, TurnStoppedError, type ChatTurnResult, type LiveTurnHandlers } from '../services/chatTurns';
+import { confirmedReply, mergeAlternates, mergeChatMessage, readSession } from '../services/athenaReplies';
 import { StreamedSpeech, speechText } from '../components/athena/streamedSpeech';
 import { VoiceLiveSession, type VoiceLiveMode } from '../components/athena/voiceLive';
 import { MAX_VOICE_VOLUME, useVoiceVolume } from '../components/athena/voiceVolume';
@@ -71,7 +71,7 @@ import {
   COMPOSER_ACTION_LABELS, stripActionDirective, conversationProjectId } from '../chat/composerIntent';
 import type { ComposerAction } from '../chat/composerIntent';
 import { stripContextPrefix, stripHistoryContextPrefixes } from '../chat/contextPrefix';
-import type { ChatMessage, ChatSessionSummary, WriteActionProposal, AthenaPersona, SavedMemory, NoteEdit, MapChange, LocalFileWrite, OutputChange, ChatScreen, ChatRequest, ChatAlternate, ModelChoiceApi, ContextUsedApi, ApiResponse, ChatResponse, BackgroundChatTask, UsedSourceApi } from '../types';
+import type { ChatMessage, ChatSessionSummary, WriteActionProposal, AthenaPersona, SavedMemory, NoteEdit, MapChange, LocalFileWrite, OutputChange, ChatScreen, ChatRequest, ChatAlternate, ModelChoiceApi, ContextUsedApi, ApiResponse, BackgroundChatTask, UsedSourceApi } from '../types';
 import { JobChatConfirmations } from '../components/jobs/JobReview';
 
 import { useAthenaContext, type AthenaPageContext } from '../context/AthenaContext';
@@ -91,7 +91,7 @@ import { MapChangeCard } from '../components/athena/MapChangeCard';
 import { LocalFileWriteCard } from '../components/athena/LocalFileWriteCard';
 import { desktopErrorMessage, getDesktop } from '../types/desktop';
 import { useDesktopCommand } from '../services/desktopCommands';
-import { appendVoiceTranscript, isVoiceExitRequest, submitVoiceTranscript, spokenReply } from '../services/voiceTranscript';
+import { appendVoiceTranscript, canSendVoiceInterruption, isVoiceExitRequest, submitVoiceTranscript, spokenReply } from '../services/voiceTranscript';
 import { briefingSeenToday, markBriefingSeen } from '../utils/morningBriefing';
 import { PERSONAS, getPersona } from '../components/athena/personas';
 import { ChatMentionSuggestions } from '../chat/ChatMentionSuggestions';
@@ -468,8 +468,8 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     textareaRef.current?.focus();
   }, [promptRequest, pageContext?.projectId, isRestoringHistory]);
   const chatAbortControllerRef = useRef<AbortController | null>(null);
-  /** The message of the turn in flight, so a voice barge-in can carry it forward instead of losing it. */
-  const pendingTurnTextRef = useRef<string | null>(null);
+  const voiceInterruptionRef = useRef<{ speech: string; view: number; session: VoiceLiveSession | null } | null>(null);
+  const reviewVoiceDraftRef = useRef(false);
   // The reply being worked on server-side: live activity line + streamed text.
   const [liveTurn, setLiveTurn] = useState<{ activity: string; startedAt: number } | null>(null);
   const liveTurnIdRef = useRef<string | null>(null);
@@ -480,7 +480,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   const backgroundFollowersRef = useRef(new Map<string, AbortController>());
   const latestMessagesRef = useRef(messages);
   latestMessagesRef.current = messages;
-  const backgroundSettledRef = useRef<(turnId: string, turnSessionId: string, owner: AbortController, outcome: { result: ApiResponse<ChatResponse> } | { error: unknown }) => void>(() => { /* set below */ });
+  const backgroundSettledRef = useRef<(turnId: string, turnSessionId: string, owner: AbortController, outcome: { result: ChatTurnResult } | { error: unknown }) => void>(() => { /* set below */ });
   useEffect(() => () => {
     for (const controller of backgroundFollowersRef.current.values()) controller.abort();
     backgroundFollowersRef.current.clear();
@@ -495,12 +495,13 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     standalone && new URLSearchParams(window.location.search).get('output') ? { id: 'outputs', seq: 1 } : undefined);
   // Second opinions: other models' answers per reply, and the "Compare with…" box.
   const [alternatesByMessage, setAlternatesByMessage] = useState<Record<string, ChatAlternate[]>>({});
+  const alternatesLoadRef = useRef(0);
   const [modelChoices, setModelChoices] = useState<ModelChoiceApi[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
   // "Don't use this" items for the open chat.
   const [excludedIds, setExcludedIds] = useState<Set<string> | null>(new Set());
   // A message whose turn was cut off by a server restart (offered for resend).
-  const [interruptedTurn, setInterruptedTurn] = useState<{ sessionId: string; message: string } | null>(null);
+  const [interruptedTurn, setInterruptedTurn] = useState<{ sessionId: string; turnId: string; message: string; canResend: boolean } | null>(null);
 
   const projectsQuery = useProjects();
   const uploadProjectOptions: ProjectPickerItem[] = [...(projectsQuery.data ?? [])];
@@ -1003,32 +1004,21 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   }
 
   /** Shows a finished turn's reply (live, or a background task that just finished) and refreshes what it touched. */
-  function acceptTurnResult(result: ApiResponse<ChatResponse>, text: string, background: boolean, resumed = false): void {
-    if (!result.success && result.error.code === 'TURN_GONE') {
+  function acceptTurnResult(result: ChatTurnResult, text: string, background: boolean, resumed = false): void {
+    if (!result.success && (result.error.code === 'TURN_GONE' || result.error.code === 'TURN_LOST')) {
       const id = result.error.fields?.['sessionId'] ?? sessionId;
-      if (!id || sessionId && sessionId !== id) {
+      const turnId = result.error.fields?.['turnId'];
+      if (!id || !turnId || sessionId && sessionId !== id) {
         appendMessage('assistant', result.error.message);
         return;
       }
-      const view = sessionViewRef.current;
-      const run = turnRunRef.current;
-      const turnId = result.error.fields?.['turnId'];
-      void api.getSessionHistory(id).then((h) => {
-        if (view !== sessionViewRef.current) return;
-        if (!h.success) throw new Error(h.error.message);
-        if (h.data.sessionId !== id) throw new Error('Unexpected session in chat history.');
-        const saved = savedTurnReply(h.data.messages, turnId);
-        if (saved) {
-          setMessages(current => current.some(message => message.id === saved.id) ? current : [...current, saved]);
-          setPanelRefresh(n => n + 1);
-          return;
-        }
-        if (!turnId || background || resumed || run !== turnRunRef.current) appendMessage('assistant', result.error.message);
-        else resumeSessionTurn(id, { turnId, message: result.error.message });
-      }).catch((error: unknown) => {
-        console.error('[Athena] Could not reconcile the missing reply', error);
-        if (view === sessionViewRef.current) appendMessage('assistant', 'I couldn’t check the saved conversation. Reopen it before repeating an action.');
-      });
+      const saved = result.recovered;
+      if (saved) {
+        refreshTurnQueries(queryClient, result);
+        setMessages(current => mergeChatMessage(current, saved, 'history'));
+        setPanelRefresh(n => n + 1);
+      } else if (background || resumed) appendMessage('assistant', result.error.message);
+      else resumeSessionTurn(id, { turnId, message: result.error.message });
       return;
     }
     if (!result.success) {
@@ -1103,29 +1093,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
         void queryClient.invalidateQueries({ queryKey: ['task-notes'] });
       });
     }
-    // The AI may have created/updated tasks, notes or Sparks via tool calls this turn —
-    // refresh the relevant lists so they show up without a manual reload.
-    void queryClient.invalidateQueries({ queryKey: ['tasks'] });
-    void queryClient.invalidateQueries({ queryKey: ['notes-list'] });
-    void queryClient.invalidateQueries({ queryKey: ['note-tags'] });
-    void queryClient.invalidateQueries({ queryKey: ['note-documents'] });
-    void queryClient.invalidateQueries({ queryKey: ['taxonomy'] });
-    void queryClient.invalidateQueries({ queryKey: ['graph'] });
-    void queryClient.invalidateQueries({ queryKey: ['sparks'] });
-    void queryClient.invalidateQueries({ queryKey: ['discovery-feeds'] });
-    void queryClient.invalidateQueries({ queryKey: ['spark-clusters'] });
-    void queryClient.invalidateQueries({ queryKey: ['unsurfaced-count'] });
-    void queryClient.invalidateQueries({ queryKey: ['today-sparks-recent'] });
-    void queryClient.invalidateQueries({ queryKey: ['today', 'clusters'] });
-    // Chief-of-staff tools: "To raise" lists, key contacts, away mode, recorded meeting outcomes and status-update drafts.
-    void queryClient.invalidateQueries({ queryKey: ['person-agenda'] });
-    void queryClient.invalidateQueries({ queryKey: ['person'] });
-    void queryClient.invalidateQueries({ queryKey: ['today', 'proactive'] });
-    void queryClient.invalidateQueries({ queryKey: ['today', 'away'] });
-    void queryClient.invalidateQueries({ queryKey: ['evening-reflection-status'] });
-    void queryClient.invalidateQueries({ queryKey: ['meeting-outcomes'] });
-    void queryClient.invalidateQueries({ queryKey: ['meeting-preparation'] });
-    void queryClient.invalidateQueries({ queryKey: ['work-drafts'] });
+    refreshTurnQueries(queryClient, result);
     // No scroll here: his prompt stays at the top of the view with the reply beneath it.
   }
 
@@ -1135,17 +1103,12 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     backgroundFollowersRef.current.delete(turnId);
     setBackgroundTasks((prev) => prev.filter((t) => t.turnId !== turnId));
     if ('error' in outcome && outcome.error instanceof TurnDetachedError) return;
-    if ('result' in outcome && outcome.result.success) {
-      const receipt = outcome.result.data.noteEditResult;
-      const noteId = receipt?.background && receipt.state !== 'blocked' ? outcome.result.data.noteEditsFor : null;
-      if (noteId) {
-        void reloadOpenNote(noteId).catch((error: unknown) => {
-          console.error('[Athena] Could not show the background task\'s note changes', error);
-        });
-      }
-    }
     // Another chat is open: the reply is saved in its own chat.
-    if (turnSessionId !== sessionId) { refreshSessionList(); return; }
+    if (turnSessionId !== sessionId) {
+      if ('result' in outcome) refreshTurnQueries(queryClient, outcome.result, true);
+      refreshSessionList();
+      return;
+    }
     // The task stopped or failed part-way through being spoken: say no more of it (unless a newer reply now owns the voice).
     if (('error' in outcome || !outcome.result.success) && !chatMutation.isPending) cancelStreamedSpeech();
     if ('result' in outcome) { acceptTurnResult(outcome.result, '', true); return; }
@@ -1187,15 +1150,14 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   }
 
   const chatMutation = useMutation({
-    onMutate: ({ text, resumeTurnId }) => {
-      pendingTurnTextRef.current = stripActionDirective(text);
+    onMutate: ({ resumeTurnId }) => {
       if (resumeTurnId === undefined) requestCompletionNotifications();
       // Fresh controller per turn — Stop only ever aborts the request that's actually in flight.
       chatAbortControllerRef.current = new AbortController();
       setReplyArrival(null);
       clearEmotion();
     },
-    mutationFn: async ({ text, composerDraft, pageContext: ctx, resumeTurnId, resumeSessionId, resumeStartedAt, screenReview }: { text: string; composerDraft?: string; pageContext?: AthenaPageContext; resumeTurnId?: string; resumeSessionId?: string; resumeStartedAt?: string; screenReview?: ChatRequest['screenReview'] }): Promise<ApiResponse<ChatResponse> | 'background'> => {
+    mutationFn: async ({ text, composerDraft, pageContext: ctx, resumeTurnId, resumeSessionId, resumeStartedAt, retryOf, screenReview }: { text: string; composerDraft?: string; pageContext?: AthenaPageContext; resumeTurnId?: string; resumeSessionId?: string; resumeStartedAt?: string; retryOf?: string; screenReview?: ChatRequest['screenReview'] }): Promise<ChatTurnResult | 'background'> => {
       const uiContext = captureUiContext();
       const background = isContextDismissed ? null : backgroundWork;
       // Runs on the server in the background; this view follows it live and
@@ -1227,6 +1189,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
           turnSessionId = newSessionId;
           if (turnRunRef.current !== run) return;
           liveTurnIdRef.current = turnId;
+          setInterruptedTurn(null);
           if (sessionId === null) persistSessionId(newSessionId, true);
           if (standalone && searchParams.has('skill')) {
             const next = new URLSearchParams(searchParams);
@@ -1267,7 +1230,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
         // A newer turn or another chat replaces the speech, so this turn then says nothing more.
         onText: (text) => { if (turnRunRef.current === run && streamedSpeechRef.current === streamedSpeech) streamedSpeech?.update(text); },
       };
-      const work = (async (): Promise<ApiResponse<ChatResponse>> => {
+      const work = (async (): Promise<ChatTurnResult> => {
       let finishDesign: ((changed: boolean) => Promise<void>) | undefined;
       let designChanged = true;
       try {
@@ -1298,6 +1261,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
           : await sendChatTurn(
           {
             message: text,
+            ...(retryOf && { retryOf }),
             persona,
             skillId: selectedSkillId,
             projectId: conversationProjectId(isNoteLinkedPanel, noteProjectId, activeProjectId),
@@ -1317,10 +1281,6 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
         );
         if (result.success) designChanged = result.data.designChanged !== undefined || result.data.podcastChanged !== undefined
           || result.data.workChanged !== undefined || result.data.buildChanged !== undefined || result.data.useCaseChanged !== undefined;
-        if (result.success && result.data.publishingChanged) {
-          void queryClient.invalidateQueries({ queryKey: ['publishing'] });
-          void queryClient.invalidateQueries({ queryKey: ['podcast-campaign'] });
-        }
         if (result.success) {
           const remaining = ATHENA_MIN_THINK_MS - (Date.now() - startedAt);
           if (remaining > 0) await new Promise<void>(resolve => { window.setTimeout(resolve, remaining); });
@@ -1369,7 +1329,6 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
       return outcome;
     },
     onSuccess: (result, { text, pageContext: sentContext, resumeTurnId }) => {
-      pendingTurnTextRef.current = null;
       setLiveTurn(null);
       if (reflectionPhaseRef.current === 'finishing') {
         setReflectionStage(result !== 'background' && result.success && confirmedReply(result.data) ? 'complete'
@@ -1391,7 +1350,6 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     },
     onError: (err: unknown, { pageContext: sentContext }) => {
       if (err instanceof TurnDetachedError) return;
-      pendingTurnTextRef.current = null;
       cancelStreamedSpeech();
       if (reflectionPhaseRef.current === 'finishing') setReflectionStage('conversation');
       // The turn may have failed before its context reached Athena.
@@ -1420,7 +1378,6 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
       detachLiveTurn(false);
       chatMutation.reset();
       cancelStreamedSpeech();
-      pendingTurnTextRef.current = null;
       lastInjectedContextKeyRef.current = null;
       if (reflectionPhaseRef.current === 'finishing') setReflectionStage('conversation');
       appendMessage('assistant', 'I stopped waiting. Reopen this chat to check whether the request reached Athena.');
@@ -1506,13 +1463,12 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   /** Other models' answers for this chat's replies (tabs under each reply). */
   function loadAlternates(id: string): void {
     const view = sessionViewRef.current;
+    const load = ++alternatesLoadRef.current;
     setAlternatesByMessage({});
     void api.listAlternates(id).then((r) => {
-      if (view !== sessionViewRef.current) return;
+      if (view !== sessionViewRef.current || load !== alternatesLoadRef.current) return;
       if (!r.success) throw new Error(r.error.message);
-      const byMessage: Record<string, ChatAlternate[]> = {};
-      for (const a of r.data) (byMessage[a.messageId] ??= []).push(a);
-      setAlternatesByMessage(byMessage);
+      setAlternatesByMessage(arrived => mergeAlternates(r.data, Object.values(arrived).flat()));
     }).catch((error: unknown) => { console.error('[Athena] Could not load alternate answers', error); });
   }
 
@@ -1609,7 +1565,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
         if (!missing) appendMessage('user', stripActionDirective(r.data.message));
         chatMutation.mutate({ text: r.data.message, resumeSessionId: id, resumeTurnId: r.data.turnId, resumeStartedAt: r.data.startedAt });
       } else {
-        setInterruptedTurn({ sessionId: id, message: r.data.message });
+        setInterruptedTurn({ sessionId: id, turnId: r.data.turnId, message: r.data.message, canResend: r.data.canResend === true });
       }
     }).catch((error: unknown) => {
       console.error('[Athena] Could not check turn status', error);
@@ -1618,17 +1574,20 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   }
 
   function handleResendInterrupted(): void {
-    if (interruptedTurn === null) return;
-    const { sessionId: id, message } = interruptedTurn;
+    if (!interruptedTurn?.canResend || interruptedTurn.sessionId !== sessionId || chatMutation.isPending) return;
+    const { turnId, message } = interruptedTurn;
     setInterruptedTurn(null);
-    void api.dismissSessionTurn(id).catch(() => { /* cosmetic */ });
     appendMessage('user', stripActionDirective(message));
-    chatMutation.mutate({ text: message });
+    chatMutation.mutate({ text: message, retryOf: turnId });
   }
 
   function handleDismissInterrupted(): void {
     if (interruptedTurn === null) return;
-    void api.dismissSessionTurn(interruptedTurn.sessionId).catch(() => { /* cosmetic */ });
+    const view = sessionViewRef.current;
+    void api.dismissSessionTurn(interruptedTurn.sessionId, interruptedTurn.turnId).catch((error: unknown) => {
+      console.error('[Athena] Could not dismiss the interrupted request', error);
+      if (view === sessionViewRef.current) appendMessage('assistant', 'I couldn’t confirm the dismissal. Reopen the chat to check the latest request.');
+    });
     setInterruptedTurn(null);
   }
 
@@ -1718,9 +1677,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     if (role === 'user') clearEmotion();
     else if (/^(Error:|⚠️)/.test(content)) emote('sorry');
     else if (content.startsWith('✅')) emote('excited');
-    setMessages((prev) => [
-      ...prev,
-      {
+    setMessages((prev) => mergeChatMessage(prev, {
         role,
         content,
         timestamp: new Date().toISOString(),
@@ -1735,8 +1692,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
         ...(meta.id !== undefined && meta.id !== '' && { id: meta.id }),
         ...(meta.contextUsed !== undefined && { contextUsed: meta.contextUsed }),
         ...(meta.nextSteps !== undefined && meta.nextSteps.length > 0 && { nextSteps: meta.nextSteps }),
-      },
-    ]);
+    }, 'live'));
     if (role === 'user') {
       setPromptArrivalAt(Date.now());
       // Bring his prompt to the top of the view and keep it there while the reply
@@ -2317,9 +2273,9 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     await persistResponseToThink(save, contentType);
   }
 
-  const sendVoiceTranscript = useRef<(transcript: string) => Promise<void>>(async () => {});
-  sendVoiceTranscript.current = transcript => submitVoiceTranscript(transcript, input,
-    !chatMutation.isPending && !isRestoringHistory && historyError === null && uploadProgress === null,
+  const sendVoiceTranscript = useRef<(transcript: string, draft: string) => Promise<void>>(async () => {});
+  sendVoiceTranscript.current = (transcript, draft) => submitVoiceTranscript(transcript, draft,
+    !chatMutation.isPending && !isRestoringHistory && historyError === null && uploadProgress === null && !skillBusy,
     setInput, submitMessage);
   voiceTranscriptRef.current = (mode, text) => {
     if (mode === 'dictation') {
@@ -2338,35 +2294,43 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
       return;
     }
     setVoiceError(null);
-    // Speaking over Athena interrupts her: stop the reply in progress, then send once the turn has ended.
-    // A cancelled turn is never saved, so its message is carried into what is sent next instead of being lost.
-    if (chatMutation.isPending) {
-      if (queuedVoiceRef.current === null) {
-        const interrupted = pendingTurnTextRef.current?.trim() ?? '';
-        pendingTurnTextRef.current = null;
-        handleStopAthena();
-        chatAbortControllerRef.current?.abort();
-        queuedVoiceRef.current = interrupted === '' ? text : `${interrupted} ${text}`;
+    // Keep following the original turn until Stop is confirmed. Detaching is not cancellation.
+    const queued = voiceInterruptionRef.current;
+    if (chatMutation.isPending || queued || reviewVoiceDraftRef.current) {
+      if (!text.trim()) return;
+      hasUserWorkRef.current = true;
+      setInput(current => appendVoiceTranscript(current, text));
+      if (reviewVoiceDraftRef.current) {
+        setVoiceError('Check the previous request and review your draft before pressing Send.');
+      } else if (queued) {
+        queued.speech = appendVoiceTranscript(queued.speech, text);
       } else {
-        queuedVoiceRef.current = `${queuedVoiceRef.current} ${text}`;
+        voiceInterruptionRef.current = { speech: text, view: sessionViewRef.current, session: voiceSessionRef.current };
+        handleStopAthena();
       }
-      setQueuedVoice(queuedVoiceRef.current);
       return;
     }
-    void sendVoiceTranscript.current(text).catch((error: unknown) => {
+    void sendVoiceTranscript.current(text, input).catch((error: unknown) => {
       setVoiceError(describeApiError(error));
     });
   };
-  const [queuedVoice, setQueuedVoice] = useState<string | null>(null);
-  const queuedVoiceRef = useRef<string | null>(null);
   useEffect(() => {
-    if (queuedVoice === null || chatMutation.isPending) return;
-    queuedVoiceRef.current = null;
-    setQueuedVoice(null);
-    void sendVoiceTranscript.current(queuedVoice).catch((error: unknown) => {
+    if (!input.trim()) reviewVoiceDraftRef.current = false;
+    const queued = voiceInterruptionRef.current;
+    if (!queued || chatMutation.isPending) return;
+    voiceInterruptionRef.current = null;
+    if (!input.trim()) return;
+    if (queued.view !== sessionViewRef.current || !queued.session || queued.session !== voiceSessionRef.current
+      || !canSendVoiceInterruption(chatMutation.error instanceof TurnStoppedError, input, queued.speech)) {
+      reviewVoiceDraftRef.current = true;
+      setVoiceError('Check the previous request and review your draft before pressing Send.');
+      return;
+    }
+    void sendVoiceTranscript.current(queued.speech, '').catch((error: unknown) => {
+      reviewVoiceDraftRef.current = true;
       setVoiceError(describeApiError(error));
     });
-  }, [queuedVoice, chatMutation.isPending]);
+  }, [input, chatMutation.isPending, chatMutation.error]);
   const desktopVoiceBusyRef = useRef(false);
   const desktopVoiceId = useRef(Symbol('desktop-voice'));
   const chatRootRef = useRef<HTMLDivElement>(null);
@@ -2405,7 +2369,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     closeSpeakSession();
     setVoiceError(null);
     const session = new VoiceLiveSession(mode, {
-      onTranscript: text => { voiceTranscriptRef.current(mode, text); },
+      onTranscript: text => { if (voiceSessionRef.current === session) voiceTranscriptRef.current(mode, text); },
       onSpeechStarted: () => { streamedSpeechRef.current?.silence(); },
       onSpeakingChange: speaking => { if (voiceSessionRef.current === session) setAthenaSpeaking(speaking); },
       onLevel: level => { voiceLevelRef.current = level; },
@@ -3145,12 +3109,13 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
                   </div>
                   {msg.id !== undefined && sessionId !== null && modelChoices.length > 0 && !/^(Error:|⏹️|⚠️)/.test(msg.content) && (
                     <ReplyAlternates
+                      key={`${sessionId}:${msg.id}`}
                       sessionId={sessionId}
                       messageId={msg.id}
                       alternates={alternatesByMessage[msg.id] ?? []}
                       models={modelChoices}
                       renderContext={{ projectNameById, htmlSourceRequested: wantsHtmlSource(messages.slice(0, i).reverse().find(message => message.role === 'user')?.content ?? '', msg.content) }}
-                      onAdded={(alt) => { setAlternatesByMessage((m) => ({ ...m, [alt.messageId]: [...(m[alt.messageId] ?? []), alt] })); }}
+                      onAdded={(alt) => { setAlternatesByMessage(current => mergeAlternates(Object.values(current).flat(), [alt])); }}
                       onUsed={(messageId, content) => {
                         setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, content } : m)));
                         loadAlternates(sessionId);
@@ -3271,9 +3236,11 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
         {interruptedTurn !== null && interruptedTurn.sessionId === sessionId && !chatMutation.isPending && (
           <div className="ai-interrupted" role="status">
             <span className="ai-interrupted__text">
-              I lost track of your last request. Check any requested changes before resending it.
+              {interruptedTurn.canResend
+                ? 'I lost track of your last request. Check any requested changes before resending it.'
+                : 'I can’t confirm the full request. Check what changed before entering it again.'}
             </span>
-            <button type="button" className="ai-interrupted__btn" onClick={handleResendInterrupted}>Resend</button>
+            <button type="button" className="ai-interrupted__btn" disabled={!interruptedTurn.canResend} onClick={handleResendInterrupted}>Resend</button>
             <button type="button" className="ai-interrupted__btn ai-interrupted__btn--quiet" onClick={handleDismissInterrupted}>Dismiss</button>
           </div>
         )}

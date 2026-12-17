@@ -29,6 +29,7 @@ export const ReplyAlternates: React.FC<ReplyAlternatesProps> = ({ sessionId, mes
   const [menuOpen, setMenuOpen] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [running, setRunning] = useState<{ label: string; activity: string } | null>(null);
+  const [switching, setSwitching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
   const menuRoot = useRef<HTMLSpanElement>(null);
@@ -43,7 +44,7 @@ export const ReplyAlternates: React.FC<ReplyAlternatesProps> = ({ sessionId, mes
     return () => { document.removeEventListener('mousedown', close); };
   }, [menuOpen]);
 
-  useEffect(() => () => { controllerRef.current?.abort(); }, []);
+  useEffect(() => () => { controllerRef.current?.abort(); }, [sessionId, messageId]);
 
   const ask = (model: ModelChoiceApi): void => {
     setMenuOpen(false);
@@ -54,7 +55,8 @@ export const ReplyAlternates: React.FC<ReplyAlternatesProps> = ({ sessionId, mes
     void api.askAnotherModel(sessionId, messageId, model.id)
       .then((start) => {
         if (!start.success) throw new Error(start.error.message);
-        return followAlternateTurn(start.data.turnId, {
+        const target = { sessionId, messageId, model: model.id, alternateId: start.data.alternateId };
+        return followAlternateTurn(start.data.turnId, target, {
           onActivity: (activity) => { setRunning((r) => (r === null ? r : { ...r, activity })); },
           // Tool preambles and repair drafts may be reset; show only the accepted result.
           onText: () => {},
@@ -63,7 +65,6 @@ export const ReplyAlternates: React.FC<ReplyAlternatesProps> = ({ sessionId, mes
       .then((result) => {
         if (controller.signal.aborted) return;
         if (!result.success) throw new Error(result.error.message);
-        if (result.data.messageId !== messageId) throw new Error('The alternative was for a different reply.');
         const alt: ChatAlternate = { ...result.data, createdAt: new Date().toISOString() };
         onAdded(alt);
         setSelected(alt.id);
@@ -77,6 +78,29 @@ export const ReplyAlternates: React.FC<ReplyAlternatesProps> = ({ sessionId, mes
   };
 
   const shown = alternates.find((a) => a.id === selected) ?? (selected === null ? undefined : alternates[alternates.length - 1]);
+
+  const switchAnswer = async (answer: ChatAlternate): Promise<void> => {
+    if (switching || running) return;
+    setError(null);
+    setSwitching(true);
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    try {
+      const result = await api.useAlternate(answer.id);
+      if (controller.signal.aborted) return;
+      if (!result.success || result.data.messageId !== messageId || result.data.content !== answer.content) {
+        throw new Error('The switch receipt did not match the selected answer.');
+      }
+      setSelected(null);
+      onUsed(messageId, result.data.content);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      console.error('[Athena] Could not confirm the chosen alternative', err);
+      setError('I couldn’t confirm the switch. Reopen the chat to check which answer is saved.');
+    } finally {
+      if (controllerRef.current === controller) setSwitching(false);
+    }
+  };
 
   return (
     <div className="ai-alts">
@@ -108,7 +132,7 @@ export const ReplyAlternates: React.FC<ReplyAlternatesProps> = ({ sessionId, mes
             className="ai-alts__ask-btn"
             aria-haspopup="menu"
             aria-expanded={menuOpen}
-            disabled={running !== null}
+            disabled={running !== null || switching}
             onClick={() => { setMenuOpen((o) => !o); }}
           >
             Ask another model <ChevronDown size={12} aria-hidden="true" />
@@ -148,13 +172,9 @@ export const ReplyAlternates: React.FC<ReplyAlternatesProps> = ({ sessionId, mes
             <button
               type="button"
               className="ai-output__primary ai-alts__use"
-              onClick={() => {
-                void api.useAlternate(shown.id).then((r) => {
-                  if (!r.success) { setError('Couldn’t switch to that answer.'); return; }
-                  setSelected(null);
-                  onUsed(r.data.messageId, r.data.content);
-                }, () => { setError('Couldn’t switch to that answer.'); });
-              }}
+              disabled={switching}
+              aria-busy={switching}
+              onClick={() => { void switchAnswer(shown); }}
             >
               Use this one
             </button>

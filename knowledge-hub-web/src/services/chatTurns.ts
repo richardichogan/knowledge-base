@@ -4,11 +4,37 @@
  * The turn keeps running if the browser drops the connection, refreshes or
  * leaves; following reconnects quietly, and the answer is saved to the chat.
  */
+import type { QueryClient } from '@tanstack/react-query';
 import { api, ChatStreamAccessError, readChatTurnEvents } from './api';
 import { SessionExpiredError } from './authSession';
-import { getActiveNoteId, runNoteAction } from '../utils/activeBlockNoteEditor';
-import { attachViewer, confirmedReply, detachViewer, isAlternateReply, isChatReply, settleReply, trackReply } from './athenaReplies';
-import type { ApiResponse, ChatAlternate, ChatRequest, ChatResponse, ChatTurnEvent } from '../types';
+import { getActiveNoteId, reloadOpenNote, runNoteAction } from '../utils/activeBlockNoteEditor';
+import { attachViewer, confirmedReply, detachViewer, isAlternateReply, isChatReply, savedTurnReply, settleReply, trackReply, type AlternateTarget } from './athenaReplies';
+import type { ApiError, ApiResponse, ApiSuccess, ChatAlternate, ChatMessage, ChatRequest, ChatResponse, ChatTurnEvent } from '../types';
+
+/** A saved message is display evidence, never a live response with actions to execute. */
+export type ChatTurnResult = ApiSuccess<ChatResponse> | (ApiError & { recovered?: ChatMessage });
+
+/** Re-read saved state only. A history receipt must never dispatch a tool or an editor action. */
+export function refreshTurnQueries(client: QueryClient, result: ChatTurnResult, detached = false): void {
+  const reply = result.success ? result.data : result.recovered;
+  if (!reply) return;
+  const live = result.success && !detached;
+  const refresh = (...keys: string[][]): void => {
+    for (const queryKey of keys) void client.invalidateQueries({ queryKey });
+  };
+  if (live || Array.isArray(reply.sources) && reply.sources.includes('manage_person_agenda')) {
+    refresh(['person-agenda'], ['person'], ['today', 'proactive'], ['meeting-preparation']);
+  }
+  if (result.success && result.data.publishingChanged) refresh(['publishing'], ['podcast-campaign']);
+  if (live || reply.noteEditResult?.background && reply.noteEditResult.state !== 'blocked') {
+    refresh(['notes-list'], ['note-tags'], ['note-documents'], ['taxonomy'], ['graph']);
+  }
+  if (live) {
+    refresh(['tasks'], ['sparks'], ['discovery-feeds'], ['spark-clusters'], ['unsurfaced-count'],
+      ['today-sparks-recent'], ['today', 'clusters'], ['today', 'away'], ['evening-reflection-status'],
+      ['meeting-outcomes'], ['work-drafts']);
+  }
+}
 
 export interface LiveTurnHandlers {
   /** The server accepted the turn (the session id is known from here on). */
@@ -53,11 +79,28 @@ export class TurnDetachedError extends Error {
 const MAX_RECONNECTS = 40;
 const RECONNECT_DELAY_MS = 1_500;
 
+async function readSavedTurn(sessionId: string, turnId: string): Promise<ChatMessage | undefined> {
+  const history = await api.getSessionHistory(sessionId, turnId);
+  if (!history.success) throw new Error(history.error.message);
+  if (history.data.sessionId !== sessionId) throw new Error('Unexpected session in chat history.');
+  return savedTurnReply(history.data.messages, turnId);
+}
+
+function refreshBackgroundEdit(reply: ChatResponse | ChatMessage): void {
+  const receipt = reply.noteEditResult;
+  if (!receipt?.background || receipt.state === 'blocked') return;
+  const noteId = receipt.noteId ?? reply.noteEditsFor;
+  if (!noteId) return;
+  void reloadOpenNote(noteId).catch((error: unknown) => {
+    console.error('[Athena] Could not show the background task\'s note changes', error);
+  });
+}
+
 export async function sendChatTurn(
   request: ChatRequest,
   handlers: LiveTurnHandlers,
   signal: AbortSignal,
-): Promise<ApiResponse<ChatResponse>> {
+): Promise<ChatTurnResult> {
   if (signal.aborted) throw new TurnDetachedError();
   const start = await api.startChatTurn(request);
   if (!start.success) {
@@ -85,22 +128,54 @@ export async function followChatTurn(
   handlers: LiveTurnHandlers,
   signal: AbortSignal,
   options: { headless?: boolean; sessionId?: string } = {},
-): Promise<ApiResponse<ChatResponse>> {
+): Promise<ChatTurnResult> {
   const valid = (value: unknown): value is ChatResponse => isChatReply(value, turnId, options.sessionId);
   if (!options.headless) attachViewer(turnId);
   try {
-    const result = await followTurnEvents(turnId, handlers, signal, valid, options.headless ? confirmedReply : undefined);
-    if (!result.success && result.error.code === 'TURN_GONE' && options.sessionId) {
+    const result = await followTurnEvents(turnId, handlers, signal, valid);
+    if (!result.success && (result.error.code === 'TURN_GONE' || result.error.code === 'TURN_LOST') && options.sessionId) {
       result.error.fields = { turnId, sessionId: options.sessionId };
+      let recovered: ChatMessage | undefined;
+      try {
+        recovered = await readSavedTurn(options.sessionId, turnId);
+      } catch (error) {
+        if (signal.aborted) throw new TurnDetachedError();
+        console.error('[Athena] Could not reconcile the missing reply', error);
+        settleReply(turnId, false);
+        return { success: false, error: { code: 'TURN_HISTORY', message: 'I couldn’t check the saved conversation. Reopen it before repeating an action.' } };
+      }
+      if (signal.aborted) throw new TurnDetachedError();
+      if (recovered) {
+        refreshBackgroundEdit(recovered);
+        settleReply(turnId, options.headless === true && confirmedReply(recovered));
+        return { ...result, recovered };
+      }
     }
+    if (result.success) refreshBackgroundEdit(result.data);
+    settleReply(turnId, options.headless === true && result.success && confirmedReply(result.data));
     return result;
+  } catch (error) {
+    if (error instanceof TurnStoppedError) settleReply(turnId, false);
+    throw error;
   } finally {
     if (!options.headless) detachViewer(turnId);
   }
 }
 
-export function followAlternateTurn(turnId: string, handlers: LiveTurnHandlers, signal: AbortSignal): Promise<ApiResponse<Omit<ChatAlternate, 'createdAt'>>> {
-  return followTurnEvents(turnId, handlers, signal, isAlternateReply);
+export async function followAlternateTurn(
+  turnId: string, target: AlternateTarget & { sessionId: string }, handlers: LiveTurnHandlers, signal: AbortSignal,
+): Promise<ApiResponse<Omit<ChatAlternate, 'createdAt'>>> {
+  if (typeof turnId !== 'string' || !turnId.trim() || target.alternateId !== undefined && target.alternateId !== turnId) {
+    throw new Error('The alternative start receipt did not match the request.');
+  }
+  const valid = (value: unknown): value is Omit<ChatAlternate, 'createdAt'> => isAlternateReply(value, target);
+  const result = await followTurnEvents(turnId, handlers, signal, valid);
+  if (result.success || target.alternateId === undefined || (result.error.code !== 'TURN_GONE' && result.error.code !== 'TURN_LOST')) return result;
+  const saved = await api.listAlternates(target.sessionId, turnId);
+  if (signal.aborted) throw new TurnDetachedError();
+  if (!saved.success) return saved;
+  const [reply] = saved.data;
+  return saved.data.length === 1 && valid(reply) ? { success: true, data: reply } : result;
 }
 
 async function followTurnEvents<T>(
@@ -108,7 +183,6 @@ async function followTurnEvents<T>(
   handlers: LiveTurnHandlers,
   signal: AbortSignal,
   valid: (value: unknown) => value is T,
-  notify?: (data: T) => boolean,
 ): Promise<ApiResponse<T>> {
   let text = '';
   for (let attempt = 0; attempt < MAX_RECONNECTS; attempt++) {
@@ -142,7 +216,6 @@ async function followTurnEvents<T>(
     } catch (error) {
       if (signal.aborted) throw new TurnDetachedError();
       if (error instanceof ChatStreamAccessError || error instanceof SessionExpiredError) {
-        settleReply(turnId, false);
         return { success: false, error: { code: 'TURN_ACCESS', message: error.message } };
       }
       if (attempt === MAX_RECONNECTS - 1) console.error('[Athena] Reconnecting to the chat turn failed', error);
@@ -150,10 +223,8 @@ async function followTurnEvents<T>(
     if (signal.aborted) throw new TurnDetachedError();
     const ended = outcome as ChatTurnEvent | null;
     if (ended?.type === 'done' && valid(ended.data)) {
-      settleReply(turnId, notify?.(ended.data) ?? false);
       return { success: true, data: ended.data };
     }
-    if (ended) settleReply(turnId, false);
     if (ended?.type === 'error') {
       if (ended.stopped) throw new TurnStoppedError();
       return { success: false, error: { code: 'AI_ERROR', message: ended.message } };
@@ -164,6 +235,5 @@ async function followTurnEvents<T>(
     if (attempt < MAX_RECONNECTS - 1) await new Promise((r) => setTimeout(r, RECONNECT_DELAY_MS));
   }
   if (signal.aborted) throw new TurnDetachedError();
-  settleReply(turnId, false);
   return { success: false, error: { code: 'TURN_LOST', message: 'I lost the connection. Work may still be running. Reopen this chat to check before resending.' } };
 }

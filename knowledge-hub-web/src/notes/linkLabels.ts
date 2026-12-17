@@ -26,14 +26,25 @@ export function athenaLinkText(type: string, id: string): string {
   return title ? `[Linked ${type}: ${title} (${type} id ${id})]` : `[Linked ${type} (${type} id ${id})]`;
 }
 
+export function resolveMentionText(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const item = value as { type?: string; props?: { noteId?: string; entityType?: string; entityId?: string; originalText?: string } };
+  if (item.type === 'noteMention' && item.props?.noteId) {
+    return titles.get(key('note', item.props.noteId)) ?? item.props.originalText;
+  }
+  if (item.type === 'entityMention' && item.props?.entityType && item.props.entityId
+    && ENTITY_LINK_TYPES.some(type => type === item.props?.entityType)) {
+    return titles.get(key(item.props.entityType as EntityLinkType, item.props.entityId)) ?? item.props.originalText;
+  }
+  return item.props?.originalText;
+}
+
 export function inlineText(value: unknown): string {
   if (Array.isArray(value)) return value.map(inlineText).join('');
   if (!value || typeof value !== 'object') return typeof value === 'string' ? value : '';
   const item = value as { type?: string; text?: string; props?: { noteId?: string; entityType?: EntityLinkType; entityId?: string; cue?: string; originalText?: string }; content?: unknown };
   if (item.type === 'scriptCue') return `[${item.props?.cue === 'beat' ? 'beat' : 'pause'}]`;
-  if ((item.type === 'noteMention' || item.type === 'entityMention') && item.props?.originalText) return item.props.originalText;
-  if (item.type === 'noteMention' && item.props?.noteId) return linkLabel('note', item.props.noteId);
-  if (item.type === 'entityMention' && item.props?.entityType && item.props.entityId) return linkLabel(item.props.entityType, item.props.entityId);
+  if (item.type === 'noteMention' || item.type === 'entityMention') return resolveMentionText(item) ?? '';
   return item.text ?? inlineText(item.content);
 }
 
