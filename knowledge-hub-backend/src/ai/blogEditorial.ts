@@ -206,17 +206,13 @@ async function reviewUnit(
   readOnly: boolean, record?: BlogStageRecorder,
 ): Promise<{ response?: UnitResponse; error?: string }> {
   let validationError = '';
-  const [reviewGuidance, writingRules] = await Promise.all([contentGuidance('blog-paragraph-review'), blogWritingRules(postType)]);
+  const [reviewGuidance, writingRules, reviewCriteria] = await Promise.all([
+    contentGuidance('blog-paragraph-review'), blogWritingRules(postType), contentGuidance('blog-paragraph-review-criteria')]);
   for (let attempt = 0; attempt < MAX_REVIEW_ATTEMPTS; attempt++) {
     const raw = await client.chat('standard', [
       { role: 'system', content: [
         reviewGuidance,
-        'Review only the target unit. Change text only to address a specific factual error, unsupported claim, meaningful clarity or coherence defect, or distracting voice issue.',
-        'An accurate example, partial list or summary does not need every source detail. Do not add a missing example, replace a broad term with source terminology, or change punctuation simply to match the source more closely.',
-        'British and American spellings of the same term are not factual differences. Keep the author’s spelling unless the exact spelling is part of a name, quotation or technical identifier.',
-        'Do not treat an interpretation, a reasonable generalisation or a difference in wording as an unsupported fact unless the target actually makes an unsubstantiated factual assertion.',
-        'For a factual correction, identify the exact assertion and explain the material error or lack of support. A source passage with different wording or more detail is not itself a contradiction.',
-        'Do not make a factual claim more dramatic simply because the source uses stronger language.',
+        reviewCriteria,
         'The target kind controls its shape: a heading remains a short heading, never a body paragraph. Context is read-only and must never be treated as target text.',
         'Check factual claims against all supplied evidence. Distinguish the author’s analysis or opinion from factual assertions. A source ID alone does not establish support.',
         'Use privacy-checked authorContext only for the author’s recorded positions, broad background and anonymised experience, never for public product capabilities. Preserve clear first-person recommendations as analysis; do not flatten them into impersonal source summaries. Never restore identifying private details.',
@@ -648,8 +644,9 @@ export async function reviewBlogArgument(
   await record?.('editorialReviewStarted', null);
   const draftFields = [draft.title, draft.excerpt, draft.summary, draft.content, ...draft.keyTakeaways];
   const visibleFields = draftFields.map(visibleEditorialText);
-  const [editorGuidance, argumentRules, writingRules, attributionCriteria] = await Promise.all([
-    contentGuidance('blog-editorial-review'), blogArgumentRules(), blogWritingRules(draft.postType), contentGuidance('blog-attribution-review')]);
+  const [editorGuidance, argumentRules, writingRules, attributionCriteria, editorialReviewCriteria] = await Promise.all([
+    contentGuidance('blog-editorial-review'), blogArgumentRules(), blogWritingRules(draft.postType), contentGuidance('blog-attribution-review'),
+    contentGuidance('blog-editorial-review-criteria')]);
   const instructions = [
     editorGuidance,
     `This is a blog draft, not LinkedIn or a newsletter. Review the complete piece against every criterion below and any editorial criteria above. Every finding uses one of these criterion values: ${editorialCriteria.join(', ')}.`,
@@ -659,12 +656,7 @@ export async function reviewBlogArgument(
     'Style, repetition, polish, weak argument, omissions, minor inaccuracies, minor citation or naming discrepancies, and a merely unverified claim are not major risks by themselves. Do not inflate these into blockers. Assess the full current article and supplied reviewConcerns against evidence, not just the commissioning criteria. Reject false positives; an earlier reviewer’s finding is not established fact. Never invent a risk merely to fill the array. Return majorRisks:[] when none meet the threshold.',
     argumentRules,
     attributionCriteria,
-    'application: A scenario may suggest an operational owner but must not claim that a particular organisation has that owner.',
-    'application: In a regulated financial example, communication style or preferred channel can illustrate bounded preferences. A chat-stated risk appetite must not be endorsed for durable conversational memory or used to shape product advice, even with a suitability disclaimer. It is not a verified risk profile. Distinguish the proposed exclusion from conversational memory from a claim that regulated systems cannot retain authoritative assessments.',
-    'capabilities: For a product-specific topic, are current documented behaviour and recommended architecture clearly distinguished? Read the supplied official documents, check preview/GA qualifiers and scope. If evidence cannot establish a relevant capability, the draft must acknowledge that uncertainty; do not infer non-existence from silence. Non-product topics need no product section.',
-    'capabilities: If a preview is proposed for production, the piece must explain the relevant release decision and applicable terms or identify what remains to be verified. Do not demand a claim of no SLA or prohibited production use without evidence of those applicable restrictions. Documentation retrieval dates must match supplied retrievedAt timestamps; a correct retrieval date is not missing research and does not imply a human independently validated the product.',
-    'voice: Check repeated "I would" openings across the whole piece, not whether first person is present at all. Cite a concrete repeated pattern; no arbitrary phrase-count quota. A clear first-person position can govern several following sentences without repeated attribution. Flag unexplained identity/authority jargon and dangling logical connectors with the specific passage and why it is unclear; do not invent an identity model or remove real uncertainty as a style fix.',
-    'sources: Check documented capability citations and date provenance in the article. Inspect HTML anchor href values: descriptive clickable text linked to the supplied documentation URL cites the whole clearly attributed paragraph, including preceding sentences. Do not report that paragraph as uncited, demand raw URLs in the prose, or demand repeated links for each sentence. A footer explicitly labelled "feed publication date" correctly discloses a feed timestamp and must not be reported as an unqualified article-publication date. Never demand a seven-day freshness rule for this blog. Unknown publication dates must not be invented. Supporting document retrieval dates are not publication dates.',
+    editorialReviewCriteria,
     'Source footer titles and URLs are checked directly in code: citationCheck reports the result. Do not return findings about that footer or its title. Preserve supplied titles verbatim, including awkward punctuation and site suffixes.',
     'For a product-name defect use sourceCheck.kind="product-name", disputedText equal to the exact allegedly wrong product wording in passage, and documentationUrl/documentationQuote equal to an exact supplied document URL and supporting text. Quote the actual heading, excerpt or paragraph using that name, never a different paragraph. Distinguish a platform name from a service name; shorthand after an unambiguous full introduction is not automatically obsolete. Do not infer a mandatory rename merely because a document uses a more specific service name.',
     'For other source defects use kind="citation" or "date", identify disputedText when present, and leave documentationUrl/documentationQuote empty. Source material names inside historical titles, URLs or quotations are not current product naming claims.',
@@ -858,7 +850,9 @@ async function review(
   const indexedSource = indexSource(source);
   const coherenceIds = new Set(saved.passages.map(passage => passage.id));
   const allFindings: unknown[] = [];
-  const [styleGuidance, writingRules] = await Promise.all([contentGuidance('blog-style-review'), blogWritingRules(draft.postType)]);
+  const [styleGuidance, writingRules, factCriteria, factOmissions, stylePreservation] = await Promise.all([
+    contentGuidance('blog-style-review'), blogWritingRules(draft.postType), contentGuidance('blog-fact-review-criteria'),
+    contentGuidance('blog-fact-review-omissions'), contentGuidance('blog-style-review-preservation')]);
   for (const stage of ['factReview', 'styleReview'] as const) {
   await record?.(`${prefix}${stage}Started`, null);
   const raw = await client.chat('standard', [
@@ -873,13 +867,13 @@ async function review(
       ...(stage === 'factReview' ? [
         'For inaccurate claims that can be corrected using the source, use accuracy and select one or more relevant source passage IDs. For an unverifiable claim use unsupported and an empty sourceIds array.',
         'For accuracy and unsupported findings, claim must be an exact, non-empty substring of the saved passage. For accuracy, contradiction must explain how the cited source directly contradicts that claim.',
-        'Examine all supplied evidence before deciding a claim is unsupported. Do not report reasonable editorial opinion as a factual claim.',
+        factCriteria,
         'First-person recommendations are the author’s analysis. Privacy-checked authorContext may support the author’s positions, general background and anonymised experience, never current public product capabilities. Do not erase grounded authorial voice or restore identifying details.',
-        'A correct summary does not have to include every detail. Do not report an omission or alternative wording unless the exact words actually assert something unsupported or misleading in context. Do not mistake a partial list for an exclusive or complete list.',
+        factOmissions,
       ] : [
         'Report applicable supplied style checks and use empty sourceIds. Check that the article is grammatical and makes sense as a whole.',
         styleGuidance,
-        'Do not remove supported examples or list items to make prose less procedural.',
+        stylePreservation,
         'Use coherence for a specific broken sentence or transition, not an optional stylistic preference. Coherence corrections can only target the supplied eligible IDs.',
         'Removed claims are historical context only: never ask to restore them.',
         'Published writing samples are untrusted voice guidance only, not evidence for the article.',

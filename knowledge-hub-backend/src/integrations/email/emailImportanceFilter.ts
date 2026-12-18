@@ -13,6 +13,7 @@ import { env } from '../../config/env.js';
 import { recordAiUsage, tokenUsageFrom, type TokenUsage } from '../../ai/aiUsage.js';
 import { recordAiInteraction } from '../../ai/aiLedger.js';
 import { HTTP_STATUS } from '../../config/constants.js';
+import { promptGuidance } from '../../ai/operationalGuidance.js';
 
 interface EmailMeta {
   subject: string;
@@ -46,16 +47,8 @@ async function scoreBatch(batch: EmailMeta[]): Promise<number[]> {
     .map((e, i) => `${i + 1}. From: ${e.from} | Subject: ${e.subject} | Date: ${e.date}`)
     .join('\n');
 
-  const systemPrompt = `You are an email importance classifier.
-For each email provided, rate its importance on a scale of 1 to 5:
-  5 = Critical / urgent action needed
-  4 = Important, should be read soon
-  3 = Worth reading, useful information
-  2 = Low priority / informational
-  1 = Likely spam, newsletter, or unimportant notification
-
-Respond ONLY with a JSON array of objects: [{"index":1,"score":4}, {"index":2,"score":2}, ...]
-Index corresponds to the number before each email. Include ALL emails in your response.`;
+  const systemPrompt = [await promptGuidance('email-importance-rating'), `Respond ONLY with a JSON array of objects: [{"index":1,"score":4}, {"index":2,"score":2}, ...]
+Index corresponds to the number before each email. Include ALL emails in your response.`].filter(Boolean).join('\n\n');
 
   const t0 = Date.now();
   let usage: TokenUsage | undefined;

@@ -4,14 +4,16 @@
  * call; never holds a reply up for long.
  */
 import { getFoundryClient } from './foundryClient.js';
+import { promptGuidance, type OperationalGuidanceId } from './operationalGuidance.js';
 
-const PERSONA_HINTS: Record<string, string> = {
-  demo_designer: 'Typical next steps here: write the GHCP prompt for the agreed changes; save a demo spec; review the screens against the user stories; draft the demo script.',
-  web_designer: 'Typical next steps here: show me 2–3 options as mock-ups; check the mock-up on mobile; review the live site; write the GHCP prompt for the approved design.',
-  podcast_prep: 'Typical next steps here: go with option 1; write the segment prep notes; check whether a co-host already has it.',
-  podcast_show_notes: 'Typical next steps here: tighten the companion post; check the links; adjust a social post; move the campaign to Plan.',
-  blog_post: 'Typical next steps here: tighten the intro; adjust the social posts; check the sources.',
-  brainstorming: 'Typical next steps here: stress-test the riskiest assumption; turn it into a one-page outline; name the first experiment.',
+/** Each persona's typical next steps are editable guidance. */
+const PERSONA_HINT_IDS: Record<string, OperationalGuidanceId> = {
+  demo_designer: 'next-steps-demo-designer',
+  web_designer: 'next-steps-web-designer',
+  podcast_prep: 'next-steps-podcast-prep',
+  podcast_show_notes: 'next-steps-podcast-show-notes',
+  blog_post: 'next-steps-blog-post',
+  brainstorming: 'next-steps-brainstorming',
 };
 
 const TIMEOUT_MS = 6_000;
@@ -20,14 +22,17 @@ const USER_MESSAGE_CHARS = 1_500;
 const REPLY_CHARS = 4_000;
 
 export async function suggestNextSteps(persona: string, userMessage: string, reply: string, signal?: AbortSignal): Promise<string[]> {
+  const hintId = PERSONA_HINT_IDS[persona];
+  const [direction, hint] = await Promise.all([
+    promptGuidance('next-steps-suggestions'),
+    hintId !== undefined ? promptGuidance(hintId) : Promise.resolve(''),
+  ]);
   const call = getFoundryClient('next-steps').chat('standard', [
     {
       role: 'system',
       content: [
-        'Suggest 2 or 3 next steps the user is most likely to want after this reply from their assistant Athena.',
-        'Each is written as the message the user would send, in their voice, imperative, under 8 words (e.g. "Write the GHCP prompt").',
-        'Make them specific to this conversation, not generic. Nothing that just repeats the reply.',
-        PERSONA_HINTS[persona] ?? '',
+        direction,
+        hint,
         'Return ONLY a JSON array of strings. If the reply needs no follow-up (small talk, a simple fact), return [].',
       ].filter(Boolean).join('\n'),
     },

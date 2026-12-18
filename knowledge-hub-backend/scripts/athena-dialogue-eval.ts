@@ -15,6 +15,7 @@ import { mock } from 'node:test';
 import { config } from 'dotenv';
 import { Pool } from 'pg';
 import { DIALOGUE_SCENARIOS, SYNTHETIC_DIALOGUE_CONTEXT, dialogueFindings } from './athena-dialogue-fixtures.js';
+import { chatCoreGuidance, chatCoreGuidanceRows } from './fixtures/chatCoreGuidance.js';
 import type { AiModel, ConversationMessage } from '../src/types/aiContext.js';
 
 async function main(): Promise<void> {
@@ -37,12 +38,14 @@ async function main(): Promise<void> {
   // Usage logging is part of FoundryClient. Stub it before importing any runtime DB modules.
   process.env['DATABASE_URL'] = 'postgresql://dialogue_eval@127.0.0.1:1/dialogue_eval';
   let usageWritesIntercepted = 0;
-  const queryStub = mock.method(Pool.prototype, 'query', async (sql: unknown) => {
+  const queryStub = mock.method(Pool.prototype, 'query', async (sql: unknown, values?: unknown[]) => {
     if (typeof sql !== 'string') throw new Error('Dialogue eval forbids application DB access');
     if (sql.includes('INSERT INTO ai_usage_log')) {
       usageWritesIntercepted++;
       return { rows: [], rowCount: 0 };
     }
+    const guidance = runtime ? chatCoreGuidanceRows(sql, values) : undefined;
+    if (guidance) return { ...guidance, rowCount: guidance.rows.length };
     if (runtime && /^\s*SELECT\b/i.test(sql)) return { rows: sql.includes("kind = 'profile'")
       ? [{ content: SYNTHETIC_DIALOGUE_CONTEXT.staticContext, status: 'active' }] : [], rowCount: 0 };
     throw new Error('Dialogue eval forbids application DB access');
@@ -84,7 +87,7 @@ async function main(): Promise<void> {
         const history: ConversationMessage[] = [...scenario.history ?? []];
         for (const [index, turn] of scenario.turns.entries()) {
           const messages = await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, history, turn.user, scenario.persona, scenario.page,
-            '## Legacy standing preference\nAlways answer with a finished artefact before asking a question.');
+            '## Legacy standing preference\nAlways answer with a finished artefact before asking a question.', chatCoreGuidance());
           // Uses the same route/API resolution as the conversation loop (including Responses models).
           const generate = async (input: ConversationMessage[]): Promise<string> => {
             if (calls >= limit) throw new Error(`Live call limit ${limit} reached; no further calls made.`);

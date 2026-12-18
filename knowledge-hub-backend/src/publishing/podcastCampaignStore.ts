@@ -18,7 +18,7 @@ import {
   type EpisodeLinks, type PodcastWindow,
   type PodcastCampaign, type PodcastCampaignDetail, type PodcastPlan, type PodcastPost,
 } from './podcastCampaign.js';
-import { materialisePodcastSelections, podcastSourceBlocks, podcastSelectionSchema, PODCAST_SELECTION_INSTRUCTIONS, validatePodcastArtworkSource, formatPodcastBlog } from './podcastCampaignSource.js';
+import { materialisePodcastSelections, podcastSourceBlocks, podcastSelectionSchema, podcastSelectionInstructions, validatePodcastArtworkSource, formatPodcastBlog } from './podcastCampaignSource.js';
 import { proposePodcastTimes, repairPodcastCopy } from './podcastCampaignPreparation.js';
 import { object, text } from '../jobs/contracts.js';
 import { localClock } from '../jobs/schedule.js';
@@ -197,7 +197,7 @@ export async function preparePodcastCampaign(db: Pool, noteId: string, revision:
     const early = parent ? await getPodcastCampaign(db, parent.note_id) : null;
     const separateTeaser = Boolean(parent || early?.plan?.recordingTease);
     progress('Selecting the authored posts from the Show Notes');
-    const output = await requestEditorialJson(getFoundryClient('discover-editorial'), PODCAST_SELECTION_INSTRUCTIONS, {
+    const output = await requestEditorialJson(getFoundryClient('discover-editorial'), await podcastSelectionInstructions(db), {
       blocks: podcastSourceBlocks(markdown).map((markdown, index) => ({ index, markdown })),
       requestedWindow: window, now: new Date().toISOString(),
       windows: settings.map(feed => ({ channel: feed.id, ...feed.policy })),

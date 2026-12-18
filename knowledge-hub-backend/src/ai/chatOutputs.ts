@@ -7,6 +7,7 @@ import type { Pool, PoolClient } from 'pg';
 import { transaction } from '../db/transaction.js';
 import { currentAgent, recordAiAuthored, recordUserEdit } from './aiLedger.js';
 import { getFoundryClient } from './foundryClient.js';
+import { promptGuidance } from './operationalGuidance.js';
 import { validateImagineDemoBrief } from './imagineDemoBriefSkill.js';
 import { getSkill } from './skills.js';
 import { ConflictError } from '../types/errors.js';
@@ -251,6 +252,7 @@ const OUTPUT_NAME_TOKENS = 200;
 const OUTPUT_NAME_TIMEOUT_MS = 8_000;
 
 async function nameDeliverable(
+  db: Pool,
   userMessage: string,
   content: string,
   kind: string,
@@ -261,12 +263,14 @@ async function nameDeliverable(
   const fallback = { title: (kind === 'prompt' ? 'GHCP prompt' : fallbackHeading ?? 'Spec').slice(0, 100), reviseId: undefined };
   try {
     const list = existing.map((o, i) => `o${(i + 1).toString()}: ${o.title}`).join('\n') || '(none)';
+    const [role, criteria] = await Promise.all([
+      promptGuidance('deliverable-naming-role', {}, db),
+      promptGuidance('deliverable-naming-criteria', {}, db),
+    ]);
     const raw = await getFoundryClient('output-title').chat('standard', [
         {
           role: 'system',
-          content: 'You name deliverables saved to a chat\'s Outputs panel. Return ONLY JSON: {"title": "...", "revises": "o2" | null}. ' +
-            'title: specific, under 70 characters, naming what it is for (for a coding prompt: "GHCP prompt: <screen or feature>"). ' +
-            'revises: the id of an existing output ONLY if this is an updated version of that same deliverable (same screen/feature and purpose); otherwise null.',
+          content: [role, 'Return ONLY JSON: {"title": "...", "revises": "o2" | null}.', criteria].filter(Boolean).join(' '),
         },
         { role: 'user', content: `Existing outputs:\n${list}\n\nHis request: ${userMessage.slice(0, 500)}\n\nKind: ${kind}\n\nDeliverable (start):\n${content.slice(0, 2_500)}` },
       ], OUTPUT_NAME_TOKENS, OUTPUT_NAME_TIMEOUT_MS, signal);
@@ -314,7 +318,7 @@ export async function moveDeliverableToOutputs(db: Pool, sessionId: string, pers
   }
   const wantsPrompt = format !== 'html' && /\b(prompt|ghcp|copilot)\b/i.test(userMessage);
   const kind = format === 'html' ? 'mockup' : wantsPrompt ? 'prompt' : persona === 'demo_designer' ? 'spec' : 'document';
-  const { title, reviseId } = await nameDeliverable(userMessage, content, kind, await listOutputs(db, sessionId), signal);
+  const { title, reviseId } = await nameDeliverable(db, userMessage, content, kind, await listOutputs(db, sessionId), signal);
   signal?.throwIfAborted();
   const saved = await saveOutputVersion(db, sessionId, { outputId: reviseId, title, kind, format, content, author: 'athena', note: 'Saved from the reply' });
   const where = `Saved **${saved.title}** in Outputs${saved.version > 1 ? ` as version ${saved.version.toString()}` : ''} — open it there to copy or edit.`;

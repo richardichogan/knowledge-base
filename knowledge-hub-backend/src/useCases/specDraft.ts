@@ -12,6 +12,7 @@ import type { DiagramDocument } from '../types/diagram.js';
 import { textToBlocks } from '../ai/markdownToNoteBlocks.js';
 import { getSkill } from '../ai/skills.js';
 import { skillTemplate } from '../ai/skillConfig.js';
+import { promptGuidance } from '../ai/operationalGuidance.js';
 import { getUseCase, noteTitle, recordAction, type UseCaseDetail, type UseCaseSourceType } from './useCaseStore.js';
 
 /** Below this many characters of budget, a source is omitted rather than shown as a stub. */
@@ -25,16 +26,23 @@ export interface ProductContext { projectName: string | null; projectDescription
 
 const SOURCE_LABEL: Record<UseCaseSourceType, string> = { discover: 'Discover item', spark: 'Spark', note: 'Think note', canvas: 'Canvas' };
 
-export const RULES = `Rules:
-- Use ONLY what the sources and product context establish. Do not invent requirements, users, numbers, names, systems or decisions. Where something is not covered, write one line: _Not discussed yet._ — never fill a gap with a guess.
-- Treat article claims as claims made by that article, not as facts about the user's product.
-- Keep the links the sources provide in a "Sources" section, as Markdown links.
-- Be specific and concise: short paragraphs and bullets, no filler, no meta commentary.
-- UK English. Return ONLY the Markdown.`;
+/** Editable drafting direction for use-case specs; headings, templates and the Markdown contract stay in code. */
+export interface SpecDraftGuidance { rules: string; productTask: string; imagineTask: string }
 
-export const PRODUCT_SYSTEM = `You turn the material the user has gathered for one use case into the FIRST DRAFT of a product spec that the user will refine and then hand to a coding agent. Write Markdown.
+export async function specDraftGuidance(db?: Pool): Promise<SpecDraftGuidance> {
+  return {
+    rules: await promptGuidance('use-case-spec-rules', {}, db),
+    productTask: await promptGuidance('use-case-product-spec-task', {}, db),
+    imagineTask: await promptGuidance('use-case-imagine-brief-task', {}, db),
+  };
+}
 
-${RULES}
+const rules = (guidance: Pick<SpecDraftGuidance, 'rules'>): string => `Rules:\n${[guidance.rules, 'Return ONLY the Markdown.'].filter(Boolean).join(' ')}`;
+
+export function productSystem(guidance: Pick<SpecDraftGuidance, 'rules' | 'productTask'>): string {
+  return `${[guidance.productTask, 'Write Markdown.'].filter(Boolean).join(' ')}
+
+${rules(guidance)}
 
 Structure (keep these headings, in this order):
 # <use case title>: spec
@@ -52,11 +60,20 @@ The capabilities, in plain terms. Add user stories ("As a …, I want …, so th
 ## Open questions
 ## Next steps
 ## Sources`;
+}
 
-function imagineSystem(kind: 'imagine_demo' | 'imagine_platform', template: string): string {
-  return `You turn the material the user has gathered for one IMAGINE use case into the FIRST DRAFT of an IMAGINE demo brief, which a coding agent will later build from. Write Markdown.
+/** The product spec system prompt with its current guidance, for callers outside use-case drafting. */
+export async function productSpecSystem(db?: Pool): Promise<string> {
+  return productSystem({
+    rules: await promptGuidance('use-case-spec-rules', {}, db),
+    productTask: await promptGuidance('use-case-product-spec-task', {}, db),
+  });
+}
 
-${RULES}
+function imagineSystem(kind: 'imagine_demo' | 'imagine_platform', template: string, guidance: SpecDraftGuidance): string {
+  return `${[guidance.imagineTask, 'Write Markdown.'].filter(Boolean).join(' ')}
+
+${rules(guidance)}
 - The first line after the title must be exactly one of: "**Type:** New IMAGINE demo" or "**Type:** Update to the IMAGINE demo platform". This use case is marked as ${kind === 'imagine_demo' ? 'a new demo' : 'a platform update'}; use that unless the sources clearly say otherwise, and if they do, say so under Open questions.
 - Follow the section structure of the template below, keeping its numbered headings. Fill tables only with what the sources support. Drop the template's instructions to the reader (such as "Copy this file into …") and replace its prompts with content or _Not discussed yet._
 - Finish with "## Open questions" and "## Sources" sections after the template's sections.
@@ -70,9 +87,9 @@ ${template}`;
 const clip = (t: string, n: number): string => (t.length > n ? `${t.slice(0, n)}\n[… truncated …]` : t);
 
 /** Pure: the system and user messages for the draft. Sources are clipped per item and in total. */
-export function buildSpecPrompt(useCase: Pick<UseCaseDetail, 'title' | 'summary' | 'productKind'>, product: ProductContext, sources: GatheredSource[], template?: string): { system: string; user: string } {
+export function buildSpecPrompt(useCase: Pick<UseCaseDetail, 'title' | 'summary' | 'productKind'>, product: ProductContext, sources: GatheredSource[], guidance: SpecDraftGuidance, template?: string): { system: string; user: string } {
   if (useCase.productKind !== 'product' && !template) throw new Error('The configured IMAGINE brief template is required.');
-  const system = useCase.productKind === 'product' ? PRODUCT_SYSTEM : imagineSystem(useCase.productKind, template!);
+  const system = useCase.productKind === 'product' ? productSystem(guidance) : imagineSystem(useCase.productKind, template!, guidance);
   const context = [
     `Use case: ${useCase.title}`,
     useCase.summary.trim() !== '' ? `The user's summary: ${useCase.summary.trim()}` : '',
@@ -186,7 +203,7 @@ export async function draftUseCaseSpec(db: Pool, id: string, opts: { replace: bo
   const sources = await gatherSources(db, useCase);
   const contract = useCase.productKind === 'product' ? undefined : (await getSkill(db, 'imagine-demo-brief')).config.contract;
   const template = contract ? skillTemplate(contract) : undefined;
-  const { system, user } = buildSpecPrompt(useCase, await productContext(db, useCase), sources, template);
+  const { system, user } = buildSpecPrompt(useCase, await productContext(db, useCase), sources, await specDraftGuidance(db), template);
   const markdown = cleanDraft(await deps.generate(system, user));
   const writing = { title: `${useCase.title}: spec`, contentType: 'spec', contentJson: JSON.stringify(textToBlocks(markdown)) };
 

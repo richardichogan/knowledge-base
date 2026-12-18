@@ -588,7 +588,13 @@ test('intelligence fields preserve five impact meanings and require bounded find
 });
 
 test('the existing single analysis call generates concise grounded intelligence without a new pipeline or budget increase', async t => {
-  t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+  // The analysis criteria are feature guidance seeded by migration 220, read at run time.
+  const seed = await readFile(new URL('../src/db/migrations/220_publishing_creative_prompt_guidance.sql', import.meta.url), 'utf8');
+  const guidance = new Map([...seed.matchAll(/\$prompt\$([\s\S]*?)\$prompt\$, 'feature', '([^']+)', 'active'/g)].map(m => [m[2]!, m[1]!]));
+  t.mock.method(getDb(), 'query', async (sql: string, values?: string[]) => {
+    const content = sql.includes('FROM athena_memories') ? guidance.get(values?.[0] ?? '') : undefined;
+    return { rows: content ? [{ content }] : [] };
+  });
   const evidence = evidenceGroups([{ id: articleId, title: 'Example Product announces agents', body: 'Public statement',
     url: 'https://example.com/news', published_at: new Date(), metadata: {} }], config());
   const projects = [{ id: 'project-a', name: 'IMAGINE', information: 'Private claims context', sources: [] }];

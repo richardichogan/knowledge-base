@@ -1,5 +1,7 @@
 private source: athena-streamdeck/src/plugin.ts -> athena-desktop/src/elgatoProtocol.ts
 private source: knowledge-hub-web/src/components/athena/ChatImageCard.tsx -> knowledge-hub-backend/src/utils/chatImages.ts
+private source: knowledge-hub-web/src/components/athena/ChatMessageView.tsx -> knowledge-hub-backend/src/utils/chatImages.ts
+private source: knowledge-hub-web/src/components/athena/ChatMessageView.tsx -> knowledge-hub-backend/src/utils/demoBookends.ts
 private source: knowledge-hub-web/src/components/athena/DemoBookendsCard.tsx -> knowledge-hub-backend/src/utils/demoBookends.ts
 private source: knowledge-hub-web/src/features/autocue/ScriptVisualPreview.tsx -> knowledge-hub-backend/src/utils/scriptVisuals.ts
 private source: knowledge-hub-web/src/features/autocue/ScriptVisualPreview.tsx -> knowledge-hub-backend/src/utils/visualDeck.ts
@@ -33,8 +35,6 @@ private source: knowledge-hub-web/src/notes/noteText.ts -> knowledge-hub-backend
 private source: knowledge-hub-web/src/notes/passageTagModel.ts -> knowledge-hub-backend/src/utils/passageTagModel.ts
 private source: knowledge-hub-web/src/notes/scriptCueMarkers.ts -> knowledge-hub-backend/src/utils/scriptVisuals.ts
 private source: knowledge-hub-web/src/notes/types.ts -> knowledge-hub-backend/src/utils/scriptDemoPackage.ts
-private source: knowledge-hub-web/src/pages/AIChatPage.tsx -> knowledge-hub-backend/src/utils/chatImages.ts
-private source: knowledge-hub-web/src/pages/AIChatPage.tsx -> knowledge-hub-backend/src/utils/demoBookends.ts
 private source: knowledge-hub-web/src/pages/IntegrationsPage.tsx -> knowledge-hub-backend/src/types/integrations.ts
 private source: knowledge-hub-web/src/pages/TimelinePage.tsx -> knowledge-hub-backend/src/types/contentItem.ts
 private source: knowledge-hub-web/src/services/api.ts -> knowledge-hub-backend/src/types/activity.ts

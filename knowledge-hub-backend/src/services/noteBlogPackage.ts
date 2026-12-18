@@ -166,6 +166,13 @@ export async function getNoteBlogPublication(db: Pick<Pool, 'query'>, noteId: st
   return { published: Boolean(receipt), url: typeof receipt?.url === 'string' ? receipt.url : null, runId: run?.id ?? null };
 }
 
+/** The blog publication of an active note; any other note is not found. */
+export async function readActiveNoteBlogPublication(db: Pool, noteId: string): Promise<NoteBlogPublication> {
+  const note = await db.query("SELECT id FROM notes WHERE id::text=$1 AND status='active'", [noteId]);
+  if (!note.rows[0]) throw new NotFoundError('Note');
+  return getNoteBlogPublication(db, noteId);
+}
+
 export async function assertNoteBlogNotPublished(db: Pick<Pool, 'query'>, noteId: string): Promise<void> {
   const publication = await getNoteBlogPublication(db, noteId);
   if (publication.published) {

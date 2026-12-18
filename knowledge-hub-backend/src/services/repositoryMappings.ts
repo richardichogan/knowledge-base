@@ -1,5 +1,6 @@
 import type { Pool } from 'pg';
 import { env } from '../config/env.js';
+import { NotFoundError, ValidationError } from '../types/errors.js';
 
 export interface RepoTagMapping {
   id: string;
@@ -34,6 +35,76 @@ export async function readRepoTagMappings(db: Pick<Pool, 'query'>): Promise<Repo
      ORDER BY t.name ASC, m.created_at ASC`,
   );
   return result.rows.map(rowToMapping);
+}
+
+export async function createRepoTagMapping(
+  db: Pick<Pool, 'query'>,
+  input: { tagId: string; githubRepos: string[]; gitlabPaths: string[] },
+): Promise<RepoTagMapping> {
+  const { tagId, githubRepos, gitlabPaths } = input;
+  const tagCheck = await db.query('SELECT id FROM tags WHERE id = $1', [tagId]);
+  if (tagCheck.rows.length === 0) throw new NotFoundError(`Tag ${tagId} not found`);
+
+  const repos = Array.isArray(githubRepos) ? githubRepos.filter(Boolean) : [];
+  const paths = Array.isArray(gitlabPaths) ? gitlabPaths.filter(Boolean) : [];
+
+  const result = await db.query<Record<string, unknown>>(
+    `INSERT INTO repo_tag_mappings (tag_id, github_repos, gitlab_paths)
+         VALUES ($1, $2, $3)
+         RETURNING id, tag_id, github_repos, gitlab_paths, created_at, updated_at`,
+    [tagId, repos, paths],
+  );
+
+  const row = result.rows[0] as Record<string, unknown>;
+  const tagRow = await db.query<{ name: string; colour: string | null }>(
+    'SELECT name, colour FROM tags WHERE id = $1', [tagId],
+  );
+  const full = { ...row, tag_name: tagRow.rows[0]?.name ?? '', tag_colour: tagRow.rows[0]?.colour ?? null };
+  return rowToMapping(full);
+}
+
+export async function updateRepoTagMapping(
+  db: Pick<Pool, 'query'>,
+  id: string,
+  input: { tagId?: string | undefined; githubRepos?: string[] | undefined; gitlabPaths?: string[] | undefined },
+): Promise<RepoTagMapping> {
+  const { tagId, githubRepos, gitlabPaths } = input;
+  const existing = await db.query('SELECT id FROM repo_tag_mappings WHERE id = $1', [id]);
+  if (existing.rows.length === 0) throw new NotFoundError(`Mapping ${id} not found`);
+
+  const fields: string[] = ['updated_at = NOW()'];
+  const params: unknown[] = [id];
+  const add = (col: string, val: unknown): void => {
+    params.push(val);
+    fields.push(`${col} = $${params.length}`);
+  };
+
+  if (tagId !== undefined) {
+    const tagCheck = await db.query('SELECT id FROM tags WHERE id = $1', [tagId]);
+    if (tagCheck.rows.length === 0) throw new NotFoundError(`Tag ${tagId} not found`);
+    add('tag_id', tagId);
+  }
+  if (Array.isArray(githubRepos)) add('github_repos', githubRepos.filter(Boolean));
+  if (Array.isArray(gitlabPaths)) add('gitlab_paths', gitlabPaths.filter(Boolean));
+
+  await db.query(
+    `UPDATE repo_tag_mappings SET ${fields.join(', ')} WHERE id = $1`,
+    params,
+  );
+
+  const result = await db.query<Record<string, unknown>>(
+    `SELECT m.id, m.tag_id, t.name AS tag_name, t.colour AS tag_colour,
+                m.github_repos, m.gitlab_paths, m.created_at, m.updated_at
+         FROM repo_tag_mappings m JOIN tags t ON t.id = m.tag_id
+         WHERE m.id = $1`,
+    [id],
+  );
+  return rowToMapping(result.rows[0] as Record<string, unknown>);
+}
+
+export async function deleteRepoTagMapping(db: Pick<Pool, 'query'>, id: string): Promise<void> {
+  const result = await db.query('DELETE FROM repo_tag_mappings WHERE id = $1', [id]);
+  if (result.rowCount === 0) throw new NotFoundError(`Mapping ${id} not found`);
 }
 
 interface ConnectedRepoRow {
@@ -130,4 +201,28 @@ export async function readRepoProjectMappingConfig(db: Pick<Pool, 'query'>): Pro
       updatedAt: m.updated_at,
     })),
   };
+}
+
+/** Removes the project mapping for a repository (matched case-insensitively). */
+export async function deleteRepoProjectMapping(db: Pick<Pool, 'query'>, repoFullName: string): Promise<void> {
+  await db.query('DELETE FROM repo_project_mappings WHERE LOWER(repo_full_name) = LOWER($1)', [repoFullName]);
+}
+
+/** Maps a repository to a filing-role project tag, replacing any existing mapping. */
+export async function saveRepoProjectMapping(db: Pick<Pool, 'query'>, repoFullName: string, projectTagId: string): Promise<void> {
+  const tagCheck = await db.query<{ id: string }>(
+    `SELECT id FROM tags WHERE id = $1 AND role = 'filing'`,
+    [projectTagId],
+  );
+  if (tagCheck.rows.length === 0) {
+    throw new ValidationError('projectTagId must reference an existing filing-role tag', { projectTagId: 'invalid' });
+  }
+
+  await db.query(
+    `INSERT INTO repo_project_mappings (repo_full_name, project_tag_id)
+         VALUES ($1, $2)
+         ON CONFLICT (repo_full_name)
+         DO UPDATE SET project_tag_id = EXCLUDED.project_tag_id, updated_at = NOW()`,
+    [repoFullName, projectTagId],
+  );
 }

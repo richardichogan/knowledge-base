@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { lockAgentAttempt } from '../agents/attempt.js';
 import { getFoundryClient } from '../ai/foundryClient.js';
+import { promptGuidance } from '../ai/operationalGuidance.js';
 import { requestEditorialJson } from '../publishing/editorial.js';
 import { ConflictError, ValidationError } from '../types/errors.js';
 import type { SpecialistContext } from '../agents/registry.js';
@@ -25,14 +26,8 @@ const model = (): ReturnType<typeof getFoundryClient> => getFoundryClient('quick
 const ROTATION_SUFFIX = -2;
 const ISO_DATE_LENGTH = 10;
 export async function reviewLearningQuestion(question: LearningQuestion, signal?: AbortSignal): Promise<string[]> {
-  const result = await requestEditorialJson(model(), `${SAFETY}
-Independently audit this proposed quiz question against the full supplied sources. Do not trust its proposed answer.
-Confirm exactly one answer is correct for the question's explicit scenario; each distractor must be demonstrably wrong,
-not merely absent from the source. Check every explanation, quotation, implied prerequisite and product boundary.
-Reject ambiguous strategy questions, missing qualifications, unsupported negatives, stale temporal assertions and code questions.
-Set pass=true only if all claims are entailed by the evidence and correct is your independently derived zero-based answer.
-Otherwise pass=false, correct=-1 if no unique answer, and list only blocking errors in blockingIssues.
-Put positive observations and supporting reasoning in rationale, NOT blockingIssues. A passing review has blockingIssues=[].`, question, LEARNING_LIMITS.reviewTokens, REVIEW_SCHEMA, undefined, signal);
+  const system = [SAFETY, await promptGuidance('learning-question-review')].filter(Boolean).join('\n');
+  const result = await requestEditorialJson(model(), system, question, LEARNING_LIMITS.reviewTokens, REVIEW_SCHEMA, undefined, signal);
   const rawFindings = result['blockingIssues'];
   if (!Array.isArray(rawFindings) || !rawFindings.every((value): value is string => typeof value === 'string')) {
     return ['The evidence reviewer did not return valid findings.'];
@@ -95,19 +90,9 @@ export async function prepareLearningSession(context: SpecialistContext): Promis
       if (!candidate) {
         const previous = await db.query<{ question: string }>(`SELECT payload->>'question' AS question FROM learning_questions
           WHERE payload->>'ecosystem'=$1 ORDER BY created_at DESC LIMIT 20`, [target.ecosystem]);
-        const instructions = `${SAFETY}
-Create one ${target.level}-level ${target.category} multiple-choice question about ${topic.label} in the ${target.ecosystem} space.
-Use four distinct plausible options and exactly one correct answer. Correct is its zero-based index, varied across questions.
-Explain why the right answer is right and why each other answer is wrong, with direct evidence for each.
-Keep the main explanation to two to four sentences and each option explanation to one or two sentences.
-Reference the exact supplied passage IDs that support each explanation. Never invent a passage ID.
-Prefer distractors that alter or misapply an explicitly documented condition, sequence, responsibility or scope.
-Do not introduce unrelated products or capabilities that the source cannot rule out. A wrong option may contain a true
-statement that is demonstrably inapplicable to the explicit scenario; explain the scenario mismatch from the documented guidance.
-For strategy/enablement, use a practical organisational scenario anchored in the supplied documented guidance.
-Avoid repeating the supplied recent questions. Source indices and passage IDs start at zero.
-If a rejected candidate and review findings are supplied, repair every reported issue using the same evidence;
-replace the question entirely if the scenario cannot support a uniquely correct answer. Do not argue with or conceal the findings.`;
+        const instructions = [SAFETY, await promptGuidance('learning-question-writer', {
+          level: target.level, category: target.category, topicLabel: topic.label, ecosystem: target.ecosystem,
+        }, db)].filter(Boolean).join('\n');
         for (let replacement = 0; !candidate; replacement += 1) {
           signal.throwIfAborted();
           const source = await fetchLearningSource(topic.url);
@@ -189,14 +174,8 @@ export async function askLearningAgent(db: Pool, id: string, position: number, o
   const history = await db.query<{ question: string; answer: string }>(`SELECT question,answer FROM
     (SELECT question,answer,created_at,id FROM learning_messages WHERE session_id=$1 AND position=$2 ORDER BY created_at DESC,id DESC LIMIT 8) recent
     ORDER BY created_at,id`, [id, position]);
-  const reply = await requestEditorialJson(model(), `${SAFETY}
-Explain or discuss the current quiz question using ONLY its current official source documents.
-You can see its full question, all answer choices, correct answer, explanations and the learner's submitted answer.
-Answer the learner's actual follow-up, including challenges to the quiz. Distinguish documented facts from illustrative examples.
-If the evidence is insufficient, disputed or the requested information lies outside it, set supported=false, use no evidence,
-and say the available official documentation does not establish an answer. Do not repeat an unsupported claim from history.
-You cannot change a submitted answer, answer key or source. Tell the learner to report a suspect question so it is withheld.
-If supported=true, every factual assertion must be supported by your returned source and passage references.`, {
+  const explanationSystem = [SAFETY, await promptGuidance('learning-explanation', {}, db)].filter(Boolean).join('\n');
+  const reply = await requestEditorialJson(model(), explanationSystem, {
     question: { ...item.payload, sources: sourceInput(item.payload.sources) }, chosen: item.chosen, history: history.rows, learnerQuestion: prompt,
     learningProgress: await learningProgress(db, owner),
     learningSchedule: { timezone: 'Europe/London', time: '22:00', nights: 'Sunday–Thursday', questions: 10, practice: 6, breadth: 4 },
@@ -205,12 +184,8 @@ If supported=true, every factual assertion must be supported by your returned so
   let refs: Evidence[] = [];
   if (reply['supported'] === true) {
     refs = evidence(reply['evidence'], item.payload.sources);
-    const audit = await requestEditorialJson(model(), `${SAFETY}
-Independently verify every factual assertion in the proposed learning-agent answer against the supplied documents,
-including whether the quotations actually entail the answer, not merely mention its terms.
-Return pass=true and blockingIssues=[] only if all claims are supported and appropriately qualified.
-Put supporting observations in rationale, not blockingIssues. If any assertion is unsupported, pass=false and describe it in blockingIssues.
-The correct field is not applicable to this discussion: set it to -1.`, {
+    const auditSystem = [SAFETY, await promptGuidance('learning-explanation-audit', {}, db)].filter(Boolean).join('\n');
+    const audit = await requestEditorialJson(model(), auditSystem, {
       prompt, answer, evidence: refs, sources: item.payload.sources,
     }, LEARNING_LIMITS.replyReviewTokens, REVIEW_SCHEMA);
     if (audit['pass'] !== true || !Array.isArray(audit['blockingIssues']) || audit['blockingIssues'].length) {

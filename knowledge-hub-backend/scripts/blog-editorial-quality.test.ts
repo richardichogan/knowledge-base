@@ -6,6 +6,7 @@ import { isOfficialBlogDocumentation, researchBlogEvidence } from '../src/ai/blo
 import type { FoundryClient } from '../src/ai/foundryClient.js';
 import { anonymiseBlogAuthorContext } from '../src/ai/blogAuthorContext.js';
 import { getDb } from '../src/db/db.js';
+import { useBlogGuidance } from './fixtures/blogGuidance.js';
 
 const draft: BlogDraft = {
   title: 'A practical memory boundary', excerpt: 'A proposed control boundary.',
@@ -356,7 +357,8 @@ test('malformed or invented editorial passages do not certify a draft', async ()
   }
 });
 
-test('editorial findings can quote rendered text across links and decoded entities without rewriting the draft', async () => {
+test('editorial findings can quote rendered text across links and decoded entities without rewriting the draft', async t => {
+  useBlogGuidance(t);
   const candidate = { ...draft, content: `<p>The <a href="${official}">memory overview</a> describes retention &amp; deletion.</p>` };
   const stages: Array<{ stage: string; result: unknown }> = [];
   const result = await reviewBlogArgument(candidate, evidence, {
@@ -632,7 +634,8 @@ test('incomplete or duplicated privacy assessments fail closed', async () => {
   }
 });
 
-test('writer and editorial review require safe preferences and evidence-qualified preview implications', async () => {
+test('writer and editorial review require safe preferences and evidence-qualified preview implications', async t => {
+  useBlogGuidance(t);
   const before = structuredClone(draft);
   await reviewBlogArgument(draft, evidence, {
     chat: async (_model, messages) => {
@@ -647,7 +650,8 @@ test('writer and editorial review require safe preferences and evidence-qualifie
   assert.deepEqual(draft, before);
 });
 
-test('preview terms research remains within existing bounds and does not assume blanket restrictions', async () => {
+test('preview terms research remains within existing bounds and does not assume blanket restrictions', async t => {
+  useBlogGuidance(t);
   await researchBlogEvidence(evidence, {
     chat: async (_model, messages) => {
       assert.match(messages[0]!.content, /applicable production-use terms, support\/SLA commitments/);

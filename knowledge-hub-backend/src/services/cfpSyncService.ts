@@ -69,19 +69,7 @@ const CAP_URL = 'https://api.callingallpapers.com/v1/cfp';
 const RSS_URL = 'https://adatosystems.com/feed/';
 const AUTO_ARCHIVE_THRESHOLD = 0.35;
 const SCORE_BATCH_SIZE = 10;
-
-const scoringSystemPrompt = (profile: string): string => `You are a relevance scoring assistant for a technology professional. Your job is to evaluate whether a conference Call for Papers (CFP) is worth the user's attention as a potential speaker.
-
-The user's professional profile:
-${profile || '- Focus areas: Microsoft cloud, AI architecture and agentic AI systems'}
-
-Score the CFP on a scale from 0.0 to 1.0 where:
-- 0.8–1.0: Strong match. Topics align directly with user's focus areas.
-- 0.5–0.79: Partial match. Some overlap with user's expertise.
-- 0.2–0.49: Weak match. Loosely related.
-- 0.0–0.19: No match.
-
-Respond only with valid JSON: { "score": 0.0, "reason": "One sentence." }`;
+const SCORE_OUTPUT_CONTRACT = 'Respond only with valid JSON: { "score": 0.0, "reason": "One sentence." }';
 
 // ── CallingAllPapers fetch ────────────────────────────────────────────────
 
@@ -262,6 +250,9 @@ async function scoreUnscored(db: Pool): Promise<void> {
   );
   if (rows.length === 0) return;
   const profile = await promptGuidance('cfp-speaker-profile', {}, db) || await promptGuidance('owner-professional-profile', {}, db);
+  const scoringPrompt = [await promptGuidance('cfp-relevance-scoring', {
+    profile: profile || await promptGuidance('cfp-fallback-speaker-profile', {}, db),
+  }, db), SCORE_OUTPUT_CONTRACT].filter(Boolean).join('\n\n');
 
   for (const row of rows) {
     try {
@@ -277,7 +268,7 @@ async function scoreUnscored(db: Pool): Promise<void> {
       const raw = await foundry.chat(
         'light',
         [
-          { role: 'system', content: scoringSystemPrompt(profile) },
+          { role: 'system', content: scoringPrompt },
           { role: 'user', content: userMsg },
         ],
         200,

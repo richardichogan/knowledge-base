@@ -12,7 +12,7 @@
  */
 import type { Pool } from 'pg';
 import { ConflictError, NotFoundError, ValidationError } from '../types/errors.js';
-import { runClusteringJob, recountThemes, createThemeForSparks } from '../jobs/clusteringJob.js';
+import { runClusteringJob, recountThemes, createThemeForSparks, MIN_THEME_SIZE } from '../jobs/clusteringJob.js';
 import { upsertNode } from './nodeService.js';
 import { upsertEdge } from './edgeService.js';
 
@@ -335,6 +335,16 @@ export async function listThemes(db: Pool, statuses?: ThemeStatus[]): Promise<Sp
     byTheme.set(sp.clusterId!, [...(byTheme.get(sp.clusterId!) ?? []), sp]);
   }
   return rows.map((r) => mapTheme(r, byTheme.get(r.id) ?? []));
+}
+
+/** Themes large enough to show that have not been seen yet (the Think nav dot). */
+export async function countUnsurfacedThemes(db: Pool): Promise<number> {
+  const row = await db.query<{ count: string }>(
+    `SELECT COUNT(*) AS count FROM spark_clusters
+         WHERE spark_count >= $1 AND surfaced = false AND status IN ('active', 'developed')`,
+    [MIN_THEME_SIZE],
+  );
+  return parseInt(row.rows[0]?.count ?? '0', 10);
 }
 
 /** Input for updateTheme. */

@@ -1,10 +1,12 @@
 import 'dotenv/config';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { mock, test } from 'node:test';
 import express from 'express';
 import { getDb } from '../src/db/db.js';
 import { getFoundryClient } from '../src/ai/foundryClient.js';
 import { mockFoundry } from './fixtures/mockFoundry.js';
+import { chatCoreGuidanceRows, chatCoreSeeds } from './fixtures/chatCoreGuidance.js';
 import { generateShortSocialDraft, parseLinkedInDraft, socialLength, sourceUrl } from '../src/ai/linkedInDraft.js';
 import { socialLength as uiSocialLength } from '../../knowledge-hub-web/src/components/discover/socialLength.js';
 import { discoverRouter } from '../src/routes/discover.js';
@@ -15,6 +17,8 @@ import { editorialAgent } from '../src/agents/agentIdentity.js';
 const summary = 'Microsoft has announced a new management capability for cloud environments.';
 const observation = 'For enterprise IT, this could simplify governance across teams.';
 const raw = JSON.stringify({ summary, observation });
+// Callers pass the 'short-social-drafting' guidance; this is its seeded wording (migration 176).
+const shortSocialGuidance = /'(Give it a light twist(?:[^']|'')*)'/.exec(readFileSync(new URL('../src/db/migrations/176_short_social_guidance.sql', import.meta.url), 'utf8'))![1]!.replaceAll("''", "'");
 
 test('short social counting includes full URLs, breaks and conservative X weights on both sides', () => {
   const url = 'https://example.com/' + 'a'.repeat(70);
@@ -49,12 +53,12 @@ test('short generator reserves link budget, retries oversized copy and never tru
     assert.match(messages[0].content, /private email/);
     assert.match(messages[0].content, /168 weighted characters/);
     assert.match(messages[0].content, /one or two complete, natural sentences/);
-    assert.match(messages[0].content, /light personal twist/);
+    assert.match(messages[0].content, /Editorial guidance: Give it a light twist in the user's own voice/);
     assert.match(messages[0].content, /Observation MUST be empty/);
     return JSON.stringify({ summary: alwaysOversized || calls === 1 ? 'a'.repeat(300) : 'Microsoft announced a cloud management update.', observation: 'Shows the need for governance.' });
   }, getFoundryClient('discover-linkedin'));
   try {
-    const result = await generateShortSocialDraft(source);
+    const result = await generateShortSocialDraft(source, undefined, shortSocialGuidance);
     assert.equal(calls, 2);
     assert.equal(critic.mock.callCount(), 1);
     assert.equal(result.sourceUrl, source.url);
@@ -70,7 +74,7 @@ test('short generator reserves link budget, retries oversized copy and never tru
 });
 
 test('a critic objection goes back to the author; a post it still objects to is shown with the objection, never withheld', async t => {
-  t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+  t.mock.method(getDb(), 'query', async (sql: string, values?: unknown[]) => chatCoreGuidanceRows(sql, values) ?? { rows: [] });
   const source = { title: 'Gateway', body: 'A public announcement with pricing.', source: 'discovered-article' as const, url: 'https://example.com/gateway' };
   let verdicts: boolean[] = [];
   const critic = t.mock.method(getFoundryClient('discover-editorial'), 'chat', async (_model: unknown, messages: Array<{ content: string }>) => {
@@ -140,6 +144,8 @@ test('draft endpoint handles article/email, missing content, invalid IDs and AI 
   const query = mock.method(getDb(), 'query', async (sql: string, values: unknown[]) => {
     queries.push(sql);
     if (sql.includes("scope_type='feature'")) {
+      const seeded = chatCoreSeeds.get(String(values[0]));
+      if (seeded !== undefined) return { rows: [{ content: seeded }] };
       if (values[0] === 'short-social-post-style' || values[0] === 'linkedin-short-post-style') return { rows: [] };
       assert.deepEqual(values, ['short-social-drafting']);
       return { rows: [{ content: 'Use a measured, practical voice.' }] };

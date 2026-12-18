@@ -25,6 +25,7 @@
  */
 import type { Pool, PoolClient } from 'pg';
 import { FoundryClient } from '../ai/foundryClient.js';
+import { promptGuidance } from '../ai/operationalGuidance.js';
 
 export interface ConceptTag { id: string; name: string; parentName: string }
 
@@ -197,12 +198,12 @@ async function rejectedKeys(db: Pool): Promise<Set<string>> {
 
 // ── The model call ───────────────────────────────────────────────────────────
 
-function systemPrompt(mayPropose: boolean): string {
-  return `You tag items in the user's personal knowledge hub using their existing concept taxonomy.
-
-Choose 0 to 5 existing tags that the item is substantively ABOUT: the main subject, not something merely mentioned in passing. Most items deserve 2 to 4. If nothing fits well, choose none. Use tag names exactly as listed.
+async function systemPrompt(db: Pool, mayPropose: boolean): Promise<string> {
+  const tagging = await promptGuidance('auto-tagging', {}, db);
+  const newTags = mayPropose ? await promptGuidance('auto-tagging-new-tags', {}, db) : '';
+  return `${tagging}
 ${mayPropose ? `
-Only if the item has a clear central subject that NO existing tag covers, and it is a durable subject that will recur across many items (a topic, technology, method or theme), you may propose ONE new tag in "new_tag". Do NOT propose: an event, a status, a kind of file or activity (build, deployment, pull request, meeting, update), a one-off phrase, a product version, or a variant of an existing tag (singular/plural, "Management", "Deployment"). Use 1 to 3 words in Title Case. Proposing nothing is the normal case.
+${newTags}
 ` : `
 Do not invent tags: use only the listed ones.
 `}
@@ -325,8 +326,9 @@ async function tagWithPolicy(
   if (conceptTags.length === 0 || text.trim().length < MIN_TAGGABLE_TEXT_CHARS) return { appliedTagIds: applied, suggestedNewTags: [], outcome: outcome('skipped') };
 
   const client = new FoundryClient('auto-tagging');
+  const system = await systemPrompt(db, policy.mayPropose);
   const raw = await client.chatBulk([
-    { role: 'system', content: systemPrompt(policy.mayPropose) },
+    { role: 'system', content: system },
     { role: 'user', content: `Item:\n${text.slice(0, options.maxChars ?? 3_000)}\n\nExisting concept tags, by group:\n${buildTaxonomyListing(conceptTags)}` },
   ], 800);
   const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();

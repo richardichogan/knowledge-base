@@ -20,8 +20,7 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import { getDb } from '../db/db.js';
 import { HTTP_STATUS } from '../config/constants.js';
 import { ValidationError } from '../types/errors.js';
-import { createSpark, listSparks, deleteSpark, updateSpark, relatedSparks, listThemes, updateTheme, mergeThemes, createTheme } from '../services/sparkService.js';
-import { MIN_THEME_SIZE } from '../jobs/clusteringJob.js';
+import { createSpark, listSparks, deleteSpark, updateSpark, relatedSparks, listThemes, updateTheme, mergeThemes, createTheme, countUnsurfacedThemes } from '../services/sparkService.js';
 import { graduateTheme, getTheme, type GraduationTarget } from '../services/sparkGraduation.js';
 import { legacyBlogDraftStart } from './agentJobs.js';
 import { parsePublishBody, sendToBlog } from '../services/blogPublisher.js';
@@ -172,12 +171,7 @@ sparkRouter.delete('/:id', (req: Request, res: Response, next: NextFunction): vo
 sparkClusterRouter.get('/unsurfaced-count', (_req: Request, res: Response, next: NextFunction): void => {
   void (async (): Promise<void> => {
     try {
-      const row = await getDb().query<{ count: string }>(
-        `SELECT COUNT(*) AS count FROM spark_clusters
-         WHERE spark_count >= $1 AND surfaced = false AND status IN ('active', 'developed')`,
-        [MIN_THEME_SIZE],
-      );
-      const count = parseInt(row.rows[0]?.count ?? '0', 10);
+      const count = await countUnsurfacedThemes(getDb());
       res.status(HTTP_STATUS.OK).json({ success: true, data: { count } });
     } catch (err) { next(err); }
   })();

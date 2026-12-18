@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
 import { FoundryClient } from '../../ai/foundryClient.js';
 import { ownerName, ownerRoleSentence } from '../../config/ownerProfile.js';
+import { promptGuidance } from '../../ai/operationalGuidance.js';
 
 export type ProjectFitLevel = 1 | 2;
 
@@ -94,18 +95,15 @@ export function projectBoost(fits: ProjectFit[], projects: FocusProject[]): numb
   return best;
 }
 
-export function buildProjectFitPrompt(projects: FocusProject[]): string {
+export async function buildProjectFitPrompt(projects: FocusProject[], db?: Pool): Promise<string> {
+  const role = ownerRoleSentence();
   return [
-    [`You decide which of ${ownerName()}'s live workstreams each article is useful to.`, ownerRoleSentence()].filter(Boolean).join(' '),
-    'This is NOT an editorial judgement about whether the user should write about it — only whether reading it helps a workstream\'s actual work.',
+    await promptGuidance('discover-project-fit-purpose', { ownerName: ownerName(), ownerRoleSentence: role ? ` ${role}` : '' }, db),
     '',
     'Workstreams:',
     ...projects.map((p) => `- id "${p.id}" — ${p.name}${p.importance === 'high' ? ' (HIGH importance)' : ''}: ${p.brief || '(no description)'}`),
     '',
-    'For each article, list only the workstreams it genuinely serves:',
-    '- fit 2 = directly relevant: the platform, pattern, risk, capability or market move bears on what the workstream is designing, building, governing or selling now.',
-    '- fit 1 = useful background for the workstream.',
-    'Omit a workstream when the link is only a shared buzzword. Most articles serve no workstream; an empty list is normal.',
+    await promptGuidance('discover-project-fit-criteria', {}, db),
     'Return exactly one result for every supplied article key, including projects: [] when none fit. Use only supplied article/workstream IDs, without duplicates.',
     '',
     'Reply with ONLY JSON, no fences: {"results":[{"key":"<article key>","projects":[{"id":"<workstream id>","fit":1|2,"why":"<one short clause>"}]}]}',
@@ -146,12 +144,12 @@ export function parseProjectFitResponse(raw: string, keys: Map<string, string>, 
 }
 
 /** Rates a handful of articles against the focus projects in one call. */
-export async function assessProjectFit(client: FoundryClient, projects: FocusProject[], articles: FitArticle[]): Promise<Map<string, ProjectFit[]>> {
+export async function assessProjectFit(client: FoundryClient, projects: FocusProject[], articles: FitArticle[], db?: Pool): Promise<Map<string, ProjectFit[]>> {
   if (projects.length === 0 || articles.length === 0) return new Map();
   const keys = new Map(articles.map((a, i) => [`a${(i + 1).toString()}`, a.id]));
   const prompt = articles.map((a, i) =>
     `key: a${(i + 1).toString()}\nTitle: ${a.title}\nURL: ${a.url ?? ''}\nSummary: ${(a.body ?? '').slice(0, ARTICLE_BODY_CHARS) || '(none)'}`).join('\n\n');
-  const raw = await client.chatBulk([{ role: 'system', content: buildProjectFitPrompt(projects) }, { role: 'user', content: prompt }], PROJECT_FIT_MAX_TOKENS);
+  const raw = await client.chatBulk([{ role: 'system', content: await buildProjectFitPrompt(projects, db) }, { role: 'user', content: prompt }], PROJECT_FIT_MAX_TOKENS);
   return parseProjectFitResponse(raw, keys, projects);
 }
 
@@ -185,7 +183,7 @@ export async function runProjectFitPass(db: Pool): Promise<number> {
       const chunk = chunks[next++]!;
       let results: Map<string, ProjectFit[]>;
       try {
-        results = await assessProjectFit(client, projects, chunk);
+        results = await assessProjectFit(client, projects, chunk, db);
       } catch (err) {
         console.warn('[ProjectFit] assessment failed:', err instanceof Error ? err.message : String(err));
         await db.query(

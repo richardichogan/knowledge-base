@@ -1,13 +1,14 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import rateLimit from 'express-rate-limit';
 import { getDb } from '../db/db.js';
-import { handOff, listAgentJobs } from '../agents/index.js';
+import { listAgentJobs } from '../agents/index.js';
 import type { AuthenticatedRequest } from '../middleware/auth.js';
 import { ValidationError } from '../types/errors.js';
 import { LEARNING_LIMITS, record, text } from '../learning/contracts.js';
 import { askLearningAgent } from '../learning/agent.js';
-import { answerLearningQuestion, createLearningSession, getLearningSession, learningOverview, learningQuestionView,
-  learningSessionDetail, learningSessionHasAllQuestions, reportLearningQuestion, skipLearningQuestion } from '../learning/store.js';
+import { answerLearningQuestion, getLearningSession, learningOverview, learningQuestionView,
+  learningSessionDetail, reportLearningQuestion, skipLearningQuestion } from '../learning/store.js';
+import { requestLearningPreparation, startLearningSession } from '../learning/sessions.js';
 import { learningTopicHistory } from '../learning/progress.js';
 
 export const learningRouter = Router();
@@ -34,15 +35,7 @@ learningRouter.get('/topics/:topic/history', wrap(req => {
   if (typeof offset !== 'string' || !/^\d{1,7}$/.test(offset)) throw new ValidationError('Invalid learning history offset.');
   return learningTopicHistory(getDb(), owner(req), req.params['topic'] ?? '', Number(offset));
 }));
-learningRouter.post('/sessions', modelLimit, wrap(async req => {
-  const db = getDb();
-  const session = await createLearningSession(db, owner(req));
-  if (session.status === 'preparing' || !await learningSessionHasAllQuestions(db, session.id)) {
-    await handOff(db, { specialist: 'learning-question-writer', subjectId: session.id, requestedBy: 'app' });
-    await db.query("UPDATE learning_sessions SET status='preparing',error=NULL WHERE id=$1", [session.id]);
-  }
-  return { id: session.id };
-}));
+learningRouter.post('/sessions', modelLimit, wrap(async req => startLearningSession(getDb(), owner(req))));
 learningRouter.get('/sessions/:id', wrap(req => learningSessionDetail(getDb(), sessionId(req), owner(req))));
 learningRouter.get('/sessions/:id/jobs', wrap(async req => {
   await getLearningSession(getDb(), sessionId(req), owner(req));
@@ -51,13 +44,7 @@ learningRouter.get('/sessions/:id/jobs', wrap(async req => {
 learningRouter.post('/sessions/:id/prepare', modelLimit, wrap(async req => {
   const db = getDb();
   const id = sessionId(req);
-  const session = await getLearningSession(db, id, owner(req));
-  if (session.status !== 'ready' || !await learningSessionHasAllQuestions(db, id)) {
-    const job = await handOff(db, { specialist: 'learning-question-writer', subjectId: id, requestedBy: 'app' });
-    await db.query("UPDATE learning_sessions SET status='preparing',error=NULL WHERE id=$1", [id]);
-    return job;
-  }
-  throw new ValidationError('This learning session is already ready.');
+  return requestLearningPreparation(db, id, owner(req));
 }));
 learningRouter.get('/sessions/:id/items/:position', wrap(req => learningQuestionView(getDb(), sessionId(req), position(req), owner(req))));
 learningRouter.post('/sessions/:id/items/:position/answer', wrap(async req => {

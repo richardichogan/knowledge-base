@@ -70,7 +70,7 @@ explicit deployment. Browser work needs separate permission.
 
 | Owner / context | Checks and limits |
 |---|---|
-| Engineering / repository root | Backend CI installs backend dependencies, checks `scripts/check-source-boundaries.mjs` and runs `scripts/source-boundaries.test.mjs`, `scripts/isolated-test-files.test.mjs` and `scripts/release-manifest.test.mjs`. Browser CI owns `scripts/browser-viewports.test.mjs`. Root `npm run dev` starts services, not checks. |
+| Engineering / repository root | Backend CI installs backend dependencies, checks `scripts/check-source-boundaries.mjs` and `scripts/check-prompt-guidance.mjs` (every registered prompt id has seeded wording, apart from the four owner-only settings) and runs `scripts/source-boundaries.test.mjs`, `scripts/isolated-test-files.test.mjs` and `scripts/release-manifest.test.mjs`. Browser CI owns `scripts/browser-viewports.test.mjs`. Root `npm run dev` starts services, not checks. |
 | API / `knowledge-hub-backend` | `typecheck`, `build`, `lint:check`, `test:isolated` via npm. 138 direct files registered. Build context is this subtree only; the Dockerfile copies schema, migrations and publishing assets. Standard TypeScript checks exclude `scripts`; CI additionally checks `tsconfig.proofs.json` (all `scripts/**/*.ts` and their imports, without execution). |
 | Web / `knowledge-hub-web` | Same four npm gates, with both backend and web dependencies. 90 registered files = 75 direct + 15 bundled. `run-diagram-metadata-tests.mjs` is an alternative entry, not additional coverage. Application `tsc` checks `src`; CI additionally checks `tests/tsconfig.json` (all TS/TSX tests and browser fixtures). |
 | Browser / web fixtures | CI selects 10: navigation, discover, today, note-recovery, note-history, markdown-export, note-links, watchlists, chat, share-email. The other 23 modes are opt-in: people, think-save, panel-typography, project-pickers, watchlist-projects, sparks, podcast-prep, auth-session, auth-callback, note-popout, imagine-brief, diagram-theme, diagram, diagram-properties, diagram-drilldown, diagram-line-jumps, connections, think-search, note-copy, note-github, mural, mural-boards, diagram-appearance. Only chat may use a mobile viewport. Live sign-in is separate. |
@@ -100,8 +100,11 @@ behaviour, test outcomes or a successful release.
 
 **Source boundary register.** `node .\scripts\check-source-boundaries.mjs`
 checks exact edges against `scripts/source-boundaries.txt`. The current scan
-covers 1,128 TS/TSX sources. Its 47 exceptions are all cross-package imports;
-there are no detected eager cycles or reverse router dependencies. This covers
+covers 1,167 TS/TSX sources. Its 47 exceptions are all cross-package imports;
+there are no detected eager cycles, reverse router dependencies or router data
+access. A `.query(...)` or `.connect()` call in `knowledge-hub-backend/src/routes/`
+is reported as `router data access` and fails the check: routers translate HTTP
+and call a domain operation, and the domain owns SQL and transactions. This covers
 resolvable source imports, not installed packages, runtime IPC or assets.
 The counts below group the same edges by target. They are retained dependencies,
 not approvals for additional imports.
@@ -121,6 +124,49 @@ build contexts still work. Do not copy a second parser or widen the baseline.
 The browser uses `features/autocue/presentationScript.ts` for runtime Desktop
 parsers and `types/desktop.ts` for bridge types. A new direct import from a
 card, hook or presenter must fail the boundary check.
+
+**Domain ownership after the 2026-12 rebuild pass (local candidate, not deployed).**
+Every backend router now only translates HTTP: the static check finds no
+`.query(...)`, `.connect()` or transaction statement under `src/routes/`. The
+SQL moved verbatim, with its transaction boundaries and post-commit side effects,
+into domain modules: Jobs (`jobs/proposals.ts`, `jobs/devices.ts`, `jobs/store.ts`),
+Chat (`ai/usageSummary.ts`, `ai/chatNoteLink.ts`, `ai/memoryFeedback.ts`), Knowledge
+(`services/tagSuggestions.ts`, `taxonomyTags.ts`, `documentLibrary.ts`,
+`navAttention.ts`, `connectionGraph.ts`, `certScores.ts`, `sourcesStatus.ts`,
+`learning/sessions.ts`), Think (`services/noteList.ts`, `notePassages.ts`,
+`noteExtractions.ts`, `noteGitHubResolution.ts`, `imageRecords.ts`,
+`designs/designNoteIndexing.ts`, `build/specFromOutput.ts`), Work
+(`services/taskOperations.ts`, `taskLinks.ts`, `taskNotes.ts`, `projectRecords.ts`,
+`todayGitHubActivity.ts`) and Publishing (`services/discoverFeed.ts`,
+`discoverFeedSources.ts`, `discoverScoring.ts`, `discoverPublishing.ts`,
+`publishing/reconcile.ts`). Status codes, error envelopes and response shapes
+are unchanged. Chat tool business operations moved out of `ai/chatTools.ts`
+(2,586 → 1,496 lines) into `chatTaskTools.ts`, `chatKnowledgeTools.ts`,
+`chatDraftTools.ts` and `chatWebTools.ts`; `chatTools.ts` keeps dispatch.
+The Chat page delegates session state (`chat/useChatSessionList.ts`), spoken
+replies (`chat/useChatSpeech.ts`), composer chips and notices, message
+presentation and the reflection panel (`components/athena/Chat*.tsx`); turn
+transport stays in `services/chatTurns.ts` and `athenaReplies.ts`. DOM,
+classes and state transitions were moved, not redesigned. Evidence is
+type-checking, lint ratchets and the boundary check; the runtime proofs listed
+under R06–R11 have not been run for this candidate.
+
+**Prompt wording lives only in settings.** Migrations 217–221 seed 249 further
+feature-guidance rows (operations and knowledge 34, content 25, work and
+design 70, publishing and creative 64, chat core 56), each guarded by
+`WHERE NOT EXISTS` so existing or paused owner settings are never replaced.
+For every moved prompt a throwaway comparison confirmed the composed prompt is
+character-for-character identical once the seed is applied; model, token,
+format and retry settings are unchanged. The ten former built-in fallbacks are
+now empty: a read-only production check on 2026-12-18 found exactly one active
+row for each, so the running service is unaffected. Code keeps only role
+lines that are authority boundaries, untrusted-data wrappers, output and parser
+contracts, enforced limits and tool schemas. `scripts/check-prompt-guidance.mjs`
+fails when a registered id has no seeded wording; the four owner-only settings
+(`owner-professional-profile`, `cfp-speaker-profile`, `chat-work-environment`,
+`offering-name-rule`) are deliberately never written to a migration and each
+has one active production row. Migrations 217–221 are not applied; they run at
+the next backend start, so deploying this candidate applies them.
 
 **Compatibility paths still in use.** Keep title-only chat markers for
 unambiguous historical notes; the stable ID wins after a rename. Keep both
@@ -491,6 +537,21 @@ design, dependencies, typing and isolated parity (PW); the owning team records
 vendor notices, affected versions, remediation and recurrence checks (RV).
 Historical dependency reports do not establish current release status.
 
+`npm audit --omit=dev` on 2026-12-18 reported 13 backend advisories (8 high)
+and 7 web advisories (1 high). Every available fix is a semver-major upgrade:
+BlockNote 0.48 → 0.58 (the Think editor), React Router 6 → 7, nodemailer,
+pptxgenjs, `@atproto/api` and fast-xml-parser. Disposition: **exception pending
+owner decision**. They are not upgraded blind, because each changes the editor,
+routing, mail or export behaviour and needs signed-in acceptance that has not
+been authorised. Review trigger: the next release or a new advisory against an
+exposed path. `prosemirror-view` is at 1.44.4 and Script headings clamp levels
+1–6 and strip pasted `data-pm-slice`.
+
+The static site sends `Content-Security-Policy: object-src 'none'; base-uri 'self'`
+from both `staticwebapp.config.json` files. `frame-ancestors` is deliberately
+absent until every legitimate framing surface (Desktop, Copilot canvases) is
+confirmed; generated mock-ups and visuals keep their own restrictive meta CSP.
+
 **Measurements.** Record fixture version, platform, database, warm-up, sample
 size, baseline and candidate p95, errors, conflicts, queries and result counts
 for the same inputs. Directory reads require no model invocation or provider
@@ -547,7 +608,7 @@ The Microsoft Learn, Tavily and GitHub MCP popups show editable endpoints restri
 
 Jobs lists configured schedules alongside selected event-driven and internal routines, including managed-job, watchlist, publishing and podcast-campaign dispatch. Internal execution status is not reported there; the bulk indexing switch is shown separately because it also gates scheduled search backfill and remains protected by the existing admin secret. Written rules are not independently code-enforced; Rules separately lists selected application safeguards.
 
-Agents lists the named agents and links saved scheduled prompts to Jobs and agent instructions to Instructions. Skills are separate, shared database configurations; the Skills page supports creating, editing, pausing and launching them, and chat supports explicit selection or automatic use. Skill edits use memory revisions, edit leases and shared drafts. Discover posting-pick, morning-briefing, podcast-preparation, short-social-drafting, publishing approval-pick, weekly goal-move, weekly goal-scorecard, meeting-preparation, content opportunity assessment and Plan review guidance can also be edited in Instructions; other code-defined operational prompts are not yet managed. If no guidance for a task is active, its built-in default applies.
+Agents lists the named agents and links saved scheduled prompts to Jobs and agent instructions to Instructions. Skills are separate, shared database configurations; the Skills page supports creating, editing, pausing and launching them, and chat supports explicit selection or automatic use. Skill edits use memory revisions, edit leases and shared drafts. Discover posting-pick, morning-briefing, podcast-preparation, short-social-drafting, publishing approval-pick, weekly goal-move, weekly goal-scorecard, meeting-preparation, content opportunity assessment and Plan review guidance can also be edited in Instructions, alongside every other registered operational prompt. Their wording is seeded by migration and has no built-in copy in code; if no guidance for a task is active, the task runs on its code-owned output contract without editorial guidance.
 
 New and existing watchlists use an edit lease and shared draft. Each signed-in user has one shared new-watchlist draft; taking over requires confirmation. Unsynchronised browser drafts remain in their originating tab, and different local and shared drafts are retained separately. New-watchlist creation uses an idempotency token and checks the protected shared draft before creating the watchlist. Athena can propose changes to a saved watchlist for confirmation; a protected edit, shared draft or stale revision blocks the save. Athena can also read and propose changes to the synchronised shared draft. Confirmation updates the open editor when it holds the matching lease, or an inactive shared draft; it does not save or create a watchlist. A different editor, takeover, changed draft or stale saved revision blocks the change. The browser snapshot is read separately, and must match the shared draft before Athena can propose an edit to an active editor.
 

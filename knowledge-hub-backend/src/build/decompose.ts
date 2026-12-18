@@ -61,14 +61,15 @@ Return JSON only:
             "agent_reason": "...", "size": "S|M|L", "depends_on": ["T0"]}]}`].filter(Boolean).join('\n\n');
 }
 
-const REVIEW_SYSTEM_PROMPT = `You are a strict quality gate for task decompositions handed to AI coding agents.
-Fail the set if any task is vague, lacks concrete implementation steps or validation, is too large for one PR,
-invents scope not in the spec, or has missing / wrong dependencies (including parallel tasks that would clash on the same files).
-Pass requires issues: []; a failed review requires at least one unresolved issue. Do not list positive notes as issues.
-Return JSON only: {"pass": boolean, "issues": ["concrete, actionable problem"]}`;
+async function reviewSystemPrompt(): Promise<string> {
+  return [await promptGuidance('build-decomposition-review'), `Pass requires issues: []; a failed review requires at least one unresolved issue. Do not list positive notes as issues.
+Return JSON only: {"pass": boolean, "issues": ["concrete, actionable problem"]}`].filter(Boolean).join('\n');
+}
 
-const REWRITE_SYSTEM_PROMPT = `Rewrite the task decomposition to fix every reviewer issue. Keep what was already good.
-Return JSON only in exactly the same shape as before: {"plan_notes": "...", "tasks": [...]}.`;
+async function rewriteSystemPrompt(): Promise<string> {
+  return [await promptGuidance('build-decomposition-rewrite'),
+    'Return JSON only in exactly the same shape as before: {"plan_notes": "...", "tasks": [...]}.'].filter(Boolean).join('\n');
+}
 
 function parseJson<T>(text: string): T | null {
   const match = /\{[\s\S]*\}/.exec(text);
@@ -160,7 +161,7 @@ export async function decomposeSpec(input: { title: string; specMarkdown: string
   if (current === null || current.tasks.length === 0) throw new AiError('Decomposition did not return valid JSON tasks');
 
   const reviewText = await client.chat('reasoning', [
-    { role: 'system', content: REVIEW_SYSTEM_PROMPT },
+    { role: 'system', content: await reviewSystemPrompt() },
     { role: 'user', content: `${userBlock}\n\nCandidate decomposition:\n${JSON.stringify(current)}` },
   ], REVIEW_MAX_TOKENS);
   const review = parseJson<{ pass?: unknown; issues?: unknown }>(reviewText);
@@ -173,7 +174,7 @@ export async function decomposeSpec(input: { title: string; specMarkdown: string
 
   if (review?.pass === false && reviewNotes.length > 0) {
     const rewriteText = await client.chat('reasoning', [
-      { role: 'system', content: `${tasksPrompt}\n\n${REWRITE_SYSTEM_PROMPT}` },
+      { role: 'system', content: `${tasksPrompt}\n\n${await rewriteSystemPrompt()}` },
       { role: 'user', content: `${userBlock}\n\nPrevious decomposition:\n${JSON.stringify(current)}\n\nReviewer issues:\n- ${reviewNotes.join('\n- ')}` },
     ], DECOMPOSE_MAX_TOKENS);
     const rewritten = asDecomposition(rewriteText);

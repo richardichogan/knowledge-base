@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Pool } from 'pg';
 import { assembleMessages, knowledgeOrchestrationPromptBlocks } from '../src/ai/contextBuilder.js';
+import { chatCoreGuidance } from './fixtures/chatCoreGuidance.js';
 import type { AiContext } from '../src/types/aiContext.js';
 import { CONFLICT_AUTHORITY_PROMPT } from '../src/ai/knowledge/evidenceAuthority.js';
 import { createEdgeLoader, createTargetResolver, executeTraverseRelationships, INFERRED_EDGE_TYPES } from '../src/ai/knowledge/traversalLoader.js';
@@ -108,7 +109,7 @@ test('wiring: meeting-action response guidance reaches the assembled system prom
     staticContext: '', projectContext: '', projectReferences: [], activeProjectName: null,
     ragItems: [], ragQuery: '', memoryItems: [],
   };
-  const messages = await assembleMessages(context, [], 'Any actions for me from this meeting?', 'general');
+  const messages = await assembleMessages(context, [], 'Any actions for me from this meeting?', 'general', undefined, '', chatCoreGuidance());
   const prompt = messages[0]?.content ?? '';
   assert.match(prompt, /lead with actions explicitly assigned to the user/);
   assert.match(prompt, /Never invent owners or dates/);

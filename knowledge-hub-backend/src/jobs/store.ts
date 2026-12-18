@@ -29,6 +29,22 @@ export async function getRun(db: Db, id: string): Promise<JobRun> {
   if (!run) throw new NotFoundError('Job run');
   return withRunDiagnostics(run);
 }
+/** Run history, newest first; undefined filters are not applied. */
+export async function listRuns(db: Db, filters: { jobId: string | undefined; status: string | undefined; from: string | undefined }, offset: number): Promise<JobRun[]> {
+  const values: unknown[] = [];
+  const where: string[] = [];
+  if (filters.jobId !== undefined) { values.push(filters.jobId); where.push(`job_id=$${values.length}`); }
+  if (filters.status !== undefined) { values.push(filters.status); where.push(`status=$${values.length}`); }
+  if (filters.from !== undefined) { values.push(filters.from); where.push(`created_at >= $${values.length}::timestamptz`); }
+  values.push(offset);
+  return (await db.query<JobRun>(`SELECT ${runColumns} FROM managed_job_runs ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+    ORDER BY created_at DESC LIMIT 25 OFFSET $${values.length}`, values)).rows.map(run => withRunDiagnostics(run));
+}
+export async function listAuditEvents(db: Db, jobId: string | null, offset: number, from: string | null, event: string | null): Promise<Record<string, unknown>[]> {
+  return (await db.query<Record<string, unknown>>(`SELECT id,job_id AS "jobId",run_id AS "runId",actor,event,detail,created_at AS "createdAt"
+    FROM managed_job_events WHERE ($1::uuid IS NULL OR job_id=$1) AND ($3::timestamptz IS NULL OR created_at >= $3)
+      AND ($4::text IS NULL OR event=$4) ORDER BY id DESC LIMIT 50 OFFSET $2`, [jobId, offset, from, event])).rows;
+}
 export async function saveJob(db: Pool, id: string | undefined, revision: number, value: unknown, enabled: boolean, actor: string): Promise<ManagedJob> {
   const definition = parseJob(value);
   if (enabled) readyToEnable(definition);

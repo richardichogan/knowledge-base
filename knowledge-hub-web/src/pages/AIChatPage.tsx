@@ -14,7 +14,7 @@ import {
   Button,
   Tile,
 } from '@carbon/react';
-import { Send, Checkmark, Close, Renew, Microphone, StopFilled, VoiceActivate, VolumeUp, VolumeMute, Attachment, Menu, Idea, Notebook, Copy, View, Document as DocumentIcon, Compare, OverflowMenuVertical } from '@carbon/icons-react';
+import { Send, Checkmark, Close, Renew, Microphone, StopFilled, VoiceActivate, VolumeUp, VolumeMute, Attachment, Menu, View, Compare, OverflowMenuVertical } from '@carbon/icons-react';
 import { api, type EveningReflectionStatus } from '../services/api';
 import { getActiveNoteId, runNoteAction, prepareBuildChat, prepareDesignChat, prepareDiagramChat, preparePodcastChat, prepareTaskChat, prepareUseCaseChat, prepareWorkChat } from '../utils/activeBlockNoteEditor';
 import { deliverNoteEdits } from '../utils/noteEditDelivery';
@@ -22,9 +22,9 @@ import { authSession } from '../services/authSession';
 import { describeApiError, requireApiData } from '../services/apiError';
 import { confirmDialog, alertDialog } from '../services/appDialogs';
 import { useProjects } from '../hooks/useProjects';
-import { ProjectOptions, type ProjectPickerItem } from '../components/ProjectOptions';
+import type { ProjectPickerItem } from '../components/ProjectOptions';
 import { DataNotice } from '../components/DataNotice';
-import { renderAssistantMessage, handleCodeCopyClick, inAppPath, wantsHtmlSource } from '../components/athena/renderReply';
+import { handleCodeCopyClick, inAppPath } from '../components/athena/renderReply';
 import { LiveReply, ThinkingReply } from '../components/athena/LiveReply';
 import { BackgroundTaskCard } from '../components/athena/BackgroundTaskCard';
 import { BackgroundWork } from '../components/athena/BackgroundWork';
@@ -33,45 +33,44 @@ import { isActiveAgentJob } from '../types/agentJobs';
 import { AthenaPresence } from '../components/athena/AthenaPresence';
 import { AthenaRibbon } from '../components/athena/AthenaRibbon';
 import { ComposerSuggestion, composerSuggestions } from '../components/athena/ComposerSuggestion';
-import { ComposerControl, ComposerControlFlat } from '../components/athena/ComposerControl';
+import { ComposerControlFlat } from '../components/athena/ComposerControl';
 import { useBackDismiss } from '../hooks/useBackDismiss';
 import { useAthenaMood } from '../chat/athenaMood';
-import { ChatBubble } from '../components/athena/ChatBubble';
 import { NoteInsightsStrip } from '../components/athena/NoteInsightsStrip';
+import { ChatReflectionPanel } from '../components/athena/ChatReflectionPanel';
+import { ChatComposerChips } from '../components/athena/ChatComposerChips';
+import { ChatComposerNotices } from '../components/athena/ChatComposerNotices';
 import { athenaMotionPhase, athenaExpressiveEase, ATHENA_ANSWER_MS, ATHENA_MIN_THINK_MS, ATHENA_TYPING_IDLE_MS } from '../chat/athenaMotion';
 import { SideTabsPanel } from '../components/SideTabsPanel';
 import { ChatOutputsTab } from '../components/athena/ChatOutputsTab';
 import { ChatDecisionsTab } from '../components/athena/ChatDecisionsTab';
 import { ChatScreensTab } from '../components/athena/ChatScreensTab';
-import { ReplyAlternates } from '../components/athena/ReplyAlternates';
 import { CompareWithPanel } from '../components/athena/CompareWithPanel';
 import { MoveToThink } from '../components/athena/MoveToThink';
-import { AnswerText } from '../components/athena/AnswerText';
-import { UsedLine } from '../components/athena/UsedLine';
 import { AtRiskChatCard } from '../features/plan/AtRiskChatCard';
 import type { PaneWidthOptions } from '../hooks/usePersistedState';
 import { useChatDraft } from '../hooks/useChatDraft';
 import { sendChatTurn, followChatTurn, refreshTurnQueries, TurnDetachedError, TurnStoppedError, type ChatTurnResult, type LiveTurnHandlers } from '../services/chatTurns';
 import { confirmedReply, mergeAlternates, mergeChatMessage, readSession } from '../services/athenaReplies';
-import { StreamedSpeech, speechText } from '../components/athena/streamedSpeech';
 import { VoiceLiveSession, type VoiceLiveMode } from '../components/athena/voiceLive';
-import { MAX_VOICE_VOLUME, useVoiceVolume } from '../components/athena/voiceVolume';
+import { useVoiceVolume } from '../components/athena/voiceVolume';
 import { VoiceVolumeControl } from '../components/athena/VoiceVolumeControl';
 import { CHAT_IMAGE_TYPES, isChatImage, clipboardImageName } from '../components/athena/attachments';
 import { createNote } from '../notes/noteStorage';
 import { type AthenaThinkContentType, type PendingThinkSave, deriveThinkTitle, inferAthenaContentType, parseAthenaThinkContentTypeChoice } from '../chat/thinkSave';
 import { chatStorageKey, turnPageContext, hasShareParams, readSharedLink, isRepeatShare,
   type ReflectionPhase, REFLECTION_PHASE_PREFIX, readReflectionPhase } from '../chat/sessionLaunch';
+import { useChatSessionList } from '../chat/useChatSessionList';
+import { useChatSpeech } from '../chat/useChatSpeech';
 import { useIsMobile } from '../chat/useChatViewport';
 import {
   buildComposerIntent,
   composeMessageText,
   stripProjectMentions,
-  COMPOSER_ACTIONS,
-  COMPOSER_ACTION_LABELS, stripActionDirective, conversationProjectId } from '../chat/composerIntent';
+  stripActionDirective, conversationProjectId } from '../chat/composerIntent';
 import type { ComposerAction } from '../chat/composerIntent';
-import { stripContextPrefix, stripHistoryContextPrefixes } from '../chat/contextPrefix';
-import type { ChatMessage, ChatSessionSummary, WriteActionProposal, AthenaPersona, SavedMemory, NoteEdit, MapChange, LocalFileWrite, OutputChange, ChatScreen, ChatRequest, ChatAlternate, ModelChoiceApi, ContextUsedApi, ApiResponse, BackgroundChatTask, UsedSourceApi } from '../types';
+import { stripHistoryContextPrefixes } from '../chat/contextPrefix';
+import type { ChatMessage, WriteActionProposal, AthenaPersona, SavedMemory, NoteEdit, MapChange, LocalFileWrite, OutputChange, ChatScreen, ChatRequest, ChatAlternate, ModelChoiceApi, ContextUsedApi, ApiResponse, BackgroundChatTask, UsedSourceApi } from '../types';
 import { JobChatConfirmations } from '../components/jobs/JobReview';
 
 import { useAthenaContext, type AthenaPageContext } from '../context/AthenaContext';
@@ -79,23 +78,12 @@ import { TasksPage } from './TasksPage';
 import type { PlanTask } from '../types/task';
 import { AppUpdateBar } from '../components/AppUpdateBar';
 import { ChatSidebar } from '../components/athena/ChatSidebar';
-import { ReplyMeta } from '../components/athena/ReplyMeta';
-import { RememberedNotice } from '../components/athena/RememberedNotice';
-import { ReplyFeedback } from '../components/athena/ReplyFeedback';
-import { NoteEditCard, NoteEditReceipt } from '../components/athena/NoteEditCard';
-import { DemoBookendsCard } from '../components/athena/DemoBookendsCard';
-import { splitDemoBookends } from '../../../knowledge-hub-backend/src/utils/demoBookends';
-import { splitChatImages, type ChatImage } from '../../../knowledge-hub-backend/src/utils/chatImages';
-import { ChatImageCard } from '../components/athena/ChatImageCard';
-import { MapChangeCard } from '../components/athena/MapChangeCard';
-import { LocalFileWriteCard } from '../components/athena/LocalFileWriteCard';
+import { ChatMessageView, type ChatImage } from '../components/athena/ChatMessageView';
 import { desktopErrorMessage, getDesktop } from '../types/desktop';
 import { useDesktopCommand } from '../services/desktopCommands';
-import { appendVoiceTranscript, canSendVoiceInterruption, isVoiceExitRequest, submitVoiceTranscript, spokenReply } from '../services/voiceTranscript';
+import { appendVoiceTranscript, canSendVoiceInterruption, isVoiceExitRequest, submitVoiceTranscript } from '../services/voiceTranscript';
 import { briefingSeenToday, markBriefingSeen } from '../utils/morningBriefing';
-import { PERSONAS, getPersona } from '../components/athena/personas';
 import { ChatMentionSuggestions } from '../chat/ChatMentionSuggestions';
-import { PeopleMessageText } from '../people/PeopleMessageText';
 import { useOwner } from '../services/useOwner';
 
 interface AIChatPageProps {
@@ -143,18 +131,6 @@ interface AIChatPageProps {
 // documents/transcripts while staying well under the backend's 1mb JSON body limit.
 const ATTACHED_FILE_CONTEXT_CHAR_LIMIT = 100000;
 
-// Relative time for messages sent today, absolute date prefix otherwise —
-// keeps the timeline scannable without seconds-level noise.
-function formatMessageTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-  const now = new Date();
-  const isToday = d.toDateString() === now.toDateString();
-  if (isToday) return time;
-  const datePart = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-  return `${datePart}, ${time}`;
-}
 
 
 // Starter prompts offered in an empty chat — grounded in the user's own data
@@ -360,7 +336,9 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   const noteSummaryIdentity = useRef(currentNoteId);
   noteSummaryIdentity.current = currentNoteId;
   useEffect(() => () => { noteSummaryRequest.current++; }, []);
-  const [chatSessions, setChatSessions] = useState<ChatSessionSummary[]>([]);
+  const sessionList = useChatSessionList(standalone);
+  const chatSessions = sessionList.sessions;
+  const refreshSessionList = sessionList.refresh;
   usePageTitle({ item: standalone ? chatSessions.find((s) => s.id === sessionId)?.title : null });
   // Shown once the user has scrolled well up from the latest message.
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
@@ -443,20 +421,11 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   const [holdPromptTop, setHoldPromptTop] = useState(false);
   const promptRoomRef = useRef<HTMLDivElement>(null);
   const voiceSessionRef = useRef<VoiceLiveSession | null>(null);
-  /** Read-aloud session for typed messages while voice replies are on and no conversation is running. */
-  const speakSessionRef = useRef<VoiceLiveSession | null>(null);
-  /** The reply being spoken sentence by sentence while it streams. */
-  const streamedSpeechRef = useRef<StreamedSpeech | null>(null);
-  const speakStartRef = useRef<Promise<VoiceLiveSession> | null>(null);
+  const {
+    streamedSpeechRef, stopTts, closeSpeakSession, getVoiceVolumeFraction, speechTarget, speaksReplies,
+    startStreamedSpeech, cancelStreamedSpeech, playReply,
+  } = useChatSpeech({ voiceSessionRef, voiceOutputOn, voiceVolume, setAthenaSpeaking, setVoiceError });
   const voiceTranscriptRef = useRef<(mode: VoiceLiveMode, text: string) => void>(() => undefined);
-  useEffect(() => {
-    voiceSessionRef.current?.setVolume(voiceVolume / MAX_VOICE_VOLUME);
-    speakSessionRef.current?.setVolume(voiceVolume / MAX_VOICE_VOLUME);
-  }, [voiceVolume]);
-  useEffect(() => () => {
-    voiceSessionRef.current?.close();
-    speakSessionRef.current?.close();
-  }, []);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const appliedPromptRef = useRef<number | null>(null);
@@ -780,31 +749,6 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isRestoringHistory]);
 
-  // The chat history sidebar is only shown in the standalone window (see JSX
-  // below) — the floating widget stays compact rather than growing a sidebar.
-  function refreshSessionList(): void {
-    if (!standalone) return;
-    void api.listChatSessions().then((result) => {
-      // Titles written before the context marker was kept out of them can
-      // still start with "[Viewing …]"; strip it for display rather than
-      // rewriting stored rows.
-      if (result.success) {
-        setChatSessions(result.data.sessions.map((session) => ({
-          ...session,
-          title: stripContextPrefix(session.title),
-          preview: stripContextPrefix(session.preview),
-        })));
-      }
-    }).catch(() => {
-      // Non-fatal — sidebar just won't update until the next successful load.
-    });
-  }
-
-  useEffect(() => {
-    refreshSessionList();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   // A history load that failed because the sign-in lapsed retries itself once the user is signed in again.
   useEffect(() => {
     if (historyError === null || sessionId === null) return;
@@ -906,101 +850,11 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     e.stopPropagation();
     if (!await confirmDialog('Delete this chat? This cannot be undone.', { title: 'Delete chat', confirmLabel: 'Delete', tone: 'danger' })) return;
     void api.deleteChatSession(id).then(() => {
-      setChatSessions((prev) => prev.filter((s) => s.id !== id));
+      sessionList.remove(id);
       if (id === sessionId) handleNewChat();
     }).catch(() => {
       void alertDialog('Could not delete this chat. Please try again.', { title: 'Delete failed', tone: 'danger' });
     });
-  }
-
-  function stopTts(): void {
-    streamedSpeechRef.current?.silence();
-    voiceSessionRef.current?.stopSpeaking();
-    speakSessionRef.current?.stopSpeaking();
-    setVoiceError(null);
-  }
-
-  function closeSpeakSession(): void {
-    speakStartRef.current = null;
-    const session = speakSessionRef.current;
-    speakSessionRef.current = null;
-    session?.close();
-  }
-
-  function speakSession(): Promise<VoiceLiveSession> {
-    const open = speakSessionRef.current;
-    if (open?.isOpen) return Promise.resolve(open);
-    if (speakStartRef.current) return speakStartRef.current;
-    const session = new VoiceLiveSession('speak', {
-      onSpeakingChange: setAthenaSpeaking,
-      onError: message => { setVoiceError(`Spoken reply stopped. The full reply is still available as text. ${message}`); },
-      onClosed: () => {
-        if (speakSessionRef.current === session) speakSessionRef.current = null;
-        setAthenaSpeaking(false);
-      },
-    }, getVoiceVolumeFraction());
-    const starting = session.start().then(() => {
-      if (speakStartRef.current !== starting) { session.close(); throw new Error('Voice replies were turned off.'); }
-      speakSessionRef.current = session;
-      speakStartRef.current = null;
-      return session;
-    }, (error: unknown) => {
-      if (speakStartRef.current === starting) speakStartRef.current = null;
-      throw error;
-    });
-    speakStartRef.current = starting;
-    return starting;
-  }
-
-  function getVoiceVolumeFraction(): number {
-    return voiceVolume / MAX_VOICE_VOLUME;
-  }
-
-  /** Where Athena's spoken replies go: the open conversation, or the read-aloud session when voice replies are on. */
-  function speechTarget(): Promise<VoiceLiveSession> | null {
-    const conversation = voiceSessionRef.current;
-    if (conversation?.mode === 'conversation' && conversation.isOpen) return Promise.resolve(conversation);
-    if (!voiceOutputOn) return null;
-    return speakSession();
-  }
-
-  function speaksReplies(): boolean {
-    const conversation = voiceSessionRef.current;
-    return (conversation?.mode === 'conversation' && conversation.isOpen) || voiceOutputOn;
-  }
-
-  /** Speaks the reply sentence by sentence as it streams, ready for `playReply` to finish. */
-  function startStreamedSpeech(): StreamedSpeech {
-    streamedSpeechRef.current?.cancel();
-    const speech = new StreamedSpeech({
-      speak: (text, id, pauseMs) => {
-        void speechTarget()?.then(session => { session.speak(text, id, pauseMs); }).catch((error: unknown) => {
-          setVoiceError(`Spoken reply stopped. The full reply is still available as text. ${describeApiError(error)}`);
-        });
-      },
-      cancelFrom: (id) => {
-        voiceSessionRef.current?.cancelFrom(id);
-        speakSessionRef.current?.cancelFrom(id);
-      },
-      heard: (id) => Boolean(voiceSessionRef.current?.hasHeard(id) || speakSessionRef.current?.hasHeard(id)),
-    });
-    streamedSpeechRef.current = speech;
-    return speech;
-  }
-
-  /** Stops the reply being spoken while it streams (the turn failed or was stopped). */
-  function cancelStreamedSpeech(): void {
-    streamedSpeechRef.current?.cancel();
-    streamedSpeechRef.current = null;
-  }
-
-  /** Speaks Athena's finished reply in a conversation, or when voice replies are on; finishes any streamed speech. */
-  function playReply(text: string, approvalsWaiting = 0): void {
-    const note = spokenReply('', approvalsWaiting);
-    const markdown = [text, note].filter(part => part.trim() !== '').join('\n\n');
-    const streamed = streamedSpeechRef.current ?? (speaksReplies() && speechText(markdown) !== '' ? startStreamedSpeech() : null);
-    streamedSpeechRef.current = null;
-    streamed?.finish(markdown);
   }
 
   /** Shows a finished turn's reply (live, or a background task that just finished) and refreshes what it touched. */
@@ -2136,11 +1990,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     try {
       const result = await api.setSessionProject(sessionId, nextProjectId !== '' ? nextProjectId : null);
       if (!result.success) throw new Error(result.error.message);
-      setChatSessions((current) => current.map((session) =>
-        session.id === sessionId
-          ? { ...session, projectId: result.data.projectId }
-          : session,
-      ));
+      sessionList.update(sessionId, { projectId: result.data.projectId });
     } catch (error) {
       setActiveProjectId(previousProjectId);
       setProjectError(error instanceof Error ? error.message : 'Could not update the conversation workstream');
@@ -2540,131 +2390,16 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     void handleProjectChange(nextProjectId);
   }
 
-  const activePersona = getPersona(persona);
-  const PersonaChipIcon = activePersona.Icon;
-  const selectedSkill = skillQuery.data?.skills.find(skill => skill.id === selectedSkillId);
-
   const composerChipBar = (
-    <div className="kh-composer-chips">
-      <ComposerControl label={`Persona: ${activePersona.label}`} icon={<PersonaChipIcon size={16} />} active={persona !== 'general'}>
-      <div className="kh-composer-chip kh-composer-chip--persona" title={`Persona: ${activePersona.description}`}>
-        <PersonaChipIcon size={14} className="kh-composer-chip__icon" />
-        <span className="kh-composer-chip__value">{activePersona.label}</span>
-        <select
-          className="kh-composer-chip__select"
-          aria-label="Athena persona"
-          value={persona}
-          onChange={(event) => { handlePersonaChange(event.target.value as AthenaPersona); }}
-        >
-          {PERSONAS.map((p) => (
-            <option key={p.id} value={p.id}>{p.label}</option>
-          ))}
-        </select>
-      </div>
-      </ComposerControl>
-      <ComposerControl label={`Skill: ${selectedSkill?.config.name ?? (selectedSkillId ? selectedSkillId : 'Automatic')}`} icon={<Idea size={16} />} active={selectedSkillId !== null}>
-        <div className="kh-composer-chip kh-composer-chip--persona">
-          <Idea size={14} className="kh-composer-chip__icon" />
-          <span className="kh-composer-chip__value">{selectedSkill?.config.name ?? (selectedSkillId ? selectedSkillId : 'Automatic skill')}</span>
-          <select className="kh-composer-chip__select" aria-label="Athena skill" value={selectedSkillId ?? ''} disabled={chatMutation.isPending || skillBusy || skillQuery.isLoading || skillQuery.isError}
-            onChange={event => { void handleSkillChange(event.target.value || null); }}>
-            <option value="">Automatic</option>
-            {skillQuery.data?.skills.filter(skill => skill.status === 'active').map(skill => <option key={skill.id} value={skill.id}>{skill.config.name}</option>)}
-          </select>
-        </div>
-      </ComposerControl>
-      {pageContext !== undefined && !isContextDismissed && (
-        <ComposerControl label={`Context: ${pageContext.title}`} icon={<View size={16} />} active>
-        <div className="kh-composer-chip kh-composer-chip--context">
-          <View size={14} className="kh-composer-chip__icon" />
-          <span className="kh-composer-chip__value" title={pageContext.title}>
-            Viewing: {pageContext.title}
-          </span>
-          {pageContext.type !== 'daily reflection' && (
-            <button
-              type="button"
-              className="kh-composer-chip__remove"
-              aria-label="Stop using this page as context"
-              onClick={() => { setDismissedContextKey(pageContextKey); }}
-            >
-              <Close size={12} />
-            </button>
-          )}
-        </div>
-        </ComposerControl>
-      )}
-
-      <ComposerControl label={`Action: ${composerIntent.effectiveAction ? COMPOSER_ACTION_LABELS[composerIntent.effectiveAction] : 'Any action'}`}
-        icon={<Idea size={16} />} active={composerIntent.effectiveAction !== undefined}>
-      <div className={`kh-composer-chip kh-composer-chip--action${composerIntent.effectiveAction === undefined ? ' kh-composer-chip--empty' : ''}${isActionInferred ? ' kh-composer-chip--inferred' : ''}`}
-        title={`Action for this message. Shortcut: start your message with ${COMPOSER_ACTIONS.map((a) => `/${a}`).join(', ')}`}
-      >
-        <Idea size={14} className="kh-composer-chip__icon" />
-        <span className="kh-composer-chip__value">
-          {composerIntent.effectiveAction !== undefined
-            ? COMPOSER_ACTION_LABELS[composerIntent.effectiveAction]
-            : 'Any action'}
-          {isActionInferred && <span className="kh-composer-chip__hint">suggested</span>}
-        </span>
-        <select
-          className="kh-composer-chip__select"
-          aria-label="Action for this message"
-          value={composerIntent.effectiveAction ?? ''}
-          onChange={(event) => {
-            const next = event.target.value;
-            setActionOverride(next === '' ? 'none' : (next as ComposerAction));
-          }}
-        >
-          <option value="">Any action</option>
-          {COMPOSER_ACTIONS.map((action) => (
-            <option key={action} value={action}>{COMPOSER_ACTION_LABELS[action]}</option>
-          ))}
-        </select>
-        {composerIntent.effectiveAction !== undefined && (
-          <button
-            type="button"
-            className="kh-composer-chip__remove"
-            aria-label="Clear action"
-            onClick={() => { setActionOverride('none'); }}
-          >
-            <Close size={12} />
-          </button>
-        )}
-      </div>
-      </ComposerControl>
-
-      {!isNoteLinkedPanel && (
-      <ComposerControl label={`Workstream: ${chipProjectName || 'No workstream'}`} icon={<Notebook size={16} />} active={chipProjectId !== ''}>
-      <div title="Workstream to ground this chat in. Shortcut: type @project anywhere in your message" className={`kh-composer-chip kh-composer-chip--project${chipProjectId === '' ? ' kh-composer-chip--empty' : ''}${isProjectInferred ? ' kh-composer-chip--inferred' : ''}`}>
-        <Notebook size={14} className="kh-composer-chip__icon" />
-        <span className="kh-composer-chip__value">
-          {chipProjectId !== '' ? chipProjectName : 'No workstream'}
-          {isProjectInferred && <span className="kh-composer-chip__hint">suggested</span>}
-        </span>
-        <select
-          className="kh-composer-chip__select"
-          aria-label="Conversation workstream"
-          value={chipProjectId}
-          onChange={(event) => { handleProjectChipChange(event.target.value); }}
-        >
-          <option value="">No workstream</option>
-          <ProjectOptions projects={uploadProjectOptions} selected={chipProjectId} />
-        </select>
-        {chipProjectId !== '' && (
-          <button
-            type="button"
-            className="kh-composer-chip__remove"
-            aria-label="Clear workstream grounding"
-            onClick={() => { handleProjectChipChange(''); }}
-          >
-            <Close size={12} />
-          </button>
-        )}
-      </div>
-      </ComposerControl>
-      )}
-
-    </div>
+    <ChatComposerChips persona={persona} onPersonaChange={handlePersonaChange}
+      skills={skillQuery.data?.skills} selectedSkillId={selectedSkillId}
+      skillDisabled={chatMutation.isPending || skillBusy || skillQuery.isLoading || skillQuery.isError}
+      onSkillChange={id => { void handleSkillChange(id); }}
+      context={pageContext !== undefined && !isContextDismissed ? pageContext : undefined}
+      onDismissContext={() => { setDismissedContextKey(pageContextKey); }}
+      effectiveAction={composerIntent.effectiveAction} actionInferred={isActionInferred} onActionOverride={setActionOverride}
+      showProject={!isNoteLinkedPanel} projectId={chipProjectId} projectName={chipProjectName} projectInferred={isProjectInferred}
+      projectOptions={uploadProjectOptions} onProjectChange={handleProjectChipChange} />
   );
 
   const promptNavigation = promptCount > 1 && (
@@ -2772,14 +2507,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
           onNewChat={handleNewChat}
           newChatDisabled={chatMutation.isPending}
           onDelete={handleDeleteSession}
-          onSessionPatched={(id, patch) => {
-            setChatSessions((prev) => {
-              const next = prev.map((c) => (c.id === id ? { ...c, ...patch } : c));
-              // Pinned chats sort first, then most recent — mirrors the backend order.
-              return next.sort((x, y) => Number(y.pinned === true) - Number(x.pinned === true)
-                || new Date(y.updatedAt).getTime() - new Date(x.updatedAt).getTime());
-            });
-          }}
+          onSessionPatched={sessionList.patch}
           collapsed={isDesktopSidebarCollapsed}
           onToggleCollapsed={() => { setIsDesktopSidebarCollapsed((v) => !v); }}
           isMobile={isMobile}
@@ -2895,90 +2623,13 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
         <JobChatConfirmations sessionId={sessionId} />
         {voiceError !== null && <div className="ai-voice-error" role="alert">{voiceError}</div>}
         {reflectionDate !== null && (
-          <section className={`ai-reflection ai-reflection--${reflectionPhase}`} aria-label="Evening reflection">
-            <div className="ai-reflection__copy">
-              <h2 className="ai-reflection__title">Evening reflection</h2>
-              <p className="ai-reflection__description">
-                Athena won’t respond during your opening brain dump. Choose “I’m done — let’s talk” when you’re ready.
-                Tell her anything you want left out of the Think summary before you finish.
-              </p>
-            </div>
-            {reflectionStatusLoading && <p className="ai-reflection__status" role="status">Checking today’s Daily Insights and meeting status…</p>}
-            {reflectionStatusError !== null && (
-              <div className="ai-reflection__error" role="alert">
-                <span>Could not confirm today’s reflection details: {reflectionStatusError}</span>
-                <Button kind="ghost" size="sm" onClick={() => setReflectionStatusRefresh(value => value + 1)}>Retry</Button>
-              </div>
-            )}
-            {!reflectionStatusLoading && reflectionStatus !== null && !reflectionStatus.dailyInsightsImported && (
-              <p className="ai-reflection__status" role="status">No Daily Insights import is available for today, so Athena won’t start the reflection yet.</p>
-            )}
-            {!reflectionStatusLoading && reflectionStatus !== null && reflectionStatus.meetingInProgress === null && (
-              <div className="ai-reflection__error" role="alert">
-                <span>Meeting status could not be confirmed. Retry when the Daily Insights diary is available.</span>
-                <Button kind="ghost" size="sm" onClick={() => setReflectionStatusRefresh(value => value + 1)}>Retry</Button>
-              </div>
-            )}
-            {!reflectionStatusLoading && reflectionStatus?.dailyInsightsImported && reflectionStatus.plan === null && (
-              <div className="ai-reflection__error" role="alert">
-                <span>The imported plan could not be read. Retry before starting the reflection.</span>
-                <Button kind="ghost" size="sm" onClick={() => setReflectionStatusRefresh(value => value + 1)}>Retry</Button>
-              </div>
-            )}
-            {!reflectionStatusLoading && reflectionStatus?.meetingInProgress === true && (
-              <p className="ai-reflection__status" role="status">A meeting is in progress. The voice reflection will be available when it ends.</p>
-            )}
-            {!reflectionStatusLoading && reflectionStatus?.dailyInsightsImported && reflectionStatus.plan !== null && reflectionStatus.meetingInProgress === false && (
-              <>
-                {reflectionPhase === 'ready' && (
-                  <div className="ai-reflection__actions">
-                    <Button kind="primary" size="sm" className="ai-reflection__primary" onClick={startReflectionDump}>
-                      Start voice brain dump
-                    </Button>
-                  </div>
-                )}
-                {reflectionPhase === 'dump' && (
-                  <>
-                    <p className="ai-reflection__status" role="status">Listening. Your transcript stays on this screen and won’t enter the chat or get a response until you hand it over.</p>
-                    <div className="ai-reflection__transcript" aria-live="polite">
-                      {reflectionTranscript || 'Your transcript will appear here as you speak.'}
-                    </div>
-                    <div className="ai-reflection__actions">
-                      {voiceMode === 'off' && <Button kind="ghost" size="sm" onClick={() => { void startVoice('conversation'); }}>Resume recording</Button>}
-                      <Button kind="primary" size="sm" className="ai-reflection__primary" onClick={handoffReflectionDump}
-                        disabled={chatMutation.isPending || isRestoringHistory || historyError !== null}>
-                        I’m done — let’s talk
-                      </Button>
-                    </div>
-                  </>
-                )}
-                {reflectionPhase === 'conversation' && (
-                  <>
-                    <p className="ai-reflection__status" role="status">
-                      {voiceMode === 'conversation' ? 'Voice conversation is open. Athena will listen and reply aloud.' : 'Your reflection is saved in this chat. Resume voice when you’re ready.'}
-                    </p>
-                    <div className="ai-reflection__actions">
-                      {voiceMode !== 'conversation' && (
-                        <Button kind="primary" size="sm" className="ai-reflection__primary" onClick={resumeReflectionConversation}>
-                          Resume voice conversation
-                        </Button>
-                      )}
-                      <Button kind="ghost" size="sm" onClick={finishReflection}
-                        disabled={chatMutation.isPending || isRestoringHistory || historyError !== null || !messages.some(message => message.role === 'user')}>
-                        Finish reflection and create summary
-                      </Button>
-                    </div>
-                  </>
-                )}
-                {reflectionPhase === 'finishing' && (
-                  <p className="ai-reflection__status" role="status">Athena is preparing your dated summary. Her reply will confirm whether it was saved.</p>
-                )}
-                {reflectionPhase === 'complete' && (
-                  <p className="ai-reflection__status" role="status">The reflection conversation is finished. Review Athena’s reply below for the Think summary link or any reported saving issue.</p>
-                )}
-              </>
-            )}
-          </section>
+          <ChatReflectionPanel phase={reflectionPhase} transcript={reflectionTranscript} status={reflectionStatus}
+            statusLoading={reflectionStatusLoading} statusError={reflectionStatusError} voiceMode={voiceMode}
+            busy={chatMutation.isPending || isRestoringHistory || historyError !== null}
+            hasUserMessage={messages.some(message => message.role === 'user')}
+            onRetryStatus={() => setReflectionStatusRefresh(value => value + 1)}
+            onStart={startReflectionDump} onResumeRecording={() => { void startVoice('conversation'); }}
+            onHandoff={handoffReflectionDump} onResumeConversation={resumeReflectionConversation} onFinish={finishReflection} />
         )}
         {pendingActions.map((action) => (
           <Tile key={action.id} className="ai-action-banner">
@@ -3063,144 +2714,34 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
           )}
           {messages.map((msg, i) => (
             <React.Fragment key={i}>
-            <ChatBubble
-              role={msg.role}
+            <ChatMessageView msg={msg}
               arrivalAt={msg.role === 'user' ? i === lastUserIndex ? promptArrivalAt : null
                 : i === lastAssistantIndex && replyArrival?.complete ? replyArrival.startedAt : null}
-            >
-              {msg.role === 'assistant' && (
-                <div className={`ai-reply-heading${i === lastAssistantIndex && motionPhase === 'writing' ? ' ai-reply-heading--answering' : ''}`} aria-hidden="true">
-                  <span className="ai-reply-heading__mark">
-                    <AthenaRibbon size={20}
-                      mood={i === lastAssistantIndex && motionPhase === 'writing' ? 'answering' : 'resting'}
-                      still={i !== lastAssistantIndex || motionPhase !== 'writing'} />
-                  </span>
-                  <span>{i === lastAssistantIndex && motionPhase === 'writing' ? 'Athena · Answering' : 'Athena'}</span>
-                </div>
-              )}
-              {msg.role === 'user' ? (
-                <div className="ai-bubble-text" data-user-message-id={msg.id}><PeopleMessageText text={msg.content} /></div>
-              ) : (() => {
-                const { text: withImages, bookends } = splitDemoBookends(msg.content);
-                const { text, images } = splitChatImages(withImages);
-                const userMessage = messages.slice(0, i).reverse().find(message => message.role === 'user')?.content ?? '';
-                const htmlSourceRequested = wantsHtmlSource(userMessage, text);
-                return <>
-                  <AnswerText html={renderAssistantMessage(text, { projectNameById, htmlSourceRequested })}
-                    arrivalAt={i === lastAssistantIndex && replyArrival?.complete ? replyArrival.startedAt : null}
-                    onComplete={() => { setRevealingAnswer(false); }} />
-                  {images.map(image => <ChatImageCard key={image.id} image={image} onAddToNote={addImageToNote} />)}
-                  {bookends.map((b, n) => <DemoBookendsCard key={n} bookends={b} />)}
-                </>;
-              })()}
-              {msg.role === 'assistant' && (
-                <details className="ai-reply-details">
-                  <summary className="ai-reply-details__toggle">Response details</summary>
-                  <div className="ai-reply-references">
-                  <ReplyMeta persona={msg.persona} sources={msg.sources} />
-                  {msg.contextUsed !== undefined && sessionId !== null && (
-                    <UsedLine
-                      used={msg.contextUsed}
-                      excluded={excludedIds}
-                      onExclude={source => updateExclusions(api.excludeSource(sessionId, source))}
-                      onInclude={sourceId => updateExclusions(api.includeSource(sessionId, sourceId))}
-                    />
-                  )}
-                  </div>
-                  {msg.id !== undefined && sessionId !== null && modelChoices.length > 0 && !/^(Error:|⏹️|⚠️)/.test(msg.content) && (
-                    <ReplyAlternates
-                      key={`${sessionId}:${msg.id}`}
-                      sessionId={sessionId}
-                      messageId={msg.id}
-                      alternates={alternatesByMessage[msg.id] ?? []}
-                      models={modelChoices}
-                      renderContext={{ projectNameById, htmlSourceRequested: wantsHtmlSource(messages.slice(0, i).reverse().find(message => message.role === 'user')?.content ?? '', msg.content) }}
-                      onAdded={(alt) => { setAlternatesByMessage(current => mergeAlternates(Object.values(current).flat(), [alt])); }}
-                      onUsed={(messageId, content) => {
-                        setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, content } : m)));
-                        loadAlternates(sessionId);
-                      }}
-                    />
-                  )}
-                </details>
-              )}
-              {msg.role === 'assistant' && (msg.noteEdits !== undefined && msg.noteEditsFor !== undefined
-                ? <NoteEditCard edits={msg.noteEdits} noteId={msg.noteEditsFor} result={msg.noteEditResult} />
-                : msg.noteEditResult && <NoteEditReceipt result={msg.noteEditResult} />)}
-              {msg.role === 'assistant' && msg.mapChanges !== undefined && msg.mapChangesFor !== undefined && (
-                <MapChangeCard changes={msg.mapChanges} mapId={msg.mapChangesFor} />
-              )}
-              {msg.role === 'assistant' && msg.localFileWrites !== undefined && (
-                <LocalFileWriteCard writes={msg.localFileWrites} />
-              )}
-              {msg.role === 'assistant' && msg.outputsChanged !== undefined && (
-                <div className="ai-output-chips">
-                  {msg.outputsChanged.map((o) => (
-                    <button
-                      key={`${o.id}-${o.version.toString()}`}
-                      type="button"
-                      className="ai-output-chip"
-                      onClick={() => {
-                        if (standalone && !isMobile) openOutput(o.id);
-                        else if (sessionId !== null) window.open(`/chat?session=${encodeURIComponent(sessionId)}`, '_blank', 'noopener');
-                      }}
-                      title={standalone && !isMobile ? 'Open in the Outputs panel' : 'Open this chat in the full Athena window, where Outputs are shown'}
-                    >
-                      <DocumentIcon size={14} aria-hidden="true" />
-                      {o.version > 1 ? 'Updated' : 'Saved'}: {o.title} · v{o.version}
-                      <span className="ai-output-chip__open">{standalone && !isMobile ? 'Open' : 'Open in Athena'}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-              {msg.role === 'assistant' && msg.memoriesCreated !== undefined && <RememberedNotice memories={msg.memoriesCreated} />}
-              {/* "Continue in Think" under the latest reply, where he is reading — always offered, never guessed. */}
-              {msg.role === 'assistant' && i === lastAssistantIndex && sessionId !== null && !isNoteLinkedPanel && messages.length >= 3
-                && !chatMutation.isPending && !/^(Error:|⏹️|⚠️|📓)/.test(msg.content) && (
-                <div className="ai-reply-think">
-                  <MoveToThink
-                    variant="inline"
-                    sessionId={sessionId}
-                    projectId={activeProjectId}
-                    disabled={isExporting}
-                    onExportSummary={handleExportToThink}
-                  />
-                </div>
-              )}
-              <div className="ai-bubble-footer">
-                {msg.role === 'assistant' && !/^(Error:|⏹️|⚠️)/.test(msg.content) && (
-                  <ReplyFeedback reply={msg.content} persona={msg.persona ?? persona} sessionId={sessionId}
-                    onPositive={() => { emote('happy'); }} />
-                )}
-                <div className="ai-bubble-time" title={formatMessageTime(msg.timestamp)}>
-                  {formatMessageTime(msg.timestamp)}
-                </div>
-                {msg.role === 'assistant' && (
-                  <div className="ai-bubble-actions">
-                    <button
-                      type="button"
-                      className="ai-bubble-action-button"
-                      aria-label={savingResponseIndex === i ? 'Saving to Think' : 'Save response to Think'}
-                      title={savingResponseIndex === i ? 'Saving to Think…' : 'Save response to Think'}
-                      disabled={savingResponseIndex !== null}
-                      onClick={() => { void handleSaveResponseToThink(msg, i); }}
-                    >
-                      {savingResponseIndex === i ? <Checkmark size={14} aria-hidden="true" /> : <Notebook size={14} aria-hidden="true" />}
-                    </button>
-                    <button
-                      type="button"
-                      className="ai-bubble-action-button ai-bubble-copy-button"
-                      aria-label={copiedIndex === i ? 'Copied!' : 'Copy response'}
-                      title={copiedIndex === i ? 'Copied!' : 'Copy response'}
-                      onClick={() => { void handleCopyMessage(msg.content, i); }}
-                    >
-                      {copiedIndex === i ? <Checkmark size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                    </button>
-                  </div>
-                )}
-              </div>
-              {msg.role === 'assistant' && i === lastAssistantIndex && !chatMutation.isPending && responsePresence}
-            </ChatBubble>
+              answering={i === lastAssistantIndex && motionPhase === 'writing'}
+              userMessage={messages.slice(0, i).reverse().find(message => message.role === 'user')?.content ?? ''}
+              projectNameById={projectNameById} sessionId={sessionId} activeProjectId={activeProjectId} persona={persona}
+              excludedIds={excludedIds} modelChoices={modelChoices} alternates={msg.id !== undefined ? alternatesByMessage[msg.id] ?? [] : []}
+              outputsInPanel={standalone && !isMobile}
+              continueInThink={i === lastAssistantIndex && !isNoteLinkedPanel && messages.length >= 3 && !chatMutation.isPending}
+              isExporting={isExporting} saving={savingResponseIndex === i} saveDisabled={savingResponseIndex !== null} copied={copiedIndex === i}
+              presence={i === lastAssistantIndex && !chatMutation.isPending ? responsePresence : null}
+              onRevealComplete={() => { setRevealingAnswer(false); }}
+              onAddImageToNote={addImageToNote}
+              onExcludeSource={source => { if (sessionId !== null) updateExclusions(api.excludeSource(sessionId, source)); }}
+              onIncludeSource={sourceId => { if (sessionId !== null) updateExclusions(api.includeSource(sessionId, sourceId)); }}
+              onAlternateAdded={(alt) => { setAlternatesByMessage(current => mergeAlternates(Object.values(current).flat(), [alt])); }}
+              onAlternateUsed={(messageId, content) => {
+                setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, content } : m)));
+                if (sessionId !== null) loadAlternates(sessionId);
+              }}
+              onOpenOutput={(id) => {
+                if (standalone && !isMobile) openOutput(id);
+                else if (sessionId !== null) window.open(`/chat?session=${encodeURIComponent(sessionId)}`, '_blank', 'noopener');
+              }}
+              onExportSummary={handleExportToThink}
+              onPositiveFeedback={() => { emote('happy'); }}
+              onSave={() => { void handleSaveResponseToThink(msg, i); }}
+              onCopy={() => { void handleCopyMessage(msg.content, i); }} />
             {msg.role === 'assistant' && msg.id && specialistByMessage.get(msg.id)?.map(job => renderSpecialist(job, true))}
             {tasksByMessage.get(i)?.map(renderTaskCard)}
             </React.Fragment>
@@ -3233,65 +2774,12 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
 
         <div className={`ai-composer${motionPhase === 'listening' || motionPhase === 'typing' ? ' ai-composer--asking' : ''}${isRecording ? ' ai-composer--listening' : ''}${voiceMode === 'conversation' ? ' ai-composer--conversation' : ''}`}>
         {compareOpen && <CompareWithPanel onSend={handleCompare} onClose={() => { setCompareOpen(false); }} />}
-        {interruptedTurn !== null && interruptedTurn.sessionId === sessionId && !chatMutation.isPending && (
-          <div className="ai-interrupted" role="status">
-            <span className="ai-interrupted__text">
-              {interruptedTurn.canResend
-                ? 'I lost track of your last request. Check any requested changes before resending it.'
-                : 'I can’t confirm the full request. Check what changed before entering it again.'}
-            </span>
-            <button type="button" className="ai-interrupted__btn" disabled={!interruptedTurn.canResend} onClick={handleResendInterrupted}>Resend</button>
-            <button type="button" className="ai-interrupted__btn ai-interrupted__btn--quiet" onClick={handleDismissInterrupted}>Dismiss</button>
-          </div>
-        )}
-        {uploadProgress && (
-          <div className="ai-upload-progress" role="status">
-            <div className="ai-upload-progress-label">
-              {uploadProgress.startedAt !== undefined
-                ? `Reading the screenshot in detail (usually 15–30s) ${uploadProgress.filename}… ${Math.max(0, Math.round((nowTick - uploadProgress.startedAt) / 1000)).toString()}s`
-                : `Uploading ${uploadProgress.filename}… ${uploadProgress.percent.toString()}%`}
-            </div>
-            <div className="ai-upload-progress-track">
-              <div className="ai-upload-progress-fill" style={{ width: `${uploadProgress.startedAt !== undefined ? Math.min(90, (nowTick - uploadProgress.startedAt) / 300).toString() : uploadProgress.percent.toString()}%` }} />
-            </div>
-          </div>
-        )}
-
-        {pendingFile !== null && uploadProgress === null && (
-          <div className={`ai-pending-file${isChatImage(pendingFile) ? ' ai-pending-file--image' : ''}`} role="status">
-            {pendingImagePreviewUrl !== null && (
-              <img
-                className="ai-pending-file__preview"
-                src={pendingImagePreviewUrl}
-                alt="Pasted image preview"
-              />
-            )}
-            {!isChatImage(pendingFile) && <Attachment size={16} className="ai-pending-file__icon" />}
-            <span className="ai-pending-file__name">{pendingFile.name}</span>
-            <span className="ai-pending-file__hint">
-              {isChatImage(pendingFile) ? 'Ready — ask about the image or send to describe it' : 'Ready — type your question, then send'}
-            </span>
-            {!isChatImage(pendingFile) && <label className="ai-pending-file__project">
-              <span className="ai-pending-file__project-label">Save to</span>
-              <select
-                className="ai-pending-file__project-select"
-                value={uploadProjectId}
-                onChange={(e) => { setUploadProjectId(e.target.value); }}
-                aria-label="Workstream for attached file"
-              >
-                <ProjectOptions projects={uploadProjectOptions} selected={uploadProjectId} />
-              </select>
-            </label>}
-            <button
-              type="button"
-              className="ai-pending-file__remove"
-              aria-label={`Remove ${pendingFile.name}`}
-              onClick={() => { discardPendingFile(); }}
-            >
-              <Close size={14} />
-            </button>
-          </div>
-        )}
+        <ChatComposerNotices
+          interrupted={interruptedTurn !== null && interruptedTurn.sessionId === sessionId && !chatMutation.isPending ? interruptedTurn : null}
+          onResendInterrupted={handleResendInterrupted} onDismissInterrupted={handleDismissInterrupted}
+          uploadProgress={uploadProgress} nowTick={nowTick} pendingFile={pendingFile} pendingImagePreviewUrl={pendingImagePreviewUrl}
+          uploadProjectId={uploadProjectId} projectOptions={uploadProjectOptions} onUploadProjectChange={setUploadProjectId}
+          onDiscardPendingFile={() => { discardPendingFile(); }} />
 
         {historyError !== null && <div className="ai-history-error" role="alert">
           <p>{historyError}</p>

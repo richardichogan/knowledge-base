@@ -8,6 +8,10 @@ import { buildStandingInstructionsBlock } from '../src/ai/athenaMemory.js';
 import { PGlite } from '@electric-sql/pglite';
 import { readFile } from 'node:fs/promises';
 
+// The correction-learning rules are seeded guidance; read the shipped seed as fixture data.
+const guidanceSeeds = new Map([...(await readFile(new URL('../src/db/migrations/218_content_ai_prompt_guidance.sql', import.meta.url), 'utf8'))
+  .matchAll(/\$prompt\$([\s\S]*?)\$prompt\$, 'feature', '([^']+)', 'active'/g)].map(match => [match[2]!, match[1]!]));
+
 test('saved preferences govern relevant work, while liked long replies are optional rather than a conversational template', async () => {
   const db = new Pool();
   const queries: string[] = [];
@@ -87,6 +91,10 @@ test('correction learning pairs user evidence with the preceding reply and only 
   const writes: unknown[][] = [];
   let exchangesQuery = '';
   const query = mock.method(db, 'query', async (sql: string, values?: unknown[]) => {
+    if (sql.includes("scope_type='feature'")) {
+      const content = guidanceSeeds.get(String(values?.[0]));
+      return { rows: content ? [{ content }] : [] };
+    }
     if (sql.includes('FROM ai_chat_messages m')) {
       exchangesQuery = sql;
       return { rows: Array.from({ length: 5 }, () => ({

@@ -440,7 +440,7 @@ export const MemoryPage: React.FC<{ embedded?: boolean; category?: 'memory' | 'i
       {(edits.statusError || edits.leaseError) && <InlineNotification className="memory-notice" kind="error" title="Memory editing is unavailable" subtitle={edits.leaseError ?? edits.statusError ?? ''} lowContrast hideCloseButton />}
       {edits.active && !edits.statusError && <p className="memory-notice" role="status">Editing is paused while Athena is responding. Your draft is preserved.</p>}
       {(adding || editingIds.length > 0 || profileDraft !== null) && <p className="memory-notice" role="status">Drafts are saved locally and synced for recovery. Unsynced changes remain only in this tab. Save or cancel current edits before opening a consolidation review.</p>}
-      {initialFeature && <p className="memory-notice">Editing operational guidance for Discover posting picks. If no guidance is active, its built-in default applies.</p>}
+      {initialFeature && <p className="memory-notice">Editing operational guidance for this feature. Its wording lives only here; if no guidance is active, the feature runs without editorial guidance.</p>}
 
       {!initialFeature && (agents.length > 0 || agentFilter !== '') && (
         <div className="memory-row">

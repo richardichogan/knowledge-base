@@ -81,6 +81,14 @@ export function text(value: unknown, label: string, max: number = JOB_LIMITS.pat
   if (typeof value !== 'string' || value.length > max) throw new ValidationError(`Invalid ${label}.`);
   return value.trim();
 }
+export function revision(value: unknown): number {
+  if (!Number.isInteger(value) || Number(value) < 1) throw new ValidationError('A current job revision is required.');
+  return Number(value);
+}
+export function uuid(value: unknown): string {
+  if (typeof value !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)) throw new ValidationError('Invalid ID.');
+  return value;
+}
 export function parseJob(value: unknown): JobDefinition {
   const v = object(value);
   const name = text(v.name, 'job name', JOB_LIMITS.name);

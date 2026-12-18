@@ -187,12 +187,17 @@ test('countStalled counts refining and spec-ready use cases with no update for N
 
 const SRC = (sourceType: any, title: string, text: string) => ({ sourceType, title, url: null, text });
 
+// The drafting rules and task statements are seeded guidance; read the shipped seed as fixture data.
+const guidanceSeeds = new Map([...(await readFile(new URL('../src/db/migrations/219_work_design_prompt_guidance.sql', import.meta.url), 'utf8'))
+  .matchAll(/\$prompt\$([\s\S]*?)\$prompt\$, 'feature', '([^']+)', 'active'/g)].map(match => [match[2]!, match[1]!]));
+const specGuidance = { rules: guidanceSeeds.get('use-case-spec-rules')!, productTask: guidanceSeeds.get('use-case-product-spec-task')!, imagineTask: guidanceSeeds.get('use-case-imagine-brief-task')! };
+
 test('buildSpecPrompt includes every source type, clips each source and the total, and picks the right template', () => {
   const product = { projectName: 'Imagine', projectDescription: 'Demo platform', projectGoal: '', repo: 'acme/imagine' };
   const long = 'x'.repeat(PER_SOURCE_CHARS + 500);
   const p = buildSpecPrompt({ title: 'Claims', summary: 'Agentic triage', productKind: 'product' }, product, [
     SRC('discover', 'Article', 'summary text'), SRC('spark', 'Idea', long), SRC('note', 'Note', 'note body'), SRC('canvas', 'Flow', 'Diagram: …'),
-  ]);
+      ], specGuidance);
   for (const label of ['Discover item: Article', 'Spark: Idea', 'Think note: Note', 'Canvas: Flow']) assert.ok(p.user.includes(label), label);
   assert.ok(p.user.includes('[… truncated …]'));
   assert.ok(p.user.includes('Repository: acme/imagine') && p.user.includes('Workstream description: Demo platform'));
@@ -200,12 +205,12 @@ test('buildSpecPrompt includes every source type, clips each source and the tota
   assert.ok(p.system.includes('_Not discussed yet._'));
 
   const many = Array.from({ length: 20 }, (_, i) => SRC('spark', `S${i.toString()}`, 'y'.repeat(PER_SOURCE_CHARS)));
-  const big = buildSpecPrompt({ title: 'Claims', summary: '', productKind: 'imagine_demo' }, product, many, imagineTemplate);
+  const big = buildSpecPrompt({ title: 'Claims', summary: '', productKind: 'imagine_demo' }, product, many, specGuidance, imagineTemplate);
   assert.ok(big.user.length < TOTAL_SOURCE_CHARS + 2_000, 'total source text stays within budget');
   assert.match(big.user, /more sources omitted for length/);
   assert.ok(big.system.includes('## 1. Business problem and demonstrable outcome'), 'Imagine uses the demo brief template');
   assert.ok(big.system.includes('a new demo'));
-  const platform = buildSpecPrompt({ title: 'C', summary: '', productKind: 'imagine_platform' }, product, [], imagineTemplate);
+  const platform = buildSpecPrompt({ title: 'C', summary: '', productKind: 'imagine_platform' }, product, [], specGuidance, imagineTemplate);
   assert.ok(platform.system.includes('a platform update'));
   assert.ok(platform.user.includes('(none yet'));
   assert.equal(cleanDraft('```markdown\n# Title: spec\n\n## Summary\nText\n```'), '## Summary\nText');

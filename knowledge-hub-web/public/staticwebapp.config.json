@@ -2,5 +2,8 @@
   "navigationFallback": {
     "rewrite": "/index.html",
     "exclude": ["/assets/*", "/athena/*", "/*.ico", "/*.png", "/*.svg", "/*.json"]
+  },
+  "globalHeaders": {
+    "Content-Security-Policy": "object-src 'none'; base-uri 'self'"
   }
 }

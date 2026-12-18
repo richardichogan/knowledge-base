@@ -4,6 +4,7 @@ import { mock, test } from 'node:test';
 import { Pool } from 'pg';
 import { loadCurrentProjectContext, formatCurrentProjectContext, loadProjectGenerationContext, lockProjectGenerationContext, type CurrentProjectContext } from '../src/ai/projectContext.js';
 import { buildAiContext, assembleMessages } from '../src/ai/contextBuilder.js';
+import { chatCoreGuidance } from './fixtures/chatCoreGuidance.js';
 import { executeToolCall } from '../src/ai/chatTools.js';
 import { describeToolActivity } from '../src/ai/turnActivity.js';
 import { retrieveRagItems } from '../src/ai/ragRetriever.js';
@@ -34,7 +35,7 @@ test('actual per-turn context contains all saved project metadata and reflects e
     if (sql.includes("kind = 'profile'")) return { rows: [{ content: 'User profile', status: 'active' }] };
     return { rows: [] };
   });
-  const first = await buildAiContext(db, 'hello', [], 'same-session', 'general');
+  const first = await buildAiContext(db, 'hello', [], 'same-session', 'general', undefined, chatCoreGuidance());
   for (const value of [project.goal, project.role, project.ownership, project.startDate!, project.targetEndDate!, output,
     project.lifecycleState, project.importance, project.icaDocumentCollectionName, project.githubRepos[0]!]) {
     assert.ok(first.projectContext.includes(value), value);

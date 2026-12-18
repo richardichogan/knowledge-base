@@ -1,0 +1,47 @@
+import type { Pool } from 'pg';
+
+/** Raw mapped GitHub activity row returned by the Today activity SQL query. */
+export interface GitHubActivityRow {
+  id: string;
+  source: string;
+  title: string;
+  summary: string | null;
+  published_at: string;
+  url: string | null;
+  metadata: Record<string, unknown> | null;
+  repo_full_name: string;
+  project_tag_id: string;
+  project_tag_name: string;
+}
+
+/** Today GitHub card payload with mapping-existence flag and filtered items. */
+export interface TodayGitHubActivityResponse {
+  hasMappings: boolean;
+  items: GitHubActivityRow[];
+}
+
+/**
+ * Mapped GitHub commits + PRs for the Today card, grouped later by the frontend.
+ * Unmapped repos are excluded by the JOIN against repo_project_mappings.
+ */
+export async function readTodayGitHubActivity(db: Pool): Promise<TodayGitHubActivityResponse> {
+  const mappingCountResult = await db.query<{ count: string }>(
+    `SELECT COUNT(*) AS count FROM repo_project_mappings`,
+  );
+  const hasMappings = Number(mappingCountResult.rows[0]?.count ?? '0') > 0;
+  if (!hasMappings) return { hasMappings: false, items: [] };
+
+  const result = await db.query<GitHubActivityRow>(
+    `SELECT ci.id, ci.source, ci.title, ci.summary, ci.published_at, ci.url, ci.metadata,
+                COALESCE(ci.metadata->>'repo', '') AS repo_full_name,
+                rpm.project_tag_id, t.name AS project_tag_name
+         FROM content_items ci
+         JOIN repo_project_mappings rpm
+           ON LOWER(rpm.repo_full_name) = LOWER(COALESCE(ci.metadata->>'repo', ''))
+         JOIN tags t ON t.id = rpm.project_tag_id
+         WHERE ci.source IN ('github-commit', 'github-pr')
+         ORDER BY ci.published_at DESC
+         LIMIT 80`,
+  );
+  return { hasMappings: true, items: result.rows };
+}

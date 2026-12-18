@@ -3,7 +3,9 @@ import { Router } from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { getDb } from '../db/db.js';
 import { summariseSession, formatSessionForThink, summarizeNoteContent } from '../ai/conversationService.js';
-import { getOrCreateSessionHistory, toConversationMessages, listSessions, deleteSession, getSessionPersona, setSessionPersona, getSessionProjectId, setSessionProjectId, getSessionIdForNote, linkSessionToNote, getSessionIdForItem, ITEM_KEY_PATTERN, renameSession, setSessionPinned, searchSessions, dismissInterruptedTurn, setNoteEditReceipt, parseNoteEditReceipt } from '../ai/chatSessionStore.js';
+import { getOrCreateSessionHistory, toConversationMessages, listSessions, deleteSession, getSessionPersona, setSessionPersona, getSessionProjectId, setSessionProjectId, getSessionIdForNote, getSessionIdForItem, ITEM_KEY_PATTERN, renameSession, setSessionPinned, searchSessions, dismissInterruptedTurn, setNoteEditReceipt, parseNoteEditReceipt } from '../ai/chatSessionStore.js';
+import { moveSessionToNote } from '../ai/chatNoteLink.js';
+import { usageByFeature } from '../ai/usageSummary.js';
 import { proposeWriteAction, confirmWriteAction, cancelWriteAction } from '../ai/writeActionService.js';
 import { textToBlocks } from '../ai/chatTools.js';
 import { draftSpecFromSession } from '../ai/specDraft.js';
@@ -65,22 +67,7 @@ router.get('/usage-summary', (req: Request, res: Response, next: NextFunction): 
   void (async (): Promise<void> => {
     try {
       const days = Math.min(Math.max(Number(req.query['days']) || DEFAULT_USAGE_DAYS, 1), MAX_USAGE_DAYS);
-      const { rows } = await getDb().query(
-        `SELECT feature, slot, deployment,
-                COUNT(*)::int AS calls,
-                COUNT(*) FILTER (WHERE NOT ok)::int AS failures,
-                SUM(prompt_tokens)::bigint AS prompt_tokens,
-                SUM(cached_tokens)::bigint AS cached_tokens,
-                SUM(completion_tokens)::bigint AS completion_tokens,
-                SUM(reasoning_tokens)::bigint AS reasoning_tokens,
-                ROUND(AVG(prompt_tokens))::int AS avg_prompt,
-                ROUND(AVG(duration_ms))::int AS avg_ms
-           FROM ai_usage_log
-          WHERE at > now() - ($1::int * interval '1 day') AND environment = 'prod'
-          GROUP BY feature, slot, deployment
-          ORDER BY SUM(prompt_tokens + completion_tokens) DESC`,
-        [days],
-      );
+      const rows = await usageByFeature(getDb(), days);
       const body: ApiSuccess<{ days: number; rows: unknown[] }> = { success: true, data: { days, rows } };
       res.json(body);
     } catch (err) {
@@ -565,22 +552,9 @@ router.post('/session/:sessionId/link-note', (req: Request, res: Response, next:
       const { sessionId } = req.params as { sessionId: string };
       const { noteId, title } = req.body as { noteId?: string; title?: string };
       if (typeof noteId !== 'string' || noteId.trim() === '') throw new ValidationError('noteId required', { noteId: 'required' });
-      const db = getDb();
-      await linkSessionToNote(db, sessionId, noteId.trim());
       const noteTitle = typeof title === 'string' && title.trim() !== '' ? title.trim() : 'the new note';
-      const tasks = await db.query<{ task_id: string }>(`SELECT task_id::text FROM task_links WHERE target_type = 'chat' AND target_id = $1`, [sessionId]);
-      for (const t of tasks.rows) {
-        await db.query(
-          `INSERT INTO task_links (task_id, target_type, target_id, target_title, target_url) VALUES ($1, 'note', $2, $3, $4)
-           ON CONFLICT (task_id, target_type, target_id) DO NOTHING`,
-          [t.task_id, noteId.trim(), noteTitle, `/think?noteId=${noteId.trim()}`],
-        );
-      }
-      await db.query(
-        `INSERT INTO ai_chat_messages (session_id, role, content, persona, sources) VALUES ($1, 'assistant', $2, $3, $4)`,
-        [sessionId, `📓 This conversation now lives with the note **${noteTitle}** in Think — open the note and we carry on there, with everything discussed so far.`, await getSessionPersona(db, sessionId), ['moved_to_note']],
-      );
-      res.json({ success: true, data: { linkedTasks: tasks.rows.length } });
+      const linkedTasks = await moveSessionToNote(getDb(), sessionId, noteId.trim(), noteTitle);
+      res.json({ success: true, data: { linkedTasks } });
     } catch (err) {
       next(err);
     }

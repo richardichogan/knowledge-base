@@ -15,6 +15,7 @@ import { discoverRankSql, MICROSOFT_AI_PRIORITY } from '../src/integrations/cms/
 import { availableDestinationsSql } from '../src/services/discoverPublishingAvailability.js';
 import { getDiscoverPicks } from '../src/services/discoverPicks.js';
 import { publishingAvailabilitySchema } from './discover-availability-fixture.js';
+import { operationsGuidanceDb } from './fixtures/operationsKnowledgeGuidance.js';
 import type { Pool } from 'pg';
 
 test('publishing availability distinguishes destinations and requires evidence', async () => {
@@ -195,8 +196,8 @@ test('learned source factor rewards kept sources, penalises only down-voted ones
   } finally { await db.close(); }
 });
 
-test('editorial brief prioritises Microsoft publishing relevance without blanket vendor scores', () => {
-  const prompt = buildRelevanceSystemPrompt([]);
+test('editorial brief prioritises Microsoft publishing relevance without blanket vendor scores', async () => {
+  const prompt = await buildRelevanceSystemPrompt([], operationsGuidanceDb);
   assert.match(prompt, /Microsoft first, not Microsoft only/);
   assert.match(prompt, /AWS, Google Cloud\/GCP, Cloudflare or OpenAI/);
   assert.match(prompt, /Competitor and wider ecosystem stories can still outrank Microsoft stories/);

@@ -9,7 +9,7 @@ import { syncAllNodes, syncNodeBatch } from '../src/services/nodeService.js';
 import { createSpark, deleteSpark } from '../src/services/sparkService.js';
 import { connectionCheckDue, CONNECTION_CHECK_INTERVAL_MS } from '../src/sync/scheduler.js';
 import { isConnectionCheckInProgress } from '../src/sync/connectionWork.js';
-import { connectionEdgesSql } from '../src/routes/connectionRoutes.js';
+import { connectionEdgesSql } from '../src/services/connectionGraph.js';
 
 test('connection URLs preserve canonical UUID, legacy reference and node-type matching', async () => {
   const db = new PGlite();

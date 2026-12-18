@@ -3,6 +3,7 @@ import { parseTavilySearch } from './digestWebSearch.js';
 import { callTavilyMcpTool, getTavilyMcpTools, isTavilyEnabled } from './tavilyMcpClient.js';
 import { callLearnMcpTool } from './learnMcpClient.js';
 import { getFoundryClient, type LlmJsonSchema } from './foundryClient.js';
+import { promptGuidance } from './operationalGuidance.js';
 import { HTTP_STATUS, MS_PER_HOUR, MS_PER_MINUTE } from '../config/constants.js';
 import { env } from '../config/env.js';
 
@@ -313,8 +314,9 @@ const CHOICE_SCHEMA: LlmJsonSchema = {
 /** A light model picks which verified page does the job the broken link was meant to do, or none. */
 async function chooseWithModel(target: LinkTarget, candidates: Array<LinkCandidate & { title: string }>, signal?: AbortSignal): Promise<string | null> {
   const list = candidates.map((c, index) => ({ index, url: c.url, title: c.title, snippet: (c.snippet ?? '').slice(0, CONTEXT_CHARS) }));
+  const system = [await promptGuidance('broken-link-replacement'), 'Reply as JSON {"choice": index or -1, "reason": short}.'].filter(Boolean).join(' ');
   const reply = await getFoundryClient('link-finder').chat('light', [
-    { role: 'system', content: 'You replace a broken web link. Every candidate below has been opened and works. Pick the candidate that takes the reader to the same thing the broken link promised (same task, page or resource, same organisation), judging by the link text, its sentence and the broken address. A sign-in page for the right portal is acceptable. Prefer the official page about that specific task over a general landing, news or index page. If none clearly does that job, answer -1. Never pick a loosely related page. Reply as JSON {"choice": index or -1, "reason": short}.' },
+    { role: 'system', content: system },
     { role: 'user', content: JSON.stringify({ brokenLink: target.url, linkText: target.label, sentence: target.context, candidates: list }) },
   ], CHOOSER_TOKENS, CHOOSER_TIMEOUT_MS, signal, CHOICE_SCHEMA);
   const parsed = JSON.parse(reply) as { choice?: unknown };

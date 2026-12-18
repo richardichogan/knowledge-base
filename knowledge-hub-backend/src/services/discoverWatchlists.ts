@@ -267,10 +267,12 @@ async function monitoringProjectContext(db: Pool, config: WatchlistInput): Promi
 
 export type WatchAnalyzer = (config: WatchlistInput, evidence: WatchEvidence[], previous: unknown, projects?: WatchProjectContext[]) => Promise<WatchAnalysis>;
 export const analyzeWatchEvidence: WatchAnalyzer = async (config, evidence, previous, projects = []) => {
-  const guidance = await promptGuidance('competitor-watch-report');
+  const [guidance, task, impactComparison, relevanceRubric, changeKinds] = await Promise.all([
+    promptGuidance('competitor-watch-report'), promptGuidance('competitor-watch-task'), promptGuidance('competitor-watch-impact-comparison'),
+    promptGuidance('competitor-watch-relevance-rubric'), promptGuidance('competitor-watch-change-kinds'),
+  ]);
   const messages: ConversationMessage[] = [
-    { role: 'system', content: `${guidance ? `${guidance}\n` : ''}Report what the monitored competitors are doing, in which fields, Microsoft's involvement, and impact on the user's current workstreams.
-Use the supplied current workstream information and workstream source excerpts as private context, alongside any explicit comparison text and previous dated observations.
+    { role: 'system', content: `${guidance ? `${guidance}\n` : ''}${task}
 Return ONLY JSON: {"summary":"...","findings":[{"entity":"exact configured name","criterion":"exact configured criterion",
 "kind":"positioning|announced-capability|documented-availability|customer-outcome","changed":"what changed",
 "headline":"concise factual signal headline, maximum 160 characters; no newly observed prefix",
@@ -287,17 +289,15 @@ Every summary claim must be supported by the returned findings and their citatio
 The evidence highlight is a sourced fact, not interpretation. Its citations and watch signal citations must be subsets of the finding's evidenceIds.
 Microsoft involvement requires explicit evidence in the cited competitor sources. A general Microsoft partnership is not proof of Microsoft's involvement in this specific activity.
 Do not infer involvement from AI terminology, Azure-compatible technology or the monitoring question.
-For workstream impact, compare actual capabilities and goals from supplied workstream context, not just names or broad AI themes.
+${impactComparison}
 Assess each supplied workstream at least once across the report, against the most pertinent finding. Do not repeat every workstream on every finding; include other workstream/finding intersections only when material. Lack of impact is a valid assessment, not a reason to manufacture relevance. If there are no meaningful developments, return empty findings rather than create findings to assess workstreams. Omit relationship when there is no supported overlap question; never misuse insufficient-context to mean no overlap.
 Use concise wording throughout to fit the existing output budget: headline under 120 characters, summary under 1000 characters, short reasons and watch signals; no repeated boilerplate.
-Use confirmed-overlap only when both competitor and workstream source material establish the same capability.
-Use possible-relevance for reasoned but unconfirmed implications, and insufficient-context when a plausible connection cannot be assessed.
-Relevance is material impact, separate from relationship/overlap certainty: high means direct material implications for the workstream's goals; medium means a specific meaningful intersection; low means limited evidenced overlap; no-material-impact means sufficient context supports no meaningful intersection; insufficient-evidence means context/evidence cannot support an assessment. Never use low or no-material-impact for missing information. Explain WHY using supplied workstream details and competitor evidence, not broad AI themes.
+${relevanceRubric}
 Describe differentiation only when workstream and competitor sources support it; an absent competitor claim is not proof they lack a capability.
 If workstream information is too limited to establish impact, say so; never invent workstream capabilities.
 Only meaningful, supported changes answering the question belong in findings. Empty findings is valid.
 The summary must only describe the findings or the bounded absence of meaningful change, not introduce uncited claims.
-Distinguish new wording/positioning from announced functionality, documented availability, and reported customer outcomes.
+${changeKinds}
 An announcement is not proof of availability or outcomes. Never invent pricing, availability, customer results, or prior positions.
 Observation in this review is NOT proof of publication/event recency. The UI labels observation dates separately. Do not prefix headlines with "newly observed"; retain first-observation limits in changed/uncertainty where needed. Never say new/recent/latest unless cited publication/event evidence supports that chronology.
 Syndicated copies represent one event, NOT independent corroboration. Evidence excerpts may be partial.

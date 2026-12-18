@@ -8,6 +8,7 @@ import { getPublishingPicks } from '../publishing/picks.js';
 import { proactiveOverview } from './proactive.js';
 import { listDrafts } from '../work/workContent.js';
 import { getFoundryClient } from '../ai/foundryClient.js';
+import { promptGuidance } from '../ai/operationalGuidance.js';
 import { convertOpenDecision } from './scorecard.js';
 import { recordTaskEdit } from '../work/taskEditActivity.js';
 import { ValidationError } from '../types/errors.js';
@@ -48,7 +49,7 @@ async function guessWaitingOn(tasks: Array<{ id: string; title: string; body: st
   if (todo.length === 0) return out;
   try {
     const raw = await getFoundryClient('waiting-on').chat('light', [
-      { role: 'system', content: 'For each task the user has marked as waiting, name the person, team or organisation the user is most likely waiting on, using only evidence in the task text and notes. Return ONLY JSON {"guesses":[{"id":"…","who":"name or null"}]}. Use null when there is no evidence. Keep names short (e.g. "Sam Smith", "Microsoft legal").' },
+      { role: 'system', content: [await promptGuidance('waiting-on-guess'), 'Return ONLY JSON {"guesses":[{"id":"…","who":"name or null"}]}. Use null when there is no evidence. Keep names short (e.g. "Sam Smith", "Microsoft legal").'].filter(Boolean).join(' ') },
       { role: 'user', content: todo.map(t => `id: ${t.id}\ntitle: ${t.title}\nbody: ${clip(t.body, DECISION_LIMITS.taskContextChars)}\nnotes: ${clip(t.notes, DECISION_LIMITS.taskContextChars)}`).join('\n\n---\n\n') },
     ], DECISION_LIMITS.guessTokens);
     const parsed = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) as { guesses?: Array<{ id?: unknown; who?: unknown }> };

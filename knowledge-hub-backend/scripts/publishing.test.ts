@@ -1571,7 +1571,7 @@ test('there are no daily caps and spacing is only a planning guideline', () => {
   assert.equal(spacingConflict(history.map(d => ({ ...d, identity: `podcast:${d.identity}` })), 'bluesky', now), false);
 });
 test('manual Discover posts bypass interval pacing while preserving duplicate and uncertain-delivery protection', async () => {
-  const route = await readFile(new URL('../src/routes/discover.ts', import.meta.url), 'utf8');
+  const route = await readFile(new URL('../src/services/discoverPublishing.ts', import.meta.url), 'utf8');
   assert.match(route, /deliver\(db, 'linkedin', memberId, \{ identity: `discover:\$\{id\}`, independentSchedule: true \}/);
   assert.match(route, /deliver\(db, 'bluesky', destinationAccount\('bluesky'\), \{ identity: `discover:\$\{id\}`, independentSchedule: true \}/);
   const f = await publishingFixture();

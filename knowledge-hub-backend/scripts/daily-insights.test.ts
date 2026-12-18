@@ -11,6 +11,8 @@ import { AiError, AiOutputLimitError, AiTimeoutError } from '../src/types/errors
 import { dailyInsightsStage, reviewDailyTaskDuplicates, type DailyInsightsStageStore } from '../src/services/dailyInsightsStages.js';
 import { dailyInsightsStageStore } from '../src/services/dailyInsightsImport.js';
 import { setOwnerProfileForTests } from '../src/config/ownerProfile.js';
+import { getDb } from '../src/db/db.js';
+import { useOperationsGuidance } from './fixtures/operationsKnowledgeGuidance.js';
 
 before(() => setOwnerProfileForTests({ name: 'Alex Morgan', firstName: 'Alex' }));
 after(() => setOwnerProfileForTests());
@@ -560,6 +562,7 @@ test('matches existing manual task regardless of punctuation and does not overwr
 });
 
 test('semantic duplicate review includes every column, completed work and rejected or archived tasks without changing originals', async context => {
+  useOperationsGuidance(context, getDb());
   const states = ['inbox', 'backlog', 'in-progress', 'waiting', 'completed'];
   for (const status of states) {
     for (const archived of [false, true]) {

@@ -46,7 +46,7 @@ import { buildDecisionsBlock } from './chatDecisions.js';
 import { buildScreensBlock } from './chatScreens.js';
 import type { LlmMessage, LlmToolChoice } from './foundryClient.js';
 import type { NoteEditTurnState, ToolImages } from './chatTools.js';
-import { buildAiContext, assembleMessages, assembleSmallTalkMessages, loadChatGuidance, chatGuidanceText } from './contextBuilder.js';
+import { buildAiContext, assembleMessages, assembleSmallTalkMessages, loadChatGuidance, chatGuidanceText, type ChatGuidance } from './contextBuilder.js';
 import type { ChatPromptId } from './promptGuidance/chat.js';
 import { getToolDefinitions } from './chatToolDefinitions.js';
 import { executeToolCall, loadNoteBlocks } from './chatTools.js';
@@ -191,16 +191,14 @@ export interface TurnHooks {
   turnId?: string;
 }
 
-const SPOKEN_REPLY_NOTE = '## This reply will be spoken aloud (this governs its shape)\n' +
-  'The user is talking with you by voice, so this is a conversation, not a written answer. Reply the way you would ' +
-  'speak across a table: usually two to four sentences, roughly 40 to 90 words, unless the user asks for depth or a deliverable. ' +
-  'Open with your actual reaction or view in the first sentence: no preamble, no restating what the user just said. Use ' +
-  'contractions, plain words and varied rhythm, and let your personality show where it fits: curiosity, enthusiasm, ' +
-  'a dry aside, a firm opinion. No bold, headings, bullet points, numbered options or memo structure, and no menu of ' +
-  'choices: pick one and say why, or ask one question. A caveat earns one short mention, only when it changes what the user ' +
-  'should do; do not repeat qualifications already established in this conversation. Start a new paragraph only for a ' +
-  'genuine change of thought. Evidence rules are unchanged: never present something unverified as fact, and content ' +
-  'the user needs to read (a requested draft, spec or list) can still be written normally.';
+/** The spoken-reply shape comes from editable guidance; the evidence boundary stays in code. */
+function spokenReplyNote(guidance: ChatGuidance): string {
+  return '## This reply will be spoken aloud (this governs its shape)\n' + [
+    guidance['chat-spoken-reply']?.trim() ?? '',
+    'Evidence rules are unchanged: never present something unverified as fact, and content ' +
+      'the user needs to read (a requested draft, spec or list) can still be written normally.',
+  ].filter(Boolean).join(' ');
+}
 
 const SPOKEN_CATALOGUE_DESCRIPTION_CHARS = 90;
 
@@ -318,7 +316,7 @@ async function smallTalkTurn(
     ? 'Earlier assistant replies and the ordinary rolling summary were withheld because sources are excluded. Older user turns containing embedded documents may also be withheld when the message cannot be separated safely; do not assume you have seen them.' : '';
   const clientBuildContext = hooks.loadedWebBuild === undefined ? undefined
     : `The browser reports its loaded Athena web build as ${hooks.loadedWebBuild}. This identifies the loaded frontend, not the latest deployment or the backend.`;
-  const messages: LlmMessage[] = assembleSmallTalkMessages(safeHistory, userMessage, persona, [standingBlock, skills, excludedHistoryNotice, clientBuildContext, hooks.spokenReply === true ? SPOKEN_REPLY_NOTE : ''].filter(Boolean).join('\n\n'), `Current UK date: ${ukClock().day}.`, chatGuidance)
+  const messages: LlmMessage[] = assembleSmallTalkMessages(safeHistory, userMessage, persona, [standingBlock, skills, excludedHistoryNotice, clientBuildContext, hooks.spokenReply === true ? spokenReplyNote(chatGuidance) : ''].filter(Boolean).join('\n\n'), `Current UK date: ${ukClock().day}.`, chatGuidance)
     .map((m) => ({ role: m.role, content: m.content }) as LlmMessage);
   const client = getFoundryClient('chat').scoped({ persona, sessionId });
   const maxTokens = model === 'reasoning' ? AI_REASONING_MODEL_MAX_TOKENS : AI_CHAT_MAX_TOKENS;
@@ -445,7 +443,8 @@ async function conversationTurn(
       return null;
     })
     : null;
-  const context = await withTurnSpan('context.build', 'context', () => buildAiContext(db, userMessage, history, sessionId, persona, routing));
+  const chatGuidance = await loadChatGuidance(db);
+  const context = await withTurnSpan('context.build', 'context', () => buildAiContext(db, userMessage, history, sessionId, persona, routing, chatGuidance));
   hooks.signal?.throwIfAborted();
   // "Don't use this" items stay out of auto-retrieval and search results for this chat.
   const exclusionsFailed = false;
@@ -607,7 +606,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   // stable prefix can be served from the prompt cache; the spoken-reply note goes last, where it carries most weight.
   const clientBuildContext = hooks.loadedWebBuild === undefined ? undefined
     : `The browser reports its loaded Athena web build as ${hooks.loadedWebBuild}. This identifies the loaded frontend, not the latest deployment or the backend.`;
-  const volatileExtras = [hooks.referenceBlock ?? '', clientBuildContext, dateBlock, decisionsBlock, hooks.spokenReply === true ? SPOKEN_REPLY_NOTE : ''].filter((b) => b !== '').join('\n\n---\n\n');
+  const volatileExtras = [hooks.referenceBlock ?? '', clientBuildContext, dateBlock, decisionsBlock, hooks.spokenReply === true ? spokenReplyNote(chatGuidance) : ''].filter((b) => b !== '').join('\n\n---\n\n');
   const systemExtras = [RETRIEVAL_DICTIONARY, topicShift, reviewBlock, pageExcluded ? '' : designBlock, pageExcluded ? '' : podcastBlock, pageExcluded ? '' : actionBlock, pageIdentity, hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? NO_OUTPUTS_PANEL_NOTE : '', standingBlock, skillContext, peopleBlock, mapBlock, insightsBlock, attachmentsBlock, outputsBlock, screensBlock, sheetsBlock, localFilesPrompt(localFolders), excludedHistoryNotice].filter((b) => b !== '').join('\n\n---\n\n');
   const safeHistory = scrubExcludedHistory(history, excluded);
   let scriptBrief: ConversationMessage[] = [];
@@ -630,7 +629,6 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     toolContext.allowStructuralNoteEdits = allowsStructuralNoteEdits(userMessage);
     toolContext.allowDeleteScriptSection = allowsScriptSectionDeletion(userMessage);
   }
-  const chatGuidance = await loadChatGuidance(db);
   const baseMessages = await assembleMessages(context, writingHistory, userMessage, persona, pageExcluded ? undefined : pageContext, systemExtras, chatGuidance);
   hooks.signal?.throwIfAborted();
   const messages: LlmMessage[] = baseMessages.map((m) => ({ role: m.role, content: m.content }) as LlmMessage);
@@ -1903,6 +1901,11 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   return unfinished();
 }
 
+/** One loaded chat guidance entry, trimmed; '' when it is empty, deleted or unreadable. */
+function guidanceText(guidance: ChatGuidance, id: ChatPromptId): string {
+  return guidance[id]?.trim() ?? '';
+}
+
 /**
  * Generates a short on-demand summary of a note's content, shown as a
  * "summary card" in the Think-embedded Athena panel when the user switches
@@ -1915,14 +1918,12 @@ export async function summarizeNoteContent(title: string, content: string): Prom
   const trimmed = content.length > NOTE_SUMMARY_CONTENT_CHAR_LIMIT
     ? `${content.slice(0, NOTE_SUMMARY_CONTENT_CHAR_LIMIT)}\n\n[truncated]`
     : content;
+  const summaryGuidance = await loadChatGuidance(undefined, ['chat-note-summary-role', 'chat-note-summary']);
   const messages: ConversationMessage[] = [
     {
       role: 'system',
-      content: [
-        'You summarise a note from a personal knowledge hub so its owner can quickly see what it covers ' +
-          'before deciding what to ask about it.',
-        await chatGuidanceText('chat-note-summary'),
-      ].filter((line) => line !== '').join(' '),
+      content: [guidanceText(summaryGuidance, 'chat-note-summary-role'), guidanceText(summaryGuidance, 'chat-note-summary')]
+        .filter((line) => line !== '').join(' '),
     },
     {
       role: 'user',
@@ -1945,10 +1946,10 @@ export async function generateSessionTitle(userMessage: string, reply: string): 
     [
       {
         role: 'system',
-        content:
-          'Write a 3 to 6 word title for this chat, in sentence case, naming its actual topic. ' +
-          'No quotes, no trailing punctuation, no words like "chat" or "conversation". ' +
+        content: [
+          await chatGuidanceText('chat-session-title'),
           'If it is only a greeting with no topic, reply with exactly: Quick check-in',
+        ].filter(Boolean).join(' '),
       },
       { role: 'user', content: `User: ${userMessage.slice(0, TITLE_SOURCE_CHARS)}\n\nAssistant: ${reply.slice(0, TITLE_SOURCE_CHARS)}` },
     ],
@@ -1964,10 +1965,11 @@ export async function summariseSession(
   history: ConversationMessage[],
 ): Promise<string> {
   const client = getFoundryClient('chat-summary');
+  const summaryGuidance = await loadChatGuidance(undefined, ['chat-session-summary-role', 'chat-session-summary']);
   const messages: ConversationMessage[] = [
     {
       role: 'system',
-      content: ['You are summarising a knowledge hub session.', await chatGuidanceText('chat-session-summary')]
+      content: [guidanceText(summaryGuidance, 'chat-session-summary-role'), guidanceText(summaryGuidance, 'chat-session-summary')]
         .filter((line) => line !== '').join(' '),
     },
     {
@@ -1998,13 +2000,10 @@ export async function rollUpConversationSummary(
   const messages: ConversationMessage[] = [
     {
       role: 'system',
-      content:
-        'Fold the given older messages into a single short rolling summary of this ongoing conversation. ' +
-        'Use concise plain prose to capture the relevant discussion, decisions, created work and open questions. ' +
-        'Preserve user corrections and constraints, explicit source identities and provenance, and unresolved uncertainty. ' +
-        'Distinguish proposals and assistant claims from confirmed decisions or verified facts. ' +
-        'If a previous summary is given, merge it with the new messages; retain important context and clarify what has been superseded. ' +
+      content: [
+        await chatGuidanceText('chat-rolling-summary'),
         'Do not invent missing facts or imply that a summary is the complete original conversation.',
+      ].filter(Boolean).join(' '),
     },
     {
       role: 'user',
@@ -2043,13 +2042,15 @@ export async function formatSessionForThink(
 ): Promise<{ title: string; bodyMarkdown: string }> {
   const client = getFoundryClient('chat-to-think');
   const exportId = EXPORT_GUIDANCE_IDS[persona ?? 'general'] ?? 'chat-export-general';
-  const framing = (await chatGuidanceText(exportId)) || (await chatGuidanceText('chat-export-general'));
+  const exportGuidance = await loadChatGuidance(undefined, ['chat-export-role', exportId, 'chat-export-general']);
+  const role = guidanceText(exportGuidance, 'chat-export-role');
+  const framing = guidanceText(exportGuidance, exportId) || guidanceText(exportGuidance, 'chat-export-general');
 
   const messages: ConversationMessage[] = [
     {
       role: 'system',
       content: [
-        'You turn an Athena chat transcript into a well-formatted note for the Knowledge Hub "Think" library.',
+        ...(role !== '' ? [role] : []),
         ...(framing !== '' ? [framing] : []),
         'Respond in EXACTLY this format, nothing else:',
         'TITLE: <a short, specific title, no quotes>',

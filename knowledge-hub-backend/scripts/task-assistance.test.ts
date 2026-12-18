@@ -11,6 +11,14 @@ import { parseTaskAssistanceReview, requireCurrentTaskDirection, requireTaskAssi
 import { parseTaskDraftCheckpoint, retainTaskSourceEvidence, saveTaskDraft, type TaskSourceEvidence } from '../src/work/taskAssistanceDraft.js';
 import { withAgentAttempt } from '../src/agents/attempt.js';
 
+// Moved prompt wording is seeded guidance; read the shipped seed as fixture data.
+async function seededGuidance(id: string): Promise<string> {
+  const sql = await readFile(new URL('../src/db/migrations/219_work_design_prompt_guidance.sql', import.meta.url), 'utf8');
+  const seed = [...sql.matchAll(/\$prompt\$([\s\S]*?)\$prompt\$, 'feature', '([^']+)', 'active'/g)].find(match => match[2] === id)?.[1];
+  assert.ok(seed, `${id} is seeded`);
+  return seed;
+}
+
 const proposal = {
   kind: 'research', summary: 'Compare First Mate with Athena', approach: 'Verify the repository and read architecture evidence.',
   output: 'Linked research note with fit and gaps', questions: [], humanDecisions: ['Review recommendations'],
@@ -107,8 +115,10 @@ test('TASK-ASSIST-05: research and email questions are retained without approval
   const view = await readFile(new URL('../../knowledge-hub-web/src/features/plan/TaskDetail.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(service, /assistanceQuestionsBlock/);
   assert.doesNotMatch(view, /disabled=\{[^}]*questions/);
-  assert.match(service, /Questions never block supported assistance/);
-  assert.match(service, /Use explicit placeholders for unknown recipients/);
+  assert.match(service, /promptGuidance\('task-assistance-assessment-planning'/);
+  assert.match(await seededGuidance('task-assistance-assessment-planning'), /Questions never block supported assistance/);
+  assert.match(service, /promptGuidance\('task-assistance-worker-evidence'/);
+  assert.match(await seededGuidance('task-assistance-worker-evidence'), /Use explicit placeholders for unknown recipients/);
   assert.doesNotMatch(service, /task\.status === 'completed'/);
   assert.doesNotMatch(view, /disabled=\{[^}]*task\.status === 'completed'/);
   assert.doesNotMatch(view, /latest\.proposal\.kind !== 'unsupported'/);
@@ -344,9 +354,11 @@ test('task drafting retains work before review and email research uses the same 
   assert.match(service, /beforeReply:[\s\S]*?sourcesRead === 0/);
   assert.match(service, /draft\.reviewFeedback = review\.reason/);
   assert.match(service, /source\.truncated\) continue/);
-  assert.match(service, /actual retrieved[\s\S]*?briefings are valid evidence/);
-  assert.match(service, /Never invent navigation, URLs or registration/);
-  assert.match(service, /Do not initiate unapproved public searches/);
+  assert.match(service, /promptGuidance\('task-assistance-result-review'/);
+  assert.match(await seededGuidance('task-assistance-result-review'), /actual retrieved[\s\S]*?briefings are valid evidence/);
+  const workerEvidence = await seededGuidance('task-assistance-worker-evidence');
+  assert.match(workerEvidence, /Never invent navigation, URLs or registration/);
+  assert.match(workerEvidence, /Do not initiate unapproved public searches/);
   const review = service.slice(service.indexOf("setAiWorkflowStage('task-deliverable-review')"),
     service.indexOf('const noteId = row.id'));
   assert.doesNotMatch(review, /task: row\.task_snapshot|taskActivity: intent\.activity/);

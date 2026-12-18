@@ -136,7 +136,7 @@ export async function reviewPlan(db: Pool, today: string): Promise<{ proposals: 
   try {
     const raw = await new FoundryClient('plan-review').chat('standard', [
       { role: 'system', content: [
-        'You are Athena running a weekly review of the user\'s task plan.',
+        await promptGuidance('plan-review-role', {}, db),
         instructions,
         `Review guidance: ${guidance}`,
         `Today is ${today}. Return JSON only: an array (max ${MAX_PROPOSALS}) of proposals:`,

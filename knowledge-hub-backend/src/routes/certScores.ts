@@ -11,10 +11,9 @@ import { getDb } from '../db/db.js';
 import { HTTP_STATUS } from '../config/constants.js';
 import { ValidationError } from '../types/errors.js';
 import type { ApiSuccess } from '../types/apiResponse.js';
+import { listCertScores, recordCertScore, type CertScoreRow as Row } from '../services/certScores.js';
 
 const MAX_SCORE = 100;
-
-type Row = Record<string, unknown>;
 
 const router = Router();
 
@@ -33,13 +32,8 @@ router.post('/', (req: Request, res: Response, next: NextFunction): void => {
         throw new ValidationError('score must be a number between 0 and 100');
 
       const db = getDb();
-      const result = await db.query<Row>(
-        `INSERT INTO cert_practice_scores (cert_code, score, task_id, notes)
-         VALUES ($1, $2, $3, $4)
-         RETURNING *`,
-        [cert_code, score, task_id ?? null, notes ?? null],
-      );
-      const body: ApiSuccess<Row> = { success: true, data: result.rows[0] ?? {} };
+      const row = await recordCertScore(db, { certCode: cert_code, score, taskId: task_id, notes });
+      const body: ApiSuccess<Row> = { success: true, data: row };
       res.status(HTTP_STATUS.CREATED).json(body);
     } catch (err) { next(err); }
   })();
@@ -53,13 +47,8 @@ router.get('/', (req: Request, res: Response, next: NextFunction): void => {
       if (!cert_code) throw new ValidationError('cert_code query param is required');
 
       const db = getDb();
-      const result = await db.query<Row>(
-        `SELECT * FROM cert_practice_scores
-         WHERE cert_code = $1
-         ORDER BY taken_at DESC`,
-        [cert_code],
-      );
-      const body: ApiSuccess<Row[]> = { success: true, data: result.rows };
+      const rows = await listCertScores(db, cert_code);
+      const body: ApiSuccess<Row[]> = { success: true, data: rows };
       res.status(HTTP_STATUS.OK).json(body);
     } catch (err) { next(err); }
   })();

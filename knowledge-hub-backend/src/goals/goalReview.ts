@@ -114,10 +114,9 @@ function deadlineValue(v: unknown): string {
 
 async function reviewPrompt(db: Pool): Promise<string> {
   return [
-    'You are Athena reviewing the user\'s working goals at the start of a month.',
+    await promptGuidance('goals-monthly-review-role', {}, db),
     await promptGuidance('goals-monthly-review', {}, db),
-    'Propose a target or deadline change only with its evidence. At most one per measure.',
-    `Links: for each unlinked workstream, say which goal it serves (${agreedGoals().map(g => g.id).join(', ')}) or "none" when it is not goal work (side projects, personal apps, archived ideas). Only use a goal when its purpose clearly matches.`,
+    await promptGuidance('goals-monthly-review-proposals', { goalIds: agreedGoals().map(g => g.id).join(', ') }, db),
     'Never invent measures or workstreams.',
   ].filter(Boolean).join('\n');
 }

@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { sourceBoundaries } from './check-source-boundaries.mjs';
+import { unseededGuidance } from './check-prompt-guidance.mjs';
 import { checkWebVersion } from './release-manifest.mjs';
+
+test('a registered prompt without seeded wording is reported, in either seed shape', () => {
+  const registry = ["{ id: 'blog-style', name: 'Blog style' }, { id: 'plan-review', name: 'Plan' }, { id: 'owner-professional-profile' }"];
+  const single = "INSERT INTO athena_memories (id, kind, content, scope_type, scope_value, status, origin) SELECT 'x'::uuid, 'instruction', $prompt$Write well.$prompt$, 'feature', 'blog-style', 'active', 'manual';";
+  const list = "INSERT INTO athena_memories (id, kind, content, scope_type, scope_value, status, origin) SELECT g.id, 'instruction', g.content, 'feature', g.scope_value, 'active', 'manual' FROM (VALUES ('x'::uuid, $prompt$Review.$prompt$, 'plan-review')) AS g(id, content, scope_value);";
+  assert.deepEqual(unseededGuidance(registry, [single]), ['plan-review']);
+  assert.deepEqual(unseededGuidance(registry, [single, list]), []);
+  assert.deepEqual(unseededGuidance(registry, ["UPDATE tasks SET status = 'plan-review';", single]), ['plan-review']);
+});
 
 test('a previous or unstamped web build cannot be recorded as the candidate', () => {
   const revision = 'a'.repeat(40);
@@ -24,6 +34,19 @@ test('only the composition root can import routers from outside the route layer'
     'private source: knowledge-hub-web/src/page.tsx -> knowledge-hub-backend/src/services/people.ts',
     'router dependency: knowledge-hub-backend/src/services/people.ts -> knowledge-hub-backend/src/routes/people.ts',
   ]);
+});
+
+test('a router that queries or opens a database connection is reported; reading request query strings is not', () => {
+  const files = {
+    'knowledge-hub-backend/src/routes/people.ts': "const q = req.query['q']; await listPeople(db, q);",
+    'knowledge-hub-backend/src/services/people.ts': "await db.query('SELECT 1'); const client = await db.connect();",
+  };
+  const inspect = () => sourceBoundaries(Object.keys(files), file => files[file]);
+  assert.deepEqual(inspect(), []);
+  files['knowledge-hub-backend/src/routes/people.ts'] = "await db.query<Row>('SELECT 1');";
+  assert.deepEqual(inspect(), ['router data access: knowledge-hub-backend/src/routes/people.ts']);
+  files['knowledge-hub-backend/src/routes/people.ts'] = 'const client = await getDb().connect();';
+  assert.deepEqual(inspect(), ['router data access: knowledge-hub-backend/src/routes/people.ts']);
 });
 
 test('aliases and index modules resolve, but a declaration-only return edge does not form a runtime cycle', () => {

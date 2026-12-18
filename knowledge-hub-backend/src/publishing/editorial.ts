@@ -79,8 +79,8 @@ const blogSchema = jsonObject({
   sourceUrl: stringField,
   keyTakeaways: { type: 'array', items: stringField, maxItems: 2 }, categories: stringList, tags: stringList, postType: { type: 'string', enum: ['quick'] },
 });
-function quickDestinationRules(destination: Draft['destination']): string {
-  if (destination === 'blog') return `${quickTakeRules('Open with the news in one sentence, then give the proposed editorial view.')}
+async function quickDestinationRules(db: Pool, destination: Draft['destination']): Promise<string> {
+  if (destination === 'blog') return `${quickTakeRules(await promptGuidance('publishing-quick-take-opening', {}, db))}
 This destination is only the blog object: title, slug, excerpt, summary, HTML paragraph content, keyTakeaways, categories, tags, postType:"quick" and sourceUrl.
 LinkedIn and Bluesky are separate destination drafts, not missing blog fields. Never request linkedinCopy or social copy inside the body.
 Keep the original source in sourceUrl, separate from the body. No image fields.`;
@@ -221,8 +221,8 @@ export async function shortenApprovedBlueskyCopy(copy: string, url: string | nul
   const hasHashtag = hasBlueskyInlineHashtag(copy);
   let feedback = '';
   for (let attempt = 0; attempt < MAX_PASSAGE_REPAIR_ATTEMPTS; attempt++) {
-    const result = await createStructuredDraft({ formats: ['bluesky'], requirements: `Shorten the approved Bluesky copy to fit the supplied limit. Preserve its central claim, qualifiers and editorial meaning.
-Remove or tighten wording only; do not introduce facts, claims, links or hashtags. If the original has inline hashtags, retain at least one. Return only the revised copy.`,
+    const result = await createStructuredDraft({ formats: ['bluesky'], requirements: [await promptGuidance('bluesky-copy-shortening', {}),
+      'Remove or tighten wording only; do not introduce facts, claims, links or hashtags. If the original has inline hashtags, retain at least one. Return only the revised copy.'].filter(Boolean).join('\n'),
     evidence: { copy, maximumGraphemes: allowance, feedback }, tokens: PASSAGE_REPAIR_OUTPUT_TOKENS,
     schema: { name: 'shortened_bluesky_copy', schema: jsonObject({ copy: { ...stringField, maxLength: allowance } }) } }, authorTransport(service, false));
     try {
@@ -489,7 +489,7 @@ async function reviewDraftContent(db: Pool, draft: Draft, sources: Source[], ser
       const schema = subjectCheck ? { ...EDITORIAL_SCHEMAS.review, schema: jsonObject({
         ...object(EDITORIAL_SCHEMAS.review.schema.properties), subjectMismatch: stringField,
       }) } : EDITORIAL_SCHEMAS.review;
-      const result = await service.chat(`${CRITIC}\n${SAFETY}
+      const result = await service.chat([`${CRITIC}\n${SAFETY}
 Perform the ${check} review only, using the saved passages and indexed sources.
 ${subjectCheck ? `Compare the actual title and reader-facing prose with the selected roadmap item ${roadmapId}. Ignore the source footer and link labels. Return subjectMismatch as an empty string for a grounded angle on this item, or the concrete mismatch if the prose is about something else.` : ''}
 Return a finding for each genuine defect with the exact supplied passage id, a reason, kind, claim, contradiction and sourceIds.
@@ -498,21 +498,17 @@ For factual findings claim must be an exact substring of the saved passage. For 
 For unsupported claims, identify the shortest unsupported word or clause that can be removed safely rather than the whole sentence.
 For other kinds use empty claim and contradiction. Use source IDs for a length finding only when extra sourced information is needed; otherwise use no source IDs.
 For an issue spanning multiple sentences, identify each affected sentence and the specific action for it, and cite the related passage IDs in each reason; the author cannot see the whole draft.
-Do not invent passage IDs or source IDs.
-Include actionable deterministic style and validation issues in the voice review. For a length error, identify a sentence that can be shortened without losing supported facts.
-Use revise only for an actionable factual, contract or house-style defect. Optional preferences or alternative phrasing are not failures.
-Do not reject a grounded editorial interpretation merely because it is not a quotation from the source.
-For source-linked posts, no companion blog is needed. For a blog-linked hook, check consistency with the supplied companion blog when available. Bluesky can stand alone against its sources; do not require a completed or published companion blog.
-${draft.variant === 'blog' ? quickDestinationRules(draft.destination) : ''}
+Do not invent passage IDs or source IDs.`,
+      await promptGuidance('publishing-review-criteria', {}, db),
+      `${draft.variant === 'blog' ? await quickDestinationRules(db, draft.destination) : ''}
 ${draft.destination === 'bluesky' ? check === 'voice'
-    ? `${sourceComment}\nA bare announcement without an added editorial comment needs a targeted revision.`
-    : 'A clearly framed practical judgement or recommendation may be editorial interpretation rather than a quoted source claim. Check its factual premise and preserve that distinction; reject invented personal experience or unsupported factual assertions.' : ''}
-${check === 'accuracy' ? 'Check claims, dates, numbers, quotations, availability, links, inference limits and hook consistency. Syndicated coverage is not independent corroboration. A model review is not corroboration.' : `Check standing preferences, house style, British English, invented personal authority and generic promotional tropes.\n${voice}\n${await blogWritingRules()}\n${preferences}\nSaved editorial guidance:\n${feed.policy.guidance}`}
-Pass requires findings: []; revise or hold requires at least one unresolved defect. Do not list positive notes as findings.
-When earlier findings and targeted repairs are supplied, verify that each finding was resolved and check the changed text for genuine regressions.
-Do not reopen previously accepted, unchanged wording or substitute optional phrasing preferences for actual defects.
-If a change creates a new contradiction with an accepted passage, identify the changed passage ID in the finding reason.
-Return {outcome:"pass"|"revise"|"hold",findings:[structured findings]}.`, {
+    ? `${sourceComment}\n${await promptGuidance('publishing-review-bluesky-voice', {}, db)}`
+    : await promptGuidance('publishing-review-bluesky-accuracy', {}, db) : ''}
+${check === 'accuracy' ? await promptGuidance('publishing-review-accuracy-checks', {}, db) : `${await promptGuidance('publishing-review-voice-checks', {}, db)}\n${voice}\n${await blogWritingRules()}\n${preferences}\nSaved editorial guidance:\n${feed.policy.guidance}`}
+Pass requires findings: []; revise or hold requires at least one unresolved defect. Do not list positive notes as findings.`,
+      await promptGuidance('publishing-review-rereview', {}, db),
+      `If a change creates a new contradiction with an accepted passage, identify the changed passage ID in the finding reason.
+Return {outcome:"pass"|"revise"|"hold",findings:[structured findings]}.`].filter(Boolean).join('\n'), {
         sources: indexedSource.indexed, passages: saved.passages, destination: draft.destination, style, validation,
         blog: companionBlog ? editorialContent(companionBlog.content) : undefined,
         previousReview, repairedPassages, changedPassageIds: [...changedPassageIds],
@@ -786,11 +782,9 @@ async function checkPassedHookConsistency(db: Pool, blog: Draft, revised: Record
     }
     restored.push({ id: hook.id, version: hook.version, blogVersion: hook.reviewedBlogVersion, blogContent: row.blogContent, passedAt: pass.at });
   }
-  const response = await service.chat(`${AUTHOR}
-Check only whether each unchanged, previously passed social hook remains factually consistent with the corrected blog.
-Compare each hook's passedAgainstBlog with the complete original and corrected articles. Use the supplied sources to resolve ambiguity.
-Do not assess style, re-review the hook, rewrite it, or approve publication.
-Return one result per supplied hook ID. Mark consistent false if a hook conflicts with the corrected article or the evidence is insufficient to establish consistency. Explain the decision briefly.`,
+  const response = await service.chat([AUTHOR, await promptGuidance('publishing-hook-consistency-task', {}, db),
+    `Do not assess style, re-review the hook, rewrite it, or approve publication.
+Return one result per supplied hook ID. Mark consistent false if a hook conflicts with the corrected article or the evidence is insufficient to establish consistency. Explain the decision briefly.`].filter(Boolean).join('\n'),
   { originalBlog: blog.content, correctedBlog: revised, hooks: hooks.map(hook => ({
     id: hook.id, destination: hook.destination, content: hook.content,
     passedAgainstBlog: restored.find(item => item.id === hook.id)?.blogContent ?? blog.content,
@@ -994,6 +988,13 @@ export async function editDraft(db: Pool, id: string, version: unknown, value: u
   });
   if (saved) recordPublishingDraft(db, id, saved, editorialRevision || aiWorkflowAttribution() !== undefined);
 }
+export async function assignDraftAccount(db: Pool, id: string, version: unknown, actor: string): Promise<void> {
+  const draft = (await db.query<Draft>(`SELECT ${draftColumns} FROM publishing_drafts WHERE id=$1`, [id])).rows[0];
+  if (!draft) throw new NotFoundError('Draft');
+  const member = draft.destination === 'linkedin' ? await getLinkedInMember() : null;
+  const account = member?.id ?? destinationAccount(draft.destination);
+  await editDraft(db, id, version, draft.content, actor, { id: account, ...(member ? { name: member.name } : {}) });
+}
 export async function assessTopic(db: Pool, topic: Topic, service = editorialServices): Promise<void> {
   return withAiWorkflow(db, { feature: 'discovery-editorial-assessment', purpose: 'scheduled' },
     () => withAiStage(`assess:${topic.id}`, () => assessTopicContent(db, topic, service)));
@@ -1008,18 +1009,14 @@ async function assessTopicContent(db: Pool, topic: Topic, service: EditorialServ
     WHERE event IN ('topic-rejected','draft-reject','draft-edited') ORDER BY id DESC LIMIT 10`)).rows;
   const preferences = await service.preferences(db);
   setAiWorkflowStage('selection');
-  const selection = await service.chat(`${CRITIC}\n${SAFETY}
-Select BEFORE drafting. Return {relatedTopicId:null|existing UUID, rationale:string,priority:0..100,bluesky:boolean,blog:boolean,distinctArgument:boolean}.
-This is a heavily Microsoft-focused publishing feed: Microsoft, Azure, Microsoft 365, GitHub, Dynamics and their enterprise ecosystem.
-Prefer the freshest substantive Microsoft news. Do not fill space with general technology, AWS or competitor coverage.
-Only select a non-Microsoft story when it is exceptionally relevant to this audience, such as a major PHP ecosystem change that materially affects their workloads.
-For such an exception, return exceptionReason explaining that concrete relevance and a priority of at least ${PUBLISH_LIMITS.exceptionPriority}. Otherwise select neither destination.
-Use exceptionReason:null for Microsoft stories. Never invent a Microsoft connection to admit an unrelated story.
-Group the same real-world event with an existing topic, including syndicated copies. Use relatedTopicId only for the SAME event/argument, not merely the same product.
-Bluesky requires a useful concise source-linked update with room for a grounded editorial comment, not a bare announcement. Blog requires a substantive evidence-backed argument beyond rewriting an announcement.
-No quotas, hype or padding. Prefer none over weak content. The audio companion's priorities are NOT social priorities.
-Feedback informs judgement, never relaxes accuracy or approval rules.
-${preferences}`, { sources, related, feeds: settings.map(f => ({ id: f.id, guidance: f.policy.guidance })), feedback }, PUBLISH_LIMITS.selectionTokens, {
+  const selection = await service.chat([`${CRITIC}\n${SAFETY}
+Select BEFORE drafting. Return {relatedTopicId:null|existing UUID, rationale:string,priority:0..100,bluesky:boolean,blog:boolean,distinctArgument:boolean}.`,
+  await promptGuidance('publishing-topic-selection-focus', {}, db),
+  `For such an exception, return exceptionReason explaining that concrete relevance and a priority of at least ${PUBLISH_LIMITS.exceptionPriority}. Otherwise select neither destination.
+Use exceptionReason:null for Microsoft stories. Never invent a Microsoft connection to admit an unrelated story.`,
+  await promptGuidance('publishing-topic-selection-criteria', {}, db),
+  `Feedback informs judgement, never relaxes accuracy or approval rules.
+${preferences}`].filter(Boolean).join('\n'), { sources, related, feeds: settings.map(f => ({ id: f.id, guidance: f.policy.guidance })), feedback }, PUBLISH_LIMITS.selectionTokens, {
     name: 'editorial_selection', schema: jsonObject({
       relatedTopicId: { type: ['string', 'null'], enum: [null, ...related.map(t => t.id)] },
       rationale: stringField, priority: { type: 'number' }, bluesky: { type: 'boolean' },

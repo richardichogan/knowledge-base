@@ -12,6 +12,7 @@ import { guardArgumentLinks } from './linkFinder.js';
 import { getExcludedSources } from './contextUsage.js';
 import { buildStandingInstructionsBlock } from './athenaMemory.js';
 import { editorialAgent } from '../agents/agentIdentity.js';
+import { promptGuidance } from './operationalGuidance.js';
 
 const BATCHES = [
   ['Titles and metadata', 'YouTube show notes', 'Spotify show notes'],
@@ -82,14 +83,12 @@ export async function createPodcastShowNotes(
   let research = checkpoint.rows[0]?.report ?? '';
   if (needsResearch && !research) {
     worker.progress('Checking reference links before drafting');
+    const referenceCheck = await promptGuidance('podcast-show-notes-reference-check', { toolRounds: 'four' }, db);
     const result = await runChatTurn({
       sessionId, persona: 'podcast_show_notes', outputsPanel: true,
       pageContext: { type: 'document', title: episode.transcriptFilename ?? 'Episode transcript', detail: original.transcript },
-      message: 'This is only the reference-checking phase, not drafting or saving. Read the transcript and match discussed resources to URLs in the prep. '
-        + 'Check candidate links in parallel. Use at most one candidate URL per resource; do not guess URL variants after a failure. '
-        + 'You have four tool rounds before the final research report. Report the exact successfully opened URLs and descriptive labels, '
-        + 'and explicitly list missing or unverifiable references. Failed URLs must not appear as verified. '
-        + 'Return the reference report in your reply. Drafting and saving happen separately.',
+      message: ['This is only the reference-checking phase, not drafting or saving.', referenceCheck,
+        'Return the reference report in your reply. Drafting and saving happen separately.'].filter(Boolean).join(' '),
     }, { signal: worker.signal, onActivity: worker.progress, referenceBlock, readOnlyTools: true, maxToolRounds: 5,
       allowedTools: ['fetch_web_page', 'search_knowledge_base', 'read_knowledge_record'] });
     research = result.reply.trim();

@@ -67,9 +67,9 @@ export function validateConfirmedDecisions(raw: unknown): string[] | undefined {
   return decisions;
 }
 
-// The writing direction between the task and the scope/safety contract is editable guidance ('workforce-specification-writing').
-const WORKFORCE_SPECIFICATION_TASK = `Create a bounded, design-time Imagine workforce specification from the single authoritative Use Case supplied by the user message.
-Return JSON matching the supplied schema. The server authors the title, scope marker, boundary, source links and exact section headings; return only substantive section bodies, each within its schema length limit, finishing every member and sentence.`;
+// The task and writing direction are editable guidance ('workforce-specification-task', 'workforce-specification-writing');
+// the output contract and the scope/safety boundary stay in code.
+const WORKFORCE_SPECIFICATION_CONTRACT = `Return JSON matching the supplied schema. The server authors the title, scope marker, boundary, source links and exact section headings; return only substantive section bodies, each within its schema length limit, finishing every member and sentence.`;
 const WORKFORCE_SPECIFICATION_SCOPE = `Use only the nine requested areas. Do not produce a full demo or software specification, deployment/build instructions, runtime implementation, generated telemetry, execution results, synthetic records, UI/channel implementation or claims that runtime controls are enforced. Proposed tools, services and data integrations are design definitions, not connected or provisioned resources. Human approval remains authoritative for consequential actions.`;
 
 export function renderWorkforceSpecification(
@@ -125,9 +125,10 @@ export async function generateWorkforceSpecification(input: {
     ...(confirmedDecisions?.length ? { confirmedDecisions } : {}),
   });
   signal?.throwIfAborted();
+  const task = await promptGuidance('workforce-specification-task');
   const direction = await promptGuidance('workforce-specification-writing');
   const raw = await withAiStage('workforce-specification', () => getFoundryClient('use-case-spec').chatBulk([
-    { role: 'system', content: [WORKFORCE_SPECIFICATION_TASK, direction, WORKFORCE_SPECIFICATION_SCOPE].filter(Boolean).join('\n') },
+    { role: 'system', content: [task, WORKFORCE_SPECIFICATION_CONTRACT, direction, WORKFORCE_SPECIFICATION_SCOPE].filter(Boolean).join('\n') },
     { role: 'user', content: user },
   ], SPEC_LIMITS.tokens, SPEC_LIMITS.timeoutMs, 'medium', {
     name: 'imagine_workforce_specification',

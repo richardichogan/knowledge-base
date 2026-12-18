@@ -7,6 +7,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { parseJob, readyToEnable, withRunDiagnostics, type JobDefinition, type JobRun } from '../src/jobs/contracts.js';
 import { nextOccurrence, occurrences } from '../src/jobs/schedule.js';
 import { addPublishingSchema } from './publishing-fixture.js';
+import { seedOperationsGuidance } from './fixtures/operationsKnowledgeGuidance.js';
 
 process.env.DATABASE_URL = 'postgresql://isolated.invalid/jobs';
 process.env.BLOG_POSTS_API_KEY = 'fixture-not-a-secret';
@@ -32,6 +33,7 @@ async function fixture(): Promise<{ pg: PGlite; db: Pool }> {
   const pg = new PGlite();
   await pg.exec(migration);
   await addPublishingSchema(pg);
+  await seedOperationsGuidance(pg);
   await pg.exec('CREATE TABLE sync_state(source TEXT PRIMARY KEY,last_cursor TEXT)');
   const query = async (sql: string, values?: unknown[]) => {
     if (sql.includes('pg_advisory_xact_lock')) return { rows: [], rowCount: 0 };

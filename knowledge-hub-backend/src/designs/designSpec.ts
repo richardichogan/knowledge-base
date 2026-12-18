@@ -16,7 +16,7 @@ import { getFoundryClient } from '../ai/foundryClient.js';
 import { withAiWorkflow, withAiStage } from '../ai/aiWorkflow.js';
 import { diagramEvidence } from '../services/diagramContext.js';
 import type { DiagramDocument } from '../types/diagram.js';
-import { PRODUCT_SYSTEM, cleanDraft } from '../useCases/specDraft.js';
+import { productSpecSystem, cleanDraft } from '../useCases/specDraft.js';
 import { AiError, ConflictError, ValidationError } from '../types/errors.js';
 import { promptGuidance } from '../ai/operationalGuidance.js';
 import type { Note } from '../types/index.js';
@@ -42,29 +42,25 @@ const ARCHITECTURE_CHARS = MAX_DEMO_SPECIFICATION_CHARS;
 const DIAGRAM_CHARS = 10_000;
 const SCOPED_ARCHITECTURE_LINK_FOOTER = /\n\nWorkforce Specification: \[[^\n]*\]\(\/think\?noteId=[^)]+\)\n\nSource Use Case: \[[^\n]*\]\(\/think\?noteId=[^)]+\)\s*$/;
 
-// Editable writing direction lives in feature guidance ('design-spec-rewrite', 'design-spec-completeness', 'imagine-spec-writing').
-// The task statements, output contracts, required heading and no-invention/scope rules below stay in code.
-const REWRITE_TASK = `You are regenerating an EXISTING spec from its use case. The use case is authoritative for what the feature must do and why.`;
+// Editable task and writing direction lives in feature guidance ('design-spec-rewrite-task', 'design-spec-rewrite', 'design-spec-completeness',
+// 'imagine-spec-task', 'imagine-spec-writing', 'imagine-spec-field-use'). Output contracts, the required heading and no-invention/scope rules stay in code.
 const REWRITE_HEADING = '- Start with "# <spec title>".';
 const SPEC_SAFETY = `Technical proposals must be labelled Proposed, not confirmed business requirements. Never invent identities, approvals or observed results.
 Keep prototype/simulation versus working live integrations explicit and preserve confirmed scope.`;
-const IMAGINE_TASK = `Write the complete IMAGINE demo specification using the supplied versioned form.
-You are writing only the requested section group, not the whole specification.
+const IMAGINE_SCOPE = `You are writing only the requested section group, not the whole specification.
 Return JSON matching the schema: name, values for EVERY supplied field ID, additionalRows for EVERY supplied table ID (empty arrays where no extra rows are needed),
 and detailed sectionDetails for the requested numbered sections. Every string must be a single line, without newline characters.
 The server renders the original template; do not return Markdown instead.`;
-const IMAGINE_CONTRACT = `Use additionalRows for every required actor, digital worker, integration, workflow step and acceptance/traceability entry.
-Use sectionDetails for detailed business rules, screen behaviour, data examples and lifecycle/edge cases that do not fit table cells.
-Unknown facts must be explicit unresolved blockers, not invented data or blanket empty filler. Supplied synthetic fixtures remain synthetic.
+const IMAGINE_CONTRACT = `Unknown facts must be explicit unresolved blockers, not invented data or blanket empty filler. Supplied synthetic fixtures remain synthetic.
 Changing template does not authorise changing the delivery scope.`;
 
 async function specSystem(imagine: boolean, rewrite: boolean): Promise<string> {
   const completeness = [await promptGuidance('design-spec-completeness'), SPEC_SAFETY].filter(Boolean).join('\n');
   if (imagine) {
-    return [IMAGINE_TASK, await promptGuidance('imagine-spec-writing'), IMAGINE_CONTRACT, completeness, WORKSTREAM_CONTEXT_GUIDANCE].filter(Boolean).join('\n');
+    return [await promptGuidance('imagine-spec-task'), IMAGINE_SCOPE, await promptGuidance('imagine-spec-writing'), await promptGuidance('imagine-spec-field-use'), IMAGINE_CONTRACT, completeness, WORKSTREAM_CONTEXT_GUIDANCE].filter(Boolean).join('\n');
   }
-  const rewriting = rewrite ? [REWRITE_TASK, await promptGuidance('design-spec-rewrite'), REWRITE_HEADING].filter(Boolean).join('\n') : '';
-  return [PRODUCT_SYSTEM, completeness, WORKSTREAM_CONTEXT_GUIDANCE, rewriting].filter(Boolean).join('\n\n');
+  const rewriting = rewrite ? [await promptGuidance('design-spec-rewrite-task'), await promptGuidance('design-spec-rewrite'), REWRITE_HEADING].filter(Boolean).join('\n') : '';
+  return [await productSpecSystem(), completeness, WORKSTREAM_CONTEXT_GUIDANCE, rewriting].filter(Boolean).join('\n\n');
 }
 
 interface SpecCheckpoint { db: Pool; jobId: string; designId: string; fingerprint: string }

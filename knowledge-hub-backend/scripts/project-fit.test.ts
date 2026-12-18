@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type { Pool } from 'pg';
 import { PGlite } from '@electric-sql/pglite';
 import type { FocusProject } from '../src/integrations/discovery/projectFit.js';
+import { operationsGuidanceDb } from './fixtures/operationsKnowledgeGuidance.js';
 
 process.env['DATABASE_URL'] ??= 'postgresql://isolated.invalid/offline';
 const {
@@ -25,8 +26,8 @@ test('boost favours direct fit to a high-importance project', () => {
   ], PROJECTS), PROJECT_BOOST.normalDirect);
 });
 
-test('prompt lists projects and parsing retains explicit fit and no-fit assessments', () => {
-  const prompt = buildProjectFitPrompt(PROJECTS);
+test('prompt lists projects and parsing retains explicit fit and no-fit assessments', async () => {
+  const prompt = await buildProjectFitPrompt(PROJECTS, operationsGuidanceDb);
   assert.match(prompt, /id "imagine" — IMAGINE \(HIGH importance\)/);
   assert.match(prompt, /NOT an editorial judgement/);
   const keys = new Map([['a1', 'art-1'], ['a2', 'art-2']]);

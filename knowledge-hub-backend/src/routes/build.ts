@@ -34,6 +34,7 @@ import { getDb } from '../db/db.js';
 import { ValidationError, NotFoundError, ConflictError } from '../types/errors.js';
 import * as store from '../build/buildStore.js';
 import { createSpecFromNote } from '../build/specFromNote.js';
+import { createSpecFromOutput } from '../build/specFromOutput.js';
 import { designBuildSource } from '../build/designSource.js';
 import { MAX_DESIGN_MODEL_CONTEXT } from '../designs/designArtifacts.js';
 import { decomposeSpec, validateTaskGraph, type TaskDraft } from '../build/decompose.js';
@@ -46,7 +47,6 @@ import type { BuildSpec, BuildTask } from '../build/buildStore.js';
 export const buildRouter = Router();
 
 const MAX_SPEC_CHARS = 60_000;
-const MAX_TITLE_CHARS = 200;
 const MIN_SPEC_CHARS = 40;
 const DECOMPOSABLE_STATUSES: readonly store.SpecStatus[] = ['draft', 'decomposed', 'failed'];
 
@@ -117,20 +117,7 @@ buildRouter.post('/specs/from-note', handle(async (req, res) => {
 buildRouter.post('/specs/from-output', handle(async (req, res) => {
   const b = body(req);
   const outputId = str(b['outputId'], 'outputId', { required: true, max: 100 }) as string;
-  const { rows } = await getDb().query<{ title: string; content: string }>(
-    `SELECT o.title, v.content
-       FROM chat_outputs o
-       JOIN LATERAL (SELECT content FROM chat_output_versions WHERE output_id = o.id ORDER BY version DESC LIMIT 1) v ON true
-      WHERE o.id::text = $1`, [outputId]);
-  const row = rows[0];
-  if (row === undefined) throw new NotFoundError('Chat output');
-  const spec = await store.createSpec({
-    title: row.title.slice(0, MAX_TITLE_CHARS), specMarkdown: row.content.slice(0, MAX_SPEC_CHARS),
-    repo: repoOf(b['repo'], true) as string, baseBranch: branchOf(b['baseBranch']),
-    useWorkBranch: boolOf(b['useWorkBranch'], 'useWorkBranch'),
-    projectId: str(b['projectId'], 'projectId', { max: 100 }) ?? null, chatOutputId: outputId,
-  });
-  await store.addEvent(spec.id, null, 'created', 'Spec created from an Athena output');
+  const spec = await createSpecFromOutput(getDb(), outputId, b);
   await sendSpec(res, spec.id, HTTP_STATUS.CREATED);
 }));
 

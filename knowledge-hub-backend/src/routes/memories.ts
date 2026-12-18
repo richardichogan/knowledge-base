@@ -10,7 +10,6 @@
  */
 
 import { Router } from 'express';
-import { recordAiDecision } from '../ai/aiLedger.js';
 import type { Request, Response, NextFunction } from 'express';
 import { getDb } from '../db/db.js';
 import { HTTP_STATUS } from '../config/constants.js';
@@ -18,14 +17,13 @@ import { ConflictError, ValidationError } from '../types/errors.js';
 import type { ApiSuccess } from '../types/apiResponse.js';
 import { createMemory, deleteMemory, listMemories, parseMemoryPatch, updateMemory } from '../ai/athenaMemory.js';
 import type { AthenaMemory, MemoryKind, MemoryScopeType } from '../ai/athenaMemory.js';
-import { draftInstructionFromFeedback } from '../ai/memorySuggestions.js';
+import { submitReplyFeedback } from '../ai/memoryFeedback.js';
 import { acquireMemoryEdit, discardSharedMemoryDraft, listSharedMemoryDrafts, memoryTurnsActive, releaseMemoryLease, renewMemoryLease, saveSharedMemoryDraft, withMemoryCreation, withMemoryMutation } from '../ai/memoryLeases.js';
 import { listApplicationSafeguards } from '../ai/safeguards.js';
 import { operationalGuidance } from '../ai/operationalGuidance.js';
 
 const SCOPES: readonly MemoryScopeType[] = ['global', 'persona', 'project', 'output', 'agent', 'feature'];
 const EDITABLE_KINDS: readonly MemoryKind[] = ['memory', 'instruction', 'rule'];
-const EXAMPLE_MAX_CHARS = 8_000;
 
 export const memoriesRouter = Router();
 
@@ -170,36 +168,7 @@ memoriesRouter.post('/feedback', (req: Request, res: Response, next: NextFunctio
       const session = typeof sessionId === 'string' && sessionId !== '' ? sessionId : null;
       const db = getDb();
 
-      let memory: AthenaMemory | null = null;
-      if (rating === 'up' && reply.trim() !== '') {
-        memory = await createMemory(db, {
-          kind: 'example',
-          content: reply.slice(0, EXAMPLE_MAX_CHARS),
-          scopeType: 'persona',
-          scopeValue: personaId,
-          origin: 'feedback',
-          sourceSessionId: session,
-        });
-      } else if (rating === 'down' && note !== '') {
-        const draft = await draftInstructionFromFeedback(note, reply, personaId);
-        memory = await createMemory(db, {
-          content: draft.instruction,
-          scopeType: draft.scope,
-          scopeValue: draft.scopeValue,
-          status: 'suggested',
-          origin: 'feedback',
-          sourceSessionId: session,
-          sourceExcerpt: note,
-        });
-      }
-
-      await db.query(
-        `INSERT INTO athena_feedback (session_id, rating, comment, persona, reply_excerpt, memory_id)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        [session, rating, note || null, personaId, reply.slice(0, 1_000) || null, memory?.id ?? null],
-      );
-      recordAiDecision(db, { kind: rating === 'up' ? 'thumbs-up' : 'thumbs-down', agent: 'athena', targetType: 'chat-reply',
-        targetId: session ?? 'unknown', sessionId: session, note, aiContent: reply || null, details: { persona: personaId, memoryId: memory?.id ?? null } });
+      const memory = await submitReplyFeedback(db, { session, rating, note, personaId, reply });
       const body: ApiSuccess<{ memory: AthenaMemory | null }> = { success: true, data: { memory } };
       res.status(HTTP_STATUS.OK).json(body);
     } catch (err) { next(err); }

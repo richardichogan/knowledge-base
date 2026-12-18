@@ -17,11 +17,12 @@ import { BlobSASPermissions, generateBlobSASQueryParameters } from '@azure/stora
 import { getDb } from '../db/db.js';
 import { env } from '../config/env.js';
 import { HTTP_STATUS, MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE, OCR_MAX_POLLS, OCR_POLL_INTERVAL_MS, IMAGE_SAS_EXPIRY_YEARS, BLOB_UPLOAD_TIMEOUT_MS } from '../config/constants.js';
-import { BlobStorageError, ValidationError, NotFoundError } from '../types/index.js';
+import { BlobStorageError, ValidationError } from '../types/index.js';
 import { analyzeImageWithVision } from '../services/visionAnalyzer.js';
 import type { ApiSuccess, PaginatedList, KnowledgeImage } from '../types/index.js';
 import { getAthenaStorage } from '../services/athenaStorage.js';
 import { blobIdFromUrl } from '../utils/noteContent.js';
+import { insertImageRecord, listImages, lookupImageAnalysis, readImageLocation, requireStoredImage, saveImageAnalysis } from '../services/imageRecords.js';
 
 const router = Router();
 
@@ -34,8 +35,7 @@ router.get('/:id/file', (req, res, next) => {
   void (async (): Promise<void> => {
     const id = req.params['id'];
     if (!/^[0-9a-f-]{36}$/i.test(id)) throw new ValidationError('Invalid image ID');
-    const existing = await getDb().query('SELECT id FROM kb_images WHERE id::text=$1', [id]);
-    if (!existing.rows.length) throw new NotFoundError('Image');
+    await requireStoredImage(getDb(), id);
     const blob = getAthenaStorage().service.getContainerClient(KB_IMAGES_CONTAINER).getBlockBlobClient(id);
     const properties = await blob.getProperties();
     if ((properties.contentLength ?? 0) > MAX_COPY_IMAGE_BYTES) throw new ValidationError('Image exceeds the 25 MB copy limit');
@@ -53,10 +53,7 @@ router.get('/:id', (req, res, next) => {
   void (async (): Promise<void> => {
     const id = req.params['id'];
     if (!/^[0-9a-f-]{36}$/i.test(id)) throw new ValidationError('Invalid image ID');
-    const row = (await getDb().query<{ id: string; blob_url: string; caption: string }>(
-      'SELECT id, blob_url, caption FROM kb_images WHERE id::text=$1', [id.toLowerCase()])).rows[0];
-    if (!row) throw new NotFoundError('Image');
-    const body: ApiSuccess<{ id: string; blobUrl: string; caption: string }> = { success: true, data: { id: row.id, blobUrl: row.blob_url, caption: row.caption } };
+    const body: ApiSuccess<{ id: string; blobUrl: string; caption: string }> = { success: true, data: await readImageLocation(getDb(), id) };
     res.status(HTTP_STATUS.OK).json(body);
   })().catch(next);
 });
@@ -192,33 +189,7 @@ router.post('/', (req: Request, res: Response, next: NextFunction): void => {
     // runs in the background afterwards and backfills the row via UPDATE — the
     // AI chat tools read whatever is in the DB at query time, so a short delay
     // between paste and the image being "understood" is fine.
-    const result = await db.query<{
-      id: string;
-      blob_url: string;
-      ocr_text: string;
-      vision_analysis: string;
-      caption: string;
-      created_at: string;
-      tags: string[];
-      linked_items: string[];
-    }>(
-      `INSERT INTO kb_images (id, blob_url, ocr_text, vision_analysis, caption)
-       VALUES ($1, $2, '', '', $3)
-       RETURNING id, blob_url, ocr_text, vision_analysis, caption, created_at, tags, linked_items`,
-      [imageId, blobUrl, caption],
-    );
-
-    const row = result.rows[0];
-    if (row === undefined) throw new Error('Insert returned no rows');
-
-    const image: KnowledgeImage = {
-      id: row.id,
-      blobUrl: row.blob_url,
-      ...(row.caption !== '' && { caption: row.caption }),
-      createdAt: row.created_at,
-      tags: row.tags,
-      linkedItems: row.linked_items,
-    };
+    const image = await insertImageRecord(db, imageId, blobUrl, caption);
 
     const body: ApiSuccess<{ id: string; blobUrl: string }> = {
       success: true,
@@ -244,10 +215,7 @@ router.post('/', (req: Request, res: Response, next: NextFunction): void => {
         console.log('[images] Vision analysis:', visionAnalysis.slice(0, 100), '...');
         console.log('[images] OCR text:', ocrText.slice(0, 100), '...');
 
-        await db.query(
-          `UPDATE kb_images SET ocr_text = $1, vision_analysis = $2 WHERE id = $3`,
-          [ocrText, visionAnalysis, imageId],
-        );
+        await saveImageAnalysis(db, imageId, ocrText, visionAnalysis);
       } catch (err) {
         console.error('[images] Background vision/OCR analysis failed:', err);
       }
@@ -286,35 +254,7 @@ router.post('/lookup', (req: Request, res: Response, next: NextFunction): void =
     // query string. Inline data: images have no stored analysis and must not
     // reach the uuid query, or one of them fails the whole lookup.
     const requestedIds = (blobUrls as string[]).map(blobIdFromUrl);
-    const ids = [...new Set(requestedIds.filter((id) => id !== ''))];
-
-    if (ids.length === 0) {
-      res.status(HTTP_STATUS.OK).json({ success: true, data: { items: [] } });
-      return;
-    }
-
-    const result = await db.query<{
-      id: string;
-      ocr_text: string;
-      vision_analysis: string;
-      caption: string;
-    }>(
-      `SELECT id, ocr_text, vision_analysis, caption FROM kb_images WHERE id = ANY($1)`,
-      [ids],
-    );
-
-    const byId = new Map(result.rows.map((row) => [row.id.toLowerCase(), row]));
-    // One item per requested URL, in document order, so position matches the note.
-    const items = requestedIds.flatMap((id, index) => {
-      const row = byId.get(id);
-      return row === undefined ? [] : [{ row, position: index + 1 }];
-    }).map(({ row, position }) => ({
-      id: row.id,
-      position,
-      ...(row.ocr_text !== '' && { ocrText: row.ocr_text }),
-      ...(row.vision_analysis !== '' && { visionAnalysis: row.vision_analysis }),
-      ...(row.caption !== '' && { caption: row.caption }),
-    }));
+    const items = await lookupImageAnalysis(db, requestedIds);
 
     const body: ApiSuccess<{ items: typeof items }> = { success: true, data: { items } };
     res.status(HTTP_STATUS.OK).json(body);
@@ -334,43 +274,10 @@ router.get('/', (req: Request, res: Response, next: NextFunction): void => {
       MAX_PAGE_SIZE,
       Math.max(1, parseInt(String(req.query['pageSize'] ?? String(DEFAULT_PAGE_SIZE)), 10)),
     );
-    const offset = (page - 1) * pageSize;
-
-    const [rowsResult, countResult] = await Promise.all([
-      db.query<{
-        id: string;
-        blob_url: string;
-        ocr_text: string;
-        vision_analysis: string;
-        caption: string;
-        created_at: string;
-        tags: string[];
-        linked_items: string[];
-      }>(
-        `SELECT id, blob_url, ocr_text, vision_analysis, caption, created_at, tags, linked_items
-         FROM kb_images
-         ORDER BY created_at DESC
-         LIMIT $1 OFFSET $2`,
-        [pageSize, offset],
-      ),
-      db.query<{ count: string }>(`SELECT COUNT(*) AS count FROM kb_images`),
-    ]);
-
-    const total = parseInt(countResult.rows[0]?.count ?? '0', 10);
-    const images: KnowledgeImage[] = rowsResult.rows.map((row) => ({
-      id: row.id,
-      blobUrl: row.blob_url,
-      ...(row.ocr_text !== '' && { ocrText: row.ocr_text }),
-      ...(row.vision_analysis !== '' && { visionAnalysis: row.vision_analysis }),
-      ...(row.caption !== '' && { caption: row.caption }),
-      createdAt: row.created_at,
-      tags: row.tags,
-      linkedItems: row.linked_items,
-    }));
 
     const body: ApiSuccess<PaginatedList<KnowledgeImage>> = {
       success: true,
-      data: { items: images, total, page, pageSize, hasMore: offset + images.length < total },
+      data: await listImages(db, page, pageSize),
     };
     res.status(HTTP_STATUS.OK).json(body);
   })().catch((err: unknown) => {

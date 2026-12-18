@@ -15,13 +15,13 @@ import { Router } from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import type { ContainerClient } from '@azure/storage-blob';
 import { GitHubClient } from '../integrations/github/githubClient.js';
-import { canonicalContentSql } from '../db/contentVisibility.js';
 import { getDb } from '../db/db.js';
 import { CONTENT_STORE, HTTP_STATUS } from '../config/constants.js';
 import { ValidationError } from '../types/errors.js';
 import type { ApiSuccess } from '../types/apiResponse.js';
 import { loadConceptTags, invalidateConceptTagCache } from '../services/taxonomyService.js';
 import { FoundryClient } from '../ai/foundryClient.js';
+import { promptGuidance } from '../ai/operationalGuidance.js';
 import { addChatFile, ONEDRIVE_FILE_PREFIX, SPREADSHEET_EXTENSIONS } from '../ai/chatFiles.js';
 import { OneDriveUnavailableError, uploadChatFileToOneDrive } from '../integrations/alliance/oneDriveUpload.js';
 import { indexContentItem } from '../ai/foundryIqIndexer.js';
@@ -30,47 +30,16 @@ import { getAthenaStorage } from '../services/athenaStorage.js';
 import {
   KB_DOCUMENTS_CONTAINER, UPLOAD_ALLOWED_EXTS, UPLOAD_SUMMARY_CHARS, UnsupportedDocumentTypeError, documentExtension, resolveProject, storeUploadedDocument,
 } from '../services/documentUpload.js';
-
-/** Sentinel `repo` value used for uploaded-document DocEntry rows so the
- * existing repo/path-keyed library UI and /content endpoint can address them
- * without a schema change — `path` holds the content_items.id instead of a
- * GitHub path. */
-const UPLOAD_REPO_SENTINEL = 'kb-uploads';
-/** Sentinel `repo` for documents synced from OneDrive (Alliance); `path` holds content_items.id. */
-const ONEDRIVE_REPO_SENTINEL = 'onedrive';
+import {
+  ONEDRIVE_REPO_SENTINEL, UPLOAD_REPO_SENTINEL, findIndexedDocumentBody, findStoredDocumentBody, inferDocType, inferTags,
+  listDocumentLibrary, listDocumentTagIds, listProjectGithubRepos, replaceDocumentTags, type DocEntry,
+} from '../services/documentLibrary.js';
 
 const router = Router();
 
 // ── Shared types ──────────────────────────────────────────────────────────────
 
-export type DocType = 'blog-draft' | 'spec' | 'newsletter' | 'readme' | 'doc';
-
-export interface DocEntry {
-  /** Unique stable id: `repo::path` */
-  id: string;
-  /** content_items.id — the document's id in the knowledge graph (nodes.ref_id) and chat links. Absent for live-from-GitHub listings. */
-  contentItemId?: string;
-  title: string;
-  type: DocType;
-  /** owner/repo */
-  repo: string;
-  /** File path within the repo */
-  path: string;
-  /** Human-readable source label, e.g. "Content Store" or project name */
-  sourceLabel: string;
-  /** Project context id used to group Library content across source types. */
-  projectId: string;
-  /** GitHub web URL */
-  htmlUrl: string;
-  size: number;
-  tags: string[];
-  /** Taxonomy tag IDs assigned by the user */
-  taxonomyTagIds: string[];
-  /** Where the file lives on the user's PC, for files indexed by Athena Desktop. */
-  localPath?: string;
-  /** The PC it was indexed from. */
-  deviceName?: string;
-}
+export type { DocEntry, DocType } from '../services/documentLibrary.js';
 
 export interface DocumentContent {
   path: string;
@@ -113,33 +82,6 @@ function titleFromPath(filePath: string): string {
     .replace(/\.md$/i, '')
     .replace(/[-_]/g, ' ')
     .replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
-function inferDocType(filePath: string, isContentStore: boolean): DocType {
-  const lower = filePath.toLowerCase();
-  const filename = lower.split('/').pop() ?? '';
-
-  if (filename === 'readme.md') return 'readme';
-
-  if (isContentStore) {
-    if (lower.startsWith('posts/') || lower.startsWith('drafts/')) return 'blog-draft';
-    if (lower.startsWith('spec') || lower.endsWith('-spec.md') || lower.includes('/spec')) return 'spec';
-    if (lower.startsWith('newsletter')) return 'newsletter';
-    return 'doc';
-  }
-
-  // Project repo heuristics
-  if (lower.endsWith('-spec.md') || lower.includes('/spec') || lower.startsWith('specs/') || lower.startsWith('rfcs/')) return 'spec';
-  return 'doc';
-}
-
-function inferTags(filePath: string, sourceLabel: string, isContentStore: boolean): string[] {
-  const tags: string[] = [sourceLabel.toLowerCase().replace(/\s+/g, '-')];
-  if (isContentStore) {
-    const folder = filePath.split('/')[0];
-    if (folder && folder !== filePath) tags.push(folder.toLowerCase());
-  }
-  return [...new Set(tags)];
 }
 
 async function getRepoTree(gh: GitHubClient, repo: string): Promise<GitHubTreeItem[]> {
@@ -266,133 +208,7 @@ router.get('/library', (_req: Request, res: Response, next: NextFunction): void 
   void (async (): Promise<void> => {
     try {
       const db = getDb();
-      const result = await db.query<{
-        id: string;
-        source: 'github-doc' | 'github-content-store' | 'user-upload' | 'onedrive-document';
-        title: string;
-        html_url: string | null;
-        project_context: string | null;
-        project_name: string | null;
-        metadata: Record<string, unknown> | null;
-        body_bytes: number | null;
-      }>(
-        `SELECT
-           ci.id,
-           ci.source,
-           COALESCE(NULLIF(ci.title, ''), 'Untitled Document') AS title,
-           ci.url AS html_url,
-           ci.project_context,
-           p.name AS project_name,
-           ci.metadata,
-           octet_length(ci.body) AS body_bytes
-         FROM content_items ci
-         LEFT JOIN projects p ON p.id = ci.project_context
-         WHERE ci.source IN ('github-doc', 'github-content-store', 'user-upload', 'onedrive-document')
-           AND ${canonicalContentSql('ci')}
-         ORDER BY ci.updated_at DESC, ci.indexed_at DESC`,
-      );
-
-      const docsById = new Map<string, DocEntry>();
-      for (const row of result.rows) {
-        const metadata = row.metadata ?? {};
-
-        if (row.source === 'onedrive-document') {
-          const filename = typeof metadata['filename'] === 'string' ? metadata['filename'] : row.title;
-          const id = `${ONEDRIVE_REPO_SENTINEL}::${row.id}`;
-          if (docsById.has(id)) continue;
-          docsById.set(id, {
-            id,
-            contentItemId: row.id,
-            title: row.title,
-            type: inferDocType(filename, false),
-            repo: ONEDRIVE_REPO_SENTINEL,
-            path: row.id,
-            sourceLabel: row.project_name ?? row.project_context ?? 'OneDrive',
-            projectId: row.project_context ?? 'personal',
-            htmlUrl: row.html_url ?? '',
-            size: row.body_bytes ?? 0,
-            tags: row.project_context ? [row.project_context] : [],
-            taxonomyTagIds: [],
-          });
-          continue;
-        }
-
-        if (row.source === 'user-upload') {
-          const filename = typeof metadata['filename'] === 'string' ? metadata['filename'] : row.title;
-          const id = `${UPLOAD_REPO_SENTINEL}::${row.id}`;
-          if (docsById.has(id)) continue;
-          docsById.set(id, {
-            id,
-            contentItemId: row.id,
-            title: row.title,
-            type: inferDocType(filename, false),
-            repo: UPLOAD_REPO_SENTINEL,
-            path: row.id,
-            sourceLabel: typeof metadata['localPath'] === 'string'
-              ? `On ${typeof metadata['deviceName'] === 'string' ? metadata['deviceName'] : 'my PC'}`
-              : row.project_name ?? row.project_context ?? 'My Uploads',
-            projectId: row.project_context ?? 'personal',
-            htmlUrl: row.html_url ?? '',
-            size: row.body_bytes ?? 0,
-            tags: row.project_context ? [row.project_context] : [],
-            taxonomyTagIds: [],
-            ...(typeof metadata['localPath'] === 'string' && { localPath: metadata['localPath'] }),
-            ...(typeof metadata['deviceName'] === 'string' && { deviceName: metadata['deviceName'] }),
-          });
-          continue;
-        }
-
-        const repo = typeof metadata['repo'] === 'string' ? metadata['repo'] : '';
-        const path = typeof metadata['path'] === 'string' ? metadata['path'] : '';
-        if (!repo || !path || !path.toLowerCase().endsWith('.md')) continue;
-
-        const sourceLabel =
-          typeof metadata['sourceLabel'] === 'string' && metadata['sourceLabel']
-            ? metadata['sourceLabel']
-            : row.source === 'github-content-store'
-              ? 'Content Store'
-              : row.project_name ?? row.project_context ?? repo;
-
-        const id = `${repo}::${path}`;
-        if (docsById.has(id)) continue;
-
-        docsById.set(id, {
-          id,
-          contentItemId: row.id,
-          title: row.title,
-          type: inferDocType(path, row.source === 'github-content-store'),
-          repo,
-          path,
-          sourceLabel,
-          projectId: row.project_context ?? 'personal',
-          htmlUrl: row.html_url ?? `https://github.com/${repo}/blob/main/${path}`,
-          size: row.body_bytes ?? 0,
-          tags: inferTags(path, sourceLabel, row.source === 'github-content-store'),
-          taxonomyTagIds: [],
-        });
-      }
-
-      const docs = [...docsById.values()];
-
-      docs.sort((a, b) => a.title.localeCompare(b.title));
-
-      // Join taxonomy tag IDs from document_tags table
-      if (docs.length > 0) {
-        const docIds = docs.map((d) => d.id);
-        const tagRows = await db.query<{ doc_id: string; tag_id: string }>(
-          `SELECT doc_id, tag_id::text FROM document_tags WHERE doc_id = ANY($1)`,
-          [docIds],
-        );
-        const tagMap = new Map<string, string[]>();
-        for (const row of tagRows.rows) {
-          const arr = tagMap.get(row.doc_id) ?? [];
-          arr.push(row.tag_id);
-          tagMap.set(row.doc_id, arr);
-        }
-        for (const doc of docs) {
-          doc.taxonomyTagIds = tagMap.get(doc.id) ?? [];
-        }
-      }
+      const docs = await listDocumentLibrary(db);
 
       const body: ApiSuccess<DocEntry[]> = { success: true, data: docs };
       res.status(HTTP_STATUS.OK).json(body);
@@ -424,11 +240,7 @@ router.get('/content', (req: Request, res: Response, next: NextFunction): void =
       // content_items.body, keyed by content_items.id (see UPLOAD_REPO_SENTINEL).
       if (repo === UPLOAD_REPO_SENTINEL || repo === ONEDRIVE_REPO_SENTINEL) {
         const db = getDb();
-        const result = await db.query<{ body: string | null; metadata: Record<string, unknown> | null }>(
-          `SELECT body, metadata FROM content_items WHERE id = $1 AND source = $2`,
-          [filePath, repo === ONEDRIVE_REPO_SENTINEL ? 'onedrive-document' : 'user-upload'],
-        );
-        const row = result.rows[0];
+        const row = await findStoredDocumentBody(db, filePath, repo);
         if (!row) {
           res.status(HTTP_STATUS.NOT_FOUND).json({ success: false, error: { message: 'Uploaded document not found' } });
           return;
@@ -458,14 +270,7 @@ router.get('/content', (req: Request, res: Response, next: NextFunction): void =
         // limit). Fall back to the copy the sync already indexed, so the
         // document still opens and Athena still gets its text.
         const db = getDb();
-        const cached = await db.query<{ body: string | null }>(
-          `SELECT body FROM content_items
-            WHERE source IN ('github-doc', 'github-content-store')
-              AND metadata->>'repo' = $1 AND metadata->>'path' = $2
-            ORDER BY updated_at DESC LIMIT 1`,
-          [repo, filePath],
-        );
-        const cachedBody = cached.rows[0]?.body;
+        const cachedBody = await findIndexedDocumentBody(db, repo, filePath);
         if (cachedBody === undefined || cachedBody === null) throw ghErr;
         console.warn(`[documents] GitHub fetch failed for ${repo}/${filePath}; serving indexed copy`);
         const fallback: ApiSuccess<DocumentContent> = {
@@ -501,11 +306,8 @@ router.get('/tags', (req: Request, res: Response, next: NextFunction): void => {
       const docId = req.query['docId'] as string | undefined;
       if (!docId) throw new ValidationError('docId is required', {});
       const db = getDb();
-      const rows = await db.query<{ tag_id: string }>(
-        `SELECT tag_id::text FROM document_tags WHERE doc_id = $1`,
-        [docId],
-      );
-      const body: ApiSuccess<string[]> = { success: true, data: rows.rows.map((r) => r.tag_id) };
+      const tagIds = await listDocumentTagIds(db, docId);
+      const body: ApiSuccess<string[]> = { success: true, data: tagIds };
       res.status(HTTP_STATUS.OK).json(body);
     } catch (err) { next(err); }
   })();
@@ -524,15 +326,7 @@ router.put('/tags', (req: Request, res: Response, next: NextFunction): void => {
       if (!Array.isArray(tagIds)) throw new ValidationError('tagIds must be an array', {});
       const ids = (tagIds as unknown[]).filter((id): id is string => typeof id === 'string');
       const db = getDb();
-      await db.query('DELETE FROM document_tags WHERE doc_id = $1', [docId]);
-      if (ids.length > 0) {
-        const firstParam = 2;
-        const values = ids.map((_, i) => `($1, $${i + firstParam}::uuid)`).join(', ');
-        await db.query(
-          `INSERT INTO document_tags (doc_id, tag_id) VALUES ${values} ON CONFLICT DO NOTHING`,
-          [docId, ...ids],
-        );
-      }
+      await replaceDocumentTags(db, docId, ids);
       const body: ApiSuccess<string[]> = { success: true, data: ids };
       res.status(HTTP_STATUS.OK).json(body);
     } catch (err) { next(err); }
@@ -547,12 +341,8 @@ let docRetagProgress: { done: number; total: number; running: boolean; completed
 const DOC_SUMMARY_CHARS = 3_000;
 
 const DOC_MAX_TOKENS = 300;
-const DOC_TAG_PARAM_OFFSET = 2;
 
-const DOC_SYSTEM_PROMPT = `You are a content tagging assistant. Given a document (markdown file from a GitHub repository) and a taxonomy of concept tags, identify which tags apply.
-
-Apply tags conservatively — only if the document is substantively about that concept.
-Apply between 0 and 6 tags. Return ONLY valid JSON:
+const DOC_TAG_OUTPUT_CONTRACT = `Apply between 0 and 6 tags. Return ONLY valid JSON:
 { "tags": ["Tag Name", "Tag Name"] }`;
 
 /**
@@ -595,10 +385,7 @@ router.post('/retag', (req: Request, res: Response, next: NextFunction): void =>
       const bodyRepos = Array.isArray(body?.repos)
         ? (body.repos as unknown[]).filter((r): r is string => typeof r === 'string')
         : [];
-      const projectRows = await db.query<{ github_repos: string[]; name: string }>(
-        `SELECT github_repos, name FROM projects WHERE array_length(github_repos, 1) > 0`,
-      );
-      const dbRepos: string[] = projectRows.rows.flatMap((r) => r.github_repos ?? []);
+      const dbRepos: string[] = await listProjectGithubRepos(db);
       const extraRepos: string[] = [...new Set([...dbRepos, ...bodyRepos])];
 
       // Collect all docs (same logic as /library)
@@ -637,6 +424,7 @@ router.post('/retag', (req: Request, res: Response, next: NextFunction): void =>
       // Background processing — rate-limited: 1 GitHub call per 500ms to avoid secondary rate limit
       void (async (): Promise<void> => {
         const client = new FoundryClient('document-ai');
+        const docSystemPrompt = [await promptGuidance('document-retag', {}, db), DOC_TAG_OUTPUT_CONTRACT].filter(Boolean).join('\n');
         let done = 0;
         const RATE_LIMIT_DELAY_MS = 500;
 
@@ -652,7 +440,7 @@ router.post('/retag', (req: Request, res: Response, next: NextFunction): void =>
             const truncated = content.slice(0, DOC_SUMMARY_CHARS);
 
             const raw = await client.chat('light', [
-              { role: 'system', content: DOC_SYSTEM_PROMPT },
+              { role: 'system', content: docSystemPrompt },
               { role: 'user', content: `Document: ${doc.title}\n\n${truncated}\n\nAvailable concept tags:\n${taxonomyListing}` },
             ], DOC_MAX_TOKENS);
 
@@ -667,12 +455,7 @@ router.post('/retag', (req: Request, res: Response, next: NextFunction): void =>
 
             if (matchedIds.length > 0) {
               // Replace existing tags for this doc
-              await db.query('DELETE FROM document_tags WHERE doc_id = $1', [doc.id]);
-              const values = matchedIds.map((_, i) => `($1, $${i + DOC_TAG_PARAM_OFFSET}::uuid)`).join(', ');
-              await db.query(
-                `INSERT INTO document_tags (doc_id, tag_id) VALUES ${values} ON CONFLICT DO NOTHING`,
-                [doc.id, ...matchedIds],
-              );
+              await replaceDocumentTags(db, doc.id, matchedIds);
             }
           } catch (err) {
             console.error(`[DocRetag] failed for ${doc.id}:`, err);

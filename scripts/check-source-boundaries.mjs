@@ -61,6 +61,11 @@ export function sourceBoundaries(files, read) {
       } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
         record(node.moduleReference.expression.text, !node.isTypeOnly);
       }
+      // Routers translate HTTP and call domain operations; queries and transactions belong to the domain.
+      if (from.startsWith('knowledge-hub-backend/src/routes/') && ts.isCallExpression(node) &&
+          ts.isPropertyAccessExpression(node.expression) && ['query', 'connect'].includes(node.expression.name.text)) {
+        findings.add(`router data access: ${from}`);
+      }
       const lazy = deferred || ts.isFunctionLike(node) ||
         (ts.isPropertyDeclaration(node) && !node.modifiers?.some(mod => mod.kind === ts.SyntaxKind.StaticKeyword));
       ts.forEachChild(node, child => visit(child, lazy));

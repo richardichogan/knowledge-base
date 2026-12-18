@@ -21,8 +21,10 @@ jobs:
           cache-dependency-path: knowledge-hub-backend/package-lock.json
       - run: npm ci
         working-directory: knowledge-hub-backend
-      - name: Check cross-package imports, router dependencies and cycles
+      - name: Check cross-package imports, router dependencies, router data access and cycles
         run: node scripts/check-source-boundaries.mjs
+      - name: Check every registered prompt has seeded wording
+        run: node scripts/check-prompt-guidance.mjs
       - name: Check boundary detection, test registration and selection
         run: node --test scripts/source-boundaries.test.mjs scripts/isolated-test-files.test.mjs scripts/release-manifest.test.mjs
       - run: npm run typecheck

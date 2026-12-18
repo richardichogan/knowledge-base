@@ -7,7 +7,7 @@ import { cleanUrl } from '../integrations/discovery/feedReader.js';
 import { getLinkedInMember } from '../integrations/social/linkedin.js';
 import { microsoftRelevanceSql } from '../utils/microsoftRelevance.js';
 import { MS_PER_HOUR } from '../config/constants.js';
-import { parsePolicy, PUBLISH_LIMITS, type PublishingFeed, type Topic, type Source, type Draft, type Delivery, type FeedId } from './contracts.js';
+import { parsePolicy, PUBLISH_LIMITS, uuid, type PublishingFeed, type Topic, type Source, type Draft, type Delivery, type FeedId } from './contracts.js';
 
 export const topicColumns = `id,title,fingerprint,event_key AS "eventKey",rationale,priority,state,error,created_at::text AS "createdAt",assessed_at::text AS "assessedAt"`;
 export const sourceColumns = `item_id AS "itemId",topic_id AS "topicId",title,url,body,read_at::text AS "readAt",discovered_at::text AS "discoveredAt"`;
@@ -404,4 +404,32 @@ export async function holdTopic(db: Pool, id: string, rejected: boolean, actor: 
     await c.query('UPDATE publishing_drafts SET held=TRUE,reason=$2 WHERE topic_id=$1', [id, reason]);
     await event(c, id, actor, rejected ? 'topic-rejected' : 'topic-held', { reason });
   });
+}
+export async function reassessTopic(db: Pool, id: string, actor: string): Promise<boolean> {
+  const changed = await db.query(`UPDATE publishing_topics SET state='pending',error=NULL
+        WHERE id=$1 AND state IN ('held','rejected') AND NOT EXISTS(SELECT 1 FROM publishing_drafts WHERE topic_id=$1) RETURNING id`, [id]);
+  if (!changed.rowCount) return false;
+  await event(db, id, actor, 'reassessment-requested', {});
+  return true;
+}
+export async function resumeHeldTopic(db: Pool, draftId: string): Promise<void> {
+  await db.query("UPDATE publishing_topics SET state='ready',error=NULL WHERE id=(SELECT topic_id FROM publishing_drafts WHERE id=$1) AND state='held'", [draftId]);
+}
+export async function requestDraftReview(db: Pool, rawId: unknown, version: unknown, actor: string): Promise<void> {
+  await transaction(db, async c => {
+    const draft = (await c.query<Draft>(`SELECT ${draftColumns} FROM publishing_drafts WHERE id=$1 FOR UPDATE`, [uuid(rawId)])).rows[0];
+    if (!draft || draft.version !== version) throw new ConflictError('Draft changed; reload.', 'PUBLISHING_CONFLICT');
+    const delivered = await c.query("SELECT id FROM publishing_deliveries WHERE draft_id=$1 AND status IN ('sent','sending','unconfirmed')", [draft.id]);
+    if (delivered.rowCount) throw new ValidationError('This draft has a delivered or unresolved publication. Reconcile it before requesting another review.');
+    await c.query(`UPDATE publishing_drafts SET review='pending',approval='pending',held=FALSE,reviewed_at=NULL,
+        reason='Review requested.',updated_at=NOW() WHERE id=$1`, [draft.id]);
+    await c.query("UPDATE publishing_topics SET state='ready',error=NULL WHERE id=$1 AND state IN ('held','rejected')", [draft.topicId]);
+    await event(c, draft.topicId, actor, 'review-requested', { id: draft.id, version });
+  });
+}
+export async function listDeliveryHistory(db: Pool, offset: number): Promise<Delivery[]> {
+  return (await db.query<Delivery>(`SELECT ${deliveryColumns} FROM publishing_deliveries ORDER BY attempted_at DESC LIMIT $1 OFFSET $2`, [PUBLISH_LIMITS.maxHistory, offset])).rows;
+}
+export async function listPublishingAudit(db: Pool, offset: number): Promise<Array<Record<string, unknown>>> {
+  return (await db.query<Record<string, unknown>>('SELECT id,topic_id AS "topicId",actor,event,detail,created_at AS "createdAt" FROM publishing_events ORDER BY id DESC LIMIT $1 OFFSET $2', [PUBLISH_LIMITS.maxHistory, offset])).rows;
 }

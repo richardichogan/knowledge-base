@@ -27,6 +27,7 @@
 import 'dotenv/config';
 import { getDb } from '../db/db.js';
 import { FoundryClient } from '../ai/foundryClient.js';
+import { promptGuidance } from '../ai/operationalGuidance.js';
 import {
   classifySourceAuthority,
   calculateWeightedRelevance,
@@ -46,23 +47,15 @@ interface Row {
   metadata: Record<string, unknown>;
 }
 
-const ARTICLE_TYPE_CLASSIFY_PROMPT = `You classify a tech article into exactly one type based on its title and description.
-Respond with ONLY the type string, nothing else — no punctuation, no explanation.
-
-Valid types (choose the single best match):
-- Security Disclosure — CVEs, vulnerabilities, patches, incident reports
-- Product Announcement — new product/feature/service launches, GA/preview announcements
-- Research Report — original data, surveys, benchmark studies, whitepapers
-- Opinion or Analysis — analyst commentary, "why this matters" pieces, predictions
-- Press Release — corporate/partnership/funding/earnings announcements
-- Tutorial or How-To — walkthroughs, guides, "how to" instructional content
-- News or Roundup — general news, roundups, event recaps, anything that doesn't fit above`;
+const ARTICLE_TYPE_OUTPUT_CONTRACT = `You classify a tech article into exactly one type based on its title and description.
+Respond with ONLY the type string, nothing else — no punctuation, no explanation.`;
 
 async function classifyArticleType(client: FoundryClient, title: string, description: string): Promise<ArticleType> {
+  const system = [ARTICLE_TYPE_OUTPUT_CONTRACT, await promptGuidance('article-type-classification')].filter(Boolean).join('\n\n');
   const raw = await client.chat(
     'light',
     [
-      { role: 'system', content: ARTICLE_TYPE_CLASSIFY_PROMPT },
+      { role: 'system', content: system },
       { role: 'user', content: `Title: ${title}\nDescription: ${description || '(none)'}` },
     ],
     20,

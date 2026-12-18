@@ -6,13 +6,13 @@ import { getSyncRun, latestSyncRun } from '../sync/runStore.js';
 import { NotFoundError, ValidationError } from '../types/errors.js';
 import { scoreUnscored } from '../integrations/cms/discoveredArticlesSync.js';
 import { HTTP_STATUS } from '../config/constants.js';
-import { SYNC_CADENCE_MINUTES } from '../config/constants.js';
 import type { ApiSuccess } from '../types/apiResponse.js';
 import { env } from '../config/env.js';
 import { emailAccountConnections } from '../integrations/email/accountConnections.js';
 import { getAllianceStatus } from '../integrations/alliance/allianceGraph.js';
 import { listConnectionCredentials, updateConnectionCredential } from '../services/connectionCredentials.js';
 import { listIntegrationStatus } from '../services/integrationStatus.js';
+import { listSourceStatuses } from '../services/sourcesStatus.js';
 import { mcpEndpointId, saveMcpEndpoint } from '../services/mcpEndpoints.js';
 import { audit } from '../jobs/store.js';
 import type { AuthenticatedRequest } from '../middleware/auth.js';
@@ -73,21 +73,7 @@ router.get('/', (_req: Request, res: Response, next: NextFunction): void => {
   void (async (): Promise<void> => {
     try {
       const db = getDb();
-      const result = await db.query<{
-        source: string;
-        last_sync_at: Date | null;
-        item_count: number | null;
-        last_error: string | null;
-      }>(`SELECT source, last_sync_at, item_count, last_error FROM sync_state WHERE source NOT LIKE 'connection-credential:%' AND source NOT LIKE 'integration:mural:%' AND source NOT LIKE 'integration:mcp-endpoint:%' ORDER BY source`);
-
-      const sources = result.rows.map((row: { source: string; last_sync_at: Date | null; item_count: number | null; last_error: string | null }) => ({
-        source: row.source,
-        lastSyncAt: row.last_sync_at?.toISOString() ?? null,
-        itemCount: row.item_count ?? 0,
-        lastError: row.last_error ?? null,
-        syncCadenceMinutes: SYNC_CADENCE_MINUTES[row.source] ?? null,
-        status: row.last_error ? 'error' : row.last_sync_at ? 'ok' : 'never-synced',
-      }));
+      const sources = await listSourceStatuses(db);
 
       const body: ApiSuccess<typeof sources> = { success: true, data: sources };
       res.status(HTTP_STATUS.OK).json(body);

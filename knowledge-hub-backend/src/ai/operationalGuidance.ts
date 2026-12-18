@@ -9,70 +9,68 @@ import { WORK_PROMPTS } from './promptGuidance/work.js';
 import { OPERATIONS_PROMPTS } from './promptGuidance/operations.js';
 import { WEB_PROMPTS } from './promptGuidance/web.js';
 
-export const DEFAULT_SHORT_SOCIAL_GUIDANCE = 'Give it a light personal twist: plain-speaking, pragmatic enterprise-IT judgement, mildly sceptical of hype, with occasional understated wit.';
-
+// Every entry's wording lives only in its feature guidance, seeded by migration (173-182, 201 and later); there is no built-in copy.
 export const OPERATIONAL_GUIDANCE = [
   {
     id: 'discover-picks',
     name: 'Discover posting picks',
     agent: 'argus',
-    defaultGuidance: 'Choose timely, credible articles where the user has a distinct practitioner view. Avoid near-duplicate stories. The angle should express their point of view, not summarise the article.',
+    defaultGuidance: '',
   },
   {
     id: 'morning-briefing',
     name: 'Morning briefing',
     agent: 'argus',
-    defaultGuidance: 'If there are more than 5 open PRs, list the 5 most recent and add "and N more". Keep it under 330 words. No greeting line and no sign-off.',
+    defaultGuidance: '',
   },
   {
     id: 'podcast-preparation',
     name: 'Podcast preparation',
     agent: 'echo',
-    defaultGuidance: "Choose the lead for fit with the show's arguments first and freshness second: a less recent item that advances a Cloudy argument beats a newer item that does not. Rank by fit with Cloudy's published arguments first, then enterprise significance, debate potential, strength of evidence, and freshness.",
+    defaultGuidance: '',
   },
   {
     id: 'short-social-drafting',
     name: 'Short social drafting',
     agent: 'calliope',
-    defaultGuidance: DEFAULT_SHORT_SOCIAL_GUIDANCE,
+    defaultGuidance: '',
   },
   {
     id: 'publishing-picks',
     name: 'Publishing approval picks',
     agent: 'momus',
-    defaultGuidance: 'Choose drafts with a distinct, credible argument, timeliness and a clear practitioner point of view. Avoid near-duplicates and prefer variety across destinations when quality is similar.',
+    defaultGuidance: '',
   },
   {
     id: 'goals-brief',
     name: 'Weekly goal moves',
     agent: 'athena',
-    defaultGuidance: 'Give each reason in one plain UK English sentence, at most 30 words, naming the measure it moves and why this week. Never start with "This move". Write message drafts in the user\'s voice: warm, brief, specific UK English.',
+    defaultGuidance: '',
   },
   {
     id: 'goals-scorecard',
     name: 'Weekly goal scorecard',
     agent: 'athena',
-    defaultGuidance: 'For each goal, write one or two plain UK English sentences, at most 45 words, describing what moved and what slipped this week.',
+    defaultGuidance: '',
   },
   {
     id: 'meeting-preparation',
     name: 'Meeting preparation',
     agent: 'athena',
-    defaultGuidance: "Write each promise follow-up in the user's voice: warm, brief, UK English. For the user's promise, suggest a message delivering or confirming it; for theirs, a light check-in.",
+    defaultGuidance: '',
   },
   {
     id: 'content-assessment',
     name: 'Content opportunity assessment',
     agent: 'iris',
-    defaultGuidance: 'Be sceptical: 85+ only for a clear, fresh angle on genuinely significant news.',
+    defaultGuidance: '',
   },
   {
     id: 'plan-review',
     name: 'Plan review',
     agent: 'athena',
-    defaultGuidance: 'Be selective: propose only changes that clearly help.',
+    defaultGuidance: '',
   },
-  // The wording of these lives only in the guidance fields (seeded by migration 201); there is no built-in copy.
   { id: 'script-writing', name: 'Script writing', agent: 'athena', defaultGuidance: '' },
   { id: 'script-advice', name: 'Script advice', agent: 'athena', defaultGuidance: '' },
   { id: 'presentation-script-playbook', name: 'Presentation script playbook', agent: 'athena', defaultGuidance: '' },

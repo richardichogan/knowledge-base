@@ -24,7 +24,7 @@ import { collaboration, designModelContext, MAX_DESIGN_MODEL_CONTEXT, digest, pa
 import { buildPublishedPackage, createPackage, packageArchive, preparePublication, publishPackage, validateDiagramSvg } from '../src/designs/designPackages.js';
 import { acceptanceLocation, parseAcceptanceReport, readDesignAcceptance, setDesignAcceptanceSource } from '../src/designs/designWorkflow.js';
 import { designBuildSource } from '../src/build/designSource.js';
-import { AUTHORING_CONTRACT, authoredForModel, authoredTarget, parseAuthored, renderAuthored, selectionBelongs } from '../src/designs/visualArtifact.js';
+import { authoredForModel, authoredTarget, blueprintAuthoringContract, parseAuthored, renderAuthored, selectionBelongs } from '../src/designs/visualArtifact.js';
 import { DESIGN_CHAT_TOOLS, executeDesignTool, type DesignTurnState } from '../src/ai/designTools.js';
 import { validateConsistencyFindings } from '../src/designs/designConsistency.js';
 import { mechanicalReadiness, pageReadiness, parseReadinessReview, readinessPassages, readinessSnapshot, READINESS_RULE_VERSION, type ReadinessReport } from '../src/designs/designReadiness.js';
@@ -34,6 +34,16 @@ import { applyConsistencyReview } from '../src/designs/workforceConsistency.js';
 import { persistBlueprintJournal, withBlueprintLock } from '../src/designs/imagineBlueprintCreation.js';
 import { insertLinkedDesign } from '../src/designs/designStore.js';
 import { transactionOnClient, transactionWithEffects } from '../src/db/transaction.js';
+
+// The Blueprint authoring wording is seeded guidance; compose the contract from the shipped seed as fixture data.
+const guidanceSeeds = new Map([...(await readFile(new URL('../src/db/migrations/219_work_design_prompt_guidance.sql', import.meta.url), 'utf8'))
+  .matchAll(/\$prompt\$([\s\S]*?)\$prompt\$, 'feature', '([^']+)', 'active'/g)].map(match => [match[2]!, match[1]!]));
+const AUTHORING_CONTRACT = blueprintAuthoringContract(false, {
+  direction: '', role: guidanceSeeds.get('blueprint-authoring-role')!, actorGrounding: guidanceSeeds.get('blueprint-actor-grounding')!,
+  actorCorrections: guidanceSeeds.get('blueprint-actor-corrections')!, summaryFields: guidanceSeeds.get('blueprint-summary-fields')!,
+  craft: guidanceSeeds.get('blueprint-illustration-craft')!, imagineScenario: guidanceSeeds.get('blueprint-imagine-scenario')!,
+  imagineScenarioDetail: guidanceSeeds.get('blueprint-imagine-scenario-detail')!,
+});
 
 test('IMAGINE only reuses a session with a confirmed lock outcome and a clean transaction', async t => {
   const db = getDb();
@@ -1207,7 +1217,8 @@ test('real parent conversion, source identity, persisted feedback, atomic accept
     const writerMock = mock.method(getFoundryClient('use-case-spec'), 'chatBulk', async (...args: unknown[]) => {
       lastCall = args;
       const messages = args[0] as { content: string }[];
-      if (messages[0]!.content.includes('bounded, design-time Imagine workforce specification')) {
+      // The task wording is seeded guidance (absent here); route on the scope boundary held in code.
+      if (messages[0]!.content.includes('Use only the nine requested areas.')) {
         const request = JSON.parse(messages[1]!.content) as { title: string; useCase: { title: string; markdown: string } };
         assert.deepEqual(Object.keys(request), ['title', 'useCase']);
         assert.ok(request.useCase.markdown.includes('Northbridge Office Supplies / Pennfield Packaging'));

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { mockFoundry } from './fixtures/mockFoundry.js';
+import { chatCoreGuidance, chatCoreGuidanceRows } from './fixtures/chatCoreGuidance.js';
 import { Pool } from 'pg';
 import { PGlite } from '@electric-sql/pglite';
 import { buildAiContext, assembleMessages } from '../src/ai/contextBuilder.js';
@@ -1063,7 +1064,7 @@ test('self-identity is runtime context, not a forced knowledge search or open-no
 
 test('live chat explains first-party identity and filtered runtime capabilities without requiring retrieval', async () => {
   const db = new Pool();
-  const query = mock.method(db, 'query', async () => ({ rows: [] }));
+  const query = mock.method(db, 'query', async (sql: string, values?: unknown[]) => chatCoreGuidanceRows(sql, values) ?? { rows: [] });
   const flag = process.env['KNOWLEDGE_ORCHESTRATION'];
   process.env['KNOWLEDGE_ORCHESTRATION'] = 'true';
   let calls = 0;
@@ -1448,7 +1449,7 @@ test('ordinary and source-bound requests do not perform automatic knowledge, gra
       assert.equal(context.ragQuery, 'Summarise this document');
       assert.ok(!context.projectContext.includes('UNRELATED_GOAL'));
       const messages = await assembleMessages(context, [], 'Summarise this document', persona,
-        { type: 'document', title: 'Selected source', detail: 'Exact source material' });
+        { type: 'document', title: 'Selected source', detail: 'Exact source material' }, '', chatCoreGuidance());
       assert.ok(messages.at(-1)?.content.includes('Exact source material'));
       assert.ok(messages[0]?.content.includes('Essential preferences'));
       const systemPrompt = messages[0]?.content ?? '';

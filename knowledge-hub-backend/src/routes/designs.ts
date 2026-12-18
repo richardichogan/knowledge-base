@@ -13,7 +13,7 @@ import { listDesignBuilds, readDesignAcceptance, setDesignAcceptanceSource } fro
 import { scheduleNoteIndexing } from '../services/noteIndexing.js';
 import { writeDesignSpec } from '../designs/designSpec.js';
 import { scheduleGitHubPublish } from '../services/noteGitHubService.js';
-import type { Note } from '../types/index.js';
+import { reindexDesignNotes } from '../designs/designNoteIndexing.js';
 import { checkDesignConsistency } from '../designs/designConsistency.js';
 import { pageReadiness, readDesignReadiness, readinessHistory, resolveReadinessRepair } from '../designs/designReadiness.js';
 import { handOff } from '../agents/engine.js';
@@ -137,15 +137,9 @@ designsRouter.post('/:id/feedback', wrap(req => queueFeedback(getDb(), id(req), 
 designsRouter.patch('/:id/feedback/:feedbackId', wrap(req => editFeedback(getDb(), id(req), requiredText(req.params['feedbackId'], 'Feedback ID', MAX_ID_LENGTH), body(req))));
 designsRouter.delete('/:id/feedback/:feedbackId', wrap(req => discardFeedback(getDb(), id(req), requiredText(req.params['feedbackId'], 'Feedback ID', MAX_ID_LENGTH))));
 designsRouter.post('/:id/proposals', wrap(req => proposeFeedback(getDb(), id(req))));
-const reindex = async (noteIds: string[]): Promise<void> => {
-  for (const noteId of noteIds) {
-    const row = (await getDb().query<{ id: string; content: string; created_at: Date; updated_at: Date; revision: number; linked_items: string[]; status: Note['status']; project_id: string | null }>('SELECT id, content, created_at, updated_at, revision, linked_items, status, project_id FROM notes WHERE id=$1', [noteId])).rows[0]!;
-    scheduleNoteIndexing(getDb(), { id: row.id, content: row.content, createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(), revision: row.revision, linkedItems: row.linked_items, status: row.status, ...(row.project_id ? { projectId: row.project_id } : {}) });
-  }
-};
 designsRouter.post('/:id/apply', wrap(async req => {
   const result = await applyFeedback(getDb(), id(req));
-  await reindex(result.noteIds);
+  await reindexDesignNotes(getDb(), result.noteIds);
   return result;
 }));
 designsRouter.post('/:id/spec', wrap(async req => {
@@ -160,7 +154,7 @@ designsRouter.post('/:id/proposals/:proposalId/resolve', wrap(async req => {
   const result = await resolveProposal(getDb(), id(req), requiredText(req.params['proposalId'], 'Proposal ID', MAX_ID_LENGTH), input['accept']);
   recordAiDecision(getDb(), { kind: input['accept'] === true ? 'accept' : 'discard', agent: 'design-feedback', targetType: 'design-proposal',
     targetId: String(req.params['proposalId']), details: { designId: id(req) } });
-  await reindex(result.noteIds);
+  await reindexDesignNotes(getDb(), result.noteIds);
   return result;
 }));
 designsRouter.post('/:id/packages', wrap(req => createPackage(getDb(), id(req), body(req))));

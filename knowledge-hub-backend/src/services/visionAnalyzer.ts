@@ -102,11 +102,8 @@ export async function analyzeImageWithVision(
               {
                 type: 'text',
                 text: [
-                  'Analyze this screenshot or image in detail so another AI assistant can reason over it.',
-                  'Describe: 1) What UI elements or content are visible? 2) What data, charts, diagrams, people, ' +
-                    'or objects are shown? 3) What is the main purpose or context? 4) All legible text, numbers, ' +
-                    'labels, warnings, and relationships that matter. Distinguish direct visual evidence from ' +
-                    'your inference, and do not invent details that are not visible.',
+                  `${await promptGuidance('image-description-brief')} Distinguish direct visual evidence from `
+                    + 'your inference, and do not invent details that are not visible.',
                   userQuestion?.trim()
                     ? `Pay particular attention to evidence relevant to this user question: ${userQuestion.trim()}`
                     : '',
@@ -161,22 +158,7 @@ async function readScreenForDesignReview(imageBuffer: Buffer, mimeType: string, 
           {
             type: 'text',
             text: [
-              'You are reading a screenshot (usually an application screen) so someone can work with it, and a UX or demo designer can review it, without seeing it.',
-              'Be exhaustive and exact. Cover, in this order:',
-              '1) Screen identity: product, screen name, which journey step it appears to be.',
-              '2) Layout: regions (header, nav, main, side panels, footer), their position and relative size, and what the eye lands on first, second and third.',
-              '3) Every component per region, top to bottom: headings, cards, tables (columns and every row), buttons (label, style, primary or secondary, enabled or disabled), chips, badges, tabs, inputs, icons.',
-              '4) All visible text verbatim, including labels, values, helper text, status text and numbers.',
-              '5) State signals: what is selected or highlighted, what shows progress, ownership, status or pending work, and anything that looks contradictory.',
-              '6) Layout and visual design, as a reviewer would see it. Describe, then flag specific problems with where they are on screen:',
-              '   - grid and alignment: do edges, columns and baselines line up; anything off-grid;',
-              '   - visual hierarchy: what is most prominent (size, weight, colour, position) and whether that matches what matters most on this screen;',
-              '   - spacing and density: cramped or uneven gaps, crowded areas, wasted space;',
-              '   - typography: sizes and weights used, too many styles, hard-to-read text;',
-              '   - colour and contrast: what colours signal, low-contrast text, colour-only meaning;',
-              '   - consistency: similar things styled differently (buttons, chips, cards, icons);',
-              '   - truncated, clipped or overlapping text and elements;',
-              '   - accessibility concerns visible from the image (small targets, low contrast, missing labels).',
+              await promptGuidance('screen-design-read-checklist'),
               'Separate what is visible from your inference. Do not invent anything that is not on screen.',
               userQuestion?.trim() ? `The designer's question, so note evidence relevant to it: ${userQuestion.trim()}` : '',
             ].filter(Boolean).join('\n'),

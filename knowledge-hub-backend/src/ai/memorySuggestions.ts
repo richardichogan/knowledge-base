@@ -10,6 +10,7 @@ import type { Pool } from 'pg';
 import { getFoundryClient } from './foundryClient.js';
 import type { MemoryScopeType } from './athenaMemory.js';
 import { createMemory } from './athenaMemory.js';
+import { promptGuidance } from './operationalGuidance.js';
 
 interface Draft {
   instruction: string;
@@ -20,11 +21,6 @@ interface Draft {
 const SCOPES: readonly MemoryScopeType[] = ['global', 'persona', 'project', 'output'];
 const REVIEW_EXCERPT_CHARS = 300;
 const REVIEW_MAX_TOKENS = 800;
-const CORRECTION_LEARNING_RULES =
-  'Learn durable preferences about collaboration, clarification, challenge, editing and verification, not just writing style. ' +
-  'Distinguish the user\'s correction from the assistant reply being corrected; assistant claims are not evidence of user preference. ' +
-  'Do not turn tool failures, timeouts, lost content or other software defects into standing instructions or user workarounds. ' +
-  'Do not learn a one-off permission (such as inventing data for one prototype) as permission for unrelated work. ';
 
 function parseJson<T>(text: string): T | null {
   const match = /\{[\s\S]*\}|\[[\s\S]*\]/.exec(text);
@@ -42,16 +38,12 @@ function normaliseDraft(d: Partial<Draft> | null, fallback: string, persona: str
 /** Drafts one standing instruction from a 👎 note on a reply. */
 export async function draftInstructionFromFeedback(note: string, reply: string, persona: string): Promise<Draft> {
   const client = getFoundryClient('memory-suggestions');
+  const correctionLearningRules = await promptGuidance('memory-correction-learning-rules');
+  const direction = await promptGuidance('memory-feedback-instruction', { correctionLearningRules, persona });
   const text = await client.chat('light', [
     {
       role: 'system',
-      content:
-        'Turn the user\'s feedback on an AI reply into ONE standing instruction the assistant should follow in future. ' +
-        CORRECTION_LEARNING_RULES +
-        'Imperative, specific, self-contained, max 30 words. Choose the narrowest scope: "global" (everywhere), ' +
-        `"persona" (the "${persona}" persona), "project" (a workstream id, only if clearly workstream-specific), or ` +
-        '"output" (a kind of output such as "blog post", "newsletter", "task summary"). ' +
-        'Reply with JSON only: {"instruction": "...", "scope": "...", "scopeValue": "..."}',
+      content: [direction, 'Reply with JSON only: {"instruction": "...", "scope": "...", "scopeValue": "..."}'].filter(Boolean).join(' '),
     },
     { role: 'user', content: `Feedback: ${note}\n\nReply it was about (excerpt):\n${reply.slice(0, 2_000)}` },
   ], 200).catch(() => '');
@@ -80,17 +72,16 @@ export async function runWeeklyMemoryReview(db: Pool): Promise<number> {
     `SELECT content FROM athena_memories WHERE kind = 'instruction' AND status IN ('active', 'paused', 'suggested', 'dismissed')`,
   );
   const client = getFoundryClient('memory-suggestions');
+  const correctionLearningRules = await promptGuidance('memory-correction-learning-rules', {}, db);
+  const direction = await promptGuidance('memory-weekly-correction-review', { correctionLearningRules }, db);
   const text = await client.chat('light', [
     {
       role: 'system',
-      content:
-        'You review a user\'s recent messages to an AI assistant. Find lasting preferences or corrections they stated ' +
-        'or repeated (formatting, tone, length, what to always/never include, UK spelling, etc). ' +
-        CORRECTION_LEARNING_RULES +
-        'Ignore anything already covered by the existing instructions. Return up to 5, as JSON only: ' +
+      content: [direction,
+        'Return up to 5, as JSON only: ' +
         '[{"instruction": "...", "scope": "global|persona|project|output", "scopeValue": "...", "evidence": "exact user quote", "messageIndex": 0}]. ' +
         'messageIndex must identify the user message supplying the evidence; never quote the preceding assistant as evidence. ' +
-        'Return [] if there is nothing clear.',
+        'Return [] if there is nothing clear.'].filter(Boolean).join(' '),
     },
     {
       role: 'user',

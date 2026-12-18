@@ -71,11 +71,11 @@ export function AgentsPage(): React.ReactElement {
             <li key={prompt.id}><strong>{prompt.name}</strong>
               {prompt.instructions.length ? prompt.instructions.map(instruction =>
                 <p key={instruction.id}>{instruction.content} <span>· {instruction.status} · revision {instruction.revision}</span></p>)
-                : <p>Built-in default: {prompt.defaultGuidance}</p>}
+                : <p>No guidance is saved. This feature runs without editorial guidance until you add some.</p>}
               <button type="button" className="kb-import-btn" onClick={() =>
                 navigate(`/instructions?feature=${encodeURIComponent(prompt.id)}`, { state: location.state })}>Manage guidance</button>
             </li>)}</ul> : <p>No operational guidance managed for this agent yet.</p>}
-          <p>When no guidance is active, the built-in default applies. The output contract remains in code.</p>
+          <p>The wording lives only in this guidance; there is no built-in copy. The output contract remains in code.</p>
         </section>
         <p className="kh-skills__note">{query.data.note}</p>
       </div>}
