@@ -7,7 +7,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { parseJob, readyToEnable, withRunDiagnostics, type JobDefinition, type JobRun } from '../src/jobs/contracts.js';
 import { nextOccurrence, occurrences } from '../src/jobs/schedule.js';
 import { addPublishingSchema } from './publishing-fixture.js';
-import { seedOperationsGuidance } from './fixtures/operationsKnowledgeGuidance.js';
+import { operationsGuidance, operationsGuidanceDb, seedOperationsGuidance } from './fixtures/operationsKnowledgeGuidance.js';
 
 process.env.DATABASE_URL = 'postgresql://isolated.invalid/jobs';
 process.env.BLOG_POSTS_API_KEY = 'fixture-not-a-secret';
@@ -22,6 +22,7 @@ const { applyEditorialEdits } = await import('../src/publishing/editorial.js');
 const { env } = await import('../src/config/env.js');
 const { getFoundryClient } = await import('../src/ai/foundryClient.js');
 const { mockFoundry } = await import('./fixtures/mockFoundry.js');
+const { useBlogGuidance } = await import('./fixtures/blogGuidance.js');
 const { articleReaderServices } = await import('../src/ai/sourceReader.js');
 const { editorialAgent } = await import('../src/agents/agentIdentity.js');
 const migration = readFileSync(new URL('../src/db/migrations/099_managed_jobs.sql', import.meta.url), 'utf8');
@@ -46,6 +47,7 @@ async function fixture(): Promise<{ pg: PGlite; db: Pool }> {
 }
 
 test('scheduled public writing requires the selected original; ordinary internal summaries do not commission an author', async t => {
+  useBlogGuidance(t, operationsGuidance);
   const url = 'https://www.microsoft.com/microsoft-365/roadmap?id=582559';
   const text = 'Purview protects Cowork. GA date: January CY2027.';
   let scoped = false;
@@ -124,25 +126,23 @@ test('delivery reconciliation handles microsecond timestamps and records a defin
     await assert.rejects(store.reconcileRun(db, run.id, { step: 'blog', delivered: false }, 'user'), /unconfirmed step/);
   } finally { await pg.close(); }
 });
-test('weekly accuracy and voice checks start together and settle before saving', { timeout: 5000 }, async () => {
-  const { pg, db } = await fixture();
-  try {
-    let release!: () => void;
-    const accuracy = new Promise<void>(resolve => { release = resolve; });
-    const started: string[] = [];
-    let saved = false;
-    const passed = await reviewWeeklyJob(db, { markdown: 'Microsoft updated Azure.', sources: [] }, '',
-      async () => { assert.deepEqual(started, ['accuracy', 'voice']); saved = true; }, {
-        preferences: async () => '',
-        chat: async system => {
-          if (system.includes('Perform the accuracy')) { started.push('accuracy'); await accuracy; }
-          else { started.push('voice'); assert.equal(saved, false); release(); }
-          return { outcome: 'pass', findings: [], advisory: [] };
-        },
-      });
-    assert.equal(passed, true);
-    assert.equal(saved, true);
-  } finally { await pg.close(); }
+test('weekly accuracy and voice checks start together and settle before saving', { timeout: 5000 }, async t => {
+  useBlogGuidance(t);
+  let release!: () => void;
+  const accuracy = new Promise<void>(resolve => { release = resolve; });
+  const started: string[] = [];
+  let saved = false;
+  const passed = await reviewWeeklyJob(operationsGuidanceDb, { markdown: 'Microsoft updated Azure.', sources: [] }, '',
+    async () => { assert.deepEqual(started, ['accuracy', 'voice']); saved = true; }, {
+      preferences: async () => '',
+      chat: async system => {
+        if (system.includes('Perform the accuracy')) { started.push('accuracy'); await accuracy; }
+        else { started.push('voice'); assert.equal(saved, false); release(); }
+        return { outcome: 'pass', findings: [], advisory: [] };
+      },
+    });
+  assert.equal(passed, true);
+  assert.equal(saved, true);
 });
 
 test('weekly cosmetic findings pass without repairs and preserve the exact outgoing package', async () => {

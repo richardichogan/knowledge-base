@@ -8,7 +8,7 @@ import { parseBlogReviewBody, parsePublishBody } from '../src/services/blogPubli
 import type { Pool } from 'pg';
 import { useBlogGuidance } from './fixtures/blogGuidance.js';
 
-beforeEach(useBlogGuidance);
+beforeEach(t => useBlogGuidance(t));
 
 const draft = (content: string): BlogDraft => ({
   title: 'Registry controls', excerpt: 'A new registry.', summary: 'Microsoft announced a registry.',

@@ -5,7 +5,7 @@ import type { BlogDraft } from '../src/ai/blogDraft.js';
 import type { FoundryClient } from '../src/ai/foundryClient.js';
 import { useBlogGuidance } from './fixtures/blogGuidance.js';
 
-beforeEach(useBlogGuidance);
+beforeEach(t => useBlogGuidance(t));
 
 function clearReview(schema: string | undefined): string {
   if (schema === 'blog_editorial_review') return JSON.stringify({ findings: [], majorRisks: [] });

@@ -1362,7 +1362,7 @@ test('time limit after RTR-style edit production preserves the preview without c
     revision: 0,
     content: { contentJson: JSON.stringify([{ type: 'paragraph', content: [{ text: 'Existing requirements' }] }]) },
   }] : [] }));
-  const consistency = mock.method(FoundryClient.prototype, 'chat', async () => JSON.stringify({ ready: true, reason: 'The proposed content is internally consistent.' }));
+  const consistency = mock.method(getFoundryClient('note-edit-consistency'), 'chat', async () => JSON.stringify({ ready: true, reason: 'The proposed content is internally consistent.' }));
   const review = mock.method(getFoundryClient('discover-editorial'), 'chat', async () => JSON.stringify({ pass: true, findings: [] }));
   let now = 1_000;
   const clock = mock.method(Date, 'now', () => now);
@@ -1410,7 +1410,7 @@ test('a mismatched assessment stem and answer batch is rejected before the edito
   ];
   const query = mock.method(db, 'query', async (_sql: string, args?: unknown[]) => ({ rows: args?.[0] === 'note-edit-consistency'
     ? [{ content: 'Fixture consistency setting' }] : [{ revision: 0, content: { contentJson: JSON.stringify(blocks) } }] }));
-  const consistency = mock.method(FoundryClient.prototype, 'chat', async (_model: unknown, messages: LlmMessage[]) => {
+  const consistency = mock.method(getFoundryClient('note-edit-consistency'), 'chat', async (_model: unknown, messages: LlmMessage[]) => {
     assert.match(JSON.stringify(messages), /Which description explains the lifecycle/);
     assert.match(JSON.stringify(messages), /Digital Worker holds a role/);
     return JSON.stringify({ ready: false, reason: 'Q16 asks about lifecycle but the replacement option describes worker roles.' });

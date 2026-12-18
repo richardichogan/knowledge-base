@@ -29,7 +29,6 @@ const webFiles = [
   '../knowledge-hub-web/tests/specialistLink.test.ts',
   '../knowledge-hub-web/tests/workspaceContinuity.test.ts',
   '../knowledge-hub-web/tests/noteText.test.ts',
-  '../knowledge-hub-web/tests/noteEditApplier.test.ts',
   '../knowledge-hub-web/tests/noteEditDelivery.test.ts',
   '../knowledge-hub-web/tests/knowledgeHealthModel.test.ts',
   '../knowledge-hub-web/tests/socialLength.test.ts',
@@ -91,6 +90,7 @@ const webFiles = [
 ];
 
 const bundledFiles = [
+  'tests/noteEditApplier.test.ts',
   'tests/presentation.test.ts', 'tests/note-list.test.tsx', 'tests/discoverParking.test.tsx',
   'tests/watchlistFailure.test.tsx', 'tests/knowledgeSources.test.tsx', 'tests/linkedinPublishing.test.tsx',
   'tests/jobsReview.test.tsx', 'tests/publishingFeeds.test.tsx', 'tests/design-artifact.test.tsx',

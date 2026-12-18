@@ -65,7 +65,7 @@ test('unassigned chat can discover saved project IDs and look up full current me
     if (sql.includes("kind = 'profile'")) return { rows: [{ content: 'User profile', status: 'active' }] };
     return { rows: [] };
   });
-  const context = await buildAiContext(db, 'hello', [], 'unassigned', 'general');
+  const context = await buildAiContext(db, 'hello', [], 'unassigned', 'general', undefined, chatCoreGuidance());
   assert.ok(context.projectContext.includes('IMAGINE (id: imagine)'));
   assert.ok(context.projectContext.includes('get_project_details'));
   const result = await executeToolCall(db, 'get_project_details', '{"projectId":"imagine"}');

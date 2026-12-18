@@ -5,7 +5,6 @@ import { critiqueBlogCandidate, hasCurrentBlogEditorialReview, paragraphReviewCo
 import { isOfficialBlogDocumentation, researchBlogEvidence } from '../src/ai/blogResearch.js';
 import type { FoundryClient } from '../src/ai/foundryClient.js';
 import { anonymiseBlogAuthorContext } from '../src/ai/blogAuthorContext.js';
-import { getDb } from '../src/db/db.js';
 import { useBlogGuidance } from './fixtures/blogGuidance.js';
 
 const draft: BlogDraft = {
@@ -265,9 +264,7 @@ test('research validates its query bound and official HTTPS hosts', async () => 
 
 test('argument and application improvements are advisory when facts have no major reputational risk', async t => {
   // The writer's evidence rules are editable guidance; the reviewer must receive them with its own criteria.
-  t.mock.method(getDb(), 'query', async (_sql: string, params?: unknown[]) => ({
-    rows: params?.[0] === 'blog-evidence-rules' ? [{ content: 'Clearly label invented scenarios as hypothetical.' }] : [],
-  }));
+  useBlogGuidance(t, new Map([['blog-evidence-rules', 'Clearly label invented scenarios as hypothetical.']]));
   const before = structuredClone(draft);
   const stages: Array<{ stage: string; result: unknown }> = [];
   const checked = await verifyBlogDraft(draft, evidence, {

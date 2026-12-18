@@ -1,14 +1,24 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { applyNoteEdits } from '../src/utils/noteEditApplier';
+import { after, before, test } from 'node:test';
 import type { NoteEdit } from '../src/types';
 import { groupScriptSections, mergeEmptyScriptSections, ungroupScriptSections, splitScriptSectionTail } from '../../knowledge-hub-backend/src/utils/scriptSections';
 import { Schema } from '@tiptap/pm/model';
 import { EditorState, TextSelection } from '@tiptap/pm/state';
 import { preserveScriptSelection } from '../src/notes/scriptSectionSelection';
-import { resolveMentionText, setLinkLabel } from '../src/notes/linkLabels';
 import { scriptVisualSource } from '../../knowledge-hub-backend/src/utils/scriptVisuals';
 import { parseScriptVisualJobResult, scriptVisualJobEdits, scriptVisualSnapshot } from '../../knowledge-hub-backend/src/utils/scriptVisualJobs';
+
+const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+let applyNoteEdits: typeof import('../src/utils/noteEditApplier').applyNoteEdits;
+before(async () => {
+  // The link label cache reads the draft account epoch on first import.
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { localStorage: { getItem: () => null } } });
+  ({ applyNoteEdits } = await import('../src/utils/noteEditApplier'));
+});
+after(() => {
+  if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+  else Reflect.deleteProperty(globalThis, 'window');
+});
 
 type Inline = { type: string; text?: string; styles?: Record<string, unknown>; props?: Record<string, unknown>; href?: string; content?: Inline[] };
 interface Block { id: string; type: string; props?: Record<string, unknown>; content: Inline[]; children?: Block[] }
@@ -269,7 +279,8 @@ test('linked labels participate in exact text matching without changing the link
   assert.deepEqual(editor.document[1]?.content, [mention, text(' is hosting.')]);
 });
 
-test('a current canonical link label takes precedence over the mention’s saved alias', () => {
+test('a current canonical link label takes precedence over the mention’s saved alias', async () => {
+  const { resolveMentionText, setLinkLabel } = await import('../src/notes/linkLabels');
   const mention = { type: 'entityMention', props: { entityType: 'person', entityId: 'person-1', originalText: 'Stale label' } };
   setLinkLabel('person', 'person-1', 'Canonical label');
   assert.equal(resolveMentionText(mention), 'Canonical label');

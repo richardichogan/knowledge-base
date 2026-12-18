@@ -8,11 +8,11 @@ const seeds = ['204_content_prompt_guidance.sql', '218_content_ai_prompt_guidanc
 const guidance = new Map([...seeds.matchAll(/\$prompt\$([\s\S]*?)\$prompt\$, 'feature', '([^']+)', 'active'/g)]
   .map(match => [match[2]!, match[1]!]));
 
-export function useBlogGuidance(t: TestContext | SuiteContext): void {
+export function useBlogGuidance(t: TestContext | SuiteContext, overrides?: ReadonlyMap<string, string>): void {
   if (!('mock' in t)) throw new Error('Blog guidance must be scoped to a test.');
   t.mock.method(getDb(), 'query', async (sql: string, values: string[]) => {
     if (!sql.includes('SELECT content FROM athena_memories')) throw new Error(`Unexpected query: ${sql}`);
-    const content = guidance.get(values[0]!);
+    const content = overrides?.get(values[0]!) ?? guidance.get(values[0]!);
     return { rows: content ? [{ content }] : [] };
   });
 }

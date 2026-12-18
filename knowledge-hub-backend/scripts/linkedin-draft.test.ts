@@ -38,7 +38,7 @@ test('short social counting includes full URLs, breaks and conservative X weight
 });
 
 test('short generator reserves link budget, retries oversized copy and never truncates', async t => {
-  t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+  t.mock.method(getDb(), 'query', async (sql: string, values?: unknown[]) => chatCoreGuidanceRows(sql, values) ?? { rows: [] });
   const critic = t.mock.method(getFoundryClient('discover-editorial'), 'chat', async () => {
     assert.equal(editorialAgent.getStore(), 'momus');
     return JSON.stringify({ pass: true, reason: 'Fits the verified announcement.' });
@@ -66,7 +66,7 @@ test('short generator reserves link budget, retries oversized copy and never tru
     assert.ok(!result.post.includes('\n'));
     assert.ok(socialLength(result.post, result.sourceUrl) <= 280);
     alwaysOversized = true;
-    await assert.rejects(generateShortSocialDraft(source), /280 characters/);
+    await assert.rejects(generateShortSocialDraft(source, undefined, shortSocialGuidance), /280 characters/);
     assert.equal(calls, 5);
     await assert.rejects(generateShortSocialDraft({ ...source, url: 'https://example.com/' + 'a'.repeat(250) }), /too little room/);
     assert.equal(calls, 5);

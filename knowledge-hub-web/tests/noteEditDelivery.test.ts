@@ -161,11 +161,12 @@ async function fixture() {
     plugins: [{
       name: 'live-editor-fixture',
       setup(builder) {
-        builder.onResolve({ filter: /(?:services\/auth|activeBlockNoteEditor|noteEditApplier)$/ }, args => ({ path: args.path, namespace: 'fixture' }));
+        builder.onResolve({ filter: /(?:services\/(?:auth|api)|activeBlockNoteEditor|noteEditApplier)$/ }, args => ({ path: args.path, namespace: 'fixture' }));
         builder.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ contents:
-          args.path.endsWith('auth') ? 'export const noteDraftIdentity = { get: () => globalThis.harness.identity };'
+          args.path.endsWith('auth') ? 'export const noteDraftIdentity = { get: () => globalThis.harness.identity, epoch: () => 0 };'
+            : args.path.endsWith('/api') ? 'export const api = { getLinkTargets() { throw new Error("Unexpected link lookup"); } };'
             : args.path.endsWith('noteEditApplier') ? 'export function applyNoteEdits() { globalThis.harness.applied++; return globalThis.harness.result; }'
-              : `export const getActiveBlockNoteEditor = () => ({});
+              : `export const getActiveBlockNoteEditor = () => ({ document: [] });
                  export const getActiveNoteId = () => globalThis.harness.noteId;
                  export const isActiveScriptEditor = () => false;
                  export async function runNoteAction(id, protect, action, revision) {
@@ -203,7 +204,7 @@ test('direct note edits await the protected save and deliver a live turn only on
   let complete = false;
   const first = deliver('reply', 'note', edits).then(result => { complete = true; return result; });
   const duplicate = deliver('reply', 'note', edits);
-  await Promise.resolve();
+  await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(complete, false);
   assert.equal(harness.applied, 1);
   assert.equal(harness.protect, true);
