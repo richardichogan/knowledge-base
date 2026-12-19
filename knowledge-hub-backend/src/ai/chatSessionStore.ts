@@ -665,7 +665,7 @@ export async function readPastChat(
   maxMessages = PAST_CHAT_READ_DEFAULT_MESSAGES,
   query?: string,
   excluded: ReadonlySet<string> = new Set(),
-): Promise<{ title: string; fromThink: boolean; messages: { role: string; content: string; at: string }[] } | null> {
+): Promise<{ title: string; fromThink: boolean; messages: { role: string; content: string; at: string; truncated?: boolean }[] } | null> {
   if (excluded.has(sessionId) || excluded.has(`chat-scope:${sessionId}`)) return null;
   const session = await db.query<{ title: string | null; from_think: boolean }>(
     `SELECT title, from_think FROM ai_chat_sessions WHERE id::text = $1`, [sessionId]);
@@ -707,10 +707,12 @@ export async function readPastChat(
     fromThink: head.from_think,
     messages: rows.flatMap(r => {
       const content = excluded.size && r.role === 'user' ? excludedSafeUserContent(r.content) : r.content;
-      return content === null ? [] : [{
+      if (content === null) return [];
+      const limit = queryTerms.length > 0 || r.role === 'user' ? PAST_CHAT_MATCHED_CONTENT_CHARS : PAST_CHAT_RECENT_CONTENT_CHARS;
+      const shown = historyContent(r.role, content, r.note_edit_receipt, limit);
+      return [{
         role: r.role,
-        content: historyContent(r.role, content, r.note_edit_receipt,
-          queryTerms.length > 0 ? PAST_CHAT_MATCHED_CONTENT_CHARS : PAST_CHAT_RECENT_CONTENT_CHARS),
+        content: shown, ...(content.length > limit && { truncated: true }),
         at: new Date(r.created_at).toISOString(),
       }];
     }),
@@ -791,8 +793,12 @@ export async function getModelHistory(db: Pool, sessionId: string, exclusionsAct
     ? session?.excluded_user_summary_through_id ?? 0 : session?.summarized_through_id ?? 0;
 
   const summary = splitSummary(exclusionsActive ? null : session?.summary ?? null);
-  const { rows: recentRows } = await db.query<{ role: 'user' | 'assistant'; content: string; note_edit_receipt: unknown; deferred: boolean }>(
-    `SELECT role, content, note_edit_receipt, id <= $2 AS deferred FROM ai_chat_messages
+  const { rows: recentRows } = await db.query<{ role: 'user' | 'assistant'; content: string; note_edit_receipt: unknown; deferred: boolean; incomplete_draft: string | null }>(
+    `SELECT role, content, note_edit_receipt, id <= $2 AS deferred,
+            CASE WHEN role = 'assistant' AND note_edit_receipt IS NULL AND context_used->>'turnIncomplete' = 'true'
+              THEN COALESCE(context_used->>'draftFailure', CASE WHEN 'draft_public_content' = ANY(sources) THEN 'other' END)
+            END AS incomplete_draft
+       FROM ai_chat_messages
       WHERE session_id = $1 AND (id > $2 OR (role = 'assistant' AND id = ANY($4::bigint[])))
         AND (NOT $3::boolean OR role = 'user')
       ORDER BY created_at ASC, id ASC`,
@@ -802,7 +808,8 @@ export async function getModelHistory(db: Pool, sessionId: string, exclusionsAct
   const recent: ConversationMessage[] = recentRows.flatMap(r => {
     const content = exclusionsActive && r.role === 'user' ? excludedSafeUserContent(r.content)
       : historyContent(r.role, r.content, r.note_edit_receipt, r.deferred ? MAX_RECEIPT_DETAIL : undefined);
-    return content === null ? [] : [{ role: r.role, content }];
+    const incompleteDraft = r.incomplete_draft === 'quote' || r.incomplete_draft === 'review' || r.incomplete_draft === 'not-queued' ? r.incomplete_draft : 'other';
+    return content === null ? [] : [{ role: r.role, content, ...(r.incomplete_draft && { incompleteDraft }) }];
   });
 
   if (exclusionsActive && session?.excluded_user_summary?.trim()) {

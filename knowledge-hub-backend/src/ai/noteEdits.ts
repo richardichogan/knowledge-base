@@ -10,6 +10,7 @@ import { replaceMatches } from '../utils/textMatches.js';
 import { applyNoteEdits, inlineText as blockText } from '../utils/noteEditApplier.js';
 import { JsonNoteEditor } from '../utils/jsonNoteEditor.js';
 import { spokenWordCount } from './scriptLength.js';
+import { draftRequestedInChat, requestsWholePieceRewrite, writingIntentText } from './dialoguePolicy.js';
 import { parseScriptVisuals, visualSourceCurrent, type ScriptVisuals } from '../utils/scriptVisuals.js';
 import { parseScriptDemo, type ScriptDemo } from '../utils/scriptDemo.js';
 import { splitScriptTitle, type ScriptSectionBlock } from '../utils/scriptSections.js';
@@ -80,9 +81,11 @@ export function allowsStructuralNoteEdits(message: string): boolean {
     || /\b(?:rewrite|redraft|restructure|reformat|reorgani[sz]e|format|convert)\b|\b(?:add|insert|append|prepend|remove|delete)\b[\s\S]{0,80}\b(?:section|paragraph|heading|table|list|content)\b/i.test(request);
 }
 
-export function allowsFullNoteRewrite(message: string): boolean {
-  const request = message.replace(/^\s*\[Viewing (?:note|document):[^\n]*\]\s*/i, '');
-  if (protectsNoteStructure(request) || /\b(?:no|not|never|don['’]t|without|avoid)\s+(?:\w+\s+){0,5}(?:rewrit|redraft|recreat|regenerat|redo|restructur|reorgani[sz]|convert|turn|replac|start|begin)/i.test(request)) return false;
+export function allowsFullNoteRewrite(message: string, editorialType?: string): boolean {
+  const request = writingIntentText(message.replace(/^\s*\[Viewing (?:note|document):[^\n]*\]\s*/i, '').replace(/\n*\(Requested action[^)]*\)\s*$/i, '').trim());
+  if (protectsNoteStructure(request) || draftRequestedInChat(request) || /\b(?:read[- ]only|hypothetically|suppose|what if|whether (?:to|you)|how (?:would|could|do) (?:you|i)|(?:don['’]?t|do not) (?:apply|touch|overwrite))\b/i.test(request)
+    || /\b(?:no|not|never|don['’]?t|without|avoid)\s+(?:\w+\s+){0,5}(?:re-?writ|redraft|rework|recreat|regenerat|redo|restructur|reorgani[sz]|convert|turn|replac|start|begin|sav|edit|chang)/i.test(request)) return false;
+  if (requestsWholePieceRewrite(request, editorialType)) return true;
   return /\b(?:rewrite|redraft|recreate|regenerate|redo|restructure|reorgani[sz]e|replace)\s+(?:(?:the|this|my|our)\s+)?(?:(?:whole|entire|full|complete)\s+)?(?:note|script|document)\b(?!['’]s|\s+(?:sections?|headings?|title|intro(?:duction)?|opening|ending|closing|conclusion|paragraphs?|parts?|chapters?|summary|outro)\b)/i.test(request)
     || /\b(?:turn|convert)\s+(?:(?:the|this|my|our)\s+)?(?:(?:whole|entire|full|complete)\s+)?(?:note|script|document)\s+(?:into|to)\b/i.test(request)
     || /\b(?:whole|entire|full|complete)\s+(?:note|script|document)\s+(?:rewrite|redraft|replacement)\b/i.test(request);

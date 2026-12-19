@@ -198,6 +198,11 @@ test('only new notes are scanned; cached, grounded decisions are revision-checke
   assert.equal((await db.query('SELECT id FROM companies')).rows.length, 1);
   assert.equal(result?.note.content.match(/entityMention/g)?.length, 2);
   assert.match(result!.note.content, /visited/);
+  const afterCreate = await noteNames(pool, id(2), 'ensure');
+  assert.equal(afterCreate?.status, 'done');
+  assert.equal(afterCreate?.revision, result?.note.revision);
+  assert.deepEqual(afterCreate?.candidates, []);
+  assert.equal(model.mock.callCount(), 2, 'only the initial writing and the changed writing need detection');
 });
 
 test('person matches prefer exact titles, then first and last names, then conservative spelling variants', async t => {
@@ -261,6 +266,19 @@ test('cached person mentions resolve against current contacts without creating d
     { type: 'text', text: ' and Alex Green. ' }, existingLink,
   ]);
   assert.equal((await db.query('SELECT id FROM people')).rows.length, 4);
+  const next = await noteNames(pool, id(1), 'ensure');
+  assert.ok(next && next.status === 'done');
+  assert.equal(next.revision, saved.note.revision);
+  assert.notEqual(next.signature, view.signature);
+  assert.deepEqual(next.candidates, view.candidates, 'keep the longer name and the unrelated suggestions');
+  assert.deepEqual(next.existing, [], 'neither the linked alias nor a dismissed name should reappear');
+  assert.equal(model.mock.callCount(), 1);
+  await assert.rejects(decideNoteName(pool, id(1), { ...decision, action: 'link', targetId: id(3) }), /changed/);
+  await db.query("UPDATE athena_memories SET content=content || ' changed' WHERE scope_value='think-note-names'");
+  await assert.rejects(decideNoteName(pool, id(1), { ...next, ...company, action: 'create' }), /changed/);
+  assert.equal((await db.query('SELECT id FROM companies')).rows.length, 0);
+  assert.equal((await noteNames(pool, id(1)))?.status, 'unchecked');
+  assert.equal(model.mock.callCount(), 1, 'a read cannot launch a replacement scan');
 });
 
 test('a meeting email identifies the full display name and speaker, never a bare nickname or an unrelated note', async t => {
@@ -315,6 +333,11 @@ test('saved meeting suggestions use the roster, recheck email on confirmation an
   assert.equal(saved.note.content.split(id(2)).length - 1, 2);
   const refreshed = await noteNames(pool, id(1));
   assert.deepEqual(refreshed?.attendees?.[0], { name: 'Lee Grove', contacts: [{ id: id(2), name: 'Leon Grove' }], via: 'mention' });
+  assert.ok(refreshed && refreshed.status === 'done');
+  assert.deepEqual(refreshed.existing.map(target => [target.matchedName, target.id]), [['Lee', id(2)], ['Alex', id(5)]]);
+  const second = await decideNoteName(pool, id(1), { ...decision, name: 'Lee', revision: refreshed.revision, signature: refreshed.signature });
+  assert.equal(second?.note.revision, 2);
+  assert.deepEqual((await noteNames(pool, id(1)))?.existing.map(target => target.matchedName), ['Alex']);
 });
 
 test('automatically linked notes surface only ambiguous destinations for clarification', async () => {

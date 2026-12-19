@@ -2,7 +2,7 @@
  * build/decompose.ts
  * Turns a spec into dependency-ordered tasks sized for one cloud coding-agent
  * PR each. Ported from sdlc-orchestrator's PLAN → ISSUES → REVIEW → REWRITE
- * pipeline, trimmed to a single review round and extended with a per-task
+ * pipeline, with one revision and a per-task
  * agent suggestion (Copilot vs Claude).
  */
 import { getFoundryClient } from '../ai/foundryClient.js';
@@ -141,7 +141,7 @@ function asDecomposition(text: string): { planNotes: string; tasks: TaskDraft[] 
   return { planNotes: str(parsed.plan_notes), tasks: normaliseDrafts(parsed.tasks) };
 }
 
-/** Runs the LLM pipeline: draft → review → (rewrite once if the review fails) → validate. */
+/** Runs the LLM pipeline: draft → review → (rewrite and re-review once if needed) → validate. */
 export async function decomposeSpec(input: { title: string; specMarkdown: string; repo: string; context?: string | undefined; sourceContext?: string | null }): Promise<Decomposition> {
   const client = getFoundryClient('build-decompose');
   const userBlock = [
@@ -160,17 +160,21 @@ export async function decomposeSpec(input: { title: string; specMarkdown: string
   let current = asDecomposition(draftText);
   if (current === null || current.tasks.length === 0) throw new AiError('Decomposition did not return valid JSON tasks');
 
-  const reviewText = await client.chat('reasoning', [
-    { role: 'system', content: await reviewSystemPrompt() },
-    { role: 'user', content: `${userBlock}\n\nCandidate decomposition:\n${JSON.stringify(current)}` },
-  ], REVIEW_MAX_TOKENS);
-  const review = parseJson<{ pass?: unknown; issues?: unknown }>(reviewText);
-  if (typeof review?.pass !== 'boolean' || !Array.isArray(review.issues)
-    || !review.issues.every((issue: unknown): issue is string => typeof issue === 'string' && issue.trim() !== '')
-    || review.pass !== (review.issues.length === 0)) {
-    throw new AiError('Decomposition review was invalid or incomplete. No reviewed task plan was produced.');
-  }
-  const reviewNotes = review.issues.map((issue: string) => issue.trim());
+  const reviewPlan = async (candidate: { planNotes: string; tasks: TaskDraft[] }): Promise<{ pass: boolean; issues: string[] }> => {
+    const reviewText = await client.chat('reasoning', [
+      { role: 'system', content: await reviewSystemPrompt() },
+      { role: 'user', content: `${userBlock}\n\nCandidate decomposition:\n${JSON.stringify(candidate)}` },
+    ], REVIEW_MAX_TOKENS);
+    const review = parseJson<{ pass?: unknown; issues?: unknown }>(reviewText);
+    if (typeof review?.pass !== 'boolean' || !Array.isArray(review.issues)
+      || !review.issues.every((issue: unknown): issue is string => typeof issue === 'string' && issue.trim() !== '')
+      || review.pass !== (review.issues.length === 0)) {
+      throw new AiError('Decomposition review was invalid or incomplete. No reviewed task plan was produced.');
+    }
+    return { pass: review.pass, issues: review.issues.map((issue: string) => issue.trim()) };
+  };
+  const review = await reviewPlan(current);
+  const reviewNotes = review.issues;
 
   if (review?.pass === false && reviewNotes.length > 0) {
     const rewriteText = await client.chat('reasoning', [
@@ -180,6 +184,8 @@ export async function decomposeSpec(input: { title: string; specMarkdown: string
     const rewritten = asDecomposition(rewriteText);
     if (rewritten === null || rewritten.tasks.length === 0) throw new AiError('Decomposition revision was invalid. The failed review was not bypassed.');
     current = rewritten;
+    const revisedReview = await reviewPlan(current);
+    if (!revisedReview.pass) throw new AiError('The revised decomposition did not pass review. No task plan was produced.');
   }
 
   return { planNotes: current.planNotes, tasks: validateTaskGraph(current.tasks), reviewNotes };

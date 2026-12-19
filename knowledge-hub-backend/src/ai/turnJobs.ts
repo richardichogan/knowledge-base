@@ -40,6 +40,7 @@ interface TurnJob {
   /** Set once the reply is ready: after this the turn can no longer move to the background. */
   claimed: boolean;
   noteId: string | null;
+  rewritingNoteId?: string;
   finished: Promise<void>;
   flushAck: ((flushId: string, saved: boolean) => boolean) | null;
 }
@@ -130,6 +131,7 @@ export function startTurnJob(
     promoteToBackground: () => promote('predicted'),
     traceBackground: (record) => { recordBackground = record; if (promoted) record(promoted); },
     onTargetNote: (noteId) => { job.noteId = noteId; },
+    onEditorialRewrite: noteId => { job.rewritingNoteId = noteId; },
     turnId: job.id,
   };
   refreshDeadline();
@@ -230,6 +232,11 @@ export async function requestNoteFlush(id: string, noteId: string): Promise<bool
 
 export function ackNoteFlush(id: string, flushId: string, saved: boolean): boolean {
   return jobs.get(id)?.flushAck?.(flushId, saved) ?? false;
+}
+
+export function hasBackgroundNoteEdit(sessionId: string, noteId: string, exceptId?: string): boolean {
+  return [...jobs.values()].some(job => job.sessionId === sessionId && job.rewritingNoteId === noteId && job.id !== exceptId
+    && job.background && job.outcome === null && !job.controller.signal.aborted);
 }
 
 /** Waits for background tasks still changing this note (so edits don't overlap). */

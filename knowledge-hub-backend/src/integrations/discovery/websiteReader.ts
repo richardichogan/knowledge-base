@@ -97,8 +97,7 @@ function publicationDate(value: unknown): Date | null {
   return Number.isFinite(date.getTime()) ? date : null;
 }
 
-/** Only article-specific publication evidence is accepted, never dateModified or page retrieval time. */
-export function websiteArticle(html: string, url: string, fallbackTitle: string): FeedArticle | null {
+function articlePublication(html: string, url: string) {
   const doc = documentOf(html);
   const isArticlePage = meta(doc, 'og:type') === 'article';
   const structuredArticles = records(doc).filter(record => {
@@ -120,6 +119,29 @@ export function websiteArticle(html: string, url: string, fallbackTitle: string)
     }
   }
   const time = times.length === 1 ? times[0] : undefined;
+  return { doc, structuredArticles, time };
+}
+
+/** Research keeps explicit page attribution separate from extracted prose and the read timestamp. */
+export function articleAttribution(html: string, url: string): { byline?: string; publishedAt?: string } {
+  const { doc, structuredArticles, time } = articlePublication(html, url);
+  const article = structuredArticles.length === 1 ? structuredArticles[0] : undefined;
+  const authors = article?.['author'];
+  const names = (Array.isArray(authors) ? authors : [authors]).map(author =>
+    author && typeof author === 'object' && 'name' in author ? author.name : author)
+    .filter((name): name is string => typeof name === 'string' && !!name.trim() && !/^https?:/i.test(name));
+  const byline = (names.join(', ') || meta(doc, 'author') || meta(doc, 'citation_author')).trim();
+  const publishedAt = publicationDate(meta(doc, 'article:published_time'))
+    ?? publicationDate(meta(doc, 'datePublished')) ?? publicationDate(meta(doc, 'citation_publication_date'))
+    ?? publicationDate(article?.['datePublished'])
+    ?? (time?.attribs['itemprop'] === 'datePublished' || time && 'pubdate' in time.attribs
+      ? publicationDate(time.attribs['datetime'] ?? DomUtils.textContent(time)) : null);
+  return { ...(byline && { byline }), ...(publishedAt && { publishedAt: publishedAt.toISOString() }) };
+}
+
+/** Only article-specific publication evidence is accepted, never dateModified or page retrieval time. */
+export function websiteArticle(html: string, url: string, fallbackTitle: string): FeedArticle | null {
+  const { doc, structuredArticles, time } = articlePublication(html, url);
   const publishedAt = publicationDate(meta(doc, 'article:published_time'))
     ?? publicationDate(meta(doc, 'datePublished'))
     ?? structuredArticles.map(record => publicationDate(record['datePublished'])).find(date => date !== null)

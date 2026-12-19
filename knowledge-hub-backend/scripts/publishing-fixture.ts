@@ -25,6 +25,7 @@ export async function publishingFixture(): Promise<{ pg: PGlite; db: Pool; close
   // Publishing prompt wording is seeded guidance; load it so model calls see the shipped prompts.
   await pg.exec('ALTER TABLE athena_memories ADD COLUMN IF NOT EXISTS origin TEXT');
   await pg.exec(readFileSync(new URL('../src/db/migrations/220_publishing_creative_prompt_guidance.sql', import.meta.url), 'utf8'));
+  await pg.exec(readFileSync(new URL('../src/db/migrations/223_editorial_rewrites_and_headlines.sql', import.meta.url), 'utf8'));
   let queue = Promise.resolve();
   async function acquire(): Promise<() => void> {
     const previous = queue;

@@ -163,7 +163,7 @@ async function fixture() {
       setup(builder) {
         builder.onResolve({ filter: /(?:services\/(?:auth|api)|activeBlockNoteEditor|noteEditApplier)$/ }, args => ({ path: args.path, namespace: 'fixture' }));
         builder.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ contents:
-          args.path.endsWith('auth') ? 'export const noteDraftIdentity = { get: () => globalThis.harness.identity, epoch: () => 0 };'
+          args.path.endsWith('auth') ? 'export const noteDraftIdentity = { get: () => globalThis.harness.identity, snapshot: () => globalThis.harness.identity };'
             : args.path.endsWith('/api') ? 'export const api = { getLinkTargets() { throw new Error("Unexpected link lookup"); } };'
             : args.path.endsWith('noteEditApplier') ? 'export function applyNoteEdits() { globalThis.harness.applied++; return globalThis.harness.result; }'
               : `export const getActiveBlockNoteEditor = () => ({ document: [] });

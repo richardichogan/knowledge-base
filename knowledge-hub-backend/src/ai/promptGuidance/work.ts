@@ -11,6 +11,7 @@ export const WORK_PROMPTS = [
   { id: 'project-progress-review', name: 'Workstream progress review', agent: 'athena', defaultGuidance: '' },
   { id: 'build-task-decomposition', name: 'Build task decomposition', agent: 'hephaestus', defaultGuidance: '' },
   { id: 'chat-research-report-writing', name: 'Research report writing', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-research-report-evidence', name: 'Research report evidence and attribution', agent: 'iris', defaultGuidance: '' },
   { id: 'deal-desk-brief-update', name: 'Deal desk brief update', agent: 'athena', defaultGuidance: '' },
   { id: 'waiting-on-guess', name: 'Waiting-on contact guess', agent: 'athena', defaultGuidance: '' },
   { id: 'goals-brief-move-selection', name: 'Goals brief move selection', agent: 'athena', defaultGuidance: '' },

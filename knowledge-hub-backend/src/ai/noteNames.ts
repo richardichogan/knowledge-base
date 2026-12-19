@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { applyNamedReferences, exactNamedTargets, isDistinctiveLinkTitle, linkHref, namedLinkMode,
   namePattern, plainMentionText, type LinkTarget } from '../services/noteLinks.js';
 import { parseWriting, writeNoteInTransaction } from '../services/noteVersionService.js';
@@ -77,6 +77,16 @@ const staleSuggestion = (): ConflictError => new ConflictError('The saved note o
 function writingText(blocks: unknown): string {
   return plainMentionText(blocks).join('\n')
     .replace(/(?:https?:\/\/|www\.)\S+|(?<!\S)\S+@\S+/gi, '\n').trim();
+}
+
+async function nameGuidance(db: Pool | PoolClient): Promise<string> {
+  const guidance = (await effectiveOperationalGuidance(db, 'think-note-names')).trim();
+  if (!guidance) throw new ValidationError('Think name detection guidance is unavailable.');
+  return guidance;
+}
+
+function scanSignature(guidance: string, text: string): string {
+  return createHash('sha256').update(JSON.stringify([guidance, text])).digest('hex');
 }
 
 const foldName = (value: string): string => value.trim().toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
@@ -160,9 +170,8 @@ export async function noteNames(db: Pool, id: string, mode: 'read' | 'ensure' | 
   const roster = await meetingRoster(db, writing.contentType, blocks);
   if (roster) view.attendees = roster.attendees.filter(attendee => attendee.contacts.length);
   if (!text) return view;
-  const guidance = (await effectiveOperationalGuidance(db, 'think-note-names')).trim();
-  if (!guidance) throw new ValidationError('Think name detection guidance is unavailable.');
-  const signature = createHash('sha256').update(JSON.stringify([guidance, text])).digest('hex');
+  const guidance = await nameGuidance(db);
+  const signature = scanSignature(guidance, text);
   view.signature = signature;
   let row = (await db.query<Scan>(readScan, [id])).rows[0];
   if (row?.signature !== signature || (row.status === 'failed' && mode === 'retry') || (row.status === 'pending' && row.stale)) {
@@ -210,20 +219,22 @@ export async function decideNoteName(db: Pool, id: string, input: Record<string,
     || typeof signature !== 'string' || typeof name !== 'string' || (type !== 'person' && type !== 'company')) {
     throw new ValidationError('Choose a current name suggestion.');
   }
-  const view = await noteNames(db, id);
-  if (!view || view.revision !== revision || view.signature !== signature || view.status !== 'done') throw staleSuggestion();
   return contactTransaction(db, async client => {
-    const saved = (await client.query<{ content: string }>(
-      "SELECT content FROM notes WHERE id=$1 AND revision=$2 AND status='active' FOR UPDATE", [id, revision])).rows[0];
+    const saved = (await client.query<{ content: string; revision: number }>(
+      "SELECT content,revision FROM notes WHERE id=$1 AND status='active' FOR UPDATE", [id])).rows[0];
+    if (!saved) throw new NotFoundError('Note');
+    if (saved.revision !== revision || namedLinkMode(saved.content) !== 'live') throw staleSuggestion();
     const scan = (await client.query<Scan>(`${readScan} FOR UPDATE`, [id])).rows[0];
-    if (!saved || scan?.signature !== signature || scan.status !== 'done' || scan.dismissed.includes(name.toLowerCase())
+    if (scan?.signature !== signature || scan.status !== 'done' || scan.dismissed.includes(name.toLowerCase())
       || !scan.candidates.some(item => item.type === type && item.name === name)) throw staleSuggestion();
+    const wrapper = JSON.parse(saved.content) as { contentType: string; contentJson: string };
+    const blocks: unknown = JSON.parse(wrapper.contentJson);
+    const guidance = await nameGuidance(client);
+    if (scanSignature(guidance, writingText(blocks)) !== signature) throw staleSuggestion();
     if (action === 'dismiss') {
       await client.query('UPDATE note_name_suggestions SET dismissed=array_append(dismissed,$2) WHERE note_id=$1', [id, name.toLowerCase()]);
       return null;
     }
-    const wrapper = JSON.parse(saved.content) as { contentType: string; contentJson: string };
-    const blocks: unknown = JSON.parse(wrapper.contentJson);
     const roster = await meetingRoster(client, wrapper.contentType, blocks);
     const existing = await resolveNoteNameTargets(client, id, [{ type, name }], roster);
     let record: { id: string };
@@ -240,8 +251,16 @@ export async function decideNoteName(db: Pool, id: string, input: Record<string,
     const longerNames = new Set([...scan.candidates, ...(roster?.attendees ?? [])].map(other => other.name));
     const reserved = [...longerNames].filter(title => title.length > name.length && namePattern(name).test(title))
       .map(title => ({ title, requiresClarification: true as const }));
-    const linked = JSON.stringify(applyNamedReferences(blocks, [target, ...reserved]));
+    const linkedBlocks = applyNamedReferences(blocks, [target, ...reserved]);
+    const linked = JSON.stringify(linkedBlocks);
     if (linked === JSON.stringify(blocks)) throw staleSuggestion();
-    return writeNoteInTransaction(client, id, { expectedRevision: revision, content: JSON.stringify({ ...wrapper, contentJson: linked }) });
+    const result = await writeNoteInTransaction(client, id, { expectedRevision: revision, content: JSON.stringify({ ...wrapper, contentJson: linked }) });
+    // This edit only removes mentions from the unlinked writing. Keep the remaining
+    // grounded names without commissioning another full scan of the transcript.
+    const remaining = writingText(linkedBlocks);
+    const candidates = scan.candidates.filter(item => item.name !== name && namePattern(item.name).test(remaining));
+    await client.query(`UPDATE note_name_suggestions SET revision=$2,signature=$3,candidates=$4,updated_at=now()
+      WHERE note_id=$1`, [id, result.note.revision, scanSignature(guidance, remaining), JSON.stringify(candidates)]);
+    return result;
   });
 }

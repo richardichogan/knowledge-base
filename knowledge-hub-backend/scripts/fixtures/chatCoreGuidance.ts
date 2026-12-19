@@ -2,11 +2,12 @@ import { readFileSync } from 'node:fs';
 import type { ChatGuidance } from '../../src/ai/contextBuilder.js';
 
 // Read the shipped seeds as fixture data, without executing migration SQL.
-const seeds = readFileSync(new URL('../../src/db/migrations/221_chat_core_prompt_guidance.sql', import.meta.url), 'utf8');
+const seeds = ['221_chat_core_prompt_guidance.sql', '223_editorial_rewrites_and_headlines.sql', '224_chat_delivery.sql']
+  .map(file => readFileSync(new URL(`../../src/db/migrations/${file}`, import.meta.url), 'utf8')).join('\n');
 export const chatCoreSeeds = new Map([...seeds.matchAll(/\$prompt\$([\s\S]*?)\$prompt\$, 'feature', '([^']+)', 'active'/g)]
   .map(match => [match[2]!, match[1]!]));
 
-/** The chat guidance exactly as migration 221 seeds it, for assembleMessages/buildAiContext. */
+/** Shipped chat guidance for assembleMessages/buildAiContext. */
 export function chatCoreGuidance(): ChatGuidance {
   return Object.fromEntries(chatCoreSeeds) as ChatGuidance;
 }

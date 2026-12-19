@@ -2,25 +2,13 @@ import React from 'react';
 import { createReactInlineContentSpec } from '@blocknote/react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { api } from '../services/api';
-import { requireApiData } from '../services/apiError';
 import { entityLinkHref, type EntityLinkType } from './entityLinks';
-import { linkLabel, setLinkLabel } from './linkLabels';
+import { entityLinkQuery, linkLabel } from './linkLabels';
 import { openLinkPreview } from './linkPreview';
 
 function EntityMention({ type, id, originalText }: { type: EntityLinkType; id: string; originalText: string }): React.ReactElement {
   const navigate = useNavigate();
-  const { data, error, isPending } = useQuery({
-    queryKey: ['entity-link', type, id],
-    queryFn: async () => {
-      const result = requireApiData(await api.getLinkTargets('', type, id));
-      const title = result[0]?.title;
-      setLinkLabel(type, id, title);
-      return result[0] ?? null;
-    },
-    staleTime: 15_000,
-    retry: 1,
-  });
+  const { data, error, isPending } = useQuery(entityLinkQuery(type, id));
   const text = error ? 'Link lookup failed' : isPending ? originalText || `Loading ${type}...` : data?.title ?? `Unavailable ${type}`;
   return <span className="note-mention-wrap" contentEditable={false}>
     <a className={`note-mention${!data ? ' note-mention--unavailable' : ''}`}

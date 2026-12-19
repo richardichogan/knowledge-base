@@ -128,6 +128,125 @@ test('internal research continuations preserve evidence and cannot pass readines
   assert.equal(researchPassDisposition({ partial: false, budgetExhausted: [] }, true, false), 'complete');
 });
 
+const external = parseChatResearchInput({ ...input, compareInternally: false, topics: [brief.topics[0]] });
+const attributed = { ...source, byline: 'Product team', publishedAt: '2026-09-02T00:00:00.000Z' };
+const publicBatches = { ...parseResearchCheckpoint(undefined, external), publicQueriesChecked: true,
+  findings: [{ title: 'Obsidian', summary: 'Property-based views.', sources: [attributed], failures: [] }] };
+
+test('an interrupted public report is not an internal comparison or a reviewed Think note', () => {
+  const legacy = { ...publicBatches, internalEvidence: [], internalDraft: 'Candidate only.', internalPasses: 1, timeoutContinuations: 1 };
+  const restored = parseResearchCheckpoint(legacy, external);
+  assert.deepEqual(restored, { ...publicBatches, pendingReport: { draft: legacy.internalDraft, revised: false }, timeoutContinuations: 1 });
+  assert.deepEqual(parseResearchCheckpoint(restored, external), restored);
+  assert.throws(() => parseResearchCheckpoint({ ...legacy, internalEvidence: [{ tool: 'search_library', arguments: {}, result: {} }] }, external), /internal research/);
+  assert.throws(() => parseResearchCheckpoint({ ...legacy, internalPasses: 2 }, external), /internal research/);
+  assert.throws(() => parseResearchCheckpoint({ ...legacy, findings: [] }, external), /public research/);
+  assert.throws(() => parseResearchCheckpoint({ ...restored, draft: 'Unreviewed' }, external), /public research/);
+  assert.throws(() => parseResearchCheckpoint({ ...restored, pendingReport: { draft: 'x', revised: true, feedback: 'Again' } }, external), /public research/);
+  assert.throws(() => parseResearchCheckpoint({ ...parseResearchCheckpoint(undefined, input), pendingReport: restored.pendingReport }, input), /public research/);
+});
+
+test('public reports reuse completed sources across review and correction timeouts without saving unchecked copy', async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  const sql: string[] = [];
+  const saved: ReturnType<typeof parseResearchCheckpoint>[] = [];
+  t.mock.method(db, 'query', async (query: string) => { sql.push(query); return { rows: [], rowCount: 0 }; });
+  t.mock.method(db, 'connect', async () => ({
+    query: async (query: string, values?: unknown[]) => {
+      sql.push(query);
+      if (query.includes('UPDATE agent_jobs')) saved.push(parseResearchCheckpoint(JSON.parse(String(values?.[2])), external));
+      return { rows: [{ id: 'job' }], rowCount: 1 };
+    },
+    release() {},
+  }));
+  let timer = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', () => timer.signal);
+  mockFoundry(t.mock, 'chatWithTools', async () => assert.fail('Do not restart the report or internal searches'));
+  const stages: string[] = [];
+  mockFoundry(t.mock, 'chat', async (_model, messages) => {
+    const payload = JSON.parse(messages.at(-1)!.content);
+    if (payload.externalEvidence) {
+      assert.equal(payload.compareInternally, false);
+      assert.equal(payload.externalEvidence[0].sources[0].byline, attributed.byline);
+      assert.equal(payload.externalEvidence[0].sources[0].publishedAt, attributed.publishedAt);
+      assert.equal(payload.externalEvidence[0].sources[0].readAt, source.readAt);
+      stages.push('assemble');
+      return 'Candidate.';
+    }
+    assert.deepEqual(payload.internalEvidence, []);
+    assert.deepEqual(payload.evidence[0].sources[0].sourceSynthesis, { text: source.summary, truncated: false });
+    assert.deepEqual(payload.evidence[0].sources[0].exactExcerpts, source.excerpts);
+    if (payload.feedback) {
+      assert.equal(payload.feedback, 'Missing attribution.');
+      stages.push('correct');
+      if (stages.length === 4) {
+        timer.abort(new DOMException('Time limit reached', 'TimeoutError'));
+        timer.signal.throwIfAborted();
+      }
+      return 'Revised candidate.';
+    }
+    stages.push(`review: ${payload.draft}`);
+    if (stages.length === 2) {
+      timer.abort(new DOMException('Time limit reached', 'TimeoutError'));
+      timer.signal.throwIfAborted();
+    }
+    return JSON.stringify({ complete: false, reason: 'Missing attribution.' });
+  });
+  const run = (researchCheckpoint: unknown) => runChatResearch({
+    db, jobId: '11111111-1111-4111-8111-111111111111', subjectId: '22222222-2222-4222-8222-222222222222',
+    attempt: 1, signal: new AbortController().signal, progress() {}, input: { ...external, researchCheckpoint },
+  });
+  assert.equal((await run(publicBatches)).continueAfterMs, 1_000);
+  assert.deepEqual(saved.at(-1)?.pendingReport, { draft: 'Candidate.', revised: false });
+  timer = new AbortController();
+  const result = await run(saved.at(-1));
+  assert.equal(result.continueAfterMs, 1_000);
+  assert.equal(saved.at(-1)?.pendingReport?.feedback, 'Missing attribution.');
+  timer = new AbortController();
+  await assert.rejects(run(saved.at(-1)), /Missing attribution/);
+  assert.deepEqual(stages, ['assemble', 'review: Candidate.', 'review: Candidate.', 'correct', 'correct', 'review: Revised candidate.']);
+  assert.deepEqual(saved.at(-1)?.pendingReport, { draft: 'Revised candidate.', revised: true });
+  assert.ok(saved.every(item => !item.draft && !item.internalDraft && !item.internalEvidence));
+  assert.ok(!sql.some(query => query.includes('INSERT INTO notes')));
+});
+
+test('a reviewer cannot approve a legacy Chat failure or a citation that was never read', async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  t.mock.method(db, 'query', async () => ({ rows: [], rowCount: 0 }));
+  const saved: ReturnType<typeof parseResearchCheckpoint>[] = [];
+  t.mock.method(db, 'connect', async () => ({
+    query: async (query: string, values?: unknown[]) => {
+      if (!query.includes('UPDATE agent_jobs')) assert.doesNotMatch(query, /INSERT INTO notes/);
+      else saved.push(parseResearchCheckpoint(JSON.parse(String(values?.[2])), external));
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  }));
+  const report = `# Report\n\n## Sources\n\n[Product information](${source.url})`;
+  let correction = '# Report\n\n## Sources\n\n[Other source](https://example.org/unread)';
+  mockFoundry(t.mock, 'chat', async (_model, messages) => {
+    const payload = JSON.parse(messages.at(-1)!.content);
+    assert.ok(payload.draft);
+    if (payload.feedback) {
+      assert.match(payload.feedback, /unfinished Chat review/);
+      return correction;
+    }
+    return JSON.stringify({ complete: true, reason: 'Ready.' });
+  });
+  const run = () => runChatResearch({
+    db, jobId: '11111111-1111-4111-8111-111111111111', subjectId: '22222222-2222-4222-8222-222222222222',
+    attempt: 1, signal: new AbortController().signal, progress() {},
+    input: { ...external, researchCheckpoint: { ...publicBatches, internalEvidence: [], internalPasses: 1,
+      internalDraft: `${report}\n\nI checked this against your brief and it still falls short on:\n\nMissing evidence.` } },
+  });
+  await assert.rejects(run(), /outside the completed public source reads/);
+  correction = 'I ran out of time before I could finish.';
+  await assert.rejects(run(), /missing the report title or sections/);
+  assert.ok(saved.every(item => !item.draft && !item.internalDraft && !item.internalEvidence));
+});
+
 test('draft handoff is bound to its destination without changing older research inputs', () => {
   const draft = { noteId: '33333333-3333-4333-8333-333333333333', instructions: 'Draft the newsletter', excludedIds: [] };
   const withDraft = parseChatResearchInput({ ...input, draft });

@@ -103,9 +103,9 @@ export const DIALOGUE_POLICY_PROMPT = [
 
 export type DialogueTurnMode = 'explore' | 'follow-up' | 'deliver' | 'correction' | 'unspecified';
 
-const EXPLORATION = /\b(?:help me (?:think|design|explore|work out)|(?:I am|I'm|I’m) (?:trying to work out|thinking (?:of|about)|not sure)|(?:I want|I'd like|I’d like) to explore|what if|let['’]s (?:think|explore|discuss)|think (?:this|it) through)\b/i;
+const EXPLORATION = /\b(?:help me (?:think|design|explore|work out)|(?:I am|I['’]m) (?:trying to work out|not (?:entirely |quite )?sure)|(?:I (?:am|was|have been)|I['’]m|I['’]ve been) (?:thinking|wondering)|I think|(?:I want|I['’]d like) to explore|what if|let['’]s (?:think|explore|discuss|brainstorm)|think (?:this|it) through)\b/i;
 const INTENT_QUESTION = /^(?:should (?:we|i)|do (?:we|i) need to|would it (?:help|be (?:better|useful|worth))|is it worth)\b/i;
-const DELIVERY = /(?:^|[.!?;:,]\s+|\b(?:and|then|now)\s+)(?:(?:please|can you|could you|would you)\s+)?(?:draft|write|rewrite|generate|create|save|send|delete|remove|update|change|edit|produce|prepare|make|build|summari[sz]e|translate|explain|compare|return|give me)\b/i;
+const DELIVERY = /(?:^|[.!?;:,]\s+|\b(?:and|then|now)\s+)(?:(?:please|can you|could you|would you)\s+)?(?:draft|write|rewrite|generate|create|save|send|delete|remove|update|change|replace|edit|produce|prepare|make|build|summari[sz]e|translate|explain|compare|return|give me)\b/i;
 const END_EXPLORATION = /\b(?:no (?:more )?questions|no discussion|just (?:draft|write|generate|do it)|go ahead)\b/i;
 const CORRECTION = /^(?:no[,.!]?\s|you (?:are|'re|’re) (?:still )?(?:missing|wrong)|that(?:'s| is|’s) not what)|\b(?:stop writing|not asking you|you misunderstood)\b/i;
 const FACTUAL_QUESTION = /^(?:(?:in|using) [^,]{1,45},\s*)?(?:what|when|where|who|why|how|which|is|are|does|do|can you explain|explain|compare)\b/i;
@@ -124,14 +124,14 @@ export type InViewReviewScope = 'clarify' | 'concept' | 'specification';
 export const INLINE_REVIEW_CHARS = 60_000;
 
 export function dialogueRequestText(message: string): string {
-  return message.replace(/^\s*\[Viewing (?:note|canvas|document):[^\n]*\]\s*/i, '').trim();
+  return message.replace(/^\s*\[Viewing (?:note|canvas|document|image):[^\n]*\]\s*/i, '').trim();
 }
 
 export function requestsOpenNoteEdit(history: ConversationMessage[], userMessage: string): boolean {
   const request = dialogueRequestText(userMessage);
-  if (/\b(?:don't|do not|without)\s+(?:edit|change|update|save|overwrite)\b|\bread[- ]only\b/i.test(request)) return false;
+  if (draftRequestedInChat(request) || /\b(?:don['’]t|do not|without)\s+(?:edit|change|update|save|overwrite)\b|\bread[- ]only\b/i.test(request)) return false;
   if (/\bnot\s+(?:(?:the|my|your|this|that|open|actual)\s+)?(?:note|document|article)\b/i.test(request)) return false;
-  const edit = /\b(?:rewrite|re-write|redraft|amend|update|edit|apply|save|fix|correct|replace|integrate)\b/i.test(request);
+  const edit = NOTE_EDIT_REQUEST.test(writingIntentText(request));
   if (edit && /\b(?:note|document in view|open document|actual article|existing (?:article|document|output)|save_output)\b/i.test(request)) return true;
   if (/\b(?:fix|correct|apply)\b[\s\S]{0,80}\b(?:issues? (?:you|we)|(?:changes|amendments) (?:you|we))\b/i.test(request)) return true;
   if (/^(?:yes|yep|ok|okay|do it|go ahead)(?:,?\s+please)?[.!\s]*$/i.test(request)) {
@@ -140,26 +140,96 @@ export function requestsOpenNoteEdit(history: ConversationMessage[], userMessage
       && /\b(?:I can|shall I|would you like me to)\s+(?:amend|update|edit|fix|rewrite)\b/i.test(previous.content);
   }
   // The user's rule: with a note open, any request to produce or change content goes into that note
-  // unless the user asks for it in chat.
+  // unless the user asks for it in chat. "Give me a LinkedIn post" asks for a new piece, not a note change.
+  if (GIVE_PIECE.test(writingIntentText(request))) return false;
   return requestsWrittenContent(request);
 }
 
 const IN_CHAT_ONLY = /\b(?:in (?:the |this )?chat|here in (?:the )?chat|in your reply|(?:in|into|to|is) this (?:[\w-]+ ){0,2}window|just (?:tell|show) me|(?:don['’]?t|do not|without) (?:edit(?:ing)?|chang(?:e|ing)|updat(?:e|ing)|touch(?:ing)?|sav(?:e|ing)|overwrit(?:e|ing)|add(?:ing)? (?:it )?to) (?:the |my |this )?(?:note|document|article|post))\b/i;
 const OTHER_DESTINATION = /\b(?:sparks?|tasks?|plan\s+board|to-?do|calendar|remember|from\s+now\s+on)\b/i;
-export const draftRequestedInChat = (message: string): boolean => IN_CHAT_ONLY.test(dialogueRequestText(message));
-const CONTENT_VERB = /\b(?:draft|write|rewrite|re-write|redraft|regenerate|redo|create|produce|generate|compose|add|include|incorporate|integrate|insert|append|put|weave|expand|extend|shorten|condense|tighten|trim|polish|improve|rework|restructure|reorder|rephrase|reword|amend|update|edit|change|fix|correct|replace|remove|delete|apply|merge|make)\b/i;
-const CONTENT_NEED = /\b(?:needs? to (?:be|go|include|mention|say|cover)|should (?:be (?:included|added|mentioned)|include|mention|say|cover)|i need (?:a|an|the)\b)/i;
-const POLITE_REQUEST = /^(?:please\s+)?(?:can|could|would|will) you\b/i;
+export function draftRequestedInChat(message: string): boolean {
+  const request = dialogueRequestText(message);
+  return IN_CHAT_ONLY.test(request)
+    || /\bnot (?:a request|asking you) to (?:change|update|edit|overwrite) (?:the|this|my) note\b/i.test(request);
+}
+const CONTENT_VERB = /\b(?:draft|write|rewrite|re-write|redraft|re-draft|regenerate|redo|re-do|create|produce|generate|compose|add|include|incorporate|integrate|insert|append|put|weave|expand|extend|shorten|condense|tighten|trim|polish|improve|rework|re-work|restructure|reorder|rephrase|re-phrase|reword|re-word|amend|update|edit|change|fix|correct|replace|remove|delete|apply|merge|make)\b/i;
+// An action in the subject matter ("a tool I built to replace ...") is not an instruction.
+// Leads may be followed by up to two intensifiers ("just bloody rewrite it", "completely re-write").
+const REQUEST_LEAD = String.raw`(?:^|[.!?;:,\n]\s*|\b(?:and|then|now|just|please|so|but|also|let['’]s|help me|feel free to|(?:can|could|would|will) (?:you|we)|(?:i (?:want|need|would like)|i['’]d like) you to|now you can|you (?:now |still |also )?(?:need to|should|must))\s+)(?:(?:bloody|fucking|really|actually|properly|now|just|please|then|also|[a-z]+(?:ly|yl))\s+){0,2}`;
+const CONTENT_REQUEST = new RegExp(REQUEST_LEAD + CONTENT_VERB.source, 'i');
+// "do the bloody rewrite", "I said to make this a script" and "you did not replace the text" ask for the edit as firmly as an imperative.
+const EDIT_DEMAND = new RegExp(String.raw`\bdo (?:the|a|that|this|my|your)\s+(?:\w+\s+)?(?:re-?write|re-?draft|edit|fix|update|changes?|corrections?)\b`
+  + String.raw`|\bi (?:said|asked you|told you) to\s+` + CONTENT_VERB.source
+  + String.raw`|\byou (?:still )?(?:did ?n['’]?t|did not|have ?n['’]?t|have not|never|forgot to)\s+(?:actually |even |properly )?` + CONTENT_VERB.source, 'i');
+const DESCRIBED_ACTION = new RegExp(String.raw`\b(?:to|can|could|will|would|might|lets? (?:me|us|them)|i|we|they)\s+` + CONTENT_VERB.source, 'i');
+const DESCRIBED_CLAUSE = new RegExp(DESCRIBED_ACTION.source + String.raw`[^.!?;:\n]*`, 'gi');
+const VERB_LIST_SEPARATOR = new RegExp(String.raw`(?:,\s*|\b(?:and|then)\s+){1,3}(?=${CONTENT_VERB.source})`, 'gi');
+const NOTE_EDIT_REQUEST = new RegExp(REQUEST_LEAD + String.raw`(?:re-?write|redraft|amend|update|edit|apply|save|fix|correct|replace|integrate)\b`, 'i');
+const CONTENT_NEED = /\b(?:needs? to (?:be (?:added|included|mentioned|changed|removed|updated|rewritten|replaced|corrected|shortened|expanded|moved)|go|include|mention|say|cover)|should (?:be (?:included|added|mentioned)|include|mention|say|cover)|you (?:also |still )?(?:need|have) to (?:bring in|add|include|mention|cover|explain|address|reference|link))\b/i;
+const POLITE_REQUEST = /^(?:please\s+)?(?:can|could|would|will) (?:you|we)\b/i;
 
-/** A request to produce or change written content, rather than a question, opinion or chat-only answer. */
-export function requestsWrittenContent(message: string): boolean {
+const NEW_SUBJECT = /\b(?:new (?:topic|subject)|(?:switch|change) (?:the )?(?:topic|subject)|unrelated(?: question)?|start (?:over|afresh)|ignore (?:the )?(?:previous|earlier|above))\b/i;
+const REFER_BACK = /\b(?:what (?:we|you|i)(?:['’]ve| have)? (?:got|discussed|agreed|covered|said|gathered|found|written)|(?:this|our|the above) (?:discussion|conversation|exchange|chat)|(?:based on|using|from) (?:this|that|these|those|the above)(?=\s*[.!?,;:]|$)|as discussed)\b/i;
+const CONTINUE_DRAFT = /^(?:now |then |go ahead and )?(?:please )?(?:write|draft|compose|produce|generate) (?:it|(?:the|that|our) (?:newsletter|article|blog(?: post)?|(?:linkedin |bluesky )?post|script|show notes))(?: in chat)?[.!\s]*$/i;
+const PROGRESS_CHECK = /\b(?:(?:done|finished|ready|completed?|heard back)(?:\s+\w+){0,3} yet|any (?:progress|updates?|news) (?:on (?:this|that|it)|yet)|how (?:is|are) (?:\w+ ){0,3}(?:going|getting on))\b/i;
+
+export function referencesConversation(message: string): boolean {
+  return !NEW_SUBJECT.test(message) && (REFER_BACK.test(message) || CONTINUE_DRAFT.test(message));
+}
+
+export function asksForClarification(message: string): boolean {
+  return /^(?:what|why|what (?:happened|went wrong|do you mean|does that mean)|why (?:not|is that|did (?:it|that|the draft) fail)|(?:(?:can|could) you )?(?:please )?(?:explain|clarify)(?: that)?)[?!.\s]*$/i.test(dialogueRequestText(message));
+}
+
+export function asksAboutFailedNoteEdit(message: string): boolean {
+  const text = dialogueRequestText(message);
+  return /^(?:(?:is|was) (?:it|the (?:rewrite|edit)) (?:still )?(?:running|in progress)|did (?:it|the (?:rewrite|edit)) get (?:saved|applied)|has (?:it|the (?:rewrite|edit)) (?:finished|completed|been saved)(?: yet)?)[?!.\s]*$/i.test(text);
+}
+
+export function continuesConversation(message: string): boolean {
+  const text = dialogueRequestText(message);
+  if (NEW_SUBJECT.test(text)) return false;
+  return referencesConversation(text) || PROGRESS_CHECK.test(text) || asksForClarification(text)
+    || /\b(?:while|whilst) (?:we|you|i)(?:['’]re| are|['’]m| am)? wait(?:ing)?\b/i.test(text)
+    || /^(?:yes|yep|ok|okay|go ahead|do (?:it|that)|(?:please )?(?:continue|try (?:it |this |that )?again))(?:,? please)?[?!. ]*$/i.test(text);
+}
+
+// Match a request for a piece, not "I put the app together" or "how do I put a newsletter together?".
+const PIECE = String.raw`(?:[\w'’-]+\s+){0,6}(?:newsletter|blog|post|repost|article|draft|script|show notes|piece|digest|roundup|copy|email|message|reply|bio|abstract|introduction|paragraph|section|outline|document)\b`;
+const NEED_PIECE = new RegExp(String.raw`(?:^|[.!?;:,\n]\s*)i need (?:a|an|the)\s+${PIECE}(?=$|[.!?,;:]|\s+(?:on|about|for|from|based|using|in|to|as)\b)`, 'i');
+// "Then give me the draft", "can you gove me a LI repost" (as typed).
+const GIVE_PIECE = new RegExp(String.raw`(?:^|[.!?;:,\n]\s*|\b(?:then|now|and|just|please|(?:can|could|would|will) you)\s+)(?:g\w{1,3}|send) me (?:a|an|the|that|this|your|my)\s+${PIECE}`, 'i');
+const COMPOSITION = new RegExp(String.raw`(?:^|[.!?;:,\n]\s*|\b(?:now|then|and)\s+)(?:(?:please|(?:can|could|will|would) you|do you want to|let['’]s|i (?:need|want) you to)\s+)*(?:put|pull)\s+(?:together\s+${PIECE}|${PIECE}\s+together\b)`, 'i');
+const INDIRECT_DRAFT = new RegExp(String.raw`(?:^|[.!?;:,\n]\s*)do you want to (?:write|draft|compose|produce|rewrite|create)\s+${PIECE}`, 'i');
+
+export function requestsComposition(message: string): boolean {
+  const text = writingIntentText(dialogueRequestText(message));
+  return COMPOSITION.test(text) || INDIRECT_DRAFT.test(text) || NEED_PIECE.test(text) || GIVE_PIECE.test(text);
+}
+
+/** In "it can edit and replace clips", both verbs describe the subject. Keep separate requests intact. */
+export function writingIntentText(request: string): string {
+  return request.replace(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g, '…')
+    .replace(/\b(i|we|they|it|you) (?:just|now|then) /gi, '$1 ')
+    .replace(DESCRIBED_CLAUSE, clause => clause.replace(VERB_LIST_SEPARATOR, ' '));
+}
+
+/** A request for written content. Note routing excludes explicit chat-only answers; reply review includes them. */
+export function requestsWrittenContent(message: string, destination: 'note' | 'reply' = 'note'): boolean {
   const request = dialogueRequestText(message).replace(/\n*\(Requested action[^)]*\)\s*$/i, '').trim();
-  if (request === '' || IN_CHAT_ONLY.test(request) || OTHER_DESTINATION.test(request)
-    || /\bnot\s+(?:(?:the|my|your|this|that|open|actual)\s+)?(?:note|document|article)\b/i.test(request)) return false;
-  if (SMALL_TALK.test(request) || ACKNOWLEDGEMENT.test(request) || OPINION.test(request)) return false;
-  const polite = POLITE_REQUEST.test(request);
-  if (!polite && (/\?\s*$/.test(request) || FACTUAL_QUESTION.test(request))) return false;
-  return CONTENT_VERB.test(request) || CONTENT_NEED.test(request);
+  if (request === '' || OTHER_DESTINATION.test(request)) return false;
+  if (destination === 'note' && (draftRequestedInChat(request)
+    || /\bnot\s+(?:(?:the|my|your|this|that|open|actual)\s+)?(?:note|document|article)\b/i.test(request))) return false;
+  if (SMALL_TALK.test(request) || ACKNOWLEDGEMENT.test(request)) return false;
+  return writingIntentText(request).split(/(?<=[.!?])\s+/).some(sentence => {
+    if (OPINION.test(sentence)) return false;
+    if (EDIT_DEMAND.test(sentence)) return true;
+    if (/^do you want to\b/i.test(sentence) && requestsComposition(sentence)) return true;
+    if (!POLITE_REQUEST.test(sentence) && FACTUAL_QUESTION.test(sentence)) return false;
+    if (requestsComposition(sentence)) return true;
+    if (!POLITE_REQUEST.test(sentence) && /\?\s*$/.test(sentence)) return false;
+    return CONTENT_REQUEST.test(sentence) || CONTENT_NEED.test(sentence);
+  });
 }
 
 const DISCUSSION_OPENER = /\b(?:let['’]s (?:discuss|talk|think)|discuss(?:ing)? this|talk (?:about|through)|can we (?:discuss|talk))\b/i;
@@ -175,24 +245,62 @@ export function isDiscussionOnlyTurn(history: ConversationMessage[], userMessage
   if (requestsOpenNoteEdit(history, userMessage)) return false;
   if (ACTION_TAG_CRITIQUE.test(userMessage)) return true;
   const request = dialogueRequestText(userMessage).replace(/\n*\(Requested action[^)]*\)\s*$/i, '').trim();
-  return DISCUSSION_OPENER.test(request) || OPINION.test(request);
+  const intent = writingIntentText(request);
+  return DISCUSSION_OPENER.test(request) || OPINION.test(request)
+    || (DESCRIBED_ACTION.test(intent) && !CONTENT_REQUEST.test(intent) && !CONTENT_NEED.test(intent));
 }
 
-const WHOLE_PIECE = /\b(?:whole|entire|full|complete)\s+(?:article|post|piece|draft|note|document|thing)\b/i;
-const REPOSITION = /\b(?:reposition\b|positioned (?:all )?wrong|(?:be )?positioned (?:as|around)\b|wrong (?:angle|position|framing|tone)\b|(?:angle|positioning|framing|tone|premise) (?:is|was|feels) (?:all )?wrong|rewrite (?:it|this) (?:all|completely|from scratch)|start (?:again|over)\b)/i;
+const PIECE_REWRITE = /(?:^|[.!?;,\n]\s*)(?:(?:then|now|just|please|(?:can|could|would|will) you|i (?:want|need) you to)\s+)*(?:re-?write|redraft|rework|redo)\s+(?:(?:(?:the|this|my|our)\s+)?(?:(?:whole|entire|full|complete|current|open)\s+)?(newsletter(?: post)?|blog(?: post)?|article|post|piece|draft)|this|it)\b(?=$|[.!?,;]|\s+(?:with|using|based on|in light of|from scratch|completely|as a whole|all|to reflect)\b)/i;
+const PART_OF_PIECE = /\b(?:section|paragraph|sentence|line|phrase|wording|word|intro(?:duction)?|outro|opening|ending|closing|conclusion|title|headline|excerpt|summary|heading|chapter|selection|selected|passage|snippet|part|bullet|caption|quote|link)s?\b/i;
 
-/** The request targets the piece as a whole (positioning, angle, tone): the edit should rewrite the full body, not patch a paragraph. */
-export function requestsWholePieceRewrite(userMessage: string): boolean {
-  const request = dialogueRequestText(userMessage);
-  return (WHOLE_PIECE.test(request) && CONTENT_VERB.test(request)) || REPOSITION.test(request);
+/** Pronouns only resolve to a saved editorial note, never a Script, selection or inferred topic. */
+export function requestsWholePieceRewrite(message: string, type?: string): boolean {
+  if (type !== 'newsletter' && type !== 'blog') return false;
+  const request = writingIntentText(dialogueRequestText(message).replace(/\n*\(Requested action[^)]*\)\s*$/i, '').trim());
+  if (draftRequestedInChat(request) || PART_OF_PIECE.test(request)
+    || /\b(?:read[- ]only|instead|example|hypothetically|suppose|imagine|if|whether|separate|another|new (?:note|draft)|not (?:the|this)|(?:don['’]?t|do not|never) (?:save|edit|change|touch|apply|overwrite|rewrite)|without (?:saving|applying|editing)|(?:show|tell) me how)\b/i.test(request)) return false;
+  const match = PIECE_REWRITE.exec(request);
+  if (!match) return false;
+  const target = match[1]?.toLowerCase();
+  return !target || !target.startsWith('newsletter') && !target.startsWith('blog') || target.startsWith(type);
 }
 
-const LONG_FORM = /\b(?:blog(?:\s+post)?|article|post|linkedin|newsletter|op-?ed|essay|script|thought[- ]leadership|white\s?paper|press release|show notes|long[- ]form)\b/i;
+/** Retry only an identified, definitively unqueued editorial request, never a possibly saved write. */
+export function retryNoteRequest(history: ConversationMessage[], message: string, noteId: string): string | undefined {
+  if (!/^(?:don['’]t worry,?\s+)?(?:then |please |just )*(?:get on with it|do what i (?:asked|told) you to do|try (?:it )?again|update (?:the|this) note)[.! ]*$/i.test(dialogueRequestText(message))) return;
+  const sameNote = (text: string): boolean => text.startsWith('[Viewing note: "')
+    && text.split('\n', 1)[0]?.endsWith(`(id:${noteId})]`) === true;
+  if (message.startsWith('[Viewing ') && !sameNote(message)) return;
+  const clarification = history.at(-2);
+  const offset = clarification?.role === 'user' && asksForClarification(clarification.content)
+    && sameNote(clarification.content) && history.at(-1)?.role === 'assistant' && !history.at(-1)?.incompleteDraft ? 2 : 0;
+  const failed = history.at(-1 - offset);
+  const original = history.at(-2 - offset);
+  if (failed?.role !== 'assistant' || !['quote', 'review', 'not-queued'].includes(failed.incompleteDraft ?? '')
+    || original?.role !== 'user' || !sameNote(original.content) || draftRequestedInChat(original.content)) return;
+  const request = dialogueRequestText(original.content);
+  if (!requestsOpenNoteEdit([], request) || /\b(?:new|separate|another|publish|schedule|send|email|outputs?)\b/i.test(request)) return;
+  return request;
+}
+
+const LONG_FORM = /\b(?:blog(?:\s+posts?)?|articles?|posts?|linkedin|newsletters?|op-?ed|essay|scripts?|thought[- ]leadership|white\s?paper|press release|show notes|long[- ]form)\b/i;
 const DRAFT_VERB = /\b(?:draft|write|rewrite|redraft|regenerate|redo|create|produce|generate|compose)\b|\bi need (?:a|an)\b/i;
 
 /** The requested piece is called a script, so the script rules are offered for it. */
 export function requestsScript(userMessage: string): boolean {
   return /\bscripts?\b/i.test(dialogueRequestText(userMessage));
+}
+
+export function commissionsSpokenScript(message: string, history: readonly ConversationMessage[]): boolean {
+  const request = writingIntentText(dialogueRequestText(message));
+  const commission = (text: string): boolean =>
+    !/\b(?:podcast|show notes|(?:python|javascript|powershell|bash|shell|sql) script|script (?:in (?:python|javascript|powershell|bash|sql)|to (?:run|deploy|install|automate|delete|rename|copy|parse|download)))\b/i.test(text)
+    && /\b(?:write|draft|create|produce|generate|re-?write|redraft)\s+(?:(?:me|us)\s+)?(?:(?:a|the|this|my|new|training|presentation|video|spoken|opening|short)\s+){0,4}script\b/i.test(text);
+  if (commission(request)) return requestsWrittenContent(message, 'reply');
+  if (!/^(?:please |just |then )*(?:write|draft|re-?write|finish) (?:it|that|this)\b/i.test(request)
+    || /\b(?:post|podcast|article|blog|newsletter|linkedin|bluesky|code)\b/i.test(request)) return false;
+  const previous = history.slice(-4).reverse().find(turn => turn.role === 'user' && requestsWrittenContent(turn.content));
+  return !!previous && commission(writingIntentText(dialogueRequestText(previous.content)));
 }
 
 const WORKING_DRAFT_LINK = /Link:\s*\S*\/think\?noteId=([0-9a-f-]{36})/gi;
@@ -218,7 +326,7 @@ export function chatDraftNoteAction(history: ConversationMessage[], userMessage:
   { tool: 'create_note_draft' } | { tool: 'update_note'; noteId: string } | null {
   if (!requestsWrittenContent(userMessage)) return null;
   const request = dialogueRequestText(userMessage);
-  const freshPiece = LONG_FORM.test(request) && DRAFT_VERB.test(request);
+  const freshPiece = LONG_FORM.test(request) && (DRAFT_VERB.test(request) || requestsComposition(request));
   const working = /\b(?:new|another|separate|second)\b/i.test(request) && freshPiece ? null : workingDraftNoteId(history);
   if (working) return { tool: 'update_note', noteId: working };
   return freshPiece ? { tool: 'create_note_draft' } : null;
@@ -230,37 +338,67 @@ export function unconfirmedNoteEditClaim(reply: string): boolean {
     || /\b(?:I(?:['’]ve|\s+have)?\s+(?:now\s+)?(?:saved|updated|applied|rewritten|replaced|fixed)|(?:changes|edits|amendments)\s+(?:are|have been)\s+(?:saved|applied)|(?:saved|updated)\s+(?:in|to)\s+(?:the|your)\s+note)\b/i.test(text);
 }
 
-/** A bounded runtime backstop for replies that promise work instead of executing it. */
+/** A direct request to make tasks, not a question about tasks or a request for a list in chat. */
+export function requestsTaskCreation(message: string): boolean {
+  const text = writingIntentText(dialogueRequestText(message));
+  if (draftRequestedInChat(text) || /\b(?:do not|don['’]?t|never|without|if|whether|example|read[- ]only|how to|task (?:list|template|report|summary|breakdown|board|description))\b/i.test(text)) return false;
+  return /^(?:(?:now|please|just|then|(?:can|could|would|will) you|i (?:want|need|asked) you to)\s+)*(?:(?:create|add|raise|make)\s+(?:(?:the|this|these|those|that|a|an|my|new|all|of|follow[- ]up|inbox|plan)\s+){0,4}tasks?\b|(?:add|turn|put)\s+(?:that|this|these|those|the)\s+actions?\s+(?:(?:to|in) (?:my )?(?:plan|inbox) )?(?:as|into) (?:a )?tasks?\b)/i.test(text);
+}
+
+export function excludesTaskCreation(message: string): boolean {
+  const text = writingIntentText(dialogueRequestText(message));
+  return /\b(?:(?:do not|don['’]?t|never)\s+(?:create|add|raise|make)|without\s+(?:creating|adding|raising|making))\s+(?:(?:a|the|any|new|more|plan|inbox|these|those)\s+)*tasks?\b/i.test(text);
+}
+
+export function excludesNewResearch(message: string): boolean {
+  const text = writingIntentText(dialogueRequestText(message));
+  return /\b(?:do not|don['’]?t|never|without|while|whilst|already|waiting for)\b[^.!?;]*\b(?:research(?:ing)?|iris)\b/i.test(text)
+    || /\b(?:iris is (?:already )?researching|research (?:is )?(?:already )?(?:in progress|running|underway))\b/i.test(text);
+}
+
+/** Only explicit additional deliverables keep the turn open after a confirmed Think save. */
+export function additionalDraftWork(message: string): { notes: number; research: boolean; pieces?: string[]; repeatedPiece?: string } {
+  const text = writingIntentText(dialogueRequestText(message));
+  const counted = /\b(?:write|draft|produce|create|save)\s+(two|three|four|five|\d+)\s+(?:separate |different |new )?((?:(?:blog|linkedin|bluesky|think|newsletter) )?(?:drafts|notes|posts|articles|newsletters|scripts|documents))\b/i.exec(text);
+  const count = counted?.[1]?.toLowerCase();
+  const pair = /\b(?:write|draft|produce|create)\s+(?:a |an )?(blog post|newsletter|article|linkedin post|bluesky post)\s+and\s+(?:a |an )?(?:separate )?(blog post|newsletter|article|linkedin post|bluesky post)\b/i.exec(text);
+  const numbers = new Map([['two', 2], ['three', 3], ['four', 4], ['five', 5]]);
+  const notes = count ? numbers.get(count) ?? Number(count) : pair ? 2 : 1;
+  const research = !excludesNewResearch(message)
+    && /(?:^|[.!?;]\s*|\b(?:and|then|also|please)\s+)(?:(?:ask|get|have) iris (?:to )?(?:research|investigate|check|look into)|(?:start|commission|run) (?:the |a |some )?research|research (?:the|this|it|that|whether))\b/i.test(text);
+  return { notes: Number.isSafeInteger(notes) && notes > 0 ? notes : 1, research,
+    ...(counted?.[2] && notes > 1 && { repeatedPiece: counted[2] }), ...(!count && pair && { pieces: pair.slice(1) }) };
+}
+
 /** A Podcast episode keeps its script and campaign outside the note body, so a successful save there is the requested write. */
 const EPISODE_STAGE_WRITE_TOOLS = ['update_podcast_script', 'update_podcast_recording_teaser', 'update_podcast_campaign_image', 'replace_podcast_youtube_link'];
 export function episodeStageSaved(succeededTools: ReadonlySet<string>): boolean {
   return EPISODE_STAGE_WRITE_TOOLS.some(tool => succeededTools.has(tool));
 }
 
+/** Discovery and capability metadata do not fulfil an offer to inspect saved content. */
+export function readsOriginal(name: string): boolean {
+  return name === 'fetch_web_page' || name === 'get_project_details' || name.startsWith('read_')
+    && !['read_agents', 'read_skills', 'read_integrations', 'read_note_tags', 'read_diagram_versions',
+      'read_note_blog_publication', 'read_discover_picks'].includes(name);
+}
+
 export function executionFollowThroughRepair(
-  history: ConversationMessage[], userMessage: string, reply: string, calledTools: ReadonlySet<string>,
+  history: ConversationMessage[], userMessage: string, reply: string, completedTools: ReadonlySet<string>,
   expectedNoteEdit: boolean | string = false, noteEditsQueued = false, episode = false,
-): string | null {
+) {
   const expectedTool = expectedNoteEdit === true ? 'propose_note_edit' : expectedNoteEdit || null;
-  if (noteEditsQueued) return null;
+  if (noteEditsQueued && expectedTool !== 'create_task') return null;
   const previous = history.at(-1);
   const acceptedRead = /^(?:yes|yep|yeah|ok|okay|go ahead|do it)(?:,?\s+please)?[.!\s]*$/i.test(dialogueRequestText(userMessage))
     && previous?.role === 'assistant'
     && /\b(?:I\s+can|shall\s+I|would\s+you\s+like\s+me\s+to)\s+(?:re-?)?(?:check|read|verify|inspect|look\s+(?:at|into))\b/i.test(previous.content);
-  const hasRead = [...calledTools].some(name => /^(?:read_|get_|search_|list_|inspect_)/.test(name));
+  const hasRead = [...completedTools].some(readsOriginal);
   const promise = /\bI(?:['’]m\s+going\s+to|\s+am\s+going\s+to|['’]ll|\s+will)\s+(?:now\s+)?(?:re[- ]?)?(?:read|check|verify|inspect|save|update|apply|write|edit|fix|create|add|remove)\b/i
     .test(reply.replace(/[*_`]/g, ''));
-  const missingNoteEdit = expectedTool !== null && !calledTools.has(expectedTool);
+  const missingNoteEdit = expectedTool !== null && !completedTools.has(expectedTool);
   if ((!acceptedRead || hasRead) && !promise && !missingNoteEdit) return null;
-  return 'Execution check: the proposed final reply has not completed an agreed action. Interpret the latest request in its conversation context. ' +
-    'For an accepted offer to check, retrieve the current saved target now; do not speculate about overwritten changes. ' +
-    'For an explicitly authorised edit, use the appropriate permitted tool now, preserving the agreed scope and all approval boundaries. ' +
-    'An accepted read is not permission to write. Do not repeat a mutation with an existing success receipt, an accepted live-editor note batch or work already queued. ' +
-    'If truly blocked or the intended action is materially ambiguous, state the concrete blocker or ask one necessary question. ' +
-    'Do not finish with a promise, a second offer to do the same work, or an unsupported completion claim.' +
-    (!missingNoteEdit ? ''
-      : episode ? ' This is a Podcast episode, so the writing belongs in the stage the request concerns: script content (the intro or a topic card) is saved with update_podcast_script after read_podcast_script; only Prep-note content uses propose_note_edit. Use that one tool now. Never copy script content into the Prep note, or Prep material into the script.'
-        : ` The requested writing belongs in the note: call ${expectedTool} now with the content integrated into the full piece, not a standalone fragment in chat. Only "in chat" or "don't change the note" keeps writing out of the note.`);
+  return { missingRead: acceptedRead && !hasRead, promise, episode, missingWrite: missingNoteEdit && !episode ? expectedTool : null };
 }
 
 export function referencesOtherMaterial(message: string): boolean {
@@ -317,7 +455,7 @@ export function inViewReviewScope(message: string, page?: ChatPageContext, histo
  */
 export function dialogueTurnMode(history: ConversationMessage[], userMessage: string): DialogueTurnMode {
   const text = dialogueRequestText(userMessage);
-  if (END_EXPLORATION.test(text) || DELIVERY.test(text)) return 'deliver';
+  if (END_EXPLORATION.test(text) || requestsComposition(text) || DELIVERY.test(writingIntentText(text))) return 'deliver';
   if (CORRECTION.test(text)) return 'correction';
   if (EXPLORATION.test(text) || OPINION.test(text) || INTENT_QUESTION.test(text)) return 'explore';
   const previous = history.at(-1);

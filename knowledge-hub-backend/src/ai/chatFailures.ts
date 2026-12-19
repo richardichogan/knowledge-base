@@ -1,7 +1,9 @@
 import { AiError, AiOutputLimitError, AiTimeoutError, KnowledgeHubError, ValidationError } from '../types/errors.js';
+import type { ConversationMessage } from '../types/aiContext.js';
 import { HTTP_STATUS } from '../config/constants.js';
 import { aiFailureCode } from './aiWorkflow.js';
 import { diagramReceipt } from './diagramActionEvidence.js';
+import { readsOriginal } from './dialoguePolicy.js';
 
 const CHECK_FIRST = 'Check the chat and any changes you requested before repeating an action.';
 
@@ -64,13 +66,70 @@ const identified = (value: unknown, expectedId?: unknown): boolean => !!value &&
 const needsTaskChoice = (result: object): boolean => 'ambiguous' in result && result.ambiguous === true
   || 'needsConfirmation' in result && result.needsConfirmation === true;
 
+export function pendingConfirmation(result: object): boolean {
+  return 'confirmationRequired' in result && result.confirmationRequired === true
+    || 'needsConfirmation' in result && result.needsConfirmation === true
+    || 'status' in result && result.status === 'needs_confirmation';
+}
+
+const recordObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** A page is usable only when the supplied text accounts for the exact range the reader reports. */
+export function knowledgePage(result: object) {
+  if (!('status' in result) || !('record' in result) || !recordObject(result.record)
+    || !('issues' in result) || !Array.isArray(result.issues) || result.issues.length
+    || failedToolResult(result) || pendingConfirmation(result)
+    || 'truncated' in result && result.truncated === true || 'partial' in result && result.partial === true) return;
+  const { content, version, startOffset, endOffset, totalChars, nextCursor, extractionState } = result.record;
+  if (extractionState !== 'complete' || !nonempty(version) || !nonempty(content)
+    || typeof startOffset !== 'number' || typeof endOffset !== 'number' || typeof totalChars !== 'number'
+    || ![startOffset, endOffset, totalChars].every(Number.isSafeInteger) || startOffset < 0
+    || endOffset - startOffset !== content.length || endOffset > totalChars) return;
+  if (endOffset === totalChars ? result.status !== 'ok' || nextCursor !== null
+    : result.status !== 'partial' || !nonempty(nextCursor)) return;
+  if ('coverage' in result) {
+    const coverage = result.coverage;
+    if (!recordObject(coverage) || coverage.complete !== (startOffset === 0 && nextCursor === null)
+      || coverage.totalChars !== undefined && coverage.totalChars !== totalChars
+      || coverage.returnedChars !== undefined && coverage.returnedChars !== content.length) return;
+  }
+  return { content, version, startOffset, endOffset, totalChars, nextCursor };
+}
+
+/** A successful tool dispatch can still return just a page, a title or an unfinished review. */
+export function completeToolRead(name: string, result: object): boolean {
+  if (failedToolResult(result) || pendingConfirmation(result)
+    || 'partial' in result && result.partial === true || 'status' in result && result.status === 'partial'
+    || 'truncated' in result && result.truncated === true || 'hasMore' in result && result.hasMore === true
+    || 'nextOffset' in result && result.nextOffset != null || 'nextCursor' in result && result.nextCursor != null
+    || 'coverage' in result && result.coverage && typeof result.coverage === 'object'
+      && 'complete' in result.coverage && result.coverage.complete === false) return false;
+  if (name === 'read_past_chat') return 'messages' in result && Array.isArray(result.messages)
+    && result.messages.length > 0 && result.messages.every(message => nonempty(message?.content) && !message.truncated);
+  if (name === 'fetch_web_page') return 'success' in result && result.success === true && 'truncated' in result
+    && result.truncated === false && 'content' in result && nonempty(result.content);
+  if (name !== 'read_knowledge_record' && !(name === 'read_diagram' && 'review' in result)) return true;
+  if (!('status' in result) || result.status !== 'ok') return false;
+  if ('review' in result) {
+    const review = result.review;
+    return !!review && typeof review === 'object' && 'complete' in review && review.complete === true
+      && 'summary' in review && nonempty(review.summary)
+      && !('extractionState' in review && review.extractionState !== 'complete')
+      && !('readChars' in review && 'totalChars' in review && review.readChars !== review.totalChars)
+      && !('issues' in review && Array.isArray(review.issues) && review.issues.length);
+  }
+  const page = knowledgePage(result);
+  return page?.startOffset === 0 && page.nextCursor === null;
+}
+
 /** Missing receipts are ambiguous for these direct saves, not a request to try a second time. */
 export function unconfirmedWrite(name: string, result: unknown, args: Record<string, unknown> = {}): boolean {
   if (!result || typeof result !== 'object') return true;
-  // A confirmation card is the intended outcome: nothing changes until the user confirms it.
-  if ('confirmationRequired' in result && result.confirmationRequired === true) return false;
   if ('outcomeUnknown' in result && result.outcomeUnknown === true || 'status' in result && result.status === 'unconfirmed'
     || 'partial' in result && result.partial === true) return true;
+  // A confirmation card is the intended outcome: nothing changes until the user confirms it.
+  if ('confirmationRequired' in result && result.confirmationRequired === true) return false;
   // Explicit input rejections come back as {error} or {error, code}. A bare failure flag says nothing about rollback.
   if ('success' in result && result.success === false || 'ok' in result && result.ok === false
     || 'isError' in result && result.isError === true || 'status' in result && ['failed', 'error', 'unavailable'].includes(String(result.status))) {
@@ -107,16 +166,34 @@ export function unconfirmedWrite(name: string, result: unknown, args: Record<str
 }
 
 export function draftFailureMessage(name: string, result: unknown, reviewed: boolean): string {
+  const code = result && typeof result === 'object' && 'code' in result ? result.code : undefined;
+  if (name === 'draft_public_content' && code === 'NOTE_REVISION_CHANGED') return 'The source Script changed while I was writing. I haven’t released the post.';
+  if (name === 'propose_note_edit' && result && typeof result === 'object' && !('outcomeUnknown' in result && result.outcomeUnknown)) {
+    if (code === 'NOTE_REWRITE_SCOPE') return 'I tried to replace the entire note without a clear whole-note instruction. The editor rejected that proposal before anything was queued.';
+    if (code === 'NOTE_REVISION_CHANGED') return 'The note changed while I was writing. I didn’t queue the edit against the newer revision.';
+    if (failedToolResult(result)) return 'The edit failed validation before it reached the editor. I didn’t queue that change.';
+  }
   if (reviewed) return 'The draft passed review, but I couldn’t confirm delivery. Check the destination before trying to save it again.';
   if (name === 'hand_off_to_specialist') return 'I couldn’t confirm that the writer started on the selected item. Check Background work before asking again.';
-  const code = result && typeof result === 'object' && 'code' in result ? result.code : undefined;
   switch (code) {
     case 'CHAT_EXCLUSIONS_CHANGED': return 'The available sources changed. Check the selection before starting the draft again.';
     case 'DRAFT_SOURCE': return 'I couldn’t verify the full original, so I haven’t written a draft. Open the original or share a direct link to it.';
     case 'DRAFT_LENGTH': return 'The originals are too long to check together. Select fewer sources for this draft.';
     case 'DRAFT_REVIEW': return 'The draft didn’t pass editorial review, so I haven’t released it. Check the claims against the original before revising.';
-    case 'DRAFT_INPUT': return 'I couldn’t match the brief to the selected material. Please specify the source and the kind of draft you want.';
+    case 'DRAFT_QUOTE': return 'I couldn’t verify the wording I passed to the writer against your original messages. I haven’t saved a draft.';
+    case 'DRAFT_EMPTY': return 'I couldn’t find original text to draft from in the available material. I haven’t saved a draft.';
+    case 'DRAFT_INPUT': return 'I couldn’t prepare the brief for the writer. I haven’t saved a draft.';
     default: return 'I couldn’t finish writing and reviewing the draft. I haven’t released an unchecked version.';
+  }
+}
+
+/** A clarification about a failed attempt is not a second commission or a way around review. */
+export function draftClarification(reason: NonNullable<ConversationMessage['incompleteDraft']>): string {
+  switch (reason) {
+    case 'quote': return 'I passed wording to the writer that I couldn’t verify against your exact words. The problem was my handoff, not your brief.';
+    case 'review': return 'The writer produced a draft, but it didn’t pass the independent review. I haven’t substituted an unchecked version.';
+    case 'not-queued': return 'The proposal was rejected before it reached the editor. That attempt didn’t change the note and isn’t still running.';
+    default: return 'I couldn’t confirm delivery of a reviewed draft. I haven’t retried the work or changed anything in response to your question.';
   }
 }
 
@@ -133,6 +210,9 @@ const AUXILIARY = `(?: (?:was|were|is|are|(?:has|have) ${MODIFIER}been)|s(?: bee
 const ACTIVE_CLAIM = new RegExp(`${ASSERTION}(?:${ACTOR} )?${MODIFIER}${CHANGE}(?: ${TARGET}\\b|(?=[.!;,]|$| (?:to|in|as|on|for)\\b))(?!\\?)`, 'g');
 const PASSIVE_CLAIM = new RegExp(`${ASSERTION}${TARGET}(?:${AUXILIARY}|(?= \\w+(?:[.!;,]|$))) ${MODIFIER}${CHANGE}\\b(?!\\?)`, 'g');
 const LIVE_POST = new RegExp(`${ASSERTION}(?:the |your |this )?(?:blog )?post(?: is|s) ${MODIFIER}live\\b(?!\\?)`);
+const REWRITE_SUBJECT = '(?:(?:the|your|this|that) )?(?:(?:note|post|article|newsletter|draft) )?(?:rewrite|redraft|revision|note edit|draft)';
+const RUNNING_REWRITE = new RegExp(`${ASSERTION}(?:${REWRITE_SUBJECT}(?: is|s) (?:still |currently |already |now )?(?:running|in progress|under ?way|being (?:written|rewritten|applied))|(?:im|i am) (?:still |currently )?(?:rewriting (?:it|this|the (?:note|post|newsletter))|working on ${REWRITE_SUBJECT}))\\b(?!\\?)`);
+const PENDING_REWRITE = new RegExp(`${ASSERTION}(?:${REWRITE_SUBJECT}(?: is|s)|(?:im|i am) (?:still |currently )?(?:rewriting|working on))(?: [a-z]*){0,4}$`);
 const PENDING_CLAIM = new RegExp(`${ASSERTION}(?:${TARGET}${AUXILIARY}(?: ${MODIFIER}\\w*)?|${ACTOR} ${MODIFIER}${CHANGE}\\b[^.!?]*|(?:a selected source|the original) has not been[^.!?]*)$`);
 const STREAM_LOOKBACK = 256;
 const MIN_DIAGNOSTIC_SUBSTRING = 8;
@@ -155,11 +235,14 @@ function toolBlocker(name: string, result: object, write: boolean): string {
 
 /** Per-turn only. A tool's diagnostic is useful to the model for repair, never a final answer. */
 export class ChatToolFailures {
+  constructor(private readonly rewriteRunning: () => boolean = () => false) {}
+
   private readonly details = new Set<string>();
   private readonly names = new Set<string>();
   private readonly receipts = new Set<string>();
   private readonly rejectedWrites = new Set<string>();
   private readonly failedReads = new Set<string>();
+  private readonly pages = new Map<string, { version: string; total: number; next: number; cursor: string }>();
   private lastFailure = '';
   private readonly confirmedActions = new Set<string>();
   private priorPublication = false;
@@ -175,14 +258,36 @@ export class ChatToolFailures {
     }
   }
 
-  observe(name: string, result: unknown, write: boolean, args: Record<string, unknown> = {}): void {
+  /** The reader's coverage flag describes one page, not the sequence actually supplied to this turn. */
+  private finalPage(target: string, result: object, cursor: unknown): boolean {
+    const prior = this.pages.get(target);
+    this.pages.delete(target);
+    const page = knowledgePage(result);
+    if (!page) return false;
+    const { version, startOffset, endOffset, totalChars, nextCursor } = page;
+    if (startOffset && (!prior || prior.next !== startOffset || prior.version !== version || prior.total !== totalChars || prior.cursor !== cursor)) return false;
+    if (nonempty(nextCursor) && nextCursor !== cursor) {
+      this.pages.set(target, { version, total: totalChars, next: endOffset, cursor: nextCursor });
+    }
+    return startOffset > 0 && nextCursor === null;
+  }
+
+  resetReadCoverage(): void {
+    this.pages.clear();
+    this.failedReads.clear();
+    this.priorPublication = false;
+  }
+
+  observe(name: string, result: unknown, write: boolean, args: Record<string, unknown> = {}): 'read' | void {
     if (name === 'read_note_blog_publication') this.priorPublication = false;
     if (!result || typeof result !== 'object') return;
-    const target = JSON.stringify([name, args.noteId ?? args.output_id ?? args.taskId ?? args.matchTitle ?? args.subjectId ?? args.sparkId ?? args.id ?? args.url ?? args.title]);
+    const target = JSON.stringify([name, name === 'read_knowledge_record' ? [args.kind, args.outputVersion] : undefined,
+      args.noteId ?? args.output_id ?? args.taskId ?? args.matchTitle ?? args.subjectId ?? args.sparkId ?? args.id ?? args.sessionId ?? args.url ?? args.title]);
     if (failedToolResult(result) || write && unconfirmedWrite(name, result, args)
       || 'partial' in result && result.partial === true || 'truncated' in result && result.truncated === true) {
+      this.pages.delete(target);
       if (write) this.rejectedWrites.add(target);
-      else if (name.startsWith('read_') || name === 'fetch_web_page') this.failedReads.add(target);
+      else if (readsOriginal(name)) this.failedReads.add(target);
       this.names.add(name);
       for (const detail of ['error' in result && result.error, 'note' in result && result.note, 'message' in result && result.message]) {
         const message = detail && typeof detail === 'object' && 'message' in detail ? detail.message : detail;
@@ -192,12 +297,17 @@ export class ChatToolFailures {
       return;
     }
     if (!write) {
-      if ('status' in result && result.status === 'partial' || 'nextOffset' in result && result.nextOffset != null) this.failedReads.add(target);
+      if (name === 'read_note_blog_publication') {
+        this.priorPublication = completeToolRead(name, result) && 'published' in result && result.published === true
+          && 'runId' in result && nonempty(result.runId);
+        return;
+      }
+      if (!readsOriginal(name)) return;
+      const covered = name === 'read_knowledge_record' && this.finalPage(target, result, args.cursor);
+      if (!covered && !completeToolRead(name, result)) this.failedReads.add(target);
       else {
         this.failedReads.delete(target);
-        if (name === 'read_note_blog_publication') {
-          this.priorPublication = 'published' in result && result.published === true && 'runId' in result && nonempty(result.runId);
-        }
+        return 'read';
       }
       return;
     }
@@ -217,9 +327,10 @@ export class ChatToolFailures {
       this.lastFailure = 'The task move is waiting for your review. Its status hasn’t changed.';
       return;
     }
-    if (name === 'hand_off_to_specialist' && 'status' in result && result.status === 'needs_confirmation') {
+    if (pendingConfirmation(result)) {
       this.rejectedWrites.add(target);
-      this.lastFailure = 'The specialist needs your confirmation before starting.';
+      this.lastFailure = name === 'hand_off_to_specialist' ? 'The specialist needs your confirmation before starting.'
+        : 'This action is waiting for your confirmation. It hasn’t been applied.';
       return;
     }
     this.rejectedWrites.delete(target);
@@ -276,6 +387,7 @@ export class ChatToolFailures {
 
   exposesDiagnostic(reply: string): boolean {
     const text = normalise(reply.replace(/^\s*(?:#{1,6}|>)\s+/gm, '').replace(/\n\s*\n/g, '. '));
+    if (RUNNING_REWRITE.test(text) && !this.rewriteRunning()) return true;
     if (INTERNAL.test(reply) || DRAFT_DIAGNOSTIC.test(text) || this.failedReads.size > 0 && FULL_READ_CLAIM.test(text)) return true;
     if (/^done[.!]*$/.test(text) && !this.confirmedActions.size) return true;
     if (LIVE_POST.test(text) && !this.supports('published', 'post')) return true;
@@ -307,7 +419,7 @@ export class ChatToolFailures {
         return;
       }
       // A partial verb isn't a verdict. Release ambiguous prose together once the next words disambiguate it.
-      if (PENDING_CLAIM.test(normalise(text))) {
+      if (PENDING_CLAIM.test(normalise(text)) || PENDING_REWRITE.test(normalise(text))) {
         if (next.length > STREAM_LOOKBACK) held = true;
         else pending = next;
         return;

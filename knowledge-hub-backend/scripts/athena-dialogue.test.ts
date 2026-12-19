@@ -3,9 +3,10 @@ import { mock, test } from 'node:test';
 import { assembleMessages, assembleSmallTalkMessages } from '../src/ai/contextBuilder.js';
 import { activeTopicHistory, excludeUnrelatedPage, excludeUnrelatedWorkstream, startRoutingShadow, topicShiftInstruction } from '../src/ai/routingShadow.js';
 import { env } from '../src/config/env.js';
-import { DIALOGUE_POLICY_PROMPT, buildDialogueTurnPrompt, dialogueRepairInstruction, dialogueTurnMode, draftRequestedInChat, episodeStageSaved, executionFollowThroughRepair, inViewReviewScope, isDialogueOnlyTurn, requestsOpenNoteEdit, unconfirmedNoteEditClaim } from '../src/ai/dialoguePolicy.js';
+import { DIALOGUE_POLICY_PROMPT, buildDialogueTurnPrompt, chatDraftNoteAction, commissionsSpokenScript, dialogueRepairInstruction, dialogueTurnMode, draftRequestedInChat, episodeStageSaved, executionFollowThroughRepair, inViewReviewScope, isDialogueOnlyTurn, requestsOpenNoteEdit, requestsWrittenContent, unconfirmedNoteEditClaim } from '../src/ai/dialoguePolicy.js';
 import { DIALOGUE_SCENARIOS, SYNTHETIC_DIALOGUE_CONTEXT, dialogueFindings } from './athena-dialogue-fixtures.js';
 import { chatCoreGuidance } from './fixtures/chatCoreGuidance.js';
+import { additionalDraftWork, excludesNewResearch, excludesTaskCreation, requestsTaskCreation } from '../src/ai/dialoguePolicy.js';
 import { blogSkill } from './skill-test-fixture.js';
 import { skillInstructions } from '../src/ai/skillConfig.js';
 import type { AthenaPersona, ConversationMessage } from '../src/types/aiContext.js';
@@ -34,6 +35,30 @@ test('Decision-1 removes the old topic and summary from active context without c
   assert.equal(history.length, 3);
   assert.equal(activeTopicHistory(history, topicShiftInstruction(0.0019)), history);
   assert.equal(activeTopicHistory(history, topicShiftInstruction(undefined)), history);
+});
+
+test('a research status check and a provisional newsletter keep the active discussion without joining unrelated topics', () => {
+  const status = "Any idea whether Iris is finished yet, so we can check to see what's going on with that?";
+  const request = "Okay, no worries. So whilst we're waiting for that to happen, do you want to put a straw man newsletter post together and let's see what we've got so far.";
+  const history: ConversationMessage[] = [{ role: 'user', content: 'My argument is about time saved, not cost.' }];
+  assert.equal(activeTopicHistory(history, topicShiftInstruction(0.566822, status)), history);
+  history.push({ role: 'user', content: status }, { role: 'assistant', content: 'Only one batch is ready.' });
+  assert.equal(activeTopicHistory(history, topicShiftInstruction(0.6943403778453601, request)), history);
+  assert.equal(dialogueTurnMode(history, request), 'deliver');
+  assert.deepEqual(chatDraftNoteAction(history, request), { tool: 'create_note_draft' });
+  const noteId = '11111111-1111-4111-8111-111111111111';
+  history.push({ role: 'assistant', content: `Link: /think?noteId=${noteId}` });
+  assert.equal(chatDraftNoteAction(history, status), null);
+  assert.deepEqual(chatDraftNoteAction(history, 'Could you pull together the newsletter?'), { tool: 'update_note', noteId });
+  assert.equal(chatDraftNoteAction(history, 'Could you pull together the newsletter in chat?'), null);
+  assert.equal(requestsWrittenContent('Could you pull together the newsletter in chat?', 'reply'), true);
+  assert.equal(requestsWrittenContent('I use a script to write the blog in chat.', 'reply'), false);
+  assert.equal(topicShiftInstruction(0.74, 'What do you mean?'), '');
+  assert.equal(topicShiftInstruction(0.74, 'Now draft the newsletter.'), '');
+  for (const changed of ['New topic: what have we got so far on staffing?', 'Write an article about sales so far.', 'What is YAML?']) {
+    assert.deepEqual(activeTopicHistory(history, topicShiftInstruction(0.74, changed)), []);
+  }
+  assert.deepEqual(activeTopicHistory(history, topicShiftInstruction(0.9, request)), []);
 });
 
 test('Decision-1 topic prediction uses the latest turn and preserves long-task promotion', async () => {
@@ -144,7 +169,72 @@ test('a failed relevance prediction preserves the page and workstream', async ()
   }
 });
 
+test('describing what software does is not a writing request, even with a working draft', () => {
+  const noteId = '11111111-1111-4111-8111-111111111111';
+  const history: ConversationMessage[] = [{ role: 'assistant', content: `Link: /think?noteId=${noteId}` }];
+  const idea = 'Its newsletter day today. I was thinking about exploring the tools I built to replace bigger apps.';
+  assert.equal(dialogueTurnMode([], idea), 'explore');
+  for (const thought of [idea, 'I use it to create diagrams for my blog.', 'The new app can update the note automatically.',
+    'The new app can edit and replace clips.', 'My tool can create, edit and update the note automatically.']) {
+    assert.equal(requestsWrittenContent(thought), false, thought);
+    assert.equal(requestsOpenNoteEdit(history, thought), false, thought);
+    assert.equal(chatDraftNoteAction(history, thought), null, thought);
+  }
+  assert.deepEqual(chatDraftNoteAction(history, `${idea} Now replace the opening paragraph.`), { tool: 'update_note', noteId });
+  assert.equal(requestsOpenNoteEdit([], 'Could you please update the note?'), true);
+  assert.equal(requestsWrittenContent('I need you to rewrite the introduction.'), true);
+});
+
+test('a training opening and its follow-up use spoken Script rules, not a podcast or a programming script', () => {
+  const request = '[Viewing image: "Course outline"]\nPlease write a script for a training session today the session if 1 hour, but I want a structured opeining section that covers.';
+  assert.equal(commissionsSpokenScript(request, []), true);
+  assert.equal(commissionsSpokenScript('write it and I just want a structured section not the full one hour!!!',
+    [{ role: 'user', content: request }, { role: 'assistant', content: 'Which section?' }]), true);
+  for (const other of ['Write a script to deploy this app.', 'Write a podcast script.', 'Write a Python script.',
+    'Should I write a script for the introduction?', 'Write a LinkedIn post promoting the Script.']) {
+    assert.equal(commissionsSpokenScript(other, []), false, other);
+  }
+});
+
+test('a task commission is distinct from discussing, listing or explicitly declining tasks', () => {
+  for (const command of ['Please create these tasks.', 'Please add that action to Plan as a task.',
+    'I asked you to create the task, not summarise it. Do it now.']) {
+    assert.equal(requestsTaskCreation(command), true, command);
+    assert.equal(excludesTaskCreation(command), false);
+  }
+  for (const question of ['Create a task list in chat.', 'Create a task template.', 'Should I create a task?',
+    'Can you explain how to create a task?', 'Just summarise the briefing. Do not create any tasks.']) {
+    assert.equal(requestsTaskCreation(question), false, question);
+  }
+  assert.ok(excludesTaskCreation('Just summarise the briefing. Do not create any tasks.'));
+  assert.equal(excludesTaskCreation('Write the sentence "do not create tasks".'), false);
+});
+
+test('an additional commission is distinct from a reference to research in progress', () => {
+  assert.deepEqual(additionalDraftWork('Draft a newsletter while Iris is researching.'), { notes: 1, research: false });
+  for (const request of ['Draft a newsletter while Iris is researching.', 'Draft the blog. Research is already underway.',
+    'Write the article but do not start more research.', 'Write it without asking Iris.']) {
+    assert.ok(excludesNewResearch(request), request);
+  }
+  assert.equal(excludesNewResearch('Write a newsletter and ask Iris to research the figures.'), false);
+  assert.deepEqual(additionalDraftWork('Write a newsletter and ask Iris to research the figures.'), { notes: 1, research: true });
+  assert.equal(additionalDraftWork('Create two separate blog posts in Think.').notes, 2);
+  assert.equal(additionalDraftWork('Write a blog post and a separate LinkedIn post.').notes, 2);
+});
+
 test('requested note updates cannot be replaced by prose or an unsupported save claim', () => {
+  // Phrasings taken from real chats where the edit was missed.
+  for (const demand of ['just bloody re-write it!!!', 'so fix it!!!', 'YOU DID NOT REPLACE THE TEXT!!!!', 'completeyl re-write.',
+    'i have deleted the sections, do the bloody rewrite and do it properly', "don't worry about 1 & 2, but fix point 3 please",
+    'can we just add a line about what the tool allows me to do', 'feel free to add activities for the audience',
+    'you need to re-write the intro a little', 'then re-draft it without the link!!!', 'I SAID TO MAKE THIS A SCRIPT + DEMO!!!!']) {
+    assert.equal(requestsOpenNoteEdit([], `[Viewing note: "Script" (id:1)] ${demand}`), true, demand);
+  }
+  for (const piece of ['Then give me the draft.', 'give me a linkedin post i can use to publish this to linkedin']) {
+    assert.equal(requestsWrittenContent(piece), true, piece);
+    assert.equal(requestsOpenNoteEdit([], `[Viewing note: "Script" (id:1)] ${piece}`), false, piece);
+  }
+  assert.equal(requestsOpenNoteEdit([], 'Did you update the note?'), false);
   assert.equal(requestsOpenNoteEdit([], 'Re-write/amend the actual note!!!'), true);
   assert.equal(requestsOpenNoteEdit([], 'Merge the best version and save it with save_output.'), true);
   assert.equal(requestsOpenNoteEdit([], 'Fix the issues you highlighted.'), true);
@@ -156,9 +246,9 @@ test('requested note updates cannot be replaced by prose or an unsupported save 
   // On a Podcast episode a saved script edit is the requested write, and a missing write is steered to the stage's own tool.
   assert.equal(episodeStageSaved(new Set(['read_podcast_script', 'update_podcast_script'])), true);
   assert.equal(episodeStageSaved(new Set(['read_podcast_script', 'search_past_chats'])), false);
-  const stageRepair = executionFollowThroughRepair([], 'Rewrite the Copilot Fusion script', 'Here is the rewrite.', new Set(), 'propose_note_edit', false, true) ?? '';
-  assert.match(stageRepair, /update_podcast_script after read_podcast_script/);
-  assert.doesNotMatch(stageRepair, /call propose_note_edit now/);
+  const stageRepair = executionFollowThroughRepair([], 'Rewrite the Copilot Fusion script', 'Here is the rewrite.', new Set(), 'propose_note_edit', false, true);
+  assert.deepEqual(stageRepair, { episode: true, missingWrite: null, promise: false, missingRead: false });
+  assert.match(chatCoreGuidance()['chat-execution-repair'] ?? '', /update_podcast_script after read_podcast_script/);
   for (const claim of ['Done. I have updated the note.', 'Replaced the giveaway answers.', 'I’ve saved the changes.']) {
     assert.equal(unconfirmedNoteEditClaim(claim), true, claim);
   }
@@ -172,7 +262,9 @@ test('requested note updates cannot be replaced by prose or an unsupported save 
 test('accepting an offered saved-state check requires a read, not speculation or another offer', () => {
   const history: ConversationMessage[] = [{ role: 'assistant', content: 'If you want, I can check the latest revision and tell you whether the property changes are still there.' }];
   assert.ok(executionFollowThroughRepair(history, 'yes', 'Yes, likely. We probably clobbered the pass.', new Set()));
-  assert.ok(executionFollowThroughRepair(history, 'yes', 'I can check it if you want.', new Set(['load_tools'])));
+  for (const name of ['load_tools', 'read_skills', 'read_agents', 'search_diagrams', 'list_tasks', 'get_discover_sources', 'read_diagram_versions']) {
+    assert.ok(executionFollowThroughRepair(history, 'yes', 'I checked it.', new Set([name]))?.missingRead, name);
+  }
   assert.equal(executionFollowThroughRepair(history, 'yes', 'The saved revision contains the updated properties.', new Set(['read_diagram'])), null);
   assert.equal(executionFollowThroughRepair([{ role: 'assistant', content: 'Do you prefer teal?' }], 'yes', 'Teal it is.', new Set()), null);
 });
@@ -183,8 +275,10 @@ test('promises to execute now receive a bounded repair without treating advice o
   assert.equal(executionFollowThroughRepair([], 'What can you do?', 'I can update a note when you ask.', new Set()), null);
   assert.equal(executionFollowThroughRepair([], 'Review this', 'Ariadne is working on a separate candidate.', new Set(['hand_off_to_specialist'])), null);
   const instruction = executionFollowThroughRepair([{ role: 'assistant', content: 'Shall I check the current saved revision?' }], 'yes', 'Yes, likely.', new Set());
-  assert.match(instruction ?? '', /accepted read is not permission to write/i);
-  assert.match(instruction ?? '', /Do not repeat a mutation/);
+  assert.deepEqual(instruction, { episode: false, missingWrite: null, promise: false, missingRead: true });
+  const repair = chatCoreGuidance()['chat-execution-repair'] ?? '';
+  assert.match(repair, /accepted read is not permission to write/i);
+  assert.match(repair, /Do not repeat a mutation/);
 });
 
 test('review-scope compatibility helpers and model-led prompts preserve the chosen conversational context', async () => {

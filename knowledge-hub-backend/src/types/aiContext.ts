@@ -78,6 +78,8 @@ export interface ConversationMessage {
   content: string;
   /** Server-generated summary based only on user messages, safe with source exclusions. */
   summaryKind?: 'user-only';
+  /** An incomplete specialist turn is not permission to deliver substitute copy on a clarification. */
+  incompleteDraft?: 'quote' | 'review' | 'not-queued' | 'other';
 }
 
 /**

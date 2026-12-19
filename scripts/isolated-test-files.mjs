@@ -178,6 +178,7 @@ const backendFiles = [
   'scripts/knowledge-evidence.test.ts',
   'scripts/document-reading.test.ts',
   'scripts/athena-dialogue.test.ts',
+  'scripts/athena-outcome-loop.test.ts',
   'scripts/knowledge-read.test.ts',
   'scripts/knowledge-safety.test.ts',
   'scripts/knowledge-context.test.ts',

@@ -7,6 +7,7 @@ import { appendTurn, getModelHistory, getNoteLinkedBriefHistory, getSessionHisto
 import { AI_ROLLING_SUMMARY_TRIGGER_MESSAGES } from '../src/config/constants.js';
 import { optionalChatTurnId, parseNoteEditReceipt, noteEditReceiptText, setNoteEditReceipt, toConversationMessages } from '../src/ai/chatSessionStore.js';
 import { listAlternates, saveAlternate, useAlternate } from '../src/ai/chatAlternates.js';
+import { topicShiftInstruction } from '../src/ai/routingShadow.js';
 
 test('note receipts require coherent counts and cannot replace a confirmed verdict', async () => {
   const receipt = { state: 'saved' as const, applied: 1, failed: [] };
@@ -304,6 +305,37 @@ test('withheld-message notice is saved once per affected history and only while 
     const history = await getSessionHistory(pool, sessionId);
     assert.equal(history.filter(item => item.content.includes(notice.text)).length, 1);
   } finally { await db.close(); }
+});
+
+test('draft failure context survives a status check but never crosses exclusions or a new topic', async t => {
+  const db = await fixture();
+  t.after(() => db.close());
+  const pool = db as unknown as Pool;
+  const session = '00000000-0000-0000-0000-000000000003';
+  const idea = 'Maintenance time matters more than licence fees.';
+  await appendTurn(pool, session, idea, 'Noted.', { topicChanged: true });
+  const status = 'Is Iris finished yet?';
+  await appendTurn(pool, session, status, 'Still working.', { topicChanged: !!topicShiftInstruction(0.566822, status) });
+  const request = 'Draft the newsletter from our discussion.';
+  const sources = ['draft_public_content'];
+  await appendTurn(pool, session, request, 'Could not verify the quotations.', {
+    sources, topicChanged: !!topicShiftInstruction(0.694340, request), contextUsed: { turnIncomplete: true, draftFailure: 'quote' },
+  });
+  const active = await getModelHistory(pool, session);
+  assert.equal(active[0]?.content, idea);
+  assert.equal(active.at(-1)?.incompleteDraft, 'quote');
+  assert.ok((await getModelHistory(pool, session, true)).every(message => !message.incompleteDraft));
+  await appendTurn(pool, session, 'Try again.', 'Earlier failure.', { sources, contextUsed: { turnIncomplete: true } });
+  assert.equal((await getModelHistory(pool, session)).at(-1)?.incompleteDraft, 'other');
+  const material = 'Original account. '.repeat(140);
+  await appendTurn(pool, session, material, 'Rejected.', { sources, contextUsed: { turnIncomplete: true, draftFailure: 'not-queued' } });
+  assert.equal((await getModelHistory(pool, session)).at(-1)?.incompleteDraft, 'not-queued');
+  assert.equal((await readPastChat(pool, session))?.messages.at(-2)?.content, material);
+  await appendTurn(pool, session, material.repeat(3), 'Reviewed copy.', { sources });
+  assert.equal((await readPastChat(pool, session))?.messages.at(-2)?.truncated, true);
+  assert.equal((await getModelHistory(pool, session)).at(-1)?.incompleteDraft, undefined);
+  await appendTurn(pool, session, 'New topic: list my tasks.', 'Unavailable.', { topicChanged: true, contextUsed: { turnIncomplete: true } });
+  assert.ok((await getModelHistory(pool, session)).every(message => !message.incompleteDraft && message.content !== idea));
 });
 
 test('a saved topic boundary excludes old messages and summary from follow-ups but preserves the transcript', async () => {

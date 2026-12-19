@@ -23,7 +23,8 @@ import { readFile } from 'node:fs/promises';
 import { emptyDiagram } from '../src/types/diagram.js';
 import { READING_BATCH_TOKENS, REVIEW_CONTEXT_RESERVE, textTokens } from '../src/ai/knowledge/reviewContext.js';
 import { CONTENT_DRAFT_REVIEW_ROUNDS } from '../src/agents/workforce/contentDraft.js';
-import { ChatToolFailures, failedToolResult, unconfirmedWrite } from '../src/ai/chatFailures.js';
+import { ChatToolFailures, completeToolRead, draftFailureMessage, failedToolResult, unconfirmedWrite } from '../src/ai/chatFailures.js';
+import { asksAboutFailedNoteEdit, retryNoteRequest } from '../src/ai/dialoguePolicy.js';
 
 const sessionId = '11111111-1111-4111-8111-111111111111';
 
@@ -104,6 +105,174 @@ for (const outcome of ['reviewed', 'author failed', 'critic rejected', 'unrelate
 });
 
 const chatRouting = { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false, workstreamUnrelated: false };
+
+test('a status question about a rejected note edit reports the failed attempt without retrying it', async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  t.mock.method(db, 'query', async () => ({ rows: [] }));
+  const model = mockFoundry(t.mock, 'chatWithToolsStream', async () => assert.fail('Status check must not start another edit'));
+  const history = [
+    { role: 'user' as const, content: 'Rewrite my newsletter.' },
+    { role: 'assistant' as const, content: 'The proposal was rejected before it reached the editor.', incompleteDraft: 'not-queued' as const },
+  ];
+  for (const question of ['Is the rewrite still running?', 'Did it get saved?', 'Has the rewrite finished yet?']) {
+    const used = emptyContextUsed();
+    const reply = await handleConversationTurn(db, history, question, 'standard', 'general', sessionId, undefined, undefined, {},
+      { routing: chatRouting, contextUsed: used, onDelta() {} });
+    assert.match(reply, /rejected before it reached the editor/);
+    assert.match(reply, /didn’t change the note/);
+    assert.notEqual(used.turnIncomplete, true);
+  }
+  assert.equal(model.mock.callCount(), 0);
+  assert.equal(asksAboutFailedNoteEdit('Did it get saved? If not, retry it.'), false);
+  assert.equal(asksAboutFailedNoteEdit('Is the research still running?'), false);
+});
+
+for (const format of ['blog post', 'newsletter'] as const) test(`a new ${format} without an open note requires reviewed copy`, async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  const queries: string[] = [];
+  t.mock.method(db, 'query', async (sql: string, args: unknown[] = []) => {
+    queries.push(sql);
+    return chatCoreGuidanceRows(sql, args) ?? { rows: [] };
+  });
+  t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+  let rounds = 0;
+  const results: unknown[] = [];
+  mockFoundry(t.mock, 'chatWithToolsStream', async (_model, _messages, tools) => {
+    if (++rounds === 1) {
+      assert.ok(tools.some(tool => tool.function.name === 'draft_public_content'));
+      return { content: null, finishReason: 'tool_calls', toolCalls: [{ id: 'save', type: 'function', function: {
+        name: 'create_note_draft', arguments: JSON.stringify({ title: 'Pilot', content: 'Unreviewed copy.', contentType: format === 'newsletter' ? 'newsletter' : 'blog' }),
+      } }] };
+    }
+    return { content: 'Done.', finishReason: 'stop', toolCalls: [] };
+  });
+  const used = emptyContextUsed();
+  await handleConversationTurn(db, [{ role: 'user', content: 'Our pilot reduced waiting time by 13%.' }],
+    `Draft a ${format} from our discussion. Save it in Think.`, 'standard', 'general', sessionId, undefined, undefined, {}, {
+      routing: chatRouting, allowedTools: ['draft_public_content', 'create_note_draft'], initialTools: ['create_note_draft'],
+      contextUsed: used, maxToolRounds: 2, onDelta() {}, onAudit() {},
+      onToolResult(name, result) { if (name === 'create_note_draft') results.push(result); },
+    });
+  assert.equal(used.turnIncomplete, true);
+  assert.equal(results.length, 1);
+  assert.match(JSON.stringify(results[0]), /exact draftRef/);
+  assert.ok(!queries.some(sql => /\bINSERT INTO notes\b/i.test(sql)));
+});
+
+test('a newsletter idea stays in chat without commissioning a writer or reviewing the conversation as copy', async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  t.mock.method(db, 'query', async () => ({ rows: [] }));
+  t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+  const writer = t.mock.method(getFoundryClient('content-draft-author'), 'chatBulk', async () => assert.fail('unexpected draft'));
+  const critic = t.mock.method(getFoundryClient('discover-editorial'), 'chat', async () => assert.fail('unexpected review'));
+  const answer = 'Your examples challenge the idea that everyone needs a whole suite, not the existence of large apps.';
+  const writing = ['draft_public_content', 'save_output', 'create_note_draft', 'update_note', 'propose_note_edit', 'publish_blog_note'];
+  const model = mockFoundry(t.mock, 'chatWithToolsStream', async (_model, _messages, tools) => {
+    assert.ok(!tools.some(tool => writing.includes(tool.function.name)));
+    return { content: answer, finishReason: 'stop', toolCalls: [] };
+  });
+  const idea = 'Its newsletter day today. I was thinking about exploring the concept that the big app ecosystem is dead, '
+    + 'with the evidence of the new app I built to replace Premiere Pro and the diagramming tool which is replacing Draw.io for me.';
+  const reply = await handleConversationTurn(db, [], idea, 'standard', 'blog_post', sessionId, undefined, undefined, {},
+    { routing: { ...chatRouting, editorialExchange: true }, allowedTools: writing, initialTools: writing, onDelta() {}, onAudit() {} });
+  assert.equal(reply, answer);
+  assert.equal(model.mock.callCount(), 1);
+  assert.equal(critic.mock.callCount(), 0);
+  assert.equal(writer.mock.callCount(), 0);
+});
+
+test('a read-only Iris comparison goes to research readiness, not the chat copy repair loop', async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  t.mock.method(db, 'query', async () => ({ rows: [] }));
+  t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+  const report = '# Research\n\n## Findings\n\nA single-purpose tool can save editing time.';
+  const author = mockFoundry(t.mock, 'chatWithTools', async (_model, _messages, tools) => {
+    assert.ok(tools.some(tool => tool.function.name === 'search_library'));
+    assert.ok(tools.every(tool => ['load_tools', 'search_library'].includes(tool.function.name)));
+    return { content: report, toolCalls: [], finishReason: 'stop' };
+  });
+  const critic = mockFoundry(t.mock, 'chat', async () => assert.fail('No separate chat-copy critic'));
+  const result = await handleConversationTurn(db, [], 'Complete the commissioned research: Write a newsletter report about software.',
+    'standard', 'general', sessionId, undefined, undefined, {}, {
+      readOnlyTools: true, researchReport: true, researchMode: true, allowedTools: ['search_library'], initialTools: ['search_library'],
+      routing: chatRouting, noOutputsPanel: true, onAudit() {},
+    });
+  assert.equal(result, report);
+  assert.equal(author.mock.callCount(), 1);
+  assert.equal(critic.mock.callCount(), 0);
+});
+
+for (const scope of ['discussion', 'explicit source'] as const) test(`a provisional newsletter uses the authorised brief and never releases substitute copy: ${scope}`, async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  const queries: string[] = [];
+  t.mock.method(db, 'query', async (sql: string) => { queries.push(sql); return { rows: [] }; });
+  t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+  const idea = 'I built a tool to replace a larger editor.';
+  const correction = 'The point is time saved, not cost. I have no figures yet.';
+  const history = [
+    { role: 'user' as const, content: idea }, { role: 'assistant' as const, content: 'It must be cheaper.' },
+    { role: 'user' as const, content: correction }, { role: 'user' as const, content: 'Is Iris finished yet?' },
+    { role: 'assistant' as const, content: 'Only one batch is ready.' },
+  ];
+  const request = "Whilst we're waiting, do you want to put a straw man newsletter post together in chat from what we've got so far?";
+  const copy = 'My small editor saves me time. I haven’t measured the cost.';
+  const writer = mockFoundry(t.mock, 'chatBulk', async messages => {
+    assert.deepEqual(JSON.parse(messages.at(-1)!.content).userMaterial, [idea, correction]);
+    return copy;
+  }, getFoundryClient('content-draft-author'));
+  const critic = mockFoundry(t.mock, 'chat', async (_model, messages) => {
+    const reviewed = JSON.parse(messages.at(-1)!.content);
+    assert.deepEqual(reviewed.evidence.userMaterial, [idea, correction]);
+    assert.equal(reviewed.copy, copy);
+    return JSON.stringify({ pass: true, reason: 'Supported.' });
+  }, getFoundryClient('discover-editorial'));
+  let rounds = 0;
+  const model = mockFoundry(t.mock, 'chatWithToolsStream', async (_model, messages, tools, _max, _choice, _ms, delta) => {
+    delta?.('Unchecked version');
+    if (++rounds === 1) {
+      assert.ok(tools.some(tool => tool.function.name === 'draft_public_content'));
+      assert.ok(messages.some(message => message.role === 'user' && message.content === idea));
+      return { content: null, finishReason: 'tool_calls', toolCalls: [{ id: 'draft', type: 'function', function: {
+        name: 'draft_public_content', arguments: JSON.stringify({
+          format: 'newsletter', instruction: 'First version', sources: [], userMaterial: 'The new editor is cheaper.',
+        }),
+      } }] };
+    }
+    const result = JSON.parse(String(messages.filter(message => message.role === 'tool').at(-1)?.content));
+    return { content: result.draftRef ?? 'Unchecked version', finishReason: 'stop', toolCalls: [] };
+  });
+  const used = emptyContextUsed();
+  const deltas: string[] = [];
+  const reply = await handleConversationTurn(db, history, request, 'standard', 'brainstorming', sessionId, undefined, undefined, {}, {
+    allowedTools: ['draft_public_content', 'create_note_draft'], routing: chatRouting, contextUsed: used,
+    hasExplicitReferenceContext: scope === 'explicit source', onDelta: text => deltas.push(text), onAudit() {},
+  });
+  if (scope === 'discussion') {
+    assert.equal(reply, copy);
+    assert.equal(used.turnIncomplete, undefined);
+  } else {
+    assert.equal(used.turnIncomplete, true);
+    assert.equal(used.draftFailure, 'quote');
+    assert.match(reply, /couldn’t verify the wording/);
+    assert.doesNotMatch(reply, /Unchecked version|specify the source/);
+    for (const question of ['What?', 'What do you mean?', 'Why did it fail?']) {
+      const explanation = await handleConversationTurn(db, [...history, { role: 'user', content: request },
+        { role: 'assistant', content: reply, incompleteDraft: used.draftFailure }], question, 'standard', 'brainstorming',
+      sessionId, undefined, undefined, {}, { routing: chatRouting, onDelta: text => deltas.push(text) });
+      assert.match(explanation, /my handoff, not your brief/);
+    }
+  }
+  assert.equal(model.mock.callCount(), 2);
+  assert.equal(writer.mock.callCount(), scope === 'discussion' ? 1 : 0);
+  assert.equal(critic.mock.callCount(), scope === 'discussion' ? 1 : 0);
+  assert.deepEqual(deltas, []);
+  assert.ok(!queries.some(sql => /\bINSERT INTO (?:notes|chat_outputs|chat_output_versions|agent_jobs)\b/i.test(sql)));
+});
 
 for (const outcome of ['answer', 'corrected', 'repeated'] as const) test(`a question about a video is not a commission, even if the model tries to draft (${outcome})`, async t => {
   const db = new Pool();
@@ -406,6 +575,67 @@ test('only the same target can resolve a rejected action or an incomplete origin
   assert.equal(failures.exposesDiagnostic('I could only check the introduction.'), false);
 });
 
+test('a partial original, incomplete review or pending confirmation cannot support an action claim', () => {
+  const failures = new ChatToolFailures();
+  assert.equal(failures.observe('draft_public_content', { draftRef: 'reviewed' }, false), undefined);
+  assert.equal(failures.observe('search_knowledge_base', { results: [{ title: 'Pilot' }] }, false), undefined);
+  assert.equal(failures.observe('read_skills', { skills: [] }, false), undefined);
+  assert.equal(completeToolRead('fetch_web_page', { success: true, content: 'Excerpt' }), false);
+  for (const result of [{ record: { content: 'First page', nextCursor: 'next' } },
+    { record: { content: 'Last page', nextCursor: null }, coverage: { complete: false } },
+    { record: { content: 'abc', startOffset: 0, endOffset: 6, totalChars: 6, version: 'v1', extractionState: 'complete', nextCursor: null }, issues: [] },
+    { review: { complete: true, summary: 'All the available text', extractionState: 'partial' } },
+    { review: { complete: true, summary: 'All the available text', readChars: 3, totalChars: 6 } },
+    { record: { content: ' ' } }, { review: { complete: false, summary: 'Partial' } }]) {
+    const row = { status: 'ok', ...result };
+    assert.equal(completeToolRead('read_knowledge_record', row), false);
+    failures.observe('read_knowledge_record', row, false, { id: 'a' });
+    assert.ok(failures.exposesDiagnostic('I read the whole document.'));
+  }
+  failures.observe('read_knowledge_record', { status: 'ok', review: { complete: true, summary: 'Entire report.' } }, false, { id: 'a' });
+  assert.equal(failures.exposesDiagnostic('I read the whole document.'), false);
+  failures.observe('create_task', { confirmationRequired: true, success: true, task: { id: 'a' } }, true);
+  assert.equal(failures.hasReceipts, false);
+  assert.ok(failures.exposesDiagnostic('I created the task.'));
+  assert.match(failures.report(), /waiting for your confirmation/);
+});
+
+test('a last page only completes a contiguous original of the same version in the same scope', () => {
+  for (const change of ['none', 'version', 'scope', 'gap', 'cursor', 'missing', 'kind', 'output-version', 'returned', 'total'] as const) {
+    const failures = new ChatToolFailures();
+    const args = { kind: 'output', id: 'one', outputVersion: 1 };
+    const common = { extractionState: 'complete', totalChars: 6, version: 'v1' };
+    if (change !== 'missing') {
+      failures.observe('read_knowledge_record', { status: 'partial', issues: [], coverage: { complete: false },
+        record: { ...common, content: 'abc', startOffset: 0, endOffset: 3, nextCursor: 'next' } }, false, args);
+      assert.ok(failures.exposesDiagnostic('I read the entire note.'));
+    }
+    if (change === 'scope') failures.resetReadCoverage();
+    const read = failures.observe('read_knowledge_record', { status: 'ok', issues: [], coverage: { complete: false,
+      totalChars: change === 'total' ? 7 : 6, returnedChars: change === 'returned' ? 2 : change === 'gap' ? 2 : 3 },
+      record: { ...common, version: change === 'version' ? 'v2' : 'v1', nextCursor: null, endOffset: 6,
+        content: change === 'gap' ? 'ef' : 'def', startOffset: change === 'gap' ? 4 : 3 } },
+    false, { ...args, cursor: change === 'cursor' ? 'different' : 'next',
+      ...(change === 'kind' && { kind: 'note' }), ...(change === 'output-version' && { outputVersion: 2 }) });
+    assert.equal(read, change === 'none' ? 'read' : undefined, change);
+    assert.equal(failures.exposesDiagnostic('I read the entire note.'), change !== 'none', change);
+  }
+});
+
+test('a rewrite is not running just because it was requested or reviewed', () => {
+  const failures = new ChatToolFailures();
+  const text = 'The rewrite is still running on this note, applying the criticism we agreed.';
+  const emitted: string[] = [];
+  const send = failures.liveDeltas(chunk => emitted.push(chunk));
+  for (const chunk of ['The rewrite is ', 'still run', 'ning on this note.']) send(chunk);
+  assert.deepEqual(emitted, []);
+  assert.ok(failures.exposesDiagnostic(text));
+  assert.ok(!failures.exposesDiagnostic('I cannot confirm whether the rewrite is running.'));
+  assert.ok(!new ChatToolFailures(() => true).exposesDiagnostic(text));
+  assert.match(draftFailureMessage('propose_note_edit', { code: 'NOTE_REWRITE_SCOPE', error: 'denied' }, true), /before anything was queued/);
+  assert.match(draftFailureMessage('propose_note_edit', { error: 'lost', outcomeUnknown: true }, true), /confirm delivery/);
+});
+
 test('active, passive and abbreviated confirmations need evidence of that action on that kind of item', () => {
   const failures = new ChatToolFailures();
   const claim = 'The blog post has been published';
@@ -552,6 +782,125 @@ test('a reviewed draft she commissioned unprompted is reported as saved, not as 
   assert.equal(reply, 'The reviewed draft is saved in Outputs as version 1.');
   assert.equal(rounds, 2, 'the turn ends on the receipt instead of asking the model to deliver again');
 });
+
+for (const access of ['available', 'missing', 'excluded'] as const) test(`a named earlier chat is recovered once, never invented: ${access}`, async t => {
+  const available = access === 'available';
+  const db = new Pool();
+  t.after(() => db.end());
+  const original = 'In the pilot we measured waiting time, not cost savings.';
+  const copy = 'Our pilot measured waiting time. It tells us nothing about cost savings.';
+  let lookups = 0;
+  t.mock.method(db, 'query', async (sql: string, values: unknown[] = []) => {
+    if (access === 'excluded' && sql.includes('SELECT excluded_sources')) {
+      return { rows: [{ excluded_sources: [{ id: `chat-scope:${otherSession}`, kind: 'chat', title: 'Pilot' }] }] };
+    }
+    if (sql.includes('SELECT title, from_think') && values[0] === otherSession) {
+      lookups++;
+      return { rows: available ? [{ title: 'Pilot', from_think: false }] : [] };
+    }
+    if (available && sql.includes('FROM ai_chat_messages') && values[0] === otherSession) {
+      return { rows: [{ role: 'user', content: original, created_at: new Date() }] };
+    }
+    if (sql.includes("kind = 'profile'")) return { rows: [{ content: 'Pilot', status: 'active' }] };
+    return chatCoreGuidanceRows(sql, values) ?? { rows: [] };
+  });
+  t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+  const writer = mockFoundry(t.mock, 'chatBulk', async messages => {
+    assert.ok(messages.at(-1)?.content.includes(original));
+    return copy;
+  }, getFoundryClient('content-draft-author'));
+  mockFoundry(t.mock, 'chat', async () => JSON.stringify({ pass: true, reason: 'Supported.' }), getFoundryClient('discover-editorial'));
+  let rounds = 0;
+  mockFoundry(t.mock, 'chatWithTools', async (_model, messages) => {
+    if (++rounds === 1) return { content: null, finishReason: 'tool_calls', toolCalls: [{ id: 'draft', type: 'function', function: {
+      name: 'draft_public_content', arguments: JSON.stringify({ format: 'linkedin', instruction: 'Use my result.', sources: [] }),
+    } }] };
+    return { content: JSON.parse(String(messages.at(-1)?.content)).draftRef, finishReason: 'stop', toolCalls: [] };
+  });
+  const used = emptyContextUsed();
+  const reply = await handleConversationTurn(db, [], `Write a LinkedIn post in chat from the earlier chat (session ${otherSession}).`,
+    'standard', 'general', sessionId, undefined, undefined, {}, { contextUsed: used, routing: chatRouting,
+      externalTools: false, allowedTools: ['draft_public_content', 'read_past_chat'], onAudit() {} });
+  assert.equal(lookups, access === 'excluded' ? 0 : 1);
+  assert.equal(rounds, available ? 2 : 1);
+  assert.equal(writer.mock.callCount(), available ? 1 : 0);
+  assert.equal(!!used.turnIncomplete, !available);
+  if (available) assert.equal(reply, copy);
+  else assert.match(reply, /couldn’t verify a required earlier conversation/);
+});
+
+for (const next of ['social', 'duplicate', 'identical', 'lost', 'research', 'ambiguous'] as const) {
+  test(`a first Think receipt does not finish a combined request or authorise replay: ${next}`, async t => {
+    const db = new Pool();
+    t.after(() => db.end());
+    const notes: { contentType: string; contentJson: string }[] = [];
+    const jobs: string[] = [];
+    const query = async (sql: string, args: unknown[] = []) => {
+      if (sql.includes("kind = 'profile'")) return { rows: [{ content: 'Pilot', status: 'active' }] };
+      if (sql.includes('SELECT id FROM projects WHERE id')) return { rows: [{ id: 'personal' }] };
+      if (sql.includes('INSERT INTO notes')) {
+        notes.push(JSON.parse(String(args[0])));
+        if (next === 'lost' && notes.length === 2) throw new Error('Connection lost after second insert');
+        return { rows: [{ id: notes.length === 1 ? outputId : otherSession, content: args[0], status: 'active',
+          linked_items: [], project_id: 'personal', created_at: new Date(), updated_at: new Date() }] };
+      }
+      if (sql.includes('SELECT content FROM notes WHERE id=$1') && args[0] === outputId && notes[0]) {
+        return { rows: [{ content: JSON.stringify(notes[0]) }] };
+      }
+      if (sql.includes('SELECT title FROM ai_chat_sessions WHERE id=$1')) return { rows: [{ title: 'Pilot' }] };
+      if (sql.includes('INSERT INTO agent_jobs')) {
+        const input = JSON.parse(String(args[6]));
+        jobs.push(input.draft.noteId);
+        return { rows: [{ id: args[0], specialist: args[1], subject_type: args[2], subject_id: args[3], input,
+          progress: [], status: 'queued', created_at: new Date(), updated_at: new Date() }] };
+      }
+      return chatCoreGuidanceRows(sql, args) ?? { rows: [], rowCount: 0 };
+    };
+    t.mock.method(db, 'query', query);
+    t.mock.method(db, 'connect', async () => ({ query, release() {} }));
+    t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+    const fact = 'The pilot reduced waiting time by 15 percent over two weeks.';
+    let writes = 0;
+    mockFoundry(t.mock, 'chatBulk', async () => ++writes === 1 || next === 'identical' ? 'Our two-week pilot cut waiting by 15 percent.' : 'Waiting fell by 15 percent.',
+      getFoundryClient('content-draft-author'));
+    mockFoundry(t.mock, 'chat', async () => JSON.stringify({ pass: true, reason: 'Supported.' }), getFoundryClient('discover-editorial'));
+    let round = 0;
+    mockFoundry(t.mock, 'chatWithTools', async (_model, messages) => {
+      round++;
+      const call = (name: string, args: object) => ({ content: null, finishReason: 'tool_calls' as const, toolCalls: [
+        { id: String(round), type: 'function' as const, function: { name, arguments: JSON.stringify(args) } },
+      ] });
+      if (round === 3 || round > 5) return { content: 'Done.', finishReason: 'stop', toolCalls: [] };
+      if (round === 4 && next === 'research') return call('hand_off_to_specialist', {
+        specialist: 'chat-researcher', updateDraftAfterResearch: true, researchBrief: {
+          title: 'Waiting time', objective: 'Check the figures.', compareInternally: false,
+          topics: [{ title: 'Queues', query: 'Published waiting time studies' }],
+        },
+      });
+      if (round === 1 || round === 4) return call('draft_public_content', {
+        format: round === 1 || next === 'duplicate' ? 'newsletter' : 'linkedin', sources: [], userMaterial: fact, instruction: 'Use the pilot result.',
+      });
+      const { draftRef } = JSON.parse(String(messages.filter(message => message.role === 'tool').at(-1)?.content));
+      return call('create_note_draft', { content: draftRef, title: 'Pilot', projectId: 'personal', contentType: 'newsletter' });
+    });
+    const used = emptyContextUsed();
+    const reply = await handleConversationTurn(db, [{ role: 'user', content: fact }], next === 'research'
+      ? 'Draft a newsletter from our discussion in Think and ask Iris to research the figures.'
+      : `Draft a newsletter and a separate LinkedIn post from our discussion. Save both in Think.${next === 'ambiguous' ? ' Ask Iris to research the figures.' : ''}`,
+    'standard', 'general', sessionId, undefined, undefined, { userId: 'owner' }, {
+      allowedTools: ['draft_public_content', 'create_note_draft', 'hand_off_to_specialist'],
+      externalTools: false, routing: chatRouting, contextUsed: used, maxToolRounds: 8, onAudit() {},
+    });
+    assert.ok(reply.includes(outputId), reply);
+    assert.deepEqual(notes.map(note => note.contentType), ['social', 'lost', 'ambiguous'].includes(next) ? ['newsletter', 'note'] : ['newsletter']);
+    assert.equal(reply.includes(otherSession), next === 'social' || next === 'ambiguous');
+    assert.equal(!!used.turnIncomplete, next !== 'social' && next !== 'research');
+    assert.deepEqual(jobs, next === 'research' ? [outputId] : []);
+    if (next === 'research') assert.match(reply, /research isn’t finished yet/);
+    if (next === 'ambiguous') assert.match(reply, /Which saved draft/);
+    if (next === 'lost') assert.equal(round, 5);
+  });
+}
 
 test('external integrations respect mixed collection and strict project scopes', async t => {
   const db = new Pool();
@@ -1036,6 +1385,15 @@ for (const scenario of [
   }
 });
 
+test('Script edits offer only supported operations without removing ordinary note layout controls', async () => {
+  for (const script of [true, false]) {
+    const tools = await getToolDefinitions({ script, external: false, guidance: chatCoreGuidance() });
+    const schema = JSON.stringify(tools.find(t => t.function.name === 'propose_note_edit')?.function.parameters);
+    assert.match(schema, /replace_text/);
+    for (const action of ['format_blocks', 'move_section']) assert.equal(schema.includes(action), !script);
+  }
+});
+
 test('self-identity is runtime context, not a forced knowledge search or open-note edit', async () => {
   const tools = await getToolDefinitions();
   for (const message of ['What do you think?', 'Help me think through a demo specification.',
@@ -1211,6 +1569,85 @@ test('Script retries use the current reviewer setting and prior findings, never 
   assert.equal(review.mock.callCount(), 2);
 });
 
+for (const outcome of ['corrected', 'unchanged', 'retargeted', 'rejected', 'unavailable', 'uncertain'] as const) {
+  test(`a direct Script save requires a corrected, reviewed, confirmed result: ${outcome}`, async t => {
+    const db = new Pool();
+    t.after(() => db.end());
+    const writes: string[] = [];
+    const query = async (sql: string, args: unknown[] = []) => {
+      if (sql.includes('INSERT INTO notes')) {
+        writes.push(String(args[0]));
+        if (outcome === 'uncertain') throw new Error('Connection lost after insert');
+        return { rows: [{ id: outputId, content: args[0], status: 'active', linked_items: [], project_id: 'personal',
+          created_at: new Date(), updated_at: new Date() }] };
+      }
+      if (sql.includes('SELECT id FROM projects WHERE id')) return { rows: [{ id: 'personal' }] };
+      return chatCoreGuidanceRows(sql, args) ?? { rows: [] };
+    };
+    t.mock.method(db, 'query', query);
+    t.mock.method(db, 'connect', async () => ({ query, release() {} }));
+    t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+    let reviews = 0;
+    mockFoundry(t.mock, 'chat', async () => {
+      reviews++;
+      if (outcome === 'unavailable') throw new Error('Reviewer unavailable');
+      const pass = outcome === 'uncertain' || outcome === 'corrected' && reviews === 2;
+      return JSON.stringify({ pass, findings: pass ? [] : ['Missing example.'], requestsMissingInput: false });
+    }, getFoundryClient('discover-editorial'));
+    let rounds = 0;
+    mockFoundry(t.mock, 'chatWithTools', async () => {
+      rounds++;
+      const args = { title: 'Pilot', contentType: 'script', projectId: outcome === 'retargeted' && rounds > 1 ? 'other' : 'personal',
+        content: `# Pilot\n\n### Opening\n\nPrivate candidate ${outcome === 'unchanged' ? 1 : rounds}.` };
+      const save = { id: `save-${rounds}`, type: 'function' as const, function: { name: 'create_note_draft', arguments: JSON.stringify(args) } };
+      return { content: null, finishReason: 'tool_calls', toolCalls: outcome === 'uncertain'
+        ? [save, { ...save, id: 'duplicate' }] : [save] };
+    });
+    const used = emptyContextUsed();
+    const reply = await handleConversationTurn(db, [], 'Write a script for a training session about pilots. Save as a new Script in Think.',
+      'standard', 'general', sessionId, undefined, undefined, {}, {
+        allowedTools: ['create_note_draft'], externalTools: false, routing: chatRouting, contextUsed: used, budgetMs: 120_000, onAudit() {},
+      });
+    assert.equal(writes.length, outcome === 'corrected' || outcome === 'uncertain' ? 1 : 0);
+    assert.doesNotMatch(reply, /Private candidate/);
+    assert.equal(reviews, { corrected: 2, unchanged: 1, retargeted: 1, rejected: 3, unavailable: 2, uncertain: 1 }[outcome]);
+    if (outcome === 'corrected') {
+      assert.match(writes[0]!, /Private candidate 2/);
+      assert.ok(reply.includes(outputId));
+      assert.equal(used.turnIncomplete, undefined);
+    } else {
+      assert.ok(used.turnIncomplete);
+      assert.equal(reply.includes(outputId), false);
+      if (outcome === 'uncertain') assert.match(reply, /couldn’t confirm/);
+    }
+  });
+}
+
+test('a briefing summary gets one follow-through opportunity only when the user actually asked to create tasks', async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  t.mock.method(db, 'query', async (sql: string, values?: unknown[]) => chatCoreGuidanceRows(sql, values) ?? { rows: [] });
+  t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+  let rounds = 0;
+  mockFoundry(t.mock, 'chatWithTools', async () => {
+    rounds++;
+    return { content: 'The action is to review the figures.', finishReason: 'stop', toolCalls: [] };
+  });
+  for (const command of ['Just summarise it. Do not create any tasks.', 'Create this task in my Inbox.']) {
+    const used = emptyContextUsed();
+    rounds = 0;
+    const reply = await handleConversationTurn(db, [{ role: 'user', content: 'My action is to review the figures.' }],
+      command, 'standard', 'general', sessionId, undefined, undefined, {}, {
+        allowedTools: ['create_task'], externalTools: false, routing: chatRouting, contextUsed: used, onAudit() {},
+      });
+    assert.equal(rounds, command.startsWith('Create') ? 2 : 1);
+    if (command.startsWith('Create')) {
+      assert.equal(used.turnIncomplete, true);
+      assert.match(reply, /didn’t create/);
+    } else assert.match(reply, /review the figures/);
+  }
+});
+
 for (const repeat of [false, true]) test(`a rejected Script replacement is discarded after ${repeat ? 'an unchanged repair' : 'three verdicts'}`, async t => {
   const db = new Pool();
   t.after(() => db.end());
@@ -1282,6 +1719,38 @@ test('Script calls share the measured length and stop retrying rejected rewrites
   assert.equal(consistency.mock.callCount(), 2);
   assert.equal(noteEdits.length, 1);
   assert.equal(noteEditState.scriptLength?.words, 3);
+});
+
+test('an explicit editorial rewrite stays on its original note and never outranks a targeted edit or changed revision', async t => {
+  const request = 'I did the rewrite fail. Just rewrite the post based on your information.';
+  for (const text of [request, "No, it didn't work. Goodness sake, can you please just rewrite this with your recommendations from before?"]) {
+    assert.ok(allowsFullNoteRewrite(text, 'newsletter'));
+    assert.ok(allowsFullNoteRewrite(text, 'blog'));
+    assert.ok(!allowsFullNoteRewrite(text, 'script'));
+    assert.ok(!allowsFullNoteRewrite(text));
+  }
+  for (const text of ['Just update the note.', 'That needs to be really right.', 'Rewrite this paragraph.', 'Rewrite the post title.',
+    'Rewrite the post in chat.', 'Do not rewrite this.', 'If I ask, rewrite this.', 'Can you explain “rewrite this”?',
+    'Rewrite this but preserve the layout.', 'I told him to rewrite the post.', 'Rewrite the blog post.']) {
+    assert.equal(allowsFullNoteRewrite(text, 'newsletter'), false, text);
+  }
+  const marker = `[Viewing note: "Article" (id:${outputId})]\n`;
+  const original = { role: 'user', content: marker + request } as const;
+  const failed = { role: 'assistant', content: 'Rejected.', incompleteDraft: 'not-queued' } as const;
+  assert.equal(retryNoteRequest([original, failed], 'Just update the note.', outputId), request);
+  assert.equal(retryNoteRequest([original, failed, { role: 'user', content: marker + 'What?' },
+    { role: 'assistant', content: 'It was not queued.' }], 'Then get on with it.', outputId), request);
+  assert.equal(retryNoteRequest([original, failed], 'Try again.', 'different'), undefined);
+  assert.equal(retryNoteRequest([original, { ...failed, incompleteDraft: 'other' }], 'Try again.', outputId), undefined);
+  const db = new Pool();
+  t.after(() => db.end());
+  t.mock.method(db, 'query', async () => ({ rows: [{ content: { contentType: 'newsletter', contentJson: [] }, revision: 3 }] }));
+  const edits: NoteEditProposal[] = [];
+  const result = await executeToolCall(db, 'propose_note_edit', JSON.stringify({
+    edits: [{ action: 'replace_all', markdown: 'Revised text.', summary: 'Rewrite' }],
+  }), undefined, { noteId: outputId, noteEdits: edits, allowFullNoteRewrite: true, allowStructuralNoteEdits: true, editorialRevision: 2 });
+  assert.match(JSON.stringify(result), /NOTE_REVISION_CHANGED/);
+  assert.deepEqual(edits, []);
 });
 
 test('ordinary review and repair requests cannot be widened into whole-note rewrites', async () => {

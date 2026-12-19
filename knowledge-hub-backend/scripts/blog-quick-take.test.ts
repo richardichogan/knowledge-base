@@ -2,13 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PGlite } from '@electric-sql/pglite';
 import type { Pool } from 'pg';
-import { blogEvidence, findBlogVoiceSamples, findEarlierPosts, generateBlogDraft, keepAllowedLinks, readBlogSource } from '../src/ai/blogDraft.js';
+import { blogEvidence, findBlogVoiceSamples, findEarlierPosts, generateBlogDraft, keepAllowedLinks, readBlogSource, writeBlogCandidate } from '../src/ai/blogDraft.js';
 import { findTropes, fixDashes } from '../src/ai/styleCheck.js';
 import { AiOutputLimitError, KnowledgeHubError } from '../src/types/errors.js';
 import { hasDraftableSource, readArticle, SourceUnreadableError, type ArticleReaderServices } from '../src/ai/sourceReader.js';
 import { classifyFailure } from '../src/agents/workforce/dispatcher.js';
 import { aiFailureCode } from '../src/ai/aiWorkflow.js';
 import { readRoadmapItem } from '../src/integrations/discovery/feedReader.js';
+import { createContentDraft, distinctHeadline, writeEditorialDestinations } from '../src/agents/workforce/contentDraft.js';
+import { useBlogGuidance } from './fixtures/blogGuidance.js';
 
 const source = { title: 'Copilot plugin registry', body: 'Microsoft announced a plugin registry for Copilot.', source: 'discovered-article', url: 'https://example.com/news' } as const;
 const words = (n: number) => Array.from({ length: n }, (_, index) => index % 20 === 19 ? 'word.' : index % 20 === 0 ? 'Word' : 'word').join(' ');
@@ -17,6 +19,69 @@ const reply = (title: string, n: number, extra = '') => JSON.stringify({
   keyTakeaways: ['One.', 'Two.', 'Three.'], categories: ['AI', 'Copilot', 'Quick Take'], tags: ['Copilot'],
 });
 const verified = JSON.stringify({ findings: [] });
+
+test('manual and structured authors receive editable headline direction and comparisons outside factual sources', async t => {
+  const titles = ['AI security findings need a traceable evidence trail', 'Copilot Fusion needs a measured effort default'];
+  const overrides = new Map([['blog-headline-variety', 'Compare headline shapes here.']]);
+  useBlogGuidance(t, overrides);
+  const brief = { evidence: source, tokens: 500, requirements: 'Test', voiceSamples: titles.map(title => ({ title, sample: 'Example.' })) };
+  await createContentDraft({ ...brief, formats: ['article'] }, { model: 'bulk', client: { chatBulk: async messages => {
+    assert.match(messages[0]!.content, /Compare headline shapes here/);
+    assert.deepEqual(JSON.parse(messages[1]!.content).recentHeadlines, titles);
+    assert.deepEqual(JSON.parse(messages.at(-1)!.content), source);
+    return 'Can you reproduce what the AI found?';
+  } } });
+  overrides.set('blog-headline-variety', 'Updated headline direction.');
+  await writeEditorialDestinations({ destinations: ['blog'], package: false, mode: 'missing', sources: [source],
+    context: { recentHeadlines: titles }, guidance: '', tokens: 500, schema: { name: 'blog', schema: {} } },
+  { model: 'structured', complete: async (system, evidence) => {
+    assert.match(system, /Updated headline direction/);
+    assert.doesNotMatch(system, /states the claim/);
+    assert.deepEqual(evidence, { recentHeadlines: titles, sources: [source] });
+    return { title: "I'd start Copilot Fusion on Standard" };
+  } });
+});
+
+test('a new headline is corrected before review; repeated or copied replacements have a hard stop', async t => {
+  useBlogGuidance(t, new Map([['blog-headline-patterns', 'needs\nis really a'], ['blog-headline-repair', 'Fixture correction']]));
+  const choices = ['One rollout, two outcomes', 'Two teams tried the same update'];
+  let calls = 0;
+  const transport = { model: 'structured' as const, complete: async (system: string, evidence: unknown) => {
+    assert.match(system, /Fixture correction/);
+    assert.match(JSON.stringify(evidence), /Original body/);
+    return { title: choices[calls++] ?? 'Another product needs a checklist' };
+  } };
+  const write = (value: string) => distinctHeadline(value, 'Original body', ['One rollout, two outcomes'], transport);
+  assert.equal(await write('A change of direction'), 'A change of direction');
+  assert.equal(calls, 0);
+  assert.equal(await write('Example NEEDS a plan'), choices[1]);
+  await assert.rejects(write('Example is really a planning story'), /two corrections/);
+  assert.equal(calls, 4);
+});
+
+test('manual and package headline repairs preserve the article, source, slug and companions', async t => {
+  useBlogGuidance(t, new Map([['blog-headline-patterns', 'needs'], ['blog-headline-repair', 'Fixture correction']]));
+  const repeated = 'The registry needs an owner';
+  const title = 'Who owns the plugin registry?';
+  const raw = reply(repeated, 350);
+  const candidate = (initial: string) => writeBlogCandidate({
+    chat: async (_model, _messages, _tokens, _timeout, _signal, schema) => {
+      if (schema?.name === 'blog_headline') return JSON.stringify({ title });
+      return initial;
+    },
+  }, 'Write article', JSON.stringify(source), true, source.url);
+  const unchanged = await candidate(raw.replace(repeated, 'Registry ownership'));
+  assert.deepEqual(await candidate(raw), { ...unchanged, title });
+  for (const mode of ['initial', 'missing', 'regenerate'] as const) {
+    const blog = { ...JSON.parse(raw), sourceUrl: source.url, slug: 'plugin-registry', postType: 'quick' };
+    const generated = mode === 'initial' ? { blog, linkedin: 'An independent companion.', bluesky: null } : blog;
+    const result = await writeEditorialDestinations({ destinations: mode === 'initial' ? ['blog', 'linkedin'] : ['blog'],
+      package: mode === 'initial', mode, sources: [source], context: {}, guidance: '', tokens: 4000, schema: { name: 'fixture', schema: {} } },
+    { model: 'structured', complete: async (_system, _evidence, _tokens, schema) =>
+      schema.name === 'blog_headline' ? { title } : structuredClone(generated) });
+    assert.deepEqual(result, mode === 'initial' ? { ...generated, blog: { ...blog, title } } : { ...blog, title });
+  }
+});
 
 test('related links are not treated as source evidence', () => {
   const source = { title: 'Source', body: 'Source facts.', earlierPosts: [{ title: 'Related', url: 'https://example.test/related' }] };

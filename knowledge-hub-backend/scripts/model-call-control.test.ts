@@ -574,3 +574,27 @@ test('a failed build revision cannot fall back to the rejected original plan', a
   });
   await assert.rejects(decomposeSpec({ title: 'Spec', specMarkdown: 'Requirements', repo: 'fixture/repo' }), /revision/i);
 });
+
+test('a revised build plan must pass its own review, while an initial pass is not reviewed again', async t => {
+  usage(t);
+  const draft = JSON.stringify({ plan_notes: '', tasks: [{ key: 'a', title: 'Implement', body: 'Do it', agent: 'copilot', size: 'S', depends_on: [] }] });
+  for (const [responses, succeeds] of [
+    [[draft, '{"pass":true,"issues":[]}'], true],
+    [[draft, '{"pass":false,"issues":["Missing a requirement"]}', draft, '{"pass":true,"issues":[]}'], true],
+    [[draft, '{"pass":false,"issues":["Missing a requirement"]}', draft, '{"pass":false,"issues":["Still missing"]}'], false],
+    [[draft, '{"pass":false,"issues":["Missing a requirement"]}', draft, '{}'], false],
+  ] as const) {
+    let calls = 0;
+    const chat = t.mock.method(FoundryClient.prototype, 'chat', async () => {
+      const response = responses[calls++];
+      if (response === undefined) throw new Error('Unexpected extra review');
+      return response;
+    });
+    try {
+      const result = decomposeSpec({ title: 'Spec', specMarkdown: 'Requirements', repo: 'fixture/repo' });
+      if (succeeds) assert.equal((await result).tasks.length, 1);
+      else await assert.rejects(result, /review/i);
+      assert.equal(calls, responses.length);
+    } finally { chat.mock.restore(); }
+  }
+});

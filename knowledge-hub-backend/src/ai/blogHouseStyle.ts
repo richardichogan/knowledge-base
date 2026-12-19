@@ -4,6 +4,7 @@
  */
 import type { Pool } from 'pg';
 import { composePrompt, contentGuidance } from './contentGuidance.js';
+import { promptGuidance } from './operationalGuidance.js';
 
 const QUICK_TAKE = { titleChars: 60, words: 600, takeaways: 2 };
 
@@ -26,8 +27,7 @@ export const BLOG_CATEGORY_RULES =
 
 export const BLOG_PACKAGE_CONTRACT = [
   '### CMS output package — deliver all 10 fields, in this order, every time, no omissions',
-  '1. **Title** — editorial and specific, not a restatement of the source headline; reflects the angle ' +
-    'taken, not just the subject matter.',
+  '1. **Title**',
   '2. **Slug** — URL-friendly version of the title: lowercase, hyphens between words, no special characters.',
   '3. **Featured image URL** — the hero image from the source article where available, as a direct image URL.',
   '4. **Image prompt** — a detailed generation brief for Microsoft Designer (DALL-E 3), following the image ' +
@@ -66,18 +66,20 @@ export const BLOG_PACKAGE_CONTRACT = [
 
 /** The editable universal writing rules; full articles add their editable allowances. Empty when no guidance is saved. */
 export async function blogWritingRules(postType = '', db?: Pool): Promise<string> {
-  const [style, allowances] = await Promise.all([
+  const [style, allowances, headlines] = await Promise.all([
     contentGuidance('blog-writing-style', db),
     postType === 'article' ? contentGuidance('blog-article-style-allowances', db) : Promise.resolve(''),
+    postType === 'quick' || postType === 'article' ? contentGuidance('blog-headline-variety', db) : Promise.resolve(''),
   ]);
-  const rules = composePrompt(style, allowances);
+  const rules = composePrompt(style, allowances, headlines);
   return rules ? `### Universal formatting rules\n${rules}\n` : '';
 }
 
 /** Editable writing rules and image direction, without the CMS field contract. */
 export async function blogStyleGuidance(db?: Pool): Promise<string> {
-  const [writing, image] = await Promise.all([blogWritingRules('', db), contentGuidance('blog-image-direction', db)]);
-  return composePrompt(writing, image ? `### Image direction for the image prompt\n${image}\n` : '');
+  const [writing, image, headlines] = await Promise.all([blogWritingRules('', db), contentGuidance('blog-image-direction', db),
+    contentGuidance('blog-headline-variety', db)]);
+  return composePrompt(writing, headlines, image ? `### Image direction for the image prompt\n${image}\n` : '');
 }
 
 /** The full CMS package brief: editable style first, then the code-owned field contract. */
@@ -85,19 +87,9 @@ export async function blogPackageRules(db?: Pool): Promise<string> {
   return composePrompt(await blogStyleGuidance(db), BLOG_PACKAGE_CONTRACT);
 }
 
-export function quickTakeRules(opening: string): string {
-  return [
-    'This is a QUICK TAKE. Follow these rules exactly:',
-    '- content is 300 to 450 words, never more than 600.',
-    `- ${opening} No scene-setting.`,
-    '- One point only. If there is a second argument, leave it out (that belongs in a full article).',
-    '- Structure, as plain paragraphs: one short paragraph on what happened; one or two paragraphs on the practical consequence for enterprise IT teams; one short paragraph on what to do or watch. Never announce the structure ("why it matters", "this matters", "my read is", "that is useful for").',
-    '- No subheadings (no h2 or h3), no lists, no "In short" or summary box inside content.',
-    '- Never start with a URL and never write a bare URL anywhere. Link text is always words, never the URL itself.',
-    '- Never link the primary source in the text: the source link is shown separately. Name the source in plain words only. If one of the earlierPosts supplied is obviously related, link exactly one of them inline using its exact URL; otherwise link none. Official documentation in the supplied research may also be linked to support a specific product claim. Never invent or link any other URL.',
-    '- title is 60 characters or fewer and states the claim. summary is one or two sentences stating the point.',
-    '- keyTakeaways: 0 to 2, only if genuinely useful; an empty array is fine.',
-  ].join('\n');
+export async function quickTakeRules(opening: string, db?: Pool): Promise<string> {
+  return composePrompt(await promptGuidance('blog-quick-take-format', { opening }, db),
+    `title: maxLength ${QUICK_TAKE.titleChars}; content: max ${QUICK_TAKE.words} words; keyTakeaways: maxItems ${QUICK_TAKE.takeaways}.`);
 }
 
 export function quickTakeIssues(title: string, prose: string, takeaways: readonly unknown[]): string[] {

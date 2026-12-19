@@ -270,7 +270,7 @@ sparkClusterRouter.post('/:id/blog-publish', (req: Request, res: Response, next:
         ? { used: (): void => { overridden = true; } } : undefined;
       const sent = await withVerifiedBlogPublication(db, jobId, `spark-theme:${id.toLowerCase()}`, post,
         'userId' in req && typeof req.userId === 'string' ? req.userId : undefined, () => sendToBlog(post), override);
-      if (sent.payload.success && typeof jobId === 'string') await recordBlogDelivery(db, jobId, post.status);
+      if (sent.payload.success && typeof jobId === 'string') await recordBlogDelivery(db, jobId, post.status, sent.postId);
       if (sent.payload.success && overridden && typeof jobId === 'string') await recordBlogOverride(db, jobId);
       if (sent.payload.success) {
         const url = sent.payload.data.url ?? sent.payload.data.editUrl;

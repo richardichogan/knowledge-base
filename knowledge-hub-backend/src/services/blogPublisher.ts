@@ -16,6 +16,7 @@ export interface BlogPublishBody { slug?: string; sourceUrl?: string; excerpt: s
 
 export interface BlogSendResult {
   httpStatus: number;
+  postId?: string;
   payload: { success: true; data: { editUrl: string | null; url: string | null; status: 'draft' | 'published' } }
     | { success: false; error: { code: string; message: string } };
 }
@@ -100,7 +101,7 @@ export async function sendToBlog(post: BlogPublishBody, linkDeps?: Partial<LinkF
     body: JSON.stringify({ ...post, excerpt: post.excerpt || undefined }),
     signal: AbortSignal.timeout(BLOG_POST_TIMEOUT_MS),
   });
-  const result = await response.json().catch(() => ({})) as { error?: string; details?: string[]; editUrl?: string; url?: string };
+  const result = await response.json().catch(() => ({})) as { id?: unknown; error?: string; details?: string[]; editUrl?: string; url?: string };
   if (response.status === HTTP_STATUS.CONFLICT) {
     return { httpStatus: HTTP_STATUS.CONFLICT, payload: { success: false, error: { code: 'BLOG_DUPLICATE', message: 'A post with this title already exists on the blog this month. It may already have been created: check the blog admin, or change the title.' } } };
   }
@@ -108,5 +109,6 @@ export async function sendToBlog(post: BlogPublishBody, linkDeps?: Partial<LinkF
     return { httpStatus: response.status === HTTP_STATUS.BAD_REQUEST || response.status === HTTP_STATUS.FORBIDDEN ? response.status : HTTP_STATUS.BAD_GATEWAY, payload: { success: false, error: { code: 'BLOG_REJECTED',
       message: `The blog rejected the post: ${response.status} ${result.error ?? ''} ${(result.details ?? []).join('; ')}`.trim() } } };
   }
-  return { httpStatus: HTTP_STATUS.OK, payload: { success: true, data: { editUrl: result.editUrl ?? null, url: result.url ?? null, status: post.status } } };
+  return { httpStatus: HTTP_STATUS.OK, ...(typeof result.id === 'string' && /^post-\d+$/.test(result.id) && { postId: result.id }),
+    payload: { success: true, data: { editUrl: result.editUrl ?? null, url: result.url ?? null, status: post.status } } };
 }

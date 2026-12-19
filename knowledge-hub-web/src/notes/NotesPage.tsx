@@ -829,7 +829,7 @@ export const NotesPage: React.FC = () => {
       const cached = imageDescriptionsRef.current.get(imagesKey);
       publish(cached);
       if (JSON.stringify(blocks).includes('Mention"')) {
-        void prepareEntityLinkExport(blocks).then(() => { if (!cancelled) publish(latestDescriptions); })
+        void prepareEntityLinkExport(blocks, queryClient).then(() => { if (!cancelled) publish(latestDescriptions); })
           .catch(() => { /* links stay as ids */ });
       }
       if (imageUrls.length === 0 || cached !== undefined) {
@@ -876,7 +876,7 @@ export const NotesPage: React.FC = () => {
     // nothing changed, which would otherwise refire this effect (and the image
     // lookup fetch inside it) in a tight loop on a timer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, parentOpen, noteId, noteContentJson, noteTitle, noteContentType, noteProjectId, nameContext, setAthenaContext, useCaseId, useCaseQuery.data, useCaseQuery.error]);
+  }, [mode, parentOpen, noteId, noteContentJson, noteTitle, noteContentType, noteProjectId, nameContext, queryClient, setAthenaContext, useCaseId, useCaseQuery.data, useCaseQuery.error]);
 
   return (
     <div className="notes-page" role="main" data-view={mode} data-active-pane={mode === 'sparks' ? 'editor' : mobilePane}>

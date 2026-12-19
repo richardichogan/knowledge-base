@@ -1,4 +1,5 @@
 import { decodeEntities, fetchPublic, readRoadmapItem, roadmapItemId } from '../integrations/discovery/feedReader.js';
+import { articleAttribution } from '../integrations/discovery/websiteReader.js';
 
 const MAX_HEADING_CHARS = 300;
 
@@ -84,7 +85,9 @@ export function readingExcerpt(text: string, maxChars = MAX_READING_CHARS): { te
 }
 
 /** Shared public-page read for article Sparks and chat; redirects and byte buffering are bounded. */
-export async function readPublicPage(url: string): Promise<{ title: string; text: string; sections: ArticleSection[]; finalUrl?: string; roadmapItemId?: string }> {
+export async function readPublicPage(url: string, includeAttribution = false): Promise<{
+  title: string; text: string; sections: ArticleSection[]; finalUrl?: string; roadmapItemId?: string; byline?: string; publishedAt?: string;
+}> {
   const itemId = roadmapItemId(url);
   if (itemId) return { ...await readRoadmapItem(itemId), roadmapItemId: itemId, sections: [], finalUrl: url };
   const response = await fetchPublic(url, {
@@ -115,5 +118,5 @@ export async function readPublicPage(url: string): Promise<{ title: string; text
   const html = /text\/html/i.test(type);
   const document = html ? articleDocument(raw, response.url || url) : { text: raw.trim(), sections: [] };
   return { title: html ? decodeEntities(/<title[^>]*>([^<]*)<\/title>/i.exec(raw)?.[1] ?? new URL(url).hostname) : new URL(url).hostname,
-    ...document, finalUrl: response.url || url };
+    ...document, ...(html && includeAttribution && articleAttribution(raw, response.url || url)), finalUrl: response.url || url };
 }

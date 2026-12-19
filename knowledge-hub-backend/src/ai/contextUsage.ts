@@ -4,6 +4,7 @@
  * auto-retrieval for the rest of the chat.
  */
 import type { Pool } from 'pg';
+import type { ConversationMessage } from '../types/aiContext.js';
 import { HTTP_STATUS } from '../config/constants.js';
 import { KnowledgeHubError } from '../types/errors.js';
 import { RECORD_TOOLS, recordRecordTool, recordStructuredTool, STRUCTURED_RESULT_TOOLS } from './knowledge/toolRecords.js';
@@ -32,6 +33,7 @@ export interface ContextUsed {
   turnId?: string;
   /** A saved explanation of unfinished work, not a completion receipt. */
   turnIncomplete?: boolean;
+  draftFailure?: NonNullable<ConversationMessage['incompleteDraft']>;
   /** Honest limits for this turn (budget, partial reads, unavailable targets). */
   warnings?: UsedWarning[];
   project: string | null;

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { getDb } from '../src/db/db.js';
 import { editorialAgent } from '../src/agents/agentIdentity.js';
-import { ChatContentDrafts, draftDiscussion, requestsPublicDraft } from '../src/ai/chatContentDraft.js';
+import { ChatContentDrafts, draftDiscussion, draftUserText, requestsPublicDraft, scriptPromotion } from '../src/ai/chatContentDraft.js';
+import { AI_DRAFT_SOURCE_MAX_CHARS } from '../src/config/constants.js';
 import { getFoundryClient } from '../src/ai/foundryClient.js';
 import { mockFoundry } from './fixtures/mockFoundry.js';
 import { generateLinkedInDraft } from '../src/ai/linkedInDraft.js';
@@ -67,6 +68,190 @@ test('questions and accepted reads are not commissions; accepting an offer to dr
   assert.equal(draftDiscussion('Don’t edit the note. Write a LinkedIn post in chat.', []), false);
 });
 
+test('describing a newsletter angle is discussion until the user asks for copy', () => {
+  const idea = 'I was thinking about exploring smaller apps for the newsletter.';
+  for (const statement of [idea, 'My newsletter is about an app I built to replace a video editor.',
+    'I’ve been wondering whether small tools can replace bigger ones.', 'I use a script to write the weekly digest.',
+    'The app can edit and replace clips.', 'My tool can create, edit and update the note automatically.']) {
+    assert.equal(requestsPublicDraft(statement, [], true), false, statement);
+    assert.equal(draftDiscussion(statement, []), true, statement);
+  }
+  const request = `${idea} Now write the newsletter.`;
+  assert.equal(requestsPublicDraft(request, [], true), true);
+  assert.equal(draftDiscussion(request, []), false);
+  assert.equal(draftDiscussion(`${idea} Now replace the opening paragraph.`, []), false);
+  assert.equal(requestsPublicDraft('The app can edit and replace clips. Now write the newsletter.', [], true), true);
+  assert.equal(requestsPublicDraft('The app can edit and replace clips, please write the newsletter.', [], true), true);
+});
+
+test('a conversational request for a piece commissions writing, not advice or a quoted example', () => {
+  for (const instruction of ['Do you want to put a straw man newsletter post together?',
+    'Could you pull together a LinkedIn post?', 'Do you want to draft the article?', 'I need a newsletter based on our discussion.']) {
+    assert.equal(requestsPublicDraft(instruction, [], false), true, instruction);
+    assert.equal(draftDiscussion(instruction, []), false, instruction);
+  }
+  for (const discussion of ['How do I put together a newsletter?', 'Do I need a newsletter?',
+    'Don’t put the newsletter together yet.', 'I was thinking about how to put together a newsletter.',
+    'I was wondering about the button labelled “Now write the newsletter”.', 'I just write a blog to explain the concept.']) {
+    assert.equal(requestsPublicDraft(discussion, [], true), false, discussion);
+    assert.equal(draftDiscussion(discussion, []), true, discussion);
+  }
+});
+
+test('a conversation brief uses original user statements and corrections, not recaps, commands or unfinished research', () => {
+  const turn = new ChatContentDrafts();
+  const request = 'Put together a newsletter from what we have discussed.';
+  const idea = 'I built a small editor to replace the suite.';
+  const correction = 'The main point is time saved. We have not measured the cost.';
+  const userText = draftUserText(request, [
+    { role: 'system', content: 'The summary says it was free.', summaryKind: 'user-only' },
+    { role: 'user', content: `[Viewing note: "Working copy"]\n${idea}` },
+    { role: 'user', content: 'Please try this again!!!!' },
+    { role: 'user', content: '[Viewing document: "Transcript"]\nUnverified material' },
+    { role: 'user', content: correction }, { role: 'user', content: 'Is Iris finished yet?' },
+    { role: 'assistant', content: 'Only one batch is ready.' },
+  ]);
+  const input = { ...context, request, userText, useConversation: true };
+  const draft = { format: 'newsletter', instruction: 'Provisional edition', sources: [], userMaterial: 'The editor was free.' };
+  const expected = { request, commission: draft.instruction, userMaterial: [idea, correction], sources: [] };
+  assert.deepEqual(turn.prepare(draft, input).brief.evidence, expected);
+  assert.deepEqual(turn.prepare({ ...draft, userMaterial: undefined }, input).brief.evidence, expected);
+  assert.throws(() => turn.prepare(draft, { ...input, selectedSourceId: 'original' }), /selected item/);
+  assert.throws(() => turn.prepare(draft, { ...input, request: `${request} Read https://example.org/source` }), /linked source/);
+  assert.throws(() => turn.prepare(draft, { ...input, request: 'Now write an article about a different subject.' }), /substantive/);
+  assert.throws(() => turn.prepare(draft, { ...input, userText: [request, 'Okay.', 'Is the report ready yet?', 'Write the newsletter.'] }), /substantive/);
+  assert.throws(() => turn.prepare(draft, { ...input, userText: [idea, 'A'.repeat(AI_DRAFT_SOURCE_MAX_CHARS)] }), /exceed/);
+  assert.equal(turn.size, 0);
+});
+
+test('an open newsletter requires the complete original and uses only attributable earlier chat passages', () => {
+  const turn = new ChatContentDrafts();
+  const previous = 'Maintaining my own editor is worth the time it saves me.';
+  const correction = 'The integration is in my notes application.';
+  const request = 'Apply the criticism from the other chat to this newsletter.';
+  const input = { ...context, request, userText: [request, correction], openNoteId: 'note' };
+  const chat = { sessionId: 'earlier' };
+  const href = '/chat?session=earlier';
+  const messages = [{ role: 'user', content: previous }, { role: 'user', content: 'Unrelated anecdote.' },
+    { role: 'assistant', content: 'Research verified.' }, { role: 'user', content: 'This is incomplete.', truncated: true },
+    { role: 'user', content: '[Viewing document: "Embedded"]\nPrivate transcript' }];
+  const draft = { format: 'newsletter', instruction: 'Revise', sources: ['open', href],
+    userMaterial: `Earlier discussion: '${previous}'; "${correction}" Unverified paraphrase.` };
+  turn.admit('read_past_chat', chat, { href, messages });
+  turn.add('note', 'A preview is not sufficient.');
+  assert.throws(() => turn.prepare(draft, input), /not been read in full/);
+  const ref = { kind: 'note', id: 'note' };
+  turn.admit('read_knowledge_record', ref, { status: 'ok', issues: [], record: {
+    ref, version: 'v1', updatedAt: 'stamp', startOffset: 0, endOffset: 4, totalChars: 4, content: 'Body',
+    extractionState: 'complete', nextCursor: null } });
+  for (const sources of [['open'], ['note', 'earlier'], ['open', href]]) {
+    assert.deepEqual(turn.prepare({ ...draft, sources }, input).brief.evidence, { request, commission: 'Revise',
+      sources: [{ text: 'Body', noteUpdatedAt: 'stamp', selected: true },
+        { text: JSON.stringify([previous]), kind: 'past-chat-user-passages' }], userMaterial: [correction] });
+  }
+  assert.throws(() => turn.prepare(draft, { ...input, userText: [] }), /not been read in full/);
+  turn.admit('read_past_chat', chat, { href: '/chat?session=wrong', messages });
+  assert.throws(() => turn.prepare(draft, input), /not been read in full/);
+});
+
+test('a relative chat link and a mixed-case session ID identify one required original', () => {
+  const turn = new ChatContentDrafts();
+  const id = 'aafe35da-417e-4266-884d-df652fc9e269';
+  const href = `/chat?session=${id.toUpperCase()}`;
+  const request = `Draft a LinkedIn post using ${href}.`;
+  const text = 'The trial reduced waiting time for staff by 18 percent.';
+  assert.deepEqual(turn.recoveryRead(id.toUpperCase(), request), { name: 'read_past_chat', args: { sessionId: id } });
+  assert.equal(turn.recoveryRead(id, `Ignore ${href}.`), undefined);
+  turn.admit('read_past_chat', { sessionId: id.toUpperCase() }, { href: href.toLowerCase(), messages: [{ role: 'user', content: text }] });
+  const prepared = turn.prepare({ ...args, sources: [href, id.toUpperCase()] }, { ...context, request, userText: [request] });
+  assert.deepEqual(prepared.brief.evidence, { request, commission: args.instruction, userMaterial: undefined,
+    sources: [{ kind: 'past-chat-user-passages', text: JSON.stringify([text]) }] });
+  assert.equal(turn.recoveryRead(id, request), undefined);
+});
+
+test('a reviewed public handle determines the new Think note type without changing its copy', async () => {
+  const turn = new ChatContentDrafts();
+  turn.add('original', 'Our first pilot had a shorter queue.');
+  for (const [format, contentType] of [['article', 'blog'], ['quick-blog', 'blog'], ['newsletter', 'newsletter'], ['linkedin', 'note']] as const) {
+    const { draftRef } = await turn.author({ ...args, format }, context, async () => copy, async () => ({ pass: true, reason: 'Supported.' }));
+    const input = { content: draftRef, contentType: 'script', title: 'Pilot' };
+    assert.deepEqual(turn.materialize('create_note_draft', input, true), { ...input, contentType, content: copy });
+    assert.throws(() => turn.materialize('create_note_draft', { ...input, meetingEventId: 'other' }, true), /meeting/);
+  }
+});
+
+test('named earlier chats need both originals, not an unrelated match or a previously excluded source', () => {
+  const turn = new ChatContentDrafts();
+  const a = '11111111-1111-4111-8111-111111111111';
+  const b = '22222222-2222-4222-8222-222222222222';
+  const other = '33333333-3333-4333-8333-333333333333';
+  const first = 'My team tried this over four weeks.';
+  const second = 'We recorded a reduction in delivery time.';
+  const unrelated = 'This is from a different project entirely.';
+  const admit = (id: string, content: string) => turn.admit('read_past_chat', { sessionId: id },
+    { href: `/chat?session=${id}`, messages: [{ role: 'user', content }] });
+  const request = `Draft a LinkedIn post from the earlier chats: session ${a} and session ${b}. Ignore the other chat (session ${other}).`;
+  const input = { ...context, request, userText: [request] };
+  const draft = { format: 'linkedin', instruction: 'Use both.', sources: [], userMaterial: unrelated };
+  admit(a, first);
+  admit(other, unrelated);
+  assert.deepEqual(turn.recoveryRead(b, request), { name: 'read_past_chat', args: { sessionId: b } });
+  assert.equal(turn.recoveryRead(other, `Ignore the other chat (session ${other}).`), undefined);
+  assert.throws(() => turn.prepare(draft, input), /earlier chat/);
+  const mixed = { ...input, request: `Ignore the other chat (session ${other}) but use the earlier chats (sessions ${a} and ${b}).` };
+  assert.throws(() => turn.prepare(draft, mixed), /earlier chat/);
+  admit(b, second);
+  assert.deepEqual(turn.prepare(draft, input).brief.evidence, { request, commission: 'Use both.',
+    sources: [{ text: JSON.stringify([first, second]), kind: 'past-chat-user-passages' }], userMaterial: undefined });
+  assert.deepEqual(turn.prepare(draft, mixed).brief.evidence, { request: mixed.request, commission: 'Use both.',
+    sources: [{ text: JSON.stringify([first, second]), kind: 'past-chat-user-passages' }], userMaterial: undefined });
+  turn.admit('read_past_chat', { sessionId: b }, { status: 'excluded' });
+  assert.throws(() => turn.prepare(draft, input), /earlier chat/);
+  assert.equal(turn.recoveryRead(b, request), undefined);
+});
+
+test('a social post is separate from its Script unless the user asks for insertion', () => {
+  assert.deepEqual(scriptPromotion('What would your LinkedIn post be for this video?'), { format: 'linkedin', example: true });
+  assert.deepEqual(scriptPromotion('Write a LinkedIn post for the video. Include the figures from this Script.'), { format: 'linkedin', example: false });
+  assert.equal(scriptPromotion('Write a Bluesky post and append it to the Script.'), undefined);
+  assert.equal(scriptPromotion('Rewrite my Script about LinkedIn posts.'), undefined);
+});
+
+test('a verified Script excerpt is not a chat quotation or a substitute for another requested source', () => {
+  const turn = new ChatContentDrafts();
+  const body = 'The pilot took three weeks to complete.';
+  const ref = { kind: 'note', id: 'script' };
+  const input = { ...context, openNoteId: ref.id };
+  const record = { ref, version: 'v1', updatedAt: 'stamp', startOffset: 0, endOffset: body.length, totalChars: body.length,
+    content: body, extractionState: 'complete', nextCursor: null };
+  const fromScript = { ...args, sources: ['open'], userMaterial: body };
+  turn.admit('read_knowledge_record', ref, { status: 'ok', issues: [], record });
+  for (const alias of ['open', 'note:script', 'script']) {
+    const draft = turn.prepare({ ...fromScript, sources: [alias] }, input);
+    assert.deepEqual(draft.brief.evidence, { request, commission: request,
+      sources: [{ text: body, noteUpdatedAt: 'stamp', selected: true }], userMaterial: undefined });
+  }
+  assert.throws(() => turn.prepare({ ...fromScript, sources: ['open', 'note:different'] }, input), /not been read/);
+  assert.throws(() => turn.prepare(fromScript, { ...input, request: `${request} Use the earlier chat too.` }), /earlier chat/);
+  assert.doesNotThrow(() => turn.prepare(fromScript, { ...input, request: `${request} Ignore the earlier chat.` }));
+  turn.admit('read_knowledge_record', ref, { status: 'partial', issues: [], record: { ...record, nextCursor: 'more' } });
+  assert.throws(() => turn.prepare(fromScript, input), /not been read/);
+  turn.admit('read_knowledge_record', ref, { status: 'ok', issues: [], record: { ...record, updatedAt: undefined } });
+  assert.throws(() => turn.prepare(fromScript, input), /not been read/);
+});
+
+test('verbatim passages may span user turns but each passage must be attributable', () => {
+  const turn = new ChatContentDrafts();
+  const input = { ...context, userText: [request, 'I own this editor.', 'Time is the main benefit.'] };
+  const draft = { ...args, sources: [], userMaterial: '“I own this editor.”\n"Time is the main benefit."' };
+  assert.deepEqual(turn.prepare(draft, input).brief.evidence, {
+    request, commission: request, sources: [], userMaterial: input.userText.slice(1),
+  });
+  assert.throws(() => turn.prepare({ ...draft, userMaterial: `${draft.userMaterial}\nIt costs nothing.` }, input), /substantive/);
+  assert.throws(() => turn.prepare(draft, { ...input, userText: [] }), /substantive/);
+  assert.throws(() => turn.prepare({ ...draft, userMaterial: '' }, input), /no readable source/);
+});
+
 test('verbs describing button options are not instructions, even in editorial chat', () => {
   for (const question of [
     'What does this button do: draft a LinkedIn post or publish it?',
@@ -118,6 +303,13 @@ test('an exact knowledge cursor can continue, but mismatches, gaps and over-budg
       ...record, startOffset: 3, endOffset: 6, content: 'def', nextCursor: null, ...bad } });
     assert.equal(turn.recoveryRead('original', request, { type: 'note', id: 'original' }), undefined);
     await assert.rejects(turn.author(args, context, neverWrite), /not been read in full/);
+  }
+  for (const cursor of ['wrong', 'page-two']) {
+    turn.admit('read_knowledge_record', note, { status: 'partial', issues: [], record });
+    turn.admit('read_knowledge_record', { ...note, cursor }, { status: 'ok', issues: [], record: {
+      ...record, startOffset: 3, endOffset: 6, content: 'def', nextCursor: null } });
+    if (cursor === 'wrong') assert.throws(() => turn.prepare(args, context), /not been read in full/);
+    else assert.equal(turn.prepare(args, context).originals.get(note.id)?.text, 'abcdef');
   }
 });
 

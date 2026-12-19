@@ -172,7 +172,7 @@ export async function publishDiscoverBlogPost(
     ? { used: (): void => { overridden = true; } } : undefined;
   const sent = await withVerifiedBlogPublication(db, jobId, `discover:${id.toLowerCase()}`, post,
     userId, () => sendToBlog(post), override);
-  if (sent.payload.success && typeof jobId === 'string') await recordBlogDelivery(db, jobId, post.status);
+  if (sent.payload.success && typeof jobId === 'string') await recordBlogDelivery(db, jobId, post.status, sent.postId);
   if (sent.payload.success && overridden && typeof jobId === 'string') await recordBlogOverride(db, jobId);
   if (sent.payload.success && post.status === 'published') {
     await db.query(`UPDATE content_items SET workflow_state='published',

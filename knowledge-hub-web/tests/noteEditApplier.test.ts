@@ -11,7 +11,7 @@ import { parseScriptVisualJobResult, scriptVisualJobEdits, scriptVisualSnapshot 
 const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
 let applyNoteEdits: typeof import('../src/utils/noteEditApplier').applyNoteEdits;
 before(async () => {
-  // The link label cache reads the draft account epoch on first import.
+  // The link label cache is scoped to the draft account and session.
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { localStorage: { getItem: () => null } } });
   ({ applyNoteEdits } = await import('../src/utils/noteEditApplier'));
 });
@@ -286,6 +286,45 @@ test('a current canonical link label takes precedence over the mention’s saved
   assert.equal(resolveMentionText(mention), 'Canonical label');
   setLinkLabel('person', 'person-1', undefined);
   assert.equal(resolveMentionText(mention), 'Stale label');
+});
+
+test('Athena shares chip lookups across context refreshes but not invalidations, exports or account changes', async t => {
+  const { QueryClient } = await import('@tanstack/react-query');
+  const { api } = await import('../src/services/api');
+  const { noteDraftIdentity } = await import('../src/services/auth');
+  const { entityLinkQuery, prepareEntityLinkExport, resolveMentionText } = await import('../src/notes/linkLabels');
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } });
+  t.after(() => client.clear());
+  let owner = 'first';
+  t.mock.method(noteDraftIdentity, 'get', () => owner);
+  const mention = { type: 'entityMention', props: { entityType: 'person', entityId: 'p', originalText: 'Alias' } };
+  let title = 'First title';
+  const lookup = t.mock.method(api, 'getLinkTargets', async () => ({
+    success: true, data: title ? [{ type: 'person', id: 'p', title, href: '/people' }] : [],
+  }));
+  const context = () => prepareEntityLinkExport([mention, mention], client);
+  await Promise.all([client.fetchQuery(entityLinkQuery('person', 'p')), context(), context()]);
+  await context();
+  assert.equal(lookup.mock.callCount(), 1);
+  assert.equal(resolveMentionText(mention), 'First title');
+  title = 'Renamed';
+  await client.invalidateQueries({ queryKey: ['entity-link', 'person', 'p'] });
+  await context();
+  assert.equal(resolveMentionText(mention), 'Renamed');
+  title = 'Export title';
+  await prepareEntityLinkExport([mention]);
+  assert.equal(resolveMentionText(mention), 'Export title');
+  const oldLookup = prepareEntityLinkExport([mention]);
+  owner = 'second';
+  await assert.rejects(oldLookup, /session changed/);
+  assert.equal(resolveMentionText(mention), 'Alias');
+  title = 'Other account';
+  await context();
+  assert.equal(resolveMentionText(mention), 'Other account');
+  title = '';
+  await client.invalidateQueries({ queryKey: ['entity-link'] });
+  await context();
+  assert.equal(resolveMentionText(mention), 'Alias');
 });
 
 test('card conversion and reordering retain a backwards text selection by stable body IDs in the active transaction', () => {

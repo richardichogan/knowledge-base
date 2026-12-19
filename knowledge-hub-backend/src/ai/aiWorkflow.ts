@@ -119,7 +119,7 @@ export async function withAiWorkflow<T>(
   });
 }
 
-export async function recordBlogDelivery(db: Pool, jobId: string, status: 'draft' | 'published'): Promise<void> {
+export async function recordBlogDelivery(db: Pool, jobId: string, status: 'draft' | 'published', postId?: string): Promise<void> {
   try {
     await db.query(`UPDATE ai_workflow_runs SET outcome=CASE WHEN outcome='published' THEN outcome ELSE $2 END
       WHERE job_id=$1 AND status='completed'
@@ -127,5 +127,10 @@ export async function recordBlogDelivery(db: Pool, jobId: string, status: 'draft
     [jobId, status === 'published' ? 'published' : 'saved-to-blog']);
   } catch (error) {
     console.error('[ai-workflow] Blog delivery succeeded but its outcome was not recorded:', jobId, error);
+  }
+  // Refresh the existing, scope-checked voice corpus without delaying a successful send or inviting a duplicate.
+  if (status === 'published' && postId && /^post-\d+$/.test(postId)) {
+    void import('../integrations/cms/postIndexer.js').then(({ reindexPost }) => reindexPost(db, postId))
+      .catch((error: unknown) => console.error('[ai-workflow] Published post could not be indexed; CMS sync will retry:', postId, error));
   }
 }

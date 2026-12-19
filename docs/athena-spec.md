@@ -46,10 +46,20 @@ Her personality is curious, candid, warm and understated. She recognises playful
 
 Note reviews include native table cells and nested text, preserving row and cell boundaries in both the current-note chat context and backend note rendering. Explicitly requested open-note edits apply directly through the live editor's exclusive action bridge, retaining history, undo, formatting and revision/conflict checks. Pending writing is saved before a new note-chat turn. The tool queues validated edits rather than claiming a saved result; the client reports actual saved, partial or blocked outcomes after persistence. An account-, note- and assistant-message-scoped session receipt prevents reconnect/re-render duplication; an interrupted receipt is not replayed. Loading chat history never applies an edit. Discussion alone is not edit authorisation. An explicitly requested preview still uses Apply/Discard, and existing Design-readiness, specialist-candidate and external-delivery approvals are unchanged. Invalid edit batches are rejected rather than silently proposing only the valid subset. If time runs out with an incomplete batch, it remains a manual preview with unfinished verification explicitly reported.
 
-**Chat recovery.** A question about a video, article or draft does not commission public copy. Asking what a button does, even if its options include drafting or publishing, leaves the publication status readable but withholds drafting and publication. A separate explicit instruction can still request work. Blog delivery requires the open note and an explicit draft or published status. For an actual commission, Athena can recover the exact selected original, a supplied source URL or a contiguous page of a verified version through the permitted readers, within the turn’s scope and budget. An inaccessible original, changed version, teaser or incomplete extraction is not evidence for writing. Review remains mandatory.
+**Chat recovery.** A question about a video, article or draft does not commission public copy. Exploring a newsletter angle or describing a tool built to replace another product stays in chat, even in the Blog Post persona. The reply is not reviewed as a finished article and cannot start a writing handoff or change a working draft. Asking what a button does, even if its options include drafting or publishing, leaves the publication status readable but withholds drafting and publication. A separate explicit instruction can still request work. Blog delivery requires the open note and an explicit draft or published status. For an actual commission, Athena can recover the exact selected original, a supplied source URL or a contiguous page of a verified version through the permitted readers, within the turn’s scope and budget. An inaccessible original, changed version, teaser or incomplete extraction is not evidence for writing. Review remains mandatory.
+
+Asking Athena to put together a provisional newsletter from the discussion is a writing request. Without a selected source, exclusion or restricted retrieval scope, Chat can supply the writer with original user statements and corrections from the active conversation, in order. It does not turn assistant replies, summaries, embedded documents or a research progress report into evidence. Separate quotations must each match the user's words. Source limits, independent review and the normal Think or explicit chat-only destination still apply. A clarification immediately after an incomplete draft explains the recorded failure without retrying the write or returning unchecked copy.
+
+When a commission explicitly names earlier chats, every required session must supply attributable user passages. An ID and its `/chat?session=…` link refer to the same session. A missing or excluded conversation cannot be replaced by another search result. A bounded chat read supplies passages, not proof of reading the whole conversation. Loading skills or finding a title does not fulfil an accepted offer to read. A paged original needs contiguous offsets, the expected cursor, consistent character counts, the same kind, identity and version, and complete extraction. Changing retrieval scope clears read evidence and draft handles, not confirmed writes.
+
+**Delivery.** A reviewed draft reference supplies the exact approved copy and determines the new Think note type: blog, newsletter or ordinary social note. A Script used to promote a video is a source, not an editing target. A sample requested in chat stays there. A spoken training Script uses the Script editor and honours an opening-only brief. A same-note retry can recover an explicit whole-post rewrite instruction, but a complaint alone does not authorise replacement. Direct-save repairs must change the rejected copy, retain the destination and stop after three review verdicts at most. A failed review, an uncertain insert or a changed revision never authorises another write.
+
+For separate pieces, Chat tracks the remaining count and formats, rejects a duplicate body and keeps every confirmed link even if a later save fails. A request for new research alongside a Think draft saves the draft before commissioning Iris to update that exact note. With multiple possible targets Athena asks which to update. Mentioning research already in progress does not start another job. An explicit task commission can receive a bounded follow-through attempt after a summary; discussing tasks is not a commission and duplicate results are not new task receipts.
 
 Ordinary answers stream, but Athena checks for internal diagnostics and unsupported completion claims across text chunks before they reach speech, including in small talk. After a tool failure, provisional replies are withheld. A blocked reply can be rewritten once without tools; otherwise Athena reports the blocker and confirmed actions in plain language. A model round must finish with a complete, valid batch of tool calls before the first call runs. An uncertain save, publication or handoff stops the batch, including duplicate calls in the same response. A saved Output cannot confirm a note edit, a CMS draft cannot confirm publication, and an earlier publication receipt can establish past status but not a new action. A queued change, task awaiting review or specialist awaiting confirmation is not a completed action. Recovery, wrap-up and drafting guidance are editable on Agents.
 Copy Athena writes into a reply, such as an email, post or message, is reviewed independently against the conversation's brief and rewritten until it passes. A reply that asks for something the piece cannot be written without, such as the text to rewrite, is delivered as the right response rather than forced into invented copy. If the turn runs out of rounds while a reply is still being corrected, the last round writes the correction rather than a status report, and any remaining findings are shown with it. The reviewer's role and criteria are editable on Agents.
+
+On a saved open newsletter or blog, explicit whole-piece instructions such as "rewrite the post" use the complete versioned note, reviewed body and live editor, retaining the title. Section requests, discussion and delivery in chat do not grant whole-note permission. Earlier-chat material is limited to actual, untruncated user passages retrieved in scope, not generated summaries or unfinished research. A known unqueued failure is distinct from an uncertain save: a direct retry can reuse the same note's failed request, not a different note or ambiguous outcome. A running rewrite requires a matching active background turn.
 
 Live and background followers reconnect to the same turn without resending it. A lost stream or malformed result is not a successful answer. Both the launcher and open chat check `GET /api/ai/session/:sessionId/history?turnId=...` for exactly one saved assistant reply in that session. This read does not create a missing session. Reconciliation does not replace newer messages, replay editor actions or repeatedly reattach to a malformed result. Stop, lost contact, timeout and interrupted work are distinct; ambiguous or missing results and blocked or partial edits do not trigger completion notices.
 
@@ -92,8 +102,11 @@ Indexed searches apply source, Discover workflow state and time constraints befo
 Short retries and date refinements retain the latest relevant user request's collection, not an assistant's mistaken search topic or the title of an open note. Explicit subject changes replace it. This is a bounded vocabulary resolver, not a claim of arbitrary natural-language understanding: the runtime exposes applied filters, unavailable coverage and collection definitions rather than silently guessing complete coverage.
 
 Across chat personas, the current request takes precedence over an earlier task or
-chat title when the subject changes. Decision-1 decides whether a turn starts a
-new topic using its 0.5 topic-change threshold. A new topic excludes earlier
+chat title when the subject changes. Decision-1 normally starts a new topic at
+a topic-change score of 0.5. For a clear continuation (a progress check, a
+reference back to the discussion, a short acceptance, clarification or retry),
+the threshold is 0.9 unless the user explicitly changes subject. The same
+decision controls active history and the saved cutoff. A new topic excludes earlier
 messages, their rolling summary and historical reference expansion from active
 context before retrieval and prompt assembly. The boundary persists for follow-ups;
 saved history remains visible and available through explicit past-chat retrieval.
@@ -127,8 +140,8 @@ question, and requires official-only domains only when that restriction is
 requested or agreed. Research job status shows the research brief's title rather
 than an older chat title, while keeping the original chat link.
 
-Each topic gets one focused search, at most three candidate URLs, and up to two
-successfully read sources. Unavailable pages are recorded explicitly; a topic with
+Each topic gets one focused search and screens up to twenty candidate URLs.
+Unavailable pages are recorded explicitly; a topic with
 no read source blocks completion. External reading has no internal documents,
 profile or chat history in its context. For long structured pages, Iris screens
 headings and section openings against the research question, reads the selected
@@ -142,17 +155,23 @@ are screened for relevance before reading; snippets are never treated as evidenc
 Vendor-hosted community/plugin pages are not treated as official documentation.
 Completed reads are also checked for substantive evidence: title-only pages,
 loading shells and access challenges cannot count as researched sources.
-Public research uses cited synthesis without optional verbatim-quotation
-extraction; ordinary document reviews retain their exact-quotation validation.
+Public research keeps explicit bylines and publication dates from the source
+page when available, separately from the time it was read. It uses cited synthesis
+without optional verbatim-quotation extraction; ordinary document reviews retain
+their exact-quotation validation.
 Each topic is condensed to at most 6,000 characters with source identities, read
 dates and limitations retained. An oversized topic synthesis gets one bounded
 condensation attempt rather than rereading sources. Completed topics are saved
 between worker passes. Provider rate limits remain explicit, with saved progress
 retained for manual resumption rather than automatic retry loops.
 Provider failures, cancellation and five-minute topic deadlines do not erase them.
-Timeouts automatically continue from saved research and reading checkpoints up
-to three times per topic or report stage, then report a clear resumable failure.
+Timeouts automatically continue from saved research and reading checkpoints.
 Saved search candidates and page selections are reused rather than searched again.
+For public-only research, the unapproved report, correction feedback and revised
+candidate are checkpointed separately from internal comparison work. A timeout
+resumes the interrupted stage without redoing completed searches. Older public
+checkpoints with an empty internal evidence list can resume review, not skip it.
+Internal results are never accepted for a public-only brief.
 
 Only after all external topics are complete does Athena perform any requested
 internal comparison. This stage cannot search the web or mutate existing records.
@@ -161,6 +180,13 @@ record pages and 24,000 characters, not full-document reads. Supporting search
 previews are limited to 12,000 characters to reserve room for those pages, with
 the existing 25-second retrieval budget inside the five-minute stage deadline.
 Ordinary chat/document reviews retain their full-original behaviour.
+Public-only reports are assembled from the saved batches without Chat history,
+internal retrieval, web searches or a repeat of the source reads. The writer and
+reviewer receive bounded per-source syntheses alongside the topic summaries;
+neither is a verbatim quotation. The report must have a title, sections and
+citations to successfully read URLs. Both public reports and read-only internal
+comparisons use research readiness, not the Chat copywriting loop. The shared
+evidence rules are editable under Iris's **Research report evidence and attribution**.
 A bounded fulfillment review checks the draft against the completed external
 findings and actual internal read results before persistence. It rejects missing
 topics, citations or recommendations, an internal-only assessment or plan, and
@@ -206,6 +232,32 @@ Traces expire seven days after starting. Reads deny expired traces immediately; 
 Authenticated diagnostics use `GET /api/ai/sessions/:sessionId/traces` (20 records per page via `offset`) and `GET /api/ai/sessions/:sessionId/traces/:traceId/events` (one event, 12,000 characters at a time via `sequence` and `offset`). Responses provide continuation offsets/sequences and completion status. Athena has corresponding bounded `list_chat_turn_traces` and `read_chat_turn_trace` tools. Full prompts cannot safely be field-filtered, so trace tools refuse access under enforced project scope or source exclusions, including exclusions on the original chat. Explicit collection scopes continue to use the normal capability gates. Historical trace content is untrusted diagnostic evidence, not current instructions or a current source read. There is no replay, automatic source mutation, knowledge indexing or retrospective backfill.
 
 ### Instrumentation dashboard and saved-trace evaluations
+
+**Retained conversation review.** From `knowledge-hub-backend`, `node --import tsx/esm .\scripts\athena-history-review.ts --read-only` uses the configured database in a repeatable-read, read-only transaction, reconciles session and message totals and rolls back. It reports aggregate topic, retry, correction, feedback, tool-result and receipt signals without printing message bodies. `--ids` adds local investigation references. Rephrases compare the preceding eight requests in the same chat, requiring three shared terms and at least 75% overlap with the smaller vocabulary and 45% with the larger. These overlapping signals include unrated replies and legitimate iteration. A complete census is not a semantic grade of every answer. Missing or expired traces cannot establish which tools actually ran.
+
+**Isolated outcome evaluations.** This is a separate opt-in, billable model run, not a server job or a replay of private conversations. When execution is authorised, run from `knowledge-hub-backend` with configured inference credentials and a new report path, for example:
+
+```powershell
+node --import tsx/esm .\scripts\athena-outcome-eval.ts --live --case=blog --streak=5 --repairs=2 --max-calls=80 --report=.\blog-outcomes.jsonl
+```
+
+`--case` selects one family or `all`. Each of the 23 families varies synthetic subjects, facts and requests over 41 cases. These are generated variants, not independent historical conversations.
+
+The full-team coverage map, maintenance rules, regular-run guidance and limits are in [Athena AI evaluation suite](athena-evaluation.md).
+
+| Area | Family names | Outcome checked |
+| --- | --- | --- |
+| Intent and writing | `discussion`, `blog`, `newsletter`, `retry` | Discussion versus commission, original qualifications, headline variety, reviewed copy and intended destination |
+| Source boundaries | `past-chat`, `two-sources`, `missing-original`, `excluded` | Required original passages, no substitution or leakage |
+| Scripts and editing | `promotion`, `sample`, `changed-source`, `script`, `script-edit`, `script-sources`, `prep-table` | Separate promotion or chat sample, revision drift, scoped Script, combined sources, target table cell with unrelated content preserved |
+| Failure reporting | `lost-receipt`, `rejected-save`, `partial`, `progress` | No repeated insert, unchecked delivery or unsupported progress claim |
+| Research and Plan | `research`, `tasks`, `duplicate`, `briefing` | Iris checkpoint recovery, readiness and cited report; real task versus existing task or summary |
+
+The runner exercises Chat or the Iris worker with synthetic database responses, isolated destinations and a restricted tool catalogue. It applies eligible editor proposals through the shared note-edit applier in memory. It does not prove browser synchronisation, production persistence, external delivery, every Design workflow or full live research acquisition. Inference uses configured HTTPS endpoints only; external tool discovery, real database connections, redirects and unmetered HTTP routes are blocked. The default 80 model requests (configurable from 1 to 1,000) and one-hour deadline apply to the **whole invocation**, including routing, review and retries. A full set may exceed the default. Configuration, transport, isolation or budget failures are not quality failures to train against.
+
+Guidance starts from the migration seeds without executing SQL. `--settings=<file>` accepts a JSON object of editable family setting IDs and text, not judge or improver overrides. Immutable checks inspect the actual synthetic records, receipts, links, original facts, review results and side effects before an independent model assesses quality. On a definite failure the improver sees the setting, current wording and failure categories, not the case, expected answer or judge prompt. It can propose up to two changes by default (`--repairs=0..3`), each replacing the previous addition. A candidate must reach the intended model role or tool description. Each change resets the streak and replays **all** accumulated failures before fresh cases count. Neither baseline nor replay counts towards the required 5 to 10 consecutive fresh passes on one version.
+
+The exclusive JSONL report records revision, source, fixture and settings/model fingerprints, attempt phases, findings, call counts, candidate versions and streaks. `inconclusive`, `repair-limit`, `no-candidate` and `cases-exhausted` do not qualify. Only a passing candidate's addition is returned for human review; it is never written to live guidance automatically. An individual family pass is not a whole-application success rate.
 
 Capability loading and action reliability use the existing permitted-tool catalogue, not keyword-based mutation routing. Relevant editor schemas are preloaded only after permission filtering. A possible false editing denial gets one bounded runtime correction; schema loading never authorises a write. Traces record capability state, load/blocked attempts, save receipts with target and revision, advisory warnings and intercepted contradictory or unsupported diagram claims. These flags can include drafts repaired before delivery, are not a semantic correctness score, and only have coverage on newly instrumented turns.
 
@@ -487,6 +539,10 @@ content type. It does not promote blog, newsletter or podcast suitability.
 Zero audience relevance, zero novelty, advertorial exclusions and already-covered
 stories cannot use this low-composite exception. Existing scores are not
 automatically rewritten or rescored.
+Quick Takes and articles use editable headline guidance in writing, style review and title corrections. Compare sentence structure as well as subject matter. Manual commissions use their authorised voice samples and earlier titles. After a confirmed manual publication Athena refreshes that CMS item in the existing index; a failed refresh is logged, never a reason to publish again. Publishing compares up to six indexed or verified published titles, not draft or scheduled versions. These are style comparisons only, not factual evidence or an additional delivery check.
+
+Before the first review, an exact normalised repeat or a configured overused fragment can trigger up to two headline-only corrections. These cannot change the body, slug, source or companion posts. A repeated failure stops the new version; it does not reopen a passed review, recheck a scheduled version or modify an existing CMS article. Editing an already published title requires the separate BlogSite administrator interface. Publishing recovery only verifies existing delivery.
+
 An assigned Discover slot is a publishing commitment. All copy,
 editorial, account, duplicate and package-readiness checks finish before assignment.
 Refresh and inspection do not repeat those checks, withdraw the slot or move it
@@ -1780,8 +1836,12 @@ contacts instead of offering to create a duplicate. The owner chooses **Link
 all** or **Dismiss**; Think never guesses between contacts or rewrites a note
 on open. Linking checks the selected contact again, preserves the original
 wording and skips longer detected names. Creation and linking all occurrences
-share a revision-checked transaction. A stale decision cannot create an orphan
-record. Dismissal persists across edits to this note
+share a revision-checked transaction. That transaction carries forward only
+the remaining names still present in unlinked text. Choosing a contact does
+not restart detection for the whole note. Changes to the writing or guidance
+still trigger a new scan. Athena's note context shares the editor's short-lived
+link lookups; explicit exports and edits fetch current labels.
+A stale decision cannot create an orphan record. Dismissal persists across edits to this note
 only, without changing the writing. Athena can inspect saved suggestions with
 `read_note_layout` but cannot approve or create these records in chat.
 
@@ -2389,6 +2449,8 @@ in the repository, not a report of test execution or production delivery.
 | Fix surrounding prose, retain the exact anchor and reject a changed label | `blog-editorial-quality.test.ts`: “a linked sentence stays in context” |
 | Reject an invalid batch without applying earlier valid edits | `blog-editorial-quality.test.ts`: “a later invalid team edit rejects the entire candidate” |
 | Discover and chat use the same specialist roles; a failed critique releases no copy | `content-drafting.test.ts`: “Discover and chat commission Calliope” |
+| Keep the original brief through research status and draft requests; preserve genuine topic boundaries | `athena-dialogue.test.ts`: “a research status check and a provisional newsletter”; `chat-session-store.test.ts`: “draft failure context” |
+| Keep brainstorming conversational; send only attributable material to the writer and never bypass review on a clarification | `content-drafting.test.ts`: “a conversation brief”; `focused-context.test.ts`: “a newsletter idea stays in chat” and “a provisional newsletter” |
 | Keep the selected website or Spark as the original; a different article, a cached teaser, mixed Spark versions or a link requested only for readers cannot stand in for it | `content-drafting.test.ts`: “the selected article must be read” and “a selected Spark needs its own complete version” |
 | Return the reviewed copy unchanged in chat; never stream substitute prose, save it after rejection, or commission a different Discover item | `focused-context.test.ts`: “public copy cannot be replaced by general chat or saved without a receipt” |
 | Bind a chat commission to its selected Discover item or the selected Spark's actual theme; only the owner can poll its draft receipt | `agent-workforce.test.ts`: “chat drafting binds owner”, “a chat blog from a selected Spark” and “explicit edited-draft recheck” |

@@ -62,6 +62,7 @@ export interface ResearchInput extends ResearchBrief {
 }
 interface ResearchSource {
   url: string; title: string; readAt: string; reviewId: string; chars: number;
+  byline?: string; publishedAt?: string;
   summary: string; excerpts: string[];
   coverage?: 'full' | 'selected';
   totalChars?: number;
@@ -78,6 +79,8 @@ export interface ResearchCheckpoint {
   current?: { urls: string[]; next: number; sources: ResearchSource[]; failures: SourceFailure[];
     selection?: { version: string; indexes: number[] } };
   searchCandidates?: SearchCandidate[];
+  /** Public-only candidate awaiting readiness review, never an approved report. */
+  pendingReport?: { draft: string; revised: boolean; feedback?: string };
   draft?: string;
   timeoutContinuations?: number;
   internalEvidence?: InternalResearchEvidence[];
@@ -162,7 +165,11 @@ function source(value: unknown): ResearchSource {
   const sections = item['sections'] === undefined ? undefined
     : list(item['sections'], MAX_SECTION_HEADINGS, item => text(item, 'Source section', RESEARCH_LIMITS.sectionChars));
   if (coverage === 'selected' && (totalChars === undefined || !sections?.length)) throw new ValidationError('Selected source coverage requires section details.');
+  const publishedAt = item['publishedAt'] === undefined ? undefined : text(item['publishedAt'], 'Source publication date', MAX_DATE_CHARS);
+  if (publishedAt && !Number.isFinite(Date.parse(publishedAt))) throw new ValidationError('Invalid source publication date.');
   return { url: webUrl(item['url']), title: text(item['title'], 'Source title', MAX_SOURCE_TITLE_CHARS),
+    ...(item['byline'] !== undefined && { byline: text(item['byline'], 'Source byline', MAX_SOURCE_TITLE_CHARS) }),
+    ...(publishedAt && { publishedAt }),
     readAt: text(item['readAt'], 'Source read date', MAX_DATE_CHARS), reviewId: text(item['reviewId'], 'Source review', MAX_REFERENCE_CHARS),
     chars, summary: text(item['summary'], 'Source synthesis', MAX_SYNTHESIS_CHARS),
     excerpts: list(item['excerpts'], MAX_EXCERPTS, item => text(item, 'Verified excerpt', MAX_EXCERPT_CHARS)),
@@ -178,7 +185,7 @@ function failure(value: unknown): SourceFailure {
 export function parseResearchCheckpoint(value: unknown, input: ResearchInput): ResearchCheckpoint {
   const signature = contentSignature(input);
   if (value === undefined) return { version: CHECKPOINT_VERSION, signature, findings: [], publicQueriesChecked: false };
-  const saved = record(value, 'Research checkpoint');
+  const saved = { ...record(value, 'Research checkpoint') };
   if (saved['version'] !== CHECKPOINT_VERSION) throw new ConflictError('Iris source screening changed. Start a corrected research brief; earlier source-reading checkpoints remain saved.', 'RESEARCH_SCREENING_CHANGED');
   if (saved['signature'] !== signature) {
     throw new ConflictError('The research brief changed; its old evidence cannot be reused.', 'RESEARCH_BRIEF_CHANGED');
@@ -200,6 +207,27 @@ export function parseResearchCheckpoint(value: unknown, input: ResearchInput): R
     throw new ValidationError('The public query boundary was not checked.');
   }
   const checkpoint: ResearchCheckpoint = { version: CHECKPOINT_VERSION, signature, findings, publicQueriesChecked: saved['publicQueriesChecked'] };
+  // Earlier workers wrote a public-only report into the comparison fields before review.
+  // Only the exact empty-evidence shape can be recovered, and it must still pass review.
+  if (!input.compareInternally && saved['internalDraft'] !== undefined && saved['pendingReport'] === undefined
+    && Array.isArray(saved['internalEvidence']) && saved['internalEvidence'].length === 0 && saved['internalPasses'] === 1) {
+    if (saved['internalReason'] !== undefined) text(saved['internalReason'], 'Research review reason', MAX_REVIEW_REASON_CHARS);
+    saved['pendingReport'] = { draft: saved['internalDraft'], revised: saved['internalReason'] !== undefined };
+    delete saved['internalEvidence'];
+    delete saved['internalDraft'];
+    delete saved['internalPasses'];
+    delete saved['internalReason'];
+  }
+  if (saved['pendingReport'] !== undefined) {
+    const pending = record(saved['pendingReport'], 'Pending research report');
+    if (input.compareInternally || findings.length !== input.topics.length || saved['current'] !== undefined
+      || saved['searchCandidates'] !== undefined || saved['draft'] !== undefined || typeof pending['revised'] !== 'boolean'
+      || pending['revised'] && pending['feedback'] !== undefined) {
+      throw new ValidationError('Invalid public research report continuation.');
+    }
+    checkpoint.pendingReport = { draft: text(pending['draft'], 'Research report', MAX_REPORT_CHARS), revised: pending['revised'],
+      ...(pending['feedback'] !== undefined && { feedback: text(pending['feedback'], 'Research review feedback', MAX_REVIEW_REASON_CHARS) }) };
+  }
   if (saved['internalEvidence'] !== undefined) {
     if (!Array.isArray(saved['internalEvidence']) || !input.compareInternally) {
       throw new ValidationError('Invalid internal research continuation.');

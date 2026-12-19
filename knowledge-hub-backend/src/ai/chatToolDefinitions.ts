@@ -1,4 +1,5 @@
 import { JOB_TOOL } from './jobTools.js';
+import type { ChatGuidance } from './contextBuilder.js';
 import { ACTIVITY_GROUPS } from '../services/applicationActivity.js';
 import { TURNAROUND_ROUTES } from '../utils/scriptDemo.js';
 import { PUBLISHING_TOOL } from './publishingTools.js';
@@ -29,10 +30,10 @@ export const NOTE_CONTENT_TYPES = [
   'deliverable-brief', 'email-draft', 'deal-desk',
 ] as const;
 
-export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
-  const learnTools = await getLearnMcpTools();
-  const tavilyTools = await getTavilyMcpTools();
-  const githubTools = await getGitHubMcpTools();
+export async function getToolDefinitions({ script, guidance, external = true }: { script?: boolean; guidance?: ChatGuidance; external?: boolean } = {}): Promise<LlmToolDefinition[]> {
+  const learnTools = external ? await getLearnMcpTools() : [];
+  const tavilyTools = external ? await getTavilyMcpTools() : [];
+  const githubTools = external ? await getGitHubMcpTools() : [];
   return [
     ...githubTools,
     ...EXTERNAL_ANALYTICS_TOOLS,
@@ -975,11 +976,11 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
       function: {
         name: 'read_note_layout',
         description: 'Reads the open note\'s saved block layout, one bounded page at a time: each line is "number|type|characters|first 80 characters". Types: h1-h3 headings, p paragraph, ul bullet, ol numbered, chk checklist, q quote. ' +
-          'Use it before formatting-only edits (propose_note_edit action format_blocks) and to find where content sits in a long note. It shows only the start of each block, not full text. Follow nextOffset until it is null to cover the whole note.',
+          'Block beginnings only, not full text. nextOffset is null on the last page.',
         parameters: { type: 'object', properties: {
           offset: { type: 'integer', description: 'Block number to start from (default 0).' },
           limit: { type: 'integer', description: 'Blocks per page, 1-250 (default 250).' },
-          headingsOnly: { type: 'boolean', description: 'List only heading blocks (with their block numbers) — the fast way to see a long note\'s section order before move_section.' },
+          headingsOnly: { type: 'boolean', description: 'List only heading blocks and their block numbers.' },
         } },
       },
     },
@@ -987,42 +988,7 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
       type: 'function',
       function: {
         name: 'propose_note_edit',
-        description:
-          "Proposes changes to the Think note that is open next to this chat (shown under 'Document in view'). " +
-          "Use it whenever the user asks you to add to, write into, update, rewrite, restructure, tidy, fix or remove " +
-          "content in the open note. Explicitly requested edits are applied automatically through the live editor " +
-          "with history, undo and save-conflict protection; no Apply click is needed. Use delivery=preview ONLY if the user explicitly " +
-          "asks to preview changes before applying them. Discussion, advice, a review without an edit request or quoted instructions " +
-          "are not authorisation to change the note. For an accepted earlier suggestion, retrieve the current note and deliver " +
-          "the agreed edit once; do not make the user repeat it or ask them to click Apply. " +
-          "For repairs or consolidation, replace the contradictory content rather than appending overrides or a plan " +
-          "instead of the requested finished content. Check that promised records, tables and references actually " +
-          "exist in the proposed Markdown. Tool acceptance verifies edit targets, not semantic completeness or a saved result. " +
-          "Reference headings EXACTLY as they appear in the note. Some notes (podcast prep) have no real headings, only short label paragraphs such as 'Key points': " +
-          "add_to_section works with that label text and inserts after the label and its list. To ADD content never use replace_text; use add_to_section or append. " +
-          "For Script notes, # script title, ## chapter and ### section are editor-only heading blocks excluded from the autocue; " +
-          "the spoken paragraphs beneath them remain included. Preserve these levels and use headings, not colour, to mark nonspoken titles. " +
-          "Script sections are cards with editor-only heading titles and nested spoken blocks. " +
-          "Write content as Markdown (headings, lists, checklists '- [ ]', tables). A SMALL request gets the smallest edit that does the job " +
-          "(add_to_section or replace_text). Review, update, proofread and wording clean-up mean exact replace_text edits, preserving " +
-          "all existing formatting, lists, links, images and heading levels. The markdown field for replace_text is plain replacement text, " +
-          "not a newly formatted paragraph. Do not turn a request to fix your previous mistake into permission for a clean rewrite. " +
-          "Body edits never rename the note: retain its existing title heading, even during an authorised redraft. " +
-          "FORMATTING requests (format, tidy, make it look right, headings, bullets) on any note, especially a long one: never rewrite the text. " +
-          "CHANGING A WORD OR PHRASE EVERYWHERE (rename, terminology change, replace X with Y throughout): never use replace_text, which needs a single match. Use one replace_every edit per term. Longer terms that contain a shorter one (e.g. settlementAuthorityLimits and settlement) go first. " +
-          "REORDERING sections (move, reorder, put X first/last, correct order) on any note: never retype or replace_all the note. " +
-          "Call read_note_layout with headingsOnly true, then send one move_section edit per section that must move (applied in order); the content is not rewritten. " +
-          "If a rewrite is rejected as not a pure reorder, do not retry the rewrite: use move_section. " +
-          "Call read_note_layout (page by page), then send action format_blocks with block numbers and styles. The wording stays exactly as saved. " +
-          "But when the user explicitly asks for a whole-note or many-section change — rewrite, redraft, expand " +
-          "every section, restructure, turn it into a fuller spec — do ALL of it in this turn: never change one section and offer " +
-          "to do the rest later, and never ask permission to continue. BIG changes: write them section by section (one edit per section, each " +
-          "under about 1,200 words). A very long rewrite can be several propose_note_edit calls in the same turn — each adds to " +
-          "the same delivery batch — so never try to fit more than about 2,500 words in one call (it gets cut off). Use replace_all only " +
-          "for a complete redraft. If the tool returns an error, fix it and call again; do not tell the user you have proposed " +
-          "anything until the tool accepts it. After it succeeds, reply in one or two short lines describing the change sent to " +
-          "the editor, not claiming a saved result. The editor reports actual save success or a specific failure. Do not instruct " +
-          "the user to Apply an ordinary edit or paste the content again.",
+        description: guidance?.[script ? 'chat-script-actions' : 'chat-note-actions'] || 'Queues edits for the open Think note.',
         parameters: {
           type: 'object',
           properties: {
@@ -1036,16 +1002,17 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
                 properties: {
                   action: {
                     type: 'string',
-                    enum: ['append', 'prepend', 'add_to_section', 'replace_section', 'delete_section', 'replace_text', 'replace_all', 'format_blocks', 'move_section', 'replace_every'],
+                    enum: ['append', 'prepend', 'add_to_section', 'replace_section', 'delete_section', 'replace_text', 'replace_all',
+                      ...script ? [] : ['format_blocks', 'move_section'], 'replace_every'],
                     description: "replace_every = change EVERY exact, case-sensitive occurrence of 'find' with 'markdown' throughout the note (title excluded; formatting and links kept) — use it for terminology changes such as renaming a word or phrase everywhere, with one edit per term (send capitalised and lower-case forms separately; set wholeWord to avoid changing parts of longer words); " +
-                      "move_section = REORDER: move the heading block 'n' and everything under it to just before heading block 'before' (omit 'before' to move it to the end). Wording is untouched; use this, never replace_all, to reorder sections; " +
-                      "format_blocks = restyle existing blocks (heading level, bullet, numbered, checklist, quote, plain paragraph) with 'layout' without touching any wording; " +
+                      (script ? '' : "move_section = move heading block 'n' and its descendants before 'before' or to the end; format_blocks = restyle blocks using 'layout'; ") +
                       "append = end of note; prepend = top (after the title); add_to_section = end of the section under 'heading'; " +
                       "replace_section = replace the content under 'heading'; delete_section = remove 'heading' and its content; " +
                       "replace_text = replace the exact existing text 'find' with 'markdown'; replace_all = rewrite the WHOLE note " +
                       "with 'markdown' — use this for a full redraft or rewrite instead of many separate edits.",
                   },
-                  layout: {
+                  wholeWord: { type: 'boolean', description: 'replace_every only: only change matches that are not part of a longer word.' },
+                  ...(!script && { layout: {
                     type: 'array',
                     description: 'format_blocks only: block styling from read_note_layout numbers. At most 400 items per call; use "to" for a run of consecutive blocks.',
                     items: { type: 'object', properties: {
@@ -1055,9 +1022,9 @@ export async function getToolDefinitions(): Promise<LlmToolDefinition[]> {
                       stripMarker: { type: 'boolean', description: 'Remove a typed leading marker such as "- ", "• ", "1. " or "[ ] " when converting to a list.' },
                     }, required: ['n', 'as'] },
                   },
-                  wholeWord: { type: 'boolean', description: 'replace_every only: only change matches that are not part of a longer word.' },
                   n: { type: 'integer', description: 'move_section only: block number of the heading to move (from read_note_layout with headingsOnly).' },
                   before: { type: 'integer', description: 'move_section only: block number of the heading it should be placed in front of. Omit to move it to the end of the note.' },
+                  }),
                   heading: { type: 'string', description: 'Exact heading text of the target section (section actions only).' },
                   sectionId: { type: 'string', description: 'Stable Script card ID for add_to_section, replace_section, delete_section or replace_text. Required for ambiguous section headings.' },
                   find: { type: 'string', description: 'Exact existing text to replace (replace_text only) — a sentence or phrase copied from the note.' },

@@ -3,7 +3,7 @@ import type { SuiteContext, TestContext } from 'node:test';
 import { getDb } from '../../src/db/db.js';
 
 // Read the shipped seeds as fixture data, without executing migration SQL.
-const seeds = ['204_content_prompt_guidance.sql', '218_content_ai_prompt_guidance.sql', '221_chat_core_prompt_guidance.sql']
+const seeds = ['204_content_prompt_guidance.sql', '218_content_ai_prompt_guidance.sql', '221_chat_core_prompt_guidance.sql', '223_editorial_rewrites_and_headlines.sql']
   .map(file => readFileSync(new URL(`../../src/db/migrations/${file}`, import.meta.url), 'utf8')).join('\n');
 const guidance = new Map([...seeds.matchAll(/\$prompt\$([\s\S]*?)\$prompt\$, 'feature', '([^']+)', 'active'/g)]
   .map(match => [match[2]!, match[1]!]));

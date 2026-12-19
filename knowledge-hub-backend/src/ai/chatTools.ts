@@ -142,7 +142,7 @@ const STEERING_CONFIRMATION = 'Review the memory confirmation card in this chat.
 export { getToolDefinitions } from './chatToolDefinitions.js';
 
 /** The open note's saved BlockNote blocks (for checking proposed edits), or null if unavailable. */
-export async function loadNoteBlocks(db: Pool, noteId: string, excludedIds?: ReadonlySet<string>): Promise<{ blocks: Array<Record<string, unknown>>; script: boolean; revision: number } | null> {
+export async function loadNoteBlocks(db: Pool, noteId: string, excludedIds?: ReadonlySet<string>): Promise<{ blocks: Array<Record<string, unknown>>; script: boolean; revision: number; editorialType?: 'newsletter' | 'blog' } | null> {
   try {
     const { rows } = await db.query<{ content: unknown; revision: number }>(
       `SELECT content, revision FROM notes WHERE id::text = $1 AND status = 'active'`, [noteId]);
@@ -158,7 +158,9 @@ export async function loadNoteBlocks(db: Pool, noteId: string, excludedIds?: Rea
     const resolved = await resolveBlockLinks(db, blocks, 'review', excludedIds);
     if (!resolved.every((block): block is Record<string, unknown> =>
       !!block && typeof block === 'object' && !Array.isArray(block))) return null;
-    return { blocks: resolved, revision: row.revision, script: 'contentType' in content && content.contentType === 'script' };
+    const type = 'contentType' in content ? content.contentType : undefined;
+    return { blocks: resolved, revision: row.revision, script: type === 'script',
+      ...((type === 'newsletter' || type === 'blog') && { editorialType: type }) };
   } catch (error) {
     console.error('[chat] Could not read the saved note for editing:', error instanceof Error ? error.name : 'unknown');
     return null;
@@ -205,6 +207,7 @@ export async function executeToolCall(
     taskStatusChanges?: TaskStatusProposal[];
     allowStructuralNoteEdits?: boolean | undefined;
     allowFullNoteRewrite?: boolean | undefined;
+    editorialRevision?: number;
     allowDeleteScriptSection?: boolean | undefined;
     noteEditState?: NoteEditTurnState;
     scriptDuration?: ScriptDuration | null | undefined;
@@ -649,7 +652,7 @@ export async function executeToolCall(
       if (typeof query !== 'string' || query.trim() === '') return { error: 'Provide a few words from the earlier conversation.' };
       const limit = typeof args['limit'] === 'number' && Number.isFinite(args['limit'])
         ? Math.min(Math.max(Math.round(args['limit']), 1), PAST_CHAT_SEARCH_MAX_LIMIT) : PAST_CHAT_SEARCH_DEFAULT_LIMIT;
-      const chats = await searchPastChats(db, query, turn.sessionId, limit);
+      const chats = await searchPastChats(db, query, turn.sessionId, limit, turn.excludedIds);
       return chats.length === 0
         ? { chats: [], note: 'No saved chat matched. Try different or fewer distinctive words before telling the user it does not exist.' }
         : { chats, note: 'Links open the chat in Athena on any device. Use read_past_chat to read one before summarising it.' };
@@ -658,8 +661,9 @@ export async function executeToolCall(
       const id = args['sessionId'];
       if (typeof id !== 'string' || id.trim() === '') return { error: 'Provide a sessionId from search_past_chats.' };
       const query = typeof args['query'] === 'string' ? args['query'].trim() : undefined;
-      const chat = await readPastChat(db, id.trim(), PAST_CHAT_READ_DEFAULT_MESSAGES, query);
-      return chat === null ? { error: 'No saved chat with that id.' } : { ...chat, href: `/chat?session=${encodeURIComponent(id.trim())}` };
+      const sessionId = id.trim().toLowerCase();
+      const chat = await readPastChat(db, sessionId, PAST_CHAT_READ_DEFAULT_MESSAGES, query, turn.excludedIds);
+      return chat === null ? { error: 'No saved chat with that id.' } : { ...chat, href: `/chat?session=${encodeURIComponent(sessionId)}` };
     }
     case 'get_project_details': {
       const id = contextualArgs['projectId'];
@@ -1174,7 +1178,7 @@ export async function executeToolCall(
         ...(names && { nameSuggestions: 'candidates' in names ? { ...names, candidates: names.candidates.slice(offset, offset + limit),
           ...(names.attendees && { attendees: names.attendees.slice(offset, offset + limit), attendeeTotal: names.attendees.length }),
           total: names.candidates.length, existing: names.existing.slice(offset, offset + limit), existingTotal: names.existing.length } : names }),
-        note: 'Saved layout only: numbers identify blocks for format_blocks and move_section. Pending unsaved editor changes are not included.' };
+        note: 'Saved layout only. Pending unsaved editor changes are not included.' };
     }
     case 'propose_note_edit': {
       if (turn.noteEdits?.some(edit => edit.action === 'set_script_visuals'
@@ -1191,7 +1195,7 @@ export async function executeToolCall(
         return { error: 'A full rewrite of this note was already rejected twice in this turn. Do not retry it.' };
       }
       if (edits.some(edit => edit.action === 'replace_all') && !turn.allowFullNoteRewrite) {
-        return { error: 'This request is not permission to rewrite or reformat the whole note. No edits were queued. Use a targeted edit for the requested section or wording.' };
+        return { code: 'NOTE_REWRITE_SCOPE', error: 'This request is not permission to rewrite or reformat the whole note. No edits were queued. Use a targeted edit for the requested section or wording.' };
       }
       if (edits.length === 0) return { error: `No valid edits: ${problems.join('; ') || 'edits array was empty'}` };
       const editMode = args['editMode'] ?? 'preserve_formatting';
@@ -1207,6 +1211,9 @@ export async function executeToolCall(
       // Check every edit against the note as saved, so Apply can't fail on a heading or phrase that isn't there.
       const saved = await loadNoteBlocks(db, turn.noteId, turn.excludedIds);
       if (saved === null) return { error: 'The current saved note could not be loaded. No edits were queued; restore access before retrying.' };
+      if (turn.editorialRevision !== undefined && saved.revision !== turn.editorialRevision) {
+        return { code: 'NOTE_REVISION_CHANGED', error: 'The saved note changed while the draft was being prepared. No edits were queued.' };
+      }
       let projection: ReturnType<typeof projectScriptEdits> | undefined;
       if (saved !== null) {
         if (saved.script && edits.some(edit => edit.action === 'delete_section')
@@ -1217,13 +1224,11 @@ export async function executeToolCall(
           return { error: 'Script sections cannot be formatted or reordered through this edit tool. Reorder or format them in the Script editor; no edits were queued.' };
         }
         if (edits.some(edit => edit.action === 'format_blocks')) {
-          if (saved.script) return { error: 'Script notes are formatted with the script editor, not format_blocks. No edits were queued.' };
           const resolution = resolveFormatEdits(edits, saved.blocks);
           if (resolution.problems.length > 0) return { error: `No edits proposed: ${resolution.problems.join('; ')}. Use block numbers from read_note_layout.` };
           edits.splice(0, edits.length, ...resolution.edits);
         }
         if (edits.some(edit => edit.action === 'move_section')) {
-          if (saved.script) return { error: 'Script notes are reordered with the script editor, not move_section. No edits were queued.' };
           const resolution = resolveMoveEdits(edits, saved.blocks);
           if (resolution.problems.length > 0) return { error: `No edits proposed: ${resolution.problems.join('; ')}.` };
           edits.splice(0, edits.length, ...resolution.edits);

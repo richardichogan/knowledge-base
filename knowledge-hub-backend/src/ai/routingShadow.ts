@@ -1,6 +1,7 @@
 import { env } from '../config/env.js';
 import type { ChatPageContext, ConversationMessage } from '../types/aiContext.js';
 import { deferredTurnTraceRecorder } from './turnTrace.js';
+import { continuesConversation } from './dialoguePolicy.js';
 
 const ROUTING_METRICS = { historyMessages: 4, percentScale: 100 };
 
@@ -15,7 +16,7 @@ const PREDICT_THRESHOLD = 0.5;
 /** Confidence above which a turn is moved to the background straight away. */
 const LONG_TASK_THRESHOLD = 0.7;
 const TOPIC_SHIFT_THRESHOLD = 0.5;
-const UNRELATED_PAGE_THRESHOLD = 0.9;
+const HIGH_CONFIDENCE_THRESHOLD = 0.9;
 const MESSAGE_CHARS = 1_500;
 const HISTORY_CHARS = 500;
 
@@ -195,7 +196,9 @@ function shadowQuestions(): Record<string, unknown> {
 
 interface DecisionAnswer { noul?: number; choice?: string; confidence?: number }
 
-export function topicShiftInstruction(score: unknown): string {
+export function topicShiftInstruction(score: unknown, message = ''): string {
+  // A status check or a return to the brief is not a new topic just because the task changed.
+  if (typeof score === 'number' && score < HIGH_CONFIDENCE_THRESHOLD && continuesConversation(message)) return '';
   return typeof score === 'number' && Number.isFinite(score) && score >= TOPIC_SHIFT_THRESHOLD && score <= 1
     ? 'Decision-1 identified a new topic. Earlier conversation is outside the active context for this turn. Answer the latest request on its own terms; do not inherit an earlier task, deliverable, source selection or framing. Retrieve earlier exchanges with the past-chat tools only when the user explicitly refers back to them. The saved conversation has not been deleted.'
     : '';
@@ -236,23 +239,24 @@ export async function startRoutingShadow(input: ShadowInput): Promise<RoutingPre
     const mode = body.answers['turn_mode'];
     const editorial = body.answers['editorial_exchange']?.noul;
     const topicShift = body.answers['topic_shift']?.noul;
+    const boundary = input.history.length ? topicShiftInstruction(topicShift, input.userMessage) : '';
     const pageScore = body.answers['page_unrelated']?.noul;
     const pageUnrelated = input.pageContext !== undefined && typeof pageScore === 'number'
-      && Number.isFinite(pageScore) && pageScore >= UNRELATED_PAGE_THRESHOLD && pageScore <= 1;
+      && Number.isFinite(pageScore) && pageScore >= HIGH_CONFIDENCE_THRESHOLD && pageScore <= 1;
     const workstreamScore = body.answers['workstream_unrelated']?.noul;
     const workstreamUnrelated = input.workstream !== undefined && typeof workstreamScore === 'number'
-      && Number.isFinite(workstreamScore) && workstreamScore >= UNRELATED_PAGE_THRESHOLD && workstreamScore <= 1;
+      && Number.isFinite(workstreamScore) && workstreamScore >= HIGH_CONFIDENCE_THRESHOLD && workstreamScore <= 1;
     await record?.('routing.shadow', {
       version: SHADOW_VERSION, model: body.model ?? env.DECISION1_DEPLOYMENT, status: 'ok', latencyMs: Date.now() - startedAt, threshold: PREDICT_THRESHOLD,
-      topicShiftThreshold: TOPIC_SHIFT_THRESHOLD,
+      topicShiftThreshold: TOPIC_SHIFT_THRESHOLD, topicChanged: !!boundary,
       families, authorisesEdit: Number(body.answers['authorises_edit']?.noul ?? 0), topicShift, pageUnrelated, pageScore, workstreamUnrelated, workstreamScore,
       longTask, turnMode: mode?.choice ?? null, turnModeConfidence: mode?.confidence ?? null, usage: body.usage ?? null,
     });
-    return { topicShift: input.history.length ? topicShiftInstruction(topicShift) : '',
+    return { topicShift: boundary,
       confidentTopicShift: input.history.length > 0 && typeof topicShift === 'number' && Number.isFinite(topicShift)
-        && topicShift >= UNRELATED_PAGE_THRESHOLD && topicShift <= 1,
+        && topicShift >= HIGH_CONFIDENCE_THRESHOLD && topicShift <= 1,
       confidentTopicContinuity: input.history.length > 0 && typeof topicShift === 'number' && Number.isFinite(topicShift)
-        && topicShift >= 0 && topicShift <= 1 && 1 - topicShift >= UNRELATED_PAGE_THRESHOLD,
+        && topicShift >= 0 && topicShift <= 1 && 1 - topicShift >= HIGH_CONFIDENCE_THRESHOLD,
       pageUnrelated, workstreamUnrelated,
       ...(typeof editorial === 'number' && Number.isFinite(editorial) && { editorialExchange: editorial >= PREDICT_THRESHOLD }),
       ...(input.workstream ? { workstreamId: input.workstream.id, workstreamName: input.workstream.name } : {}) };

@@ -3,7 +3,7 @@ import { test, mock } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 import { Pool } from 'pg';
-import { websiteArticle, websiteCandidates, readWebsite, readSourcePage } from '../src/integrations/discovery/websiteReader.js';
+import { articleAttribution, websiteArticle, websiteCandidates, readWebsite, readSourcePage } from '../src/integrations/discovery/websiteReader.js';
 import { readDiscoverySource } from '../src/integrations/discovery/sourceReader.js';
 import { addDiscoverySource, recentDiscoveryArticles } from '../src/integrations/discovery/feedSync.js';
 import { getDiscoverSources, inspectDiscoverFeed } from '../src/ai/discoveryContext.js';
@@ -46,6 +46,17 @@ test('publication metadata is article-specific, never a modified, unrelated or r
   assert.equal(websiteArticle(schema({ '@type': 'BlogPosting', url: '/different', datePublished: '2026-10-29' }), listingUrl, 'Page'), null);
   assert.equal(websiteArticle(schema({ '@type': 'BlogPosting', dateModified: '2026-10-29' }), listingUrl, 'Page'), null);
   assert.equal(websiteArticle(schema({ '@graph': [{ '@type': 'BlogPosting', datePublished: '2026-10-28' }] }), listingUrl, 'Page')?.publishedAt?.toISOString(), '2026-10-28T00:00:00.000Z');
+});
+
+test('research attribution uses the matching article and never promotes modification dates or unrelated bylines', () => {
+  const source = (url: string) => `<script type="application/ld+json">${JSON.stringify({
+    '@type': 'Article', url, author: [{ name: 'Research team' }, { name: 'Editorial team' }],
+    datePublished: '2026-10-27', dateModified: '2026-10-28',
+  })}</script>`;
+  assert.deepEqual(articleAttribution(source(listingUrl) + source('/different'), listingUrl),
+    { byline: 'Research team, Editorial team', publishedAt: '2026-10-27T00:00:00.000Z' });
+  assert.deepEqual(articleAttribution(source('/different') + '<meta property="article:modified_time" content="2026-10-29">', listingUrl), {});
+  assert.deepEqual(articleAttribution('<meta name="author" content="Smith &amp; Jones">', listingUrl), { byline: 'Smith & Jones' });
 });
 
 test('website checks return dated articles and visible undated, partial failure and bounded-coverage warnings', async () => {

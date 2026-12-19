@@ -1,12 +1,14 @@
+import type { QueryClient } from '@tanstack/react-query';
 import { api } from '../services/api';
 import { noteDraftIdentity } from '../services/auth';
 import { requireApiData } from '../services/apiError';
 import { ENTITY_LINK_TYPES, type EntityLinkType } from './entityLinks';
 
 const titles = new Map<string, string>();
-let epoch = noteDraftIdentity.epoch();
+let labelSession: string | undefined;
 function key(type: EntityLinkType, id: string): string {
-  if (epoch !== noteDraftIdentity.epoch()) { titles.clear(); epoch = noteDraftIdentity.epoch(); }
+  const session = noteDraftIdentity.snapshot();
+  if (labelSession !== session) { titles.clear(); labelSession = session; }
   return `${type}:${id}`;
 }
 
@@ -48,8 +50,23 @@ export function inlineText(value: unknown): string {
   return item.text ?? inlineText(item.content);
 }
 
-/** Exports can be invoked before a renderer has looked up its references. */
-export async function prepareEntityLinkExport(blocks: unknown): Promise<void> {
+export function entityLinkQuery(type: EntityLinkType, id: string) {
+  const session = noteDraftIdentity.snapshot();
+  return {
+    queryKey: ['entity-link', type, id, session],
+    queryFn: async () => {
+      const target = requireApiData(await api.getLinkTargets('', type, id))[0] ?? null;
+      if (session !== noteDraftIdentity.snapshot()) throw new Error('The link lookup session changed.');
+      setLinkLabel(type, id, target?.title);
+      return target;
+    },
+    staleTime: 15_000,
+    retry: 1,
+  };
+}
+
+/** Athena context can share the editor's queries. Explicit exports and edits always read fresh labels. */
+export async function prepareEntityLinkExport(blocks: unknown, client?: QueryClient): Promise<void> {
   const refs = new Map<string, { type: EntityLinkType; id: string }>();
   const walk = (value: unknown): void => {
     if (Array.isArray(value)) { value.forEach(walk); return; }
@@ -65,7 +82,8 @@ export async function prepareEntityLinkExport(blocks: unknown): Promise<void> {
   };
   walk(blocks);
   await Promise.all([...refs.values()].map(async ({ type, id }) => {
-    const targets = requireApiData(await api.getLinkTargets('', type, id));
-    setLinkLabel(type, id, targets[0]?.title);
+    const query = entityLinkQuery(type, id);
+    if (client) await client.fetchQuery(query);
+    else await query.queryFn();
   }));
 }

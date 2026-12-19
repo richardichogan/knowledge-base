@@ -1,6 +1,8 @@
 import type { PromptGuidanceDefinition } from './types.js';
 
 export const OPERATIONS_PROMPTS = [
+  { id: 'outcome-eval-judge', name: 'Isolated Athena evaluations: independent outcome review', agent: 'momus', defaultGuidance: '' },
+  { id: 'outcome-eval-improver', name: 'Isolated Athena evaluations: candidate guidance', agent: 'athena', defaultGuidance: '' },
   { id: 'plan-review-instructions', name: 'Weekly plan review criteria', agent: 'athena', defaultGuidance: '' },
   { id: 'meeting-transcript-summary', name: 'Meeting transcript summary', agent: 'athena', defaultGuidance: '' },
   { id: 'script-visual-image-style', name: 'Script visual illustration style', agent: 'ariadne', defaultGuidance: '' },
