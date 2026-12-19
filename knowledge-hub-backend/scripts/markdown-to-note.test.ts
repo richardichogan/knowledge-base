@@ -5,6 +5,32 @@ import { imagineTemplate as IMAGINE_DEMO_BRIEF_TEMPLATE } from './skill-test-fix
 import { checkEditsAgainstNote, countReplaceEvery, projectedNoteMarkdown, validateNoteEdits } from '../src/ai/noteEdits.js';
 import { checkScriptLength, parseScriptDuration } from '../src/ai/scriptLength.js';
 import { blocksToTextWithImages } from '../src/utils/noteContent.js';
+import { scriptSectionMarkdown, spokenScriptSections } from '../src/utils/scriptNoteContent.js';
+
+test('a whole-note replacement is reviewed with the note title the editor keeps, never a duplicate of it', () => {
+  const blocks = [{ type: 'heading', props: { level: 1 }, content: [{ text: 'Plan' }] },
+    { type: 'paragraph', content: [{ text: 'Old body.' }] }];
+  for (const markdown of ['New body.', '# Plan\n\nNew body.', 'Plan\n\nNew body.', '## Plan\n\nNew body.', '**Plan**\n\nNew body.']) {
+    const { edits } = validateNoteEdits([{ action: 'replace_all', markdown }]);
+    assert.equal(projectedNoteMarkdown(edits, blocks), '# Plan\n\nNew body.', markdown);
+  }
+});
+
+test('a script written with numbered or bold section titles becomes one section card per title', () => {
+  const sections = '## Opening\nSpeak.\n\n## Close\nEnd.';
+  assert.equal(scriptSectionMarkdown('1. Opening\nSpeak.\n\n2. Close\nEnd.'), sections);
+  assert.equal(scriptSectionMarkdown('**Opening**\nSpeak.\n\n**Close:**\nEnd.'), sections);
+  for (const unchanged of [sections, 'Steps:\n1. Open the app\n2. Sign in', '1. Opening\nSpeak.\n\n3. Close\nEnd.']) {
+    assert.equal(scriptSectionMarkdown(unchanged), unchanged);
+  }
+});
+
+test('a new Script counts only headed sections that carry spoken text, never its title or a heading-only divider', () => {
+  assert.equal(spokenScriptSections('# Pilot\n\n## Opening\n\nThe pilot ran for 6 weeks and cut errors by 30%.'), 1);
+  assert.equal(spokenScriptSections('## Opening\n\nSpeak.\n\n## Part two\n\n## Close\n\nEnd.'), 2);
+  assert.equal(spokenScriptSections('# Pilot\n\nIntro text.\n\n```\n## not a heading\ncode\n```'), 0);
+  assert.equal(spokenScriptSections('# Opening\n\nSpeak.\n\n# Close\n\nEnd.'), 1);
+});
 
 test('reviewed whole-word changes agree with the proposal and protect the title', () => {
   const blocks = [{ type: 'heading', props: { level: 1 }, content: [{ text: 'Plan' }] },
@@ -12,6 +38,16 @@ test('reviewed whole-word changes agree with the proposal and protect the title'
   const { edits } = validateNoteEdits([{ action: 'replace_every', find: 'Plan', markdown: 'Work', wholeWord: true }]);
   assert.deepEqual(countReplaceEvery(edits, blocks), [{ find: 'Plan', count: 2 }]);
   assert.equal(projectedNoteMarkdown(edits, blocks), '# Plan\n\nWork, Planning, Plan_1, Work.');
+});
+
+test('a reviewed table edit shows the table and changes only the cell holding the text', () => {
+  const cell = (text: string) => ({ type: 'tableCell', content: [{ type: 'text', text }] });
+  const blocks = [{ type: 'heading', props: { level: 1 }, content: [{ text: 'Prep' }] },
+    { type: 'table', content: { type: 'tableContent', headerRows: 1, rows: [
+      { cells: [cell('Guest'), cell('Status')] }, { cells: [cell('Ana'), cell('Pending')] }, { cells: [cell('Ben'), cell('Pending')] }] } }];
+  const { edits } = validateNoteEdits([{ action: 'replace_text', find: 'Pending', markdown: 'Confirmed' }]);
+  assert.equal(projectedNoteMarkdown(edits, blocks),
+    '# Prep\n\n| Guest | Status |\n| --- | --- |\n| Ana | Confirmed |\n| Ben | Pending |');
 });
 
 test('a malformed range cannot silently turn a formatting request into a partial edit', () => {

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
-import { evidence, learningExplanation, parseQuestion, sourcePassages, type LearningSource } from '../src/learning/contracts.js';
+import { evidence, evidenceView, learningExplanation, parseQuestion, reviewInput, sourcePassages, type LearningSource } from '../src/learning/contracts.js';
 import { learningSourceHash, officialDocumentationUrl, LEARNING_TOPICS, learningTopicId } from '../src/learning/sources.js';
 import { learningProgress, learningTopicHistory, planLearningQuestions, type TopicProgress } from '../src/learning/progress.js';
 import { learningDailyDate } from '../src/learning/schedule.js';
@@ -40,6 +40,15 @@ test('numbered learning passages cover the full source without fabricated text',
   assert.deepEqual(passages.map(p => p.id), passages.map((_, index) => index));
   assert.equal(passages.map(p => p.text).join(' ').trim(), original.trim());
   for (const passage of passages) assert.ok(original.includes(passage.text));
+});
+test('learning reviewers receive the numbered passages and the passage ID behind every saved quotation', () => {
+  const question = parseQuestion(candidate, [source], 'strategy', 'practitioner', 'GitHub');
+  const view = reviewInput(question) as { sources: { passages: { id: number; text: string }[] }[]; evidence: { source: number; passage: number; quote: string }[]; options: { evidence: { passage: number }[] }[] };
+  assert.deepEqual(view.evidence, [{ source: 0, passage: 0, quote: source.text }]);
+  const [ref] = view.evidence;
+  assert.equal(view.sources[0]?.passages[ref?.passage ?? -1]?.text, ref?.quote);
+  assert.ok(view.options.every(option => option.evidence.every(ref => ref.passage === 0)));
+  assert.deepEqual(evidenceView([{ source: 0, quote: 'Not copied from the source.' }], [source]), [{ source: 0, passage: -1, quote: 'Not copied from the source.' }]);
 });
 test('learner explanations cannot leak internal answer indices or ambiguous positional labels', () => {
   for (const explanation of ['Option 2 is correct.', 'Answer 0 follows the guidance.', 'Choice B is correct.',

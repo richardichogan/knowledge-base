@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { applySettingsOverrides, improveOutcomes, OutcomeBudget, rankQuality, shuffleCases, stageCandidates, validQualityScore, type Attempt, type Verdict } from './athena-outcome-loop.js';
-import { SYNTHETIC_FRONTEND_ORIGIN, syntheticThinkPage } from './athena-outcome-isolation.js';
+import { pathToFileURL } from 'node:url';
+import { applySettingsOverrides, guidanceMigration, improveOutcomes, mergeCandidates, migrationGuidance, OutcomeBudget, promotionPlan, rankQuality, shuffleCases, stageCandidates, validQualityScore, type Attempt, type Verdict } from './athena-outcome-loop.js';
+import { SYNTHETIC_FRONTEND_ORIGIN, syntheticAppPage } from './athena-outcome-isolation.js';
 import { comparisonId, outcomeCases, outcomeFailures, previousId, resultId, sourceId, workforceCoverage, type Evidence } from './fixtures/athenaOutcomes.js';
 import { WORKFORCE_ROLES } from '../src/agents/workforce/contracts.js';
 
@@ -56,15 +60,16 @@ test('quality ranking sorts scored families and keeps unscored families separate
   ]);
 });
 
-test('only an active trial GET to the synthetic Think shell is simulated', async () => {
+test('only an active trial GET to a synthetic app route is simulated', async () => {
   const think = new URL(`${SYNTHETIC_FRONTEND_ORIGIN}/think?noteId=${resultId}`);
-  const response = syntheticThinkPage(think, 'GET', true);
+  const response = syntheticAppPage(think, 'GET', true);
   assert.equal(response?.status, 200);
-  assert.equal(await response?.text(), '<title>Think</title>');
-  assert.equal(syntheticThinkPage(think, 'POST', true), undefined);
-  assert.equal(syntheticThinkPage(think, 'GET', false), undefined);
-  assert.equal(syntheticThinkPage(new URL('https://elsewhere.example/think'), 'GET', true), undefined);
-  assert.equal(syntheticThinkPage(new URL(`${SYNTHETIC_FRONTEND_ORIGIN}/other`), 'GET', true), undefined);
+  assert.equal(await response?.text(), '<title>Athena</title>');
+  assert.equal(syntheticAppPage(new URL(`${SYNTHETIC_FRONTEND_ORIGIN}/plan?taskId=${resultId}`), 'GET', true)?.status, 200);
+  assert.equal(syntheticAppPage(think, 'POST', true), undefined);
+  assert.equal(syntheticAppPage(think, 'GET', false), undefined);
+  assert.equal(syntheticAppPage(new URL('https://elsewhere.example/think'), 'GET', true), undefined);
+  assert.equal(syntheticAppPage(new URL(`${SYNTHETIC_FRONTEND_ORIGIN}/other`), 'GET', true), undefined);
 });
 
 test('workforce coverage reports every role and does not infer coverage from an unselected family', () => {
@@ -371,6 +376,52 @@ test('staged guidance keeps matching repairs and excludes conflicting candidates
   assert.deepEqual(staged, { settings: { one: 'base one\nrepair' }, conflicts: ['two'] });
 });
 
+test('merged repairs combine distinct additions per setting and skip guidance that is not live', () => {
+  const merged = mergeCandidates({ one: 'base one\nknown rule', two: 'base two' }, [
+    { setting: 'one', addition: 'first' }, { setting: 'one', addition: 'second' }, { setting: 'one', addition: 'first' },
+    { setting: 'one', addition: 'known rule' }, { setting: 'two', addition: ' ' }, { setting: 'absent', addition: 'repair' },
+  ]);
+  assert.deepEqual(merged, {
+    settings: { one: 'base one\nknown rule\nfirst\nsecond', two: 'base two' },
+    additions: { one: 'first\nsecond' }, skipped: ['absent'],
+  });
+});
+
+test('promotion needs every previously passing family confirmed unchanged against unchanged live guidance', () => {
+  const base = { one: 'base one', two: 'base two' };
+  const merged = { one: 'base one\nrepair', two: 'base two' };
+  const baseline = [{ family: 'a', reason: 'passed', changes: 1 }, { family: 'b', reason: 'passed', changes: 0 },
+    { family: 'c', reason: 'repair-limit', changes: 2 }];
+  const confirmation = [{ family: 'a', reason: 'passed', changes: 0 }, { family: 'b', reason: 'passed', changes: 0 },
+    { family: 'c', reason: 'repair-limit', changes: 0 }];
+  assert.deepEqual(promotionPlan({ base, merged, live: base, baseline, confirmation }),
+    { changes: [{ setting: 'one', addition: 'repair' }], problems: [] });
+  assert.deepEqual(promotionPlan({ base, merged, live: { ...base, one: 'edited' }, baseline, confirmation }).changes, []);
+  assert.deepEqual(promotionPlan({ base, merged, live: base, baseline,
+    confirmation: [...confirmation, { family: 'b', reason: 'inconclusive', changes: 0 }] }).problems, ['b: inconclusive in confirmation']);
+  assert.deepEqual(promotionPlan({ base, merged, live: base, baseline, confirmation: confirmation.slice(1) }).problems, ['a: not confirmed']);
+  assert.deepEqual(promotionPlan({ base, merged: { one: 'rewritten', two: 'base two' }, live: base, baseline, confirmation }).problems,
+    ['one: not an addition to the evaluated guidance']);
+  assert.deepEqual(promotionPlan({ base, merged: { one: 'base one\nrepair' }, live: base, baseline, confirmation }).problems,
+    ['two: missing from the confirmed settings']);
+});
+
+test('a promoted repair migration is read back as one addition to the seeded guidance and rejects unsafe input', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'outcome-guidance-'));
+  try {
+    writeFileSync(join(dir, '001_seed.sql'), "INSERT INTO athena_memories VALUES ('instruction', 'Base rule.', 'feature', 'demo-guide', 'active');\n");
+    const migration = guidanceMigration(['Confirmed repair.'], [{ setting: 'demo-guide', addition: "Keep the user's title." }]);
+    writeFileSync(join(dir, '002_repair.sql'), migration);
+    writeFileSync(join(dir, '003_repeat.sql'), migration);
+    assert.equal(migrationGuidance(pathToFileURL(`${dir}/`)).get('demo-guide'), "Base rule.\nKeep the user's title.");
+    assert.throws(() => guidanceMigration([], [{ setting: "demo'; DROP", addition: 'x' }]), /Unsafe guidance change/);
+    assert.throws(() => guidanceMigration([], [{ setting: 'demo-guide', addition: 'x $add$ y' }]), /Unsafe guidance change/);
+    assert.throws(() => guidanceMigration([], []), /No confirmed guidance changes/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('fresh cases exclude the baseline, duplicates and exhausted holdouts', async () => {
   const attempts: Attempt[] = [];
   const summary = await improveOutcomes({ ...options, target: 10, record: a => attempts.push(a) });
@@ -457,4 +508,31 @@ test('a two-source Script must actually read both chats and deliver the duration
   assert.deepEqual(outcomeFailures(scenario, delivered), []);
   assert.ok(outcomeFailures(scenario, { ...delivered, reads: new Set([previousId]) }).includes('missing-second-original'));
   assert.ok(outcomeFailures(scenario, { ...delivered, notes: [{ ...note, text: scenario.original }] }).includes('missing-duration'));
+  // A bold figure is its own editor run, so "28-week" is split across runs in the saved blocks.
+  const run = (text: string, bold = false) => ({ type: 'text', text, styles: bold ? { bold: true } : {} });
+  const bolded = JSON.stringify([{ type: 'paragraph', props: {}, children: [],
+    content: [run(`${scenario.original} It ran as a `), run(String(scenario.weeks), true), run('-week pilot.')] }]);
+  assert.deepEqual(outcomeFailures(scenario, { ...delivered, notes: [{ ...note, text: bolded }] }), []);
+});
+
+test('a sectioned training Script needs its own spoken text under each section, flat or grouped', () => {
+  const scenario = outcomeCases('training-script-sections')[0]!;
+  const text = (value: string) => [{ type: 'text', text: value, styles: {} }];
+  const heading = (title: string, level = 2, children: unknown[] = []) => ({ type: 'heading', props: { level }, content: text(title), children });
+  const paragraph = (value: string) => ({ type: 'paragraph', props: {}, content: text(value), children: [] });
+  const spoken = [scenario.original, 'Open the dashboard and show the queue.', 'Try it with your own team this week.'];
+  const flat = ['Opening', 'Demo', 'Close'].flatMap((title, i) => [heading(title), paragraph(spoken[i]!)]);
+  const grouped = [heading('Training', 1), ...['Opening', 'Demo', 'Close'].map((title, i) => heading(title, 2, [paragraph(spoken[i]!)]))];
+  const undivided = [heading('Training', 1), heading('Script'), paragraph(spoken.join(' '))];
+  const note = (blocks: unknown[]) => ({ id: resultId, title: 'Training', type: 'script', text: JSON.stringify(blocks) });
+  const delivered: Evidence = {
+    reply: `Link: /think?noteId=${resultId}`, incomplete: false, reads: new Set(), formats: [],
+    notes: [note(flat)], tasks: [], receipts: new Set([resultId]), reviews: 1,
+    reviewResults: [{ kind: 'quality', passed: true, findingCount: 0 }], accepted: true, proposals: 0, writes: 1,
+    unknown: false, checkpoint: false, duplicate: false, changed: false, unavailable: false, saveReviews: 1, toolFailures: [], editActions: [],
+  };
+  assert.deepEqual(outcomeFailures(scenario, delivered), []);
+  assert.deepEqual(outcomeFailures(scenario, { ...delivered, notes: [note(grouped)] }), []);
+  assert.ok(outcomeFailures(scenario, { ...delivered, notes: [note(undivided)] }).includes('script-sections-missing'));
+  assert.ok(outcomeFailures(scenario, { ...delivered, notes: [note(grouped.slice(0, 2))] }).includes('script-sections-missing'));
 });

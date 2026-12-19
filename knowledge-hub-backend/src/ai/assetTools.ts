@@ -674,11 +674,12 @@ async function updateNote(db: Pool, args: Record<string, unknown>, openNoteId?: 
   try { wrapper = JSON.parse(row.content) as Record<string, unknown>; } catch { wrapper = {}; }
 
   const mode = args['mode'] === 'replace' ? 'replace' : 'append';
+  const script = content !== undefined && wrapper['contentType'] === 'script';
   let incoming: unknown[] = content === undefined ? [] : textToBlocks(content);
-  if (content !== undefined && wrapper['contentType'] === 'script') {
+  if (script) {
     try {
-      const { scriptNoteBlocks } = await import('../utils/scriptNoteContent.js');
-      incoming = scriptNoteBlocks(incoming);
+      const { scriptNoteBlocks, scriptSectionMarkdown } = await import('../utils/scriptNoteContent.js');
+      incoming = scriptNoteBlocks(textToBlocks(scriptSectionMarkdown(content)));
     } catch (error) {
       return { error: `Script not changed: ${error instanceof Error ? error.message : 'Invalid delivery annotations.'}` };
     }

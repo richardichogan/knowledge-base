@@ -34,6 +34,7 @@ export const OPERATIONS_PROMPTS = [
   { id: 'learning-question-writer', name: 'Learning question writer', agent: 'socrates', defaultGuidance: '' },
   { id: 'learning-explanation', name: 'Learning follow-up explanation', agent: 'socrates', defaultGuidance: '' },
   { id: 'learning-explanation-audit', name: 'Learning explanation audit', agent: 'socrates', defaultGuidance: '' },
+  { id: 'learning-safety', name: 'Learning agent shared evidence and safety rules', agent: 'socrates', defaultGuidance: '' },
   { id: 'document-retag', name: 'Repository document tagging', agent: 'iris', defaultGuidance: '' },
   { id: 'auto-tagging', name: 'Knowledge item auto-tagging', agent: 'iris', defaultGuidance: '' },
   { id: 'auto-tagging-new-tags', name: 'Auto-tagging new tag proposals', agent: 'iris', defaultGuidance: '' },

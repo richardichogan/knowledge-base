@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import type { Pool } from 'pg';
-import { noteEditRepairContext, projectScriptEdits, scriptSectionReviewContext, validateNoteEdits } from '../src/ai/noteEdits.js';
+import { checkEditsAgainstNote, noteEditRepairContext, projectScriptEdits, scriptSectionReviewContext, validateNoteEdits } from '../src/ai/noteEdits.js';
 import { JsonNoteEditor } from '../src/utils/jsonNoteEditor.js';
-import { applyNoteEdits } from '../src/utils/noteEditApplier.js';
+import { applyNoteEdits, flatten, inlineText } from '../src/utils/noteEditApplier.js';
 import { applyBackgroundNoteEdits } from '../src/services/backgroundNoteEdits.js';
 import { automaticCheckpointDue, writingFingerprint, parseWriting, writeNote, listNoteVersions, getNoteVersion, restoreArchivedNote } from '../src/services/noteVersionService.js';
 
@@ -65,6 +65,28 @@ test('review and timing project only the addressed card, including later edits t
   assert.equal(projectScriptEdits(edits, [saved[0]!]).failed.length, 2);
 });
 
+test('a Script rewrite stores every section card at the editor card level, whatever heading level Athena wrote', () => {
+  const saved = [
+    { id: 'title', type: 'heading', props: { level: 1 }, content: [{ type: 'text', text: 'Pilot' }] },
+    { id: 'old', type: 'heading', props: { level: 2, scriptSection: true }, content: [{ type: 'text', text: 'Old' }],
+      children: [{ id: 'old-body', type: 'paragraph', content: [{ type: 'text', text: 'Old words.' }] }] },
+  ];
+  const { edits, problems } = validateNoteEdits([{ action: 'replace_all', markdown: '### Hook\n\nOpen strong.\n\n# Close\n\nThank you.' }]);
+  assert.deepEqual(problems, []);
+  const projected = projectScriptEdits(edits, saved);
+  assert.deepEqual(projected.failed, []);
+  assert.equal(projected.words, 4);
+  assert.match(projected.markdown, /^# Pilot$/m);
+  assert.match(projected.markdown, /^## Hook$/m);
+  assert.match(projected.markdown, /^## Close$/m);
+  assert.doesNotMatch(projected.markdown, /^(?:###|# Close)/m);
+  const editor = new JsonNoteEditor(structuredClone(saved));
+  assert.equal(applyNoteEdits(editor, edits, { script: true }).applied, 1);
+  assert.deepEqual(flatten(editor.document).filter(block => block.type === 'heading')
+    .map(block => [inlineText(block), block.props?.['level'], block.props?.['scriptSection'] ?? false]),
+  [['Pilot', 1, false], ['Hook', 2, true], ['Close', 2, true]]);
+});
+
 test('a scoped text edit cannot fall through to a table in another card', () => {
   const editor = new JsonNoteEditor([
     { id: 'first', type: 'heading', props: { scriptSection: true }, children: [
@@ -99,6 +121,16 @@ test('canonical writing and exact interval boundaries', () => {
   assert.equal(automaticCheckpointDue(null, at), true);
   assert.throws(() => parseWriting('{"contentJson":"bad"}'));
   assert.equal(JSON.parse(parseWriting('legacy text').contentJson)[0].content, 'legacy text');
+});
+
+test('a whole-note rewrite that repeats the kept title as a heading or a plain line shows the title once', () => {
+  const text = (value: string) => ({ type: 'text', text: value, styles: {} });
+  for (const markdown of ['Plan\n\nNew body.', '## Plan\n\nNew body.', '**Plan**\n\nNew body.', 'New body.']) {
+    const editor = new JsonNoteEditor([{ type: 'heading', props: { level: 1 }, content: [text('Plan')] },
+      { type: 'paragraph', content: [text('Old body.')] }]);
+    assert.equal(applyNoteEdits(editor, [{ action: 'replace_all', markdown, summary: 'Rewrite' }]).applied, 1);
+    assert.deepEqual(editor.document.map(block => [block.type, inlineText(block)]), [['heading', 'Plan'], ['paragraph', 'New body.']], markdown);
+  }
 });
 
 test('background edits preserve nested IDs, links, styles and the original saved document', () => {
@@ -141,6 +173,42 @@ test('background replacements keep generated IDs and respect duplicate and prote
   ] }] });
   assert.equal(tagged.content[0]?.text, 'Risk');
   assert.ok(source.every(block => !('id' in block)));
+});
+
+test('a table row copied with | separators changes only the cells whose text differs, and only when unambiguous', () => {
+  const text = (value: string) => ({ type: 'text', text: value, styles: {} });
+  const table = { type: 'table', props: { textColor: 'default' }, content: { type: 'tableContent', rows: [
+    ['Metric', 'Result'], ['Renewal rate', 'Pending result'], ['Churn rate', { type: 'tableCell', content: [text('Pending review')] }],
+  ].map(cells => ({ cells: cells.map(cell => typeof cell === 'string' ? [text(cell)] : cell) })) } };
+  const run = (find: string, markdown: string) => {
+    const editor = new JsonNoteEditor([structuredClone(table)]);
+    const before = structuredClone(editor.document);
+    const { edits } = validateNoteEdits([{ action: 'replace_text', find, markdown, summary: 'Record the result' }]);
+    return { editor, before, problems: checkEditsAgainstNote(edits, before), result: applyNoteEdits(editor, edits) };
+  };
+  const cells = (blocks: unknown[]) => (blocks[0] as { content: { rows: { cells: unknown[] }[] } }).content.rows
+    .map(row => row.cells.map(cell => ((Array.isArray(cell) ? cell : (cell as { content: unknown[] }).content)[0] as { text: string }).text));
+
+  const copied = run('| Renewal rate | Pending result |', '| Renewal rate | 69% |');
+  assert.deepEqual(copied.problems, []);
+  assert.equal(copied.result.applied, 1);
+  assert.deepEqual(cells(copied.editor.document), [['Metric', 'Result'], ['Renewal rate', '69%'], ['Churn rate', 'Pending review']]);
+  assert.deepEqual(copied.editor.document[0]?.props, copied.before[0]?.props);
+  assert.equal(copied.editor.document[0]?.id, copied.before[0]?.id);
+
+  const partial = run('rate | Pending review', 'growth | Closed');
+  assert.deepEqual(partial.problems, []);
+  assert.equal(partial.result.applied, 1);
+  const expected = structuredClone(partial.before[0]?.content) as { rows: { cells: unknown[] }[] };
+  expected.rows[2] = { ...expected.rows[2], cells: [[text('Churn growth')], { type: 'tableCell', content: [text('Closed')] }] };
+  assert.deepEqual(partial.editor.document[0]?.content, expected);
+
+  for (const [find, markdown] of [['rate | Pending', 'rate | Done'], ['| Renewal rate | Pending result |', '69%']] as const) {
+    const rejected = run(find, markdown);
+    assert.equal(rejected.problems.length, 1);
+    assert.equal(rejected.result.applied, 0);
+    assert.deepEqual(rejected.editor.document, rejected.before);
+  }
 });
 
 test('bulk edits preflight malformed tables and do not count rejected paragraph replacements', () => {

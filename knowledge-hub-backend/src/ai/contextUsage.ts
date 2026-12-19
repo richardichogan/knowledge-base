@@ -48,6 +48,8 @@ export interface ContextUsed {
   outputs: number;
   decisions: number;
   screens: number;
+  /** The open note's saved text, supplied by the server because the page sent none; complete when not excerpted. */
+  openNoteSupplied?: { id: string; chars: number; complete: boolean };
   /** Found/Read/Cited lifecycle for this turn; present only when knowledge orchestration is on. */
   evidence?: EvidenceSummary;
   /** Character counts for the initial model request, not token estimates or source contents. */

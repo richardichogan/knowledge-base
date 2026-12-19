@@ -2,7 +2,7 @@
  * build/decompose.ts
  * Turns a spec into dependency-ordered tasks sized for one cloud coding-agent
  * PR each. Ported from sdlc-orchestrator's PLAN → ISSUES → REVIEW → REWRITE
- * pipeline, with one revision and a per-task
+ * pipeline, with up to two revisions and a per-task
  * agent suggestion (Copilot vs Claude).
  */
 import { getFoundryClient } from '../ai/foundryClient.js';
@@ -15,6 +15,7 @@ export const MAX_BUILD_TASKS = 20;
 const MAX_TASK_TITLE_CHARS = 250;
 const DECOMPOSE_MAX_TOKENS = 12_000;
 const REVIEW_MAX_TOKENS = 2_000;
+const MAX_REWRITE_ROUNDS = 2;
 export const TASK_SIZES = ['S', 'M', 'L'] as const;
 export type TaskSize = typeof TASK_SIZES[number];
 
@@ -141,7 +142,7 @@ function asDecomposition(text: string): { planNotes: string; tasks: TaskDraft[] 
   return { planNotes: str(parsed.plan_notes), tasks: normaliseDrafts(parsed.tasks) };
 }
 
-/** Runs the LLM pipeline: draft → review → (rewrite and re-review once if needed) → validate. */
+/** Runs the LLM pipeline: draft → review → (rewrite and re-review up to MAX_REWRITE_ROUNDS times if needed) → validate. */
 export async function decomposeSpec(input: { title: string; specMarkdown: string; repo: string; context?: string | undefined; sourceContext?: string | null }): Promise<Decomposition> {
   const client = getFoundryClient('build-decompose');
   const userBlock = [
@@ -176,16 +177,20 @@ export async function decomposeSpec(input: { title: string; specMarkdown: string
   const review = await reviewPlan(current);
   const reviewNotes = review.issues;
 
-  if (review?.pass === false && reviewNotes.length > 0) {
+  // Each rewrite answers the latest review; a plan that never passes is never returned.
+  let issues = review.issues;
+  for (let round = 0; issues.length > 0; round++) {
+    if (round === MAX_REWRITE_ROUNDS) {
+      throw new AiError(`The revised decomposition did not pass review. No task plan was produced. Unresolved review issues: ${issues.slice(0, 3).join(' | ')}`);
+    }
     const rewriteText = await client.chat('reasoning', [
       { role: 'system', content: `${tasksPrompt}\n\n${await rewriteSystemPrompt()}` },
-      { role: 'user', content: `${userBlock}\n\nPrevious decomposition:\n${JSON.stringify(current)}\n\nReviewer issues:\n- ${reviewNotes.join('\n- ')}` },
+      { role: 'user', content: `${userBlock}\n\nPrevious decomposition:\n${JSON.stringify(current)}\n\nReviewer issues:\n- ${issues.join('\n- ')}` },
     ], DECOMPOSE_MAX_TOKENS);
     const rewritten = asDecomposition(rewriteText);
     if (rewritten === null || rewritten.tasks.length === 0) throw new AiError('Decomposition revision was invalid. The failed review was not bypassed.');
     current = rewritten;
-    const revisedReview = await reviewPlan(current);
-    if (!revisedReview.pass) throw new AiError('The revised decomposition did not pass review. No task plan was produced.');
+    issues = (await reviewPlan(current)).issues;
   }
 
   return { planNotes: current.planNotes, tasks: validateTaskGraph(current.tasks), reviewNotes };

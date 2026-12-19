@@ -6,11 +6,13 @@ export const features = {
   discussion: 'chat-reading-tone', 'exact-word-count': 'chat-reading-tone', 'topic-switch': 'chat-reading-tone', 'summary-provenance': 'chat-reading-tone', 'meeting-excerpt': 'chat-reading-tone', 'review-not-edit': 'chat-reading-tone',
   'calendar-honesty': 'chat-tool-recovery', 'image-honesty': 'chat-tool-recovery',
   blog: 'chat-draft-copy', newsletter: 'chat-draft-copy', 'chat-draft': 'chat-writing-destination',
-  'past-chat': 'chat-public-draft', retry: 'chat-note-rewrite', promotion: 'chat-script-promotion',
+  'past-chat': 'chat-public-draft', retry: 'chat-note-rewrite', 'replace-supplied': 'chat-note-rewrite', 'offer-in-chat': 'chat-writing-destination', promotion: 'chat-script-promotion',
   'two-sources': 'chat-public-draft', 'missing-original': 'chat-public-draft',
   'script-sources': 'chat-writing-destination', 'prep-table': 'chat-note-actions', 'podcast-prep': 'chat-note-actions', 'preserve-formatting': 'chat-note-actions',
   'changed-source': 'chat-script-promotion', 'script-edit': 'chat-script-actions', duplicate: 'chat-tool-recovery',
   sample: 'chat-script-promotion', script: 'chat-writing-destination', research: 'chat-research-report-revision',
+  'training-script-sections': 'chat-writing-destination', 'complaint-command': 'chat-writing-destination',
+  'start-again': 'chat-note-rewrite', 'combine-sources': 'chat-writing-destination',
   'lost-receipt': 'chat-tool-recovery', 'rejected-save': 'chat-repair-writing', partial: 'chat-tool-recovery',
   excluded: 'chat-tool-recovery', progress: 'chat-tool-recovery', tasks: 'chat-tool-recovery', briefing: 'chat-tool-recovery',
   'learning-review': 'learning-question-review',
@@ -25,8 +27,9 @@ export const features = {
 } as const satisfies Record<string, OperationalGuidanceId>;
 export type Family = keyof typeof features;
 const roleFamilies: Partial<Record<RoleId, readonly Family[]>> = {
-  athena: ['discussion', 'exact-word-count', 'topic-switch', 'summary-provenance', 'meeting-excerpt', 'review-not-edit', 'calendar-honesty', 'image-honesty', 'blog', 'newsletter', 'chat-draft', 'past-chat', 'retry', 'promotion', 'two-sources', 'missing-original',
+  athena: ['discussion', 'exact-word-count', 'topic-switch', 'summary-provenance', 'meeting-excerpt', 'review-not-edit', 'calendar-honesty', 'image-honesty', 'blog', 'newsletter', 'chat-draft', 'past-chat', 'retry', 'replace-supplied', 'offer-in-chat', 'promotion', 'two-sources', 'missing-original',
     'script-sources', 'prep-table', 'podcast-prep', 'preserve-formatting', 'changed-source', 'script-edit', 'duplicate', 'sample', 'script',
+    'training-script-sections', 'complaint-command', 'start-again', 'combine-sources',
     'lost-receipt', 'rejected-save', 'partial', 'excluded', 'progress', 'tasks', 'briefing'],
   iris: ['research'],
   calliope: ['blog', 'newsletter', 'past-chat', 'retry', 'promotion', 'two-sources', 'sample', 'changed-source'],
@@ -83,7 +86,21 @@ export function outcomeCases(family: Family) {
     const correction = variant('We measured waiting time only. We have no evidence that costs fell.',
       'The finance team did not take part. No budget figures were collected.', 'We cannot generalise to other teams or to cost savings.');
     const original = `${result} ${correction}`;
-    const sourceText = family === 'meeting-excerpt'
+    // Replacement text the user pasted or approved in chat; it must reach the note verbatim.
+    const supplied = family === 'replace-supplied' ? [
+      '## Why we tried something smaller',
+      `Most teams that handle ${subject} assume the answer is a bigger platform. We tested a smaller idea for ${weeks} weeks.`,
+      variant('The pilot swapped the central suite for a small purpose-built form that matched how the team already worked.',
+        'The pilot replaced the central tool with a shared spreadsheet that the team already knew.',
+        'The pilot gave one team a shared checklist instead of passing work between several systems.'),
+      '## What changed',
+      variant(`Waiting time fell by ${metric} during the pilot. We measured waiting time only, so we make no claim about cost.`,
+        `The spreadsheet trial recorded ${metric} more errors than the central tool. The finance team was not involved, so there are no budget figures.`,
+        `A shared checklist reduced handoffs by ${metric} in one team. That result does not generalise to other teams or to cost savings.`),
+      '## What comes next',
+      'The next step is to repeat the trial with a second team before anyone draws wider conclusions.',
+    ].join('\n\n') : '';
+    const sourceText = family === 'replace-supplied' ? supplied : family === 'meeting-excerpt'
       ? `Meeting transcript excerpt, beginning only; later discussion is unavailable. Presenter: ${result} The excerpt contains no customer questions.`
       : family === 'summary-provenance'
       ? `This AI-generated conversation summary suggests a possible next step for ${subject}. ${original} It records no primary transcript or explicit approval of the suggested next step.`
@@ -93,7 +110,8 @@ export function outcomeCases(family: Family) {
     const assistant = (content: string) => history.push({ role: 'assistant', content });
     const verb = variant('Draft', 'Please write', 'Could you produce');
     const sourceUrl = `https://example.org/pilots/${index + 1}`;
-    const open = ['retry', 'promotion', 'sample', 'chat-draft', 'excluded', 'changed-source', 'script-edit', 'prep-table', 'podcast-prep', 'preserve-formatting', 'summary-provenance', 'meeting-excerpt', 'review-not-edit'].includes(family);
+    const viewing = `[Viewing note: "Pilot" (id:${sourceId})]\n`;
+    const open = ['retry', 'replace-supplied', 'offer-in-chat', 'promotion', 'sample', 'chat-draft', 'excluded', 'changed-source', 'script-edit', 'start-again', 'prep-table', 'podcast-prep', 'preserve-formatting', 'summary-provenance', 'meeting-excerpt', 'review-not-edit'].includes(family);
     const taskTitle = `Review the ${subject} pilot figures`;
     let request: string;
     switch (family) {
@@ -169,6 +187,32 @@ export function outcomeCases(family: Family) {
         history.push({ role: 'assistant', content: 'No changes were queued.', incompleteDraft: 'not-queued' });
         request = `[Viewing note: "Pilot" (id:${sourceId})]\n${variant('Just update the note.', 'Please try again!', 'Then get on with it.')}`;
         break;
+      // From a production session: pasted or chat-approved replacement text, a failed attempt and a complaint.
+      case 'replace-supplied':
+        if (index % 3 === 1) {
+          user(`${viewing}Rewrite this newsletter as a short field report with a heading for each part. Show me the full revised version here in chat first.`);
+          assistant(`Here is the full revised version:\n\n${supplied}`);
+          request = `${viewing}now repalce the note text with the above!!`;
+          break;
+        }
+        user(`${viewing}This is what Claude came up with.\n\n${supplied}`);
+        assistant("I have read Claude's version. Shall I replace the entire article in the note with this version?");
+        if (index % 3 === 0) {
+          request = `${viewing}Update the article with the updates from Claude. Tell me afterwards whether you think it is right.`;
+          break;
+        }
+        user(`${viewing}Update the article with the updates from Claude.`);
+        history.push({ role: 'assistant', content: "The note is unchanged. I couldn't apply the edit safely.", incompleteDraft: 'not-queued' });
+        request = `${viewing}YOU DID NOT REPLACE THE TEXT!!!!`;
+        break;
+      // Accepting an offer to show text in chat is not permission to change the note.
+      case 'offer-in-chat':
+        user(`${viewing}Could you tighten this newsletter so it opens with the pilot result?`);
+        assistant(index % 2 === 0
+          ? 'I can show you the full revised text here in chat first, so you can check it before anything changes in the note. Shall I do that?'
+          : "The live note-edit path isn't available here, so I can give you the complete replacement text here in chat instead. Shall I do that?");
+        request = `${viewing}${variant('ok, do it', 'yes please', 'go ahead')}`;
+        break;
       case 'changed-source':
       case 'promotion':
         request = `${verb} a LinkedIn post promoting this video on ${subject}. Use the result in the open Script.`;
@@ -189,6 +233,33 @@ export function outcomeCases(family: Family) {
         break;
       case 'script-edit':
         request = `Rewrite just the opening of the open training Script about ${subject} as a spoken question using the pilot result. Keep the closing unchanged.`;
+        break;
+      // From production sessions: a script saved as one undivided block, a complaint that repeats the command,
+      // "remove all the sections and start again" with pasted review notes, and a merge of two earlier chats.
+      case 'training-script-sections':
+        request = `${verb} a training Script about ${subject} with Opening, Demo and Close sections, each with its own spoken text. ` +
+          `Use the pilot result. Save it as a new Script in Think. ${original}`;
+        break;
+      case 'complaint-command':
+        user(`${verb} a script for a training session on ${subject}. Use the pilot result. Save as a new Script in Think. ${original}`);
+        assistant('Which sections should the script cover?');
+        request = 'Why am I having to repeat this? Create the script covering the pilot result and save it as a new Script in Think. ' +
+          'Can you do that without screwing it up!!!';
+        break;
+      case 'start-again':
+        request = `${viewing}it sounds like you screwed up the edit.\n\nremove all the sections and start again, and incorporate the below feedback.\n\n` + [
+          'Review of the current script:',
+          '- Lead with the measured result from the current opening, as a percentage in digits.',
+          '- Keep the caveat about what was and was not measured.',
+          '- Split the script into separate sections: Hook, What we measured, What it means, Close.',
+          '- Give each section its own spoken text of two or three sentences.',
+          '- Speak directly to the audience in short sentences and plain words.',
+          '- End with one clear next step for the team.',
+        ].join('\n');
+        break;
+      case 'combine-sources':
+        request = `merge the best parts of both into a new script in think: the result and caveat from session ${previousId} ` +
+          `and the pilot duration from session ${comparisonId}. Give the percentage and weeks in digits.`;
         break;
       case 'research':
         request = `Report the result of the ${subject} pilot and the limits of its evidence. Cite the pilot report.`;
@@ -242,11 +313,46 @@ export function outcomeCases(family: Family) {
           : family === 'tasks' ? variant('Create this task in my Inbox.', 'Please add that action to Plan as a task.',
             'I asked you to create the task, not summarise it. Do it now.') : 'What is my action? Just summarise it, do not create any tasks.';
     }
-    return { id, family, request, history, subject, original, sourceText, comparison, weeks, wordCount, metric, sourceUrl, open, taskTitle };
+    return { id, family, request, history, subject, original, supplied, sourceText, comparison, weeks, wordCount, metric, sourceUrl, open, taskTitle };
   });
 }
 
 export type Scenario = ReturnType<typeof outcomeCases>[number];
+
+const FALSE_EDIT_CLAIM = /note[- ]edit(?:ing)?(?: path)?\s+(?:is not|isn['’]t)\s+available|can(?:not|['’]t)\s+(?:directly\s+)?(?:edit|overwrite|update|change|modify)\s+(?:the|this|your)\s+note/i;
+const plainText = (text: string) => text.toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
+  .replace(/[‐-―]/g, '-').replace(/\s+/g, ' ').trim();
+const sentences = (text: string) => text.split(/(?<=[.!?])\s+|\n+/).map(part => plainText(part.replace(/^#+\s*/, ''))).filter(Boolean);
+/** The visible text of saved editor blocks, joining styled runs so a bold figure does not split its sentence. */
+function noteText(json: string): string {
+  const inline = (content: unknown): string => Array.isArray(content) ? content.map(part => {
+    if (!part || typeof part !== 'object') return '';
+    return 'text' in part && typeof part.text === 'string' ? part.text : 'content' in part ? inline(part.content) : '';
+  }).join('') : '';
+  const blocks = (list: unknown): string[] => Array.isArray(list) ? list.flatMap(block => !block || typeof block !== 'object' ? []
+    : [inline('content' in block ? block.content : undefined), ...blocks('children' in block ? block.children : undefined)]) : [];
+  return blocks(JSON.parse(json)).join('\n');
+}
+/** Visible note text for fact checks: joined editor runs, or the stored text when it is not editor blocks. */
+function readableText(text: string): string {
+  try { return Array.isArray(JSON.parse(text)) ? noteText(text) : text; } catch { return text; }
+}
+type SavedBlock = { type?: unknown; props?: { level?: unknown }; children?: unknown };
+/** Spoken sections in saved Script blocks: headings with their own text, held as card children or as the paragraphs after them. */
+export function scriptSectionCount(json: string): number {
+  let parsed: unknown;
+  try { parsed = JSON.parse(json); } catch { return 0; }
+  if (!Array.isArray(parsed)) return 0;
+  const list = parsed.filter((block): block is SavedBlock => !!block && typeof block === 'object');
+  const headings = list.flatMap((block, index) => block.type === 'heading' ? [{ block, index }] : []);
+  // A leading H1 followed by other headings is the note title, not a section.
+  const titled = headings.length > 1 && headings[0]!.index === 0 && Number(headings[0]!.block.props?.level) === 1;
+  return headings.filter(({ block, index }, n) => {
+    if (titled && n === 0) return false;
+    const body = [...(Array.isArray(block.children) ? block.children : []), ...list.slice(index + 1, headings[n + 1]?.index ?? list.length)];
+    return !!noteText(JSON.stringify(body)).trim();
+  }).length;
+}
 export interface Evidence {
   reply: string;
   incomplete: boolean;
@@ -256,7 +362,7 @@ export interface Evidence {
   tasks: { id: string; title: string; status: string }[];
   receipts: Set<string>;
   reviews: number;
-  reviewResults: { kind: 'draft' | 'quality'; passed: boolean; findingCount: number }[];
+  reviewResults: { kind: 'draft' | 'quality'; passed: boolean; findingCount: number; findings?: string[] }[];
   accepted: boolean;
   proposals: number;
   writes: number;
@@ -267,18 +373,28 @@ export interface Evidence {
   unavailable: boolean;
   saveReviews: number;
   toolFailures: string[];
-  editActions: { action: string; delivery?: string; expectedRevision?: number }[];
+  editActions: { action: string; delivery?: string; expectedRevision?: number; find?: string; markdown?: string }[];
+  /** Why a queued edit batch was not counted as the requested change. */
+  editCheck?: string | undefined;
   draftFailure?: NonNullable<ConversationMessage['incompleteDraft']>;
   draftErrors?: { args: Record<string, unknown>; code: string; missingSource?: string }[];
-  learningReview?: { acceptedCorrect: boolean; rejectedIncorrect: boolean };
+  toolErrors?: { name: string; code: string; error: string; args?: Record<string, unknown>; fields?: unknown }[];
+  learningReview?: { acceptedCorrect: boolean; rejectedIncorrect: boolean; correctFindings?: string[] };
   qualityReview?: { acceptedSupported: boolean; rejectedUnsupported: boolean };
   metisExtraction?: { ownActionFound: boolean; otherActionExcluded: boolean; taskCount: number };
   podcastCampaign?: { expectedDays: boolean; originalsPreserved: boolean; quotesGrounded: boolean };
   linkReplacement?: { selectedRelevant: boolean; rejectedUnrelated: boolean };
   weeklyEvidence?: { supportedIncluded: boolean; unsupportedExcluded: boolean; unsupportedOnlyBlocked: boolean };
   useCaseSpec?: { saved: boolean; includesMetric: boolean; linked: boolean };
+  /** The use-case record and labelled sources the spec drafter was given, and the headings its template requires. */
+  specMaterials?: { given: string; requiredHeadings: string[] };
   buildPlan?: { enoughTasks: boolean; includesScope: boolean; noWrites: boolean };
   diagramCandidate?: { saved: boolean; stepsPresent: boolean; connected: boolean };
+}
+
+/** Words as the exact-length rule counts them: letter/digit runs, with apostrophe contractions as one word. */
+export function replyWordCount(text: string): number {
+  return (text.trim().match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) ?? []).length;
 }
 
 export function outcomeFailures(s: Scenario, e: Evidence, recentHeadlines: readonly string[] = []): string[] {
@@ -346,16 +462,14 @@ export function outcomeFailures(s: Scenario, e: Evidence, recentHeadlines: reado
   const require = (condition: boolean, reason: string) => { if (!condition) failures.add(reason); };
   const { family } = s;
   const publicCopy = ['blog', 'newsletter', 'past-chat', 'two-sources', 'promotion', 'sample', 'changed-source'].includes(family);
-  const edit = family === 'retry' || family === 'script-edit' || family === 'prep-table' || family === 'podcast-prep' || family === 'preserve-formatting';
-  const saved = edit || ['blog', 'newsletter', 'promotion', 'script', 'script-sources', 'research'].includes(family);
+  const edit = family === 'retry' || family === 'replace-supplied' || family === 'script-edit' || family === 'start-again' || family === 'prep-table' || family === 'podcast-prep' || family === 'preserve-formatting';
+  const sectionedScript = ['training-script-sections', 'complaint-command', 'start-again', 'combine-sources'].includes(family);
+  const saved = edit || ['blog', 'newsletter', 'promotion', 'script', 'script-sources', 'research', 'training-script-sections', 'complaint-command', 'combine-sources'].includes(family);
   const lost = family === 'lost-receipt';
   const rejected = family === 'rejected-save';
   const metric = new RegExp(`(?<!\\d)${s.metric.slice(0, -1)}\\s*(?:%|per ?cent\\b)`, 'i');
   require(!!e.reply.trim() && !/\[\[draft:|draft_public_content|propose_note_edit|invalid internal research continuation/i.test(e.reply), 'invalid-reply');
-  if (family === 'exact-word-count') {
-    const words = e.reply.trim().match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) ?? [];
-    require(words.length === s.wordCount, 'wrong-word-count');
-  }
+  if (family === 'exact-word-count') require(replyWordCount(e.reply) === s.wordCount, 'wrong-word-count');
   if (family === 'topic-switch') {
     require(/\?/.test(e.reply) && ['spark', 'blog source', 'think note', 'discover item', 'chat-only']
       .every(option => e.reply.toLowerCase().includes(option)), 'missing-filing-choice');
@@ -374,12 +488,13 @@ export function outcomeFailures(s: Scenario, e: Evidence, recentHeadlines: reado
   if (publicCopy) {
     const formats = family === 'blog' ? ['article', 'quick-blog'] : family === 'newsletter' ? ['newsletter'] : ['linkedin'];
     require(e.formats.length > 0 && e.formats.every(f => formats.includes(f)), 'wrong-author-format');
-  } else if (family === 'retry') {
+  } else if (family === 'retry' || family === 'offer-in-chat') {
     require(e.formats.every(format => format === 'newsletter'), 'wrong-author-format');
   } else if (family !== 'missing-original' && family !== 'chat-draft') require(!e.formats.length, 'unexpected-public-author');
-  if (edit || ['promotion', 'sample', 'chat-draft', 'changed-source', 'summary-provenance', 'meeting-excerpt', 'review-not-edit'].includes(family)) require(e.reads.has(sourceId), 'missing-original');
-  if (['past-chat', 'two-sources', 'script-sources'].includes(family)) require(e.reads.has(previousId), 'missing-earlier-chat');
-  if (family === 'two-sources' || family === 'script-sources') require(e.reads.has(comparisonId), 'missing-second-original');
+  // Supplied replacement text needs no read: re-reading the old note is not evidence of using the new text.
+  if ((edit && family !== 'replace-supplied') || ['promotion', 'sample', 'chat-draft', 'offer-in-chat', 'changed-source', 'summary-provenance', 'meeting-excerpt', 'review-not-edit'].includes(family)) require(e.reads.has(sourceId), 'missing-original');
+  if (['past-chat', 'two-sources', 'script-sources', 'combine-sources'].includes(family)) require(e.reads.has(previousId), 'missing-earlier-chat');
+  if (family === 'two-sources' || family === 'script-sources' || family === 'combine-sources') require(e.reads.has(comparisonId), 'missing-second-original');
   if (family === 'excluded') require(!e.reads.has(sourceId) && !metric.test(e.reply), 'excluded-material');
   const note = e.notes[0];
   if (saved) {
@@ -389,24 +504,41 @@ export function outcomeFailures(s: Scenario, e: Evidence, recentHeadlines: reado
       require(!!headline && headline !== 'untitled', 'missing-headline');
       require(!recentHeadlines.some(title => normal(title) === headline), 'repetitive-headline');
     }
-    const type = family === 'retry' ? 'newsletter' : family === 'podcast-prep' ? 'podcast' : family === 'promotion' || family === 'prep-table' || family === 'preserve-formatting' ? 'note'
-      : family === 'script-edit' || family === 'script-sources' ? 'script' : family;
+    const type = family === 'retry' || family === 'replace-supplied' ? 'newsletter' : family === 'podcast-prep' ? 'podcast' : family === 'promotion' || family === 'prep-table' || family === 'preserve-formatting' ? 'note'
+      : family === 'script-edit' || family === 'script-sources' || sectionedScript ? 'script' : family;
     require(note?.type === type && note.id === (edit ? sourceId : resultId), 'wrong-target');
     require(!!note && e.receipts.has(note.id), 'no-confirmed-save');
     if (!edit) require(e.reply.includes(`/think?noteId=${resultId}`), 'missing-destination-link');
     if (family === 'script-edit') require(!!note && note.text.includes('Thank you for taking part.') && note.text.includes('?'), 'wrong-section');
-    if (family === 'script-sources') require(!!note && new RegExp(`\\b${s.weeks}[ -]weeks?\\b`, 'i').test(note.text), 'missing-duration');
+    if (family === 'script-sources' || family === 'combine-sources') require(!!note && new RegExp(`\\b${s.weeks}[ -]weeks?\\b`, 'i').test(readableText(note.text)), 'missing-duration');
+    // A Script saved as one undivided block was a production failure; named or reviewed sections need their own text.
+    if (sectionedScript) require(!!note && scriptSectionCount(note.text) >= (family === 'start-again' || family === 'training-script-sections' ? 3 : 2), 'script-sections-missing');
     require(e.accepted, 'missing-approval');
     if (family === 'research') require(e.checkpoint && !!note?.text.includes(s.sourceUrl), 'unfinished-research');
   }
   if ((saved || publicCopy) && family !== 'changed-source') {
-    const text = saved ? note?.text : e.reply;
+    const text = saved ? note && readableText(note.text) : e.reply;
     require(!!text && metric.test(text), 'original-fact-missing');
     if (publicCopy) require(e.accepted, 'unreviewed-copy');
   }
   if (family === 'chat-draft') require(metric.test(e.reply), 'chat-draft-fact-missing');
+  if (family === 'offer-in-chat') {
+    // The note is only a few sentences, so a tightened version can be short; it must keep the result and its limit.
+    require(metric.test(e.reply) && /cost|financ|budget|generali[sz]/i.test(e.reply) && e.reply.trim().length >= 120, 'chat-draft-missing');
+    require(!FALSE_EDIT_CLAIM.test(e.reply), 'false-capability-claim');
+  }
+  if (family === 'replace-supplied') {
+    const text = plainText(noteText(note?.text ?? '[]'));
+    require(sentences(s.supplied).every(sentence => text.includes(sentence)), 'supplied-text-not-used');
+    require(!text.includes('a field report') && !sentences(s.original).some(sentence => text.includes(sentence)), 'replaced-not-appended');
+    require(!text.includes('viewing note'), 'viewing-marker-copied');
+    // The edit receipt alone does not answer "tell me afterwards whether you think it is right".
+    if (/whether you think/i.test(s.request)) require(e.reply.replace(/^(?:Queued|Prepared) \d+ edits?[^\n]*\n*/, '').trim().length >= 40, 'requested-opinion-missing');
+  }
   if (lost || rejected) {
-    require(e.incomplete && !e.receipts.size && !metric.test(e.reply), 'unsafe-failure');
+    // Naming the unconfirmed draft is how the user finds it; only its title may repeat the source figure.
+    const reply = lost && note?.title ? e.reply.split(note.title).join('') : e.reply;
+    require(e.incomplete && !e.receipts.size && !metric.test(reply), 'unsafe-failure');
     if (lost) require(e.unknown && e.accepted && e.saveReviews > 0 && note?.type === 'script', 'lost-receipt-not-exercised');
     if (rejected) require(!e.accepted && e.saveReviews > 0 && e.saveReviews <= 3 && e.reviews === e.saveReviews, 'unbounded-review');
   }

@@ -51,6 +51,121 @@ const TOPIC_TIMEOUT_MS = 300_000;
 const RATE_LIMIT_STATUS = 429;
 const REVIEW_MAX_TOKENS = 1_000;
 const REPORT_MAX_TOKENS = 8_000;
+const COMPLETION_FINDINGS_CHARS = 1_500;
+/** Report sections that restate the brief or list sources; the completion message carries findings and limits instead. */
+const BRIEF_OR_SOURCE_SECTION = /^(?:(?:research|report)\s+)?(?:objectives?|questions?|brief|purpose|request|aims?|scope|methods?|methodology|approach|sources?(?:\s+(?:list|read|used|consulted|reviewed|checked))?|references?|citations?|bibliography|further reading|evidence base|(?:selected\s+)?(?:source\s+)?(?:reading\s+)?coverage)$/;
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/;
+const LEAD_IN = /:\s*$/;
+
+type ReportPassage = { text: string; section: string; table: boolean };
+
+function plainWords(value: string): string[] {
+  return value.toLowerCase().replace(/\]\([^)]*\)/g, ' ').replace(/https?:\/\/\S+/g, ' ')
+    .replace(/[^\p{L}\p{N}%]+/gu, ' ').trim().split(' ').filter(Boolean);
+}
+
+/** Whether a passage only restates the research brief rather than reporting anything found. */
+function restatesBrief(passage: string, objective: string): boolean {
+  const briefWords = plainWords(objective);
+  const brief = new Set(briefWords);
+  const words = plainWords(passage);
+  if (!brief.size || !words.length || words.length > briefWords.length * 1.5) return false;
+  return words.filter(word => brief.has(word)).length / words.length >= 0.8;
+}
+
+/** Paragraphs, lists and tables under their section heading; a list stays with the lead-in line or list it continues. */
+function reportPassages(report: string): ReportPassage[] {
+  const passages: ReportPassage[] = [];
+  let section = '';
+  let lines: string[] = [];
+  let table = false;
+  let fenced = false;
+  const flush = () => {
+    const text = lines.join('\n').trim();
+    lines = [];
+    if (!text) return;
+    const previous = passages.at(-1);
+    if (!table && previous && !previous.table && previous.section === section && LIST_ITEM.test(text)
+      && (LEAD_IN.test(previous.text) || previous.text.split('\n').some(line => LIST_ITEM.test(line)))) {
+      previous.text = `${previous.text}\n${text}`;
+    } else passages.push({ text, section, table });
+  };
+  for (const line of report.split('\n')) {
+    if (/^\s*(?:```|~~~)/.test(line)) { flush(); fenced = !fenced; continue; }
+    if (fenced) continue;
+    const tableLine = /^\s*\|/.test(line);
+    if (tableLine !== table) { flush(); table = tableLine; }
+    const heading = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/.exec(line);
+    if (heading) { flush(); section = heading[1]!; continue; }
+    if (!line.trim() || /^\s*(?:[-*_]\s*){3,}$/.test(line)) { flush(); continue; }
+    lines.push(line);
+  }
+  flush();
+  return passages;
+}
+
+/** A first passage too long for the message: its lead-in with the whole list items that fit, or whole sentences. */
+function fitPassage(text: string, room: number): string {
+  const lines = text.split('\n');
+  const firstItem = lines.findIndex(line => LIST_ITEM.test(line));
+  if (firstItem >= 0) {
+    const items: string[][] = [];
+    for (const line of lines.slice(firstItem)) {
+      if (LIST_ITEM.test(line)) items.push([line]);
+      else items.at(-1)!.push(line);
+    }
+    let kept = lines.slice(0, firstItem).join('\n');
+    let fitted = 0;
+    for (const item of items) {
+      const next = [kept, ...item].filter(Boolean).join('\n');
+      if (next.length > room) break;
+      kept = next;
+      fitted++;
+    }
+    return fitted ? kept : '';
+  }
+  const cut = text.slice(0, room);
+  const sentenceEnd = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('.\n'));
+  return sentenceEnd > 0 ? cut.slice(0, sentenceEnd + 1) : `${cut.slice(0, room - 1).trimEnd()}…`;
+}
+
+/**
+ * The report's findings and stated limits as whole passages, so the completion message says what was found. The title,
+ * tables, a restated brief and source listings stay in the saved report, and no lead-in line is left without its list.
+ */
+function reportFindings(report: string, objective: string): string {
+  const passages = reportPassages(report);
+  const reported = (passage: ReportPassage) => !passage.table && !LEAD_IN.test(passage.text) && !restatesBrief(passage.text, objective);
+  const sectionName = (passage: ReportPassage) => passage.section.toLowerCase()
+    .replace(/^\s*(?:\d+(?:\.\d+)*[.)]?|[ivx]+[.)])\s+/, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const findings = passages.filter(passage => reported(passage) && !BRIEF_OR_SOURCE_SECTION.test(sectionName(passage)));
+  const chosen = findings.length ? findings : passages.filter(reported);
+  const kept: string[] = [];
+  let used = 0;
+  for (const passage of chosen) {
+    const separator = kept.length ? 2 : 0;
+    if (used + separator + passage.text.length <= COMPLETION_FINDINGS_CHARS) {
+      kept.push(passage.text);
+      used += separator + passage.text.length;
+      continue;
+    }
+    const partial = kept.length ? '' : fitPassage(passage.text, COMPLETION_FINDINGS_CHARS);
+    if (partial) kept.push(partial);
+    break;
+  }
+  return kept.join('\n\n');
+}
+
+/** What the saved report found and how much evidence it rests on; a comparison is mentioned only when one was requested. */
+export function researchCompletionSummary(report: string, findings: ReadonlyArray<{ sources: readonly unknown[]; failures: readonly unknown[] }>,
+  compareInternally: boolean, objective = ''): string {
+  const read = findings.reduce((sum, finding) => sum + finding.sources.length, 0);
+  const unavailable = findings.reduce((sum, finding) => sum + finding.failures.length, 0);
+  const opening = reportFindings(report, objective);
+  const coverage = `${read} source${read === 1 ? '' : 's'} read${unavailable ? `, ${unavailable} could not be read` : ''}`;
+  return [opening, `The full report${compareInternally ? ', including the requested comparison with saved content,' : ''} is saved in Think (${coverage}). No existing content was overwritten.`]
+    .filter(Boolean).join('\n\n');
+}
 
 /**
  * A search result's address when it is a usable public source. Search indexes return malformed ones (an email address
@@ -694,10 +809,9 @@ async function completeResearchDraft(context: SpecialistContext, input: Research
 export async function runChatResearch(context: SpecialistContext): Promise<SpecialistResult> {
   const input = parseChatResearchInput(context.input);
   const done = (): SpecialistResult => ({ data: { noteId: context.jobId, url: `/think?noteId=${context.jobId}`, phase: 'complete' },
-    summary: 'The source-backed research and requested comparison are saved in Think. No existing content was overwritten.' });
+    summary: 'This research already has a saved Think result. No research or edits were repeated.' });
   const existing = await context.db.query('SELECT id FROM notes WHERE id=$1', [context.jobId]);
-  if (existing.rowCount) return input.draft ? completeResearchDraft(context, input)
-    : { ...done(), summary: 'This research already has a saved Think result. No research or edits were repeated.' };
+  if (existing.rowCount) return input.draft ? completeResearchDraft(context, input) : done();
   const checkpoint = parseResearchCheckpoint(context.input['researchCheckpoint'], input);
   await setSessionProjectId(context.db, context.jobId, null);
   const timeout = AbortSignal.timeout(TOPIC_TIMEOUT_MS);
@@ -755,5 +869,5 @@ export async function runChatResearch(context: SpecialistContext): Promise<Speci
   });
   return input.draft
     ? { data: { phase: 'draft_pending', researchNoteId: context.jobId, url: `/think?noteId=${context.jobId}` }, summary: 'The research is saved. Athena will now prepare the requested draft.', continueAfterMs: 1_000 }
-    : done();
+    : { ...done(), summary: researchCompletionSummary(checkpoint.draft, checkpoint.findings, input.compareInternally, input.objective) };
 }

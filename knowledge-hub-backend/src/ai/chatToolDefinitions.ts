@@ -1029,7 +1029,7 @@ export async function getToolDefinitions({ script, guidance, external = true }: 
                   sectionId: { type: 'string', description: 'Stable Script card ID for add_to_section, replace_section, delete_section or replace_text. Required for ambiguous section headings.' },
                   find: { type: 'string', description: 'Exact existing text to replace (replace_text only) — a sentence or phrase copied from the note.' },
                   markdown: { type: 'string', description: 'New content as Markdown. For section actions, give ONLY the section body — do not repeat the heading line (it stays in the note). To ADD a new section (append/prepend/add_to_section), start with a real Markdown heading, e.g. "## Summary". Use a blank line between paragraphs.' },
-                  summary: { type: 'string', description: 'One short line describing this edit, e.g. "Add a Summary section at the top".' },
+                  summary: { type: 'string', description: 'One short line describing the change this edit makes, e.g. "Add a Summary section at the top" or "Lead with the pilot result". Describe the change; do not repeat the user\'s request word for word.' },
                 },
                 required: ['action', 'summary'],
               },

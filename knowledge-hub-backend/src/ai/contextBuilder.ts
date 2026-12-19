@@ -686,7 +686,7 @@ async function loadActiveSessionProject(
  * and causing Athena to answer as if content simply wasn't there. Only
  * genuinely oversized documents should ever hit the excerpting path below.
  */
-const FULL_DOCUMENT_CHAR_THRESHOLD = 150000;
+export const FULL_DOCUMENT_CHAR_THRESHOLD = 150000;
 /** Target size of each chunk when splitting an oversized document for retrieval. */
 const CHUNK_TARGET_CHARS = 1400;
 const PARAGRAPH_JOIN_CHARS = 2;
@@ -877,6 +877,10 @@ async function formatPageContext(pageContext: ChatPageContext | undefined, userM
     isCopilotImport(pageContext.title) ? COPILOT_IMPORT_CAUTION : '',
     pageContext.images ? `Images embedded in this document (described by vision analysis — treat these as what the images show):\n${pageContext.images}` : '',
     excerpt ? `Content:\n${excerpt}` : '',
+    // Only the title arrived: name the read that returns the content, so the reply never stops at the title.
+    !excerpt && pageContext.id && ['note', 'content-item', 'output'].includes(pageContext.type)
+      ? JSON.stringify({ contentInContext: false, readWith: { tool: 'read_knowledge_record', kind: pageContext.type, id: pageContext.id, fullDocument: true } })
+      : '',
     excerpt.includes('[Linked ')
       ? 'Entries like "[Linked note: Title (note id …)]" are links in the document: the title is part of its content. ' +
         'When the user asks about what a link covers, read it (read_knowledge_record kind note/project/task, read_diagram for diagrams) rather than asking them to paste it.'

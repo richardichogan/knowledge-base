@@ -6,11 +6,12 @@
  */
 
 import { scriptAnnotationRuns } from '../podcasts/scriptAnnotations.js';
-import { replaceMatches } from '../utils/textMatches.js';
+import { replaceMatches, tableRowSpan, tableRowSpanOffset } from '../utils/textMatches.js';
 import { applyNoteEdits, inlineText as blockText } from '../utils/noteEditApplier.js';
 import { JsonNoteEditor } from '../utils/jsonNoteEditor.js';
 import { spokenWordCount } from './scriptLength.js';
-import { draftRequestedInChat, requestsWholePieceRewrite, writingIntentText } from './dialoguePolicy.js';
+import { acceptedNoteOffer, acceptsChatOffer, acceptsOffer, complaintAsInstruction, dialogueRequestText, draftRequestedInChat, isEditComplaint, isRetryNudge, offeredDestination, requestsWholePieceRewrite, writingIntentText } from './dialoguePolicy.js';
+import type { ConversationMessage } from '../types/aiContext.js';
 import { parseScriptVisuals, visualSourceCurrent, type ScriptVisuals } from '../utils/scriptVisuals.js';
 import { parseScriptDemo, type ScriptDemo } from '../utils/scriptDemo.js';
 import { splitScriptTitle, type ScriptSectionBlock } from '../utils/scriptSections.js';
@@ -81,14 +82,211 @@ export function allowsStructuralNoteEdits(message: string): boolean {
     || /\b(?:rewrite|redraft|restructure|reformat|reorgani[sz]e|format|convert)\b|\b(?:add|insert|append|prepend|remove|delete)\b[\s\S]{0,80}\b(?:section|paragraph|heading|table|list|content)\b/i.test(request);
 }
 
+const REWRITE_TARGET = String.raw`(?:note|article|newsletter(?:\s+(?:post|issue))?|blog(?:\s+post)?|post|piece|draft|document|script)`;
+const REWRITE_TARGET_REF = String.raw`(?:(?:the|this|that|my|our)\s+)?(?:(?:whole|entire|full|complete|existing|current|open)\s+)?` + REWRITE_TARGET;
+const REWRITE_BODY = String.raw`(?:text|content|contents|body|copy)`;
+const IMPERATIVE = String.raw`(?:^|[,;:]\s*|\b(?:and|then|now|just|please|so|simply|go ahead and|(?:can|could|would|will) you(?:\s+please)?|i (?:want|need) you to|you (?:need|have|must|should) to)\s+)`;
+const REPLACEMENT = String.raw`(?:(?:(?:the|this|that|your|my)\s+)?(?:(?:text|draft|version|copy|article|rewrite|one)\s+)?above\b`
+  + String.raw`|(?:(?:the|this|that|your|my)\s+)?(?:new|revised|updated|final|rewritten|latest|improved|corrected|full|complete)\s+(?:draft|version|text|copy|article|rewrite|newsletter|post)\b`
+  + String.raw`|\w+['’]s\s+(?:(?:new|revised|updated|full)\s+)?(?:version|draft|updates|changes|edits|text|copy|article|rewrite)\b`
+  + String.raw`|(?:the|this|that|your)\s+(?:draft|version|rewrite|text|copy)\s+(?:you|i)\s+(?:just\s+)?(?:wrote|gave|produced|showed|pasted|shared|drafted|sent)\b`
+  + String.raw`|(?:(?:the|this|that|your)\s+)?(?:draft|version|rewrite|text|copy)\s+(?:(?:above|earlier)\s+)?(?:in|from) (?:the |this )?chat(?:\s+window)?\b`
+  + String.raw`|what\s+\w+\s+(?:wrote|came up with|produced|drafted|gave me|suggested)\b)`;
+const WHOLE_TEXT_REPLACEMENT = new RegExp(IMPERATIVE + String.raw`(?:replace|overwrite|rewrite)\s+(?:all\s+(?:of\s+)?)?(?:(?:the|this|that|my|our)\s+)?(?:(?:whole|entire|full|complete)\s+` + REWRITE_TARGET
+  + String.raw`\b|(?:(?:whole|entire|full|complete|existing|current|open)\s+)?(?:` + REWRITE_TARGET + String.raw`(?:['’]s)?\s+)?` + REWRITE_BODY
+  + String.raw`\b)(?!\s*(?:…|["“”'‘’:])|\s+(?:that|which|where|saying|says|reading|containing|about|around|on|for|near|of)\b)`, 'i');
+const REPLACE_WITH_DRAFT = new RegExp(IMPERATIVE + String.raw`(?:replace|overwrite|update|fill|swap|refresh|populate)\s+(?:(?:it|this|that)\b|` + REWRITE_TARGET_REF
+  + String.raw`(?:['’]s)?(?:\s+` + REWRITE_BODY + String.raw`)?|(?:(?:the|this|that|my|our)\s+)?` + REWRITE_BODY + String.raw`)\s+(?:(?:out\s+)?with|for)\s+` + REPLACEMENT, 'i');
+const CLEAR_NOTE = new RegExp(IMPERATIVE + String.raw`(?:(?:delete|remove|clear|wipe|empty|erase)\s+(?:everything|(?:all\s+(?:of\s+)?)?(?:(?:the|this|that|my|our)\s+)?(?:(?:whole|entire|full|complete|existing|current)\s+)?`
+  + REWRITE_BODY + String.raw`)\s+(?:of|in|from)\s+` + REWRITE_TARGET_REF + String.raw`|(?:clear|wipe|empty|erase)\s+(?:out\s+)?` + REWRITE_TARGET_REF + String.raw`)\b`, 'i');
+const REPLACEMENT_INTENT = /\b(?:replace|update|fill|put|paste|insert|swap|with)\b[\s\S]{0,80}\b(?:draft|version|text|above|rewrite|copy)\b/i;
+const EDITORIAL_UPDATE = new RegExp(IMPERATIVE + String.raw`(?:update|revise|amend)\s+` + REWRITE_TARGET_REF
+  + String.raw`\s+with\s+(?:the|these|those|your|my)\s+(?:updates|changes|edits|amendments|corrections|version|draft|rewrite|text)\s+(?:from|by|in)\b`, 'i');
+const PART_OF_NOTE = /\b(?:section|paragraph|sentence|line|phrase|intro(?:duction)?|outro|opening|ending|closing|conclusion|title|headline|excerpt|summary|heading|chapter|selection|passage|snippet|part|bullet|caption|quote|link)s?\b/i;
+const LONG_REQUEST_CHARS = 1500;
+const CLOSING_LINE_CHARS = 300;
+const LEAD_PARAGRAPHS = 3;
+const LEAD_LINE_CHARS = 200;
+
+/** A pasted article is material, not instructions: read the short framing lines before it and a short closing line only. */
+function instructionText(request: string): string {
+  if (request.length <= LONG_REQUEST_CHARS) return request;
+  const paragraphs = request.split(/\n\s*\n/).map(paragraph => paragraph.trim()).filter(Boolean);
+  const lead = [(paragraphs[0] ?? '').slice(0, LONG_REQUEST_CHARS)];
+  for (const paragraph of paragraphs.slice(1, LEAD_PARAGRAPHS)) {
+    if (paragraph.length > LEAD_LINE_CHARS || /^(?:#|[-*+]\s|\d+[.)]\s|\||>|\*\*)/.test(paragraph)) break;
+    lead.push(paragraph);
+  }
+  const last = paragraphs.length > lead.length ? paragraphs.at(-1) ?? '' : '';
+  return [...lead, last.length <= CLOSING_LINE_CHARS ? last : ''].filter(Boolean).join('\n\n');
+}
+
+const CLEAR_EVERYTHING = new RegExp(String.raw`\b(?:remove|delete|clear|scrap|wipe|drop|bin|ditch|erase|get rid of)\s+(?:out\s+)?(?:everything|(?:all|every)\s+(?:of\s+)?(?:(?:the|this|that|my|our|its|your)\s+)?(?:(?:existing|current|old)\s+)?(?:sections?|content|contents|text|copy|paragraphs|headings|it|that|this)\b|(?:the|this|that|it)\s+(?:whole|entire)\s+(?:thing|lot|note|script|document)\b|(?:the|this)\s+lot\b)`
+  + String.raw`(?!\s+(?:in|from|under|within|of|after|before|between)\s+(?!(?:(?:the|this|that|my|our|your)\s+)?(?:(?:whole|entire|full|current|existing)\s+)?(?:note|script|document|page|file)\b))`, 'i');
+const START_OVER = /\b(?:start(?:ing)?|begin(?:ning)?)\s+(?:(?:it|this|that|the\s+(?:note|script|document|whole\s+thing))\s+)?(?:again|over|afresh|anew)\b|\bfrom\s+(?:scratch|a\s+blank\s+(?:page|slate)|the\s+(?:top|beginning))\b/i;
+const REWRITE_FROM_SCRATCH = /\b(?:re-?write|redo|redraft|write|start)\s+(?:it|this|the\s+(?:whole\s+)?(?:note|script|document|thing|lot))\s+(?:(?:all\s+)?(?:again|over)\s+)?(?:from\s+scratch|afresh|from\s+the\s+(?:top|beginning))\b/i;
+const JUST_REWRITE = /^(?:(?:ok(?:ay)?|right|so|then|please|just|now)[,\s]+)*re-?write\s+(?:it|the\s+lot|the\s+whole\s+thing)(?:\s+(?:again|properly|completely|entirely|please))*\s*[.!]*$/i;
+
+/** "Remove all the sections and start again" replaces the whole note, although it names its sections. */
+function startsAgain(request: string): boolean {
+  return request.split(/(?<=[.!?])\s+|\n+/).map(sentence => sentence.trim()).some(sentence =>
+    CLEAR_EVERYTHING.test(sentence) && START_OVER.test(sentence) || REWRITE_FROM_SCRATCH.test(sentence) || JUST_REWRITE.test(sentence));
+}
+
+function replacesWholeText(request: string, editorialType?: string): boolean {
+  const sentences = request.split(/(?<=[.!?])\s+|\n+/).map(sentence => sentence.trim()).filter(sentence => sentence && !PART_OF_NOTE.test(sentence));
+  return sentences.some(sentence => WHOLE_TEXT_REPLACEMENT.test(sentence) || REPLACE_WITH_DRAFT.test(sentence)
+    || CLEAR_NOTE.test(sentence) && REPLACEMENT_INTENT.test(request)
+    || (editorialType === 'newsletter' || editorialType === 'blog') && EDITORIAL_UPDATE.test(sentence));
+}
+
+const OPINION_REQUEST = /\b(?:whether|what (?:do )?you think|your (?:view|opinion|thoughts?))\b/i;
+const OPINION_ASK = /\b(?:what (?:do )?you think|your (?:honest )?(?:view|opinion|thoughts?|take|verdict)|an? (?:honest )?(?:opinion|verdict)|(?:thoughts?|views?|opinions?|verdict) (?:on|about) (?:whether|if|it|this|that)\b|(?:do|would) you (?:think|agree|reckon)|whether you (?:think|agree|reckon)|whether (?:it|this|that)(?:['’]s| is| was| reads| looks)? (?:right|correct|good|better|accurate|ok(?:ay)?|any good)\b|(?:tell|let) me (?:\w+\s+){0,3}(?:whether|if) (?:it|this|that|you)\b)/i;
+const EDIT_VERB = /\b(?:replac|rewrit|overwrit|updat|fill|swap|refresh|populat|delet|remov|clear|wip|empt|eras|redraft|rework|redo|restructur|convert|turn|put|paste|insert)/i;
+const chatFraming = (message: string): string => message.replace(/^\s*\[Viewing (?:note|document):[^\n]*\]\s*/i, '').replace(/\n*\(Requested action[^)]*\)\s*$/i, '').trim();
+/** "Tell me afterwards whether you think it is right" asks for an opinion; it does not make the instruction beside it hypothetical. */
+function withoutOpinionRequests(request: string): string {
+  return request.split(/(?<=[.!?])\s+|\n+/).filter(sentence => !OPINION_REQUEST.test(sentence) || EDIT_VERB.test(sentence)).join('\n');
+}
+
+/** The sentences of an edit request that ask for Athena's view, which the reply owes alongside the queued edits. */
+export function requestedOpinion(message: string): string[] {
+  return instructionText(chatFraming(message)).split(/(?<=[.!?])\s+|\n+/).map(sentence => sentence.trim()).filter(sentence => OPINION_ASK.test(sentence));
+}
+
 export function allowsFullNoteRewrite(message: string, editorialType?: string): boolean {
-  const request = writingIntentText(message.replace(/^\s*\[Viewing (?:note|document):[^\n]*\]\s*/i, '').replace(/\n*\(Requested action[^)]*\)\s*$/i, '').trim());
-  if (protectsNoteStructure(request) || draftRequestedInChat(request) || /\b(?:read[- ]only|hypothetically|suppose|what if|whether (?:to|you)|how (?:would|could|do) (?:you|i)|(?:don['’]?t|do not) (?:apply|touch|overwrite))\b/i.test(request)
+  const request = withoutOpinionRequests(complaintAsInstruction(instructionText(writingIntentText(chatFraming(message)))));
+  if (protectsNoteStructure(request) || draftRequestedInChat(request) || /\b(?:read[- ]only|hypothetically|suppose|what if|whether (?:to|you)|how (?:would|could|do) (?:you|i)|(?:don['’]?t|do not) (?:apply|touch|overwrite))\b|(?:^|[.!?]\s+|\n)(?:(?:so|and|but|ok(?:ay)?|well),?\s+)?(?:should|shall) (?:i|we)\b|\bdo you think (?:i|we) should\b/i.test(request)
     || /\b(?:no|not|never|don['’]?t|without|avoid)\s+(?:\w+\s+){0,5}(?:re-?writ|redraft|rework|recreat|regenerat|redo|restructur|reorgani[sz]|convert|turn|replac|start|begin|sav|edit|chang)/i.test(request)) return false;
-  if (requestsWholePieceRewrite(request, editorialType)) return true;
+  if (requestsWholePieceRewrite(request, editorialType) || replacesWholeText(request, editorialType) || startsAgain(request)) return true;
   return /\b(?:rewrite|redraft|recreate|regenerate|redo|restructure|reorgani[sz]e|replace)\s+(?:(?:the|this|my|our)\s+)?(?:(?:whole|entire|full|complete)\s+)?(?:note|script|document)\b(?!['’]s|\s+(?:sections?|headings?|title|intro(?:duction)?|opening|ending|closing|conclusion|paragraphs?|parts?|chapters?|summary|outro)\b)/i.test(request)
     || /\b(?:turn|convert)\s+(?:(?:the|this|my|our)\s+)?(?:(?:whole|entire|full|complete)\s+)?(?:note|script|document)\s+(?:into|to)\b/i.test(request)
     || /\b(?:whole|entire|full|complete)\s+(?:note|script|document)\s+(?:rewrite|redraft|replacement)\b/i.test(request);
+}
+
+const WHOLE_OFFER = /\b(?:entire|whole|all of|full|complete)\b|\breplace (?:the|this|your|my) (?:article|note|newsletter|post|piece|draft|text|content|body)\b/i;
+const AUTHORITY_LOOKBACK = 8;
+const MATCH_LINE_CHARS = 40;
+const REPLACEMENT_COVERAGE = 0.8;
+const CHAT_DRAFT_MIN_CHARS = 400;
+
+export type ReplacementSource = 'user-supplied' | 'approved-chat-draft';
+
+const comparableText = (text: string): string => text.split('\n')
+  .map(line => line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '').replace(/^\s*#+\s*/, '').replace(/^\s*>\s?/, ''))
+  .join('\n').replace(/[*_`]+/g, '').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').toLowerCase();
+
+/** Most of the replacement's lines appear, word for word, in the source text. */
+function reproduces(markdown: string, source: string): boolean {
+  const lines = comparableText(markdown).split('\n').map(line => line.replace(/\s+/g, ' ').trim()).filter(line => line.length > MATCH_LINE_CHARS);
+  if (!lines.length) return false;
+  const haystack = comparableText(source).replace(/\s+/g, ' ');
+  return lines.filter(line => haystack.includes(line)).length / lines.length >= REPLACEMENT_COVERAGE;
+}
+
+/** The part of a message the replacement reproduces, from its first to its last reproduced line, without the request around it. */
+function reproducedSpan(text: string, markdown: string): string {
+  const keyOf = (line: string): string => comparableText(line).replace(/\s+/g, ' ').trim();
+  const haystack = comparableText(markdown).replace(/\s+/g, ' ');
+  const markdownLines = new Set(markdown.split('\n').map(keyOf).filter(Boolean));
+  const reproduced = (line: string): boolean => {
+    const key = keyOf(line);
+    return key.length > MATCH_LINE_CHARS ? haystack.includes(key) : key !== '' && markdownLines.has(key);
+  };
+  const lines = text.split('\n');
+  const first = lines.findIndex(reproduced);
+  if (first < 0) return text;
+  let last = lines.length - 1;
+  while (last > first && !reproduced(lines[last] ?? '')) last--;
+  return lines.slice(first, last + 1).join('\n').trim();
+}
+
+/** Where a whole-note replacement's text came from: the user's own pasted text, or the draft last shown in chat. */
+export function replacementSourceOf(markdown: string, history: readonly ConversationMessage[], message: string): { source: ReplacementSource; text: string } | undefined {
+  const recent = history.slice(-AUTHORITY_LOOKBACK);
+  for (const turn of [message, ...recent.filter(item => item.role === 'user').map(item => item.content).reverse()]) {
+    if (reproduces(markdown, turn)) return { source: 'user-supplied', text: reproducedSpan(dialogueRequestText(turn), markdown) };
+  }
+  const draft = [...recent].reverse().find(item => item.role === 'assistant' && item.content.length >= CHAT_DRAFT_MIN_CHARS);
+  return draft && reproduces(markdown, draft.content) ? { source: 'approved-chat-draft', text: draft.content } : undefined;
+}
+
+const DERIVED_SHARE = 0.4;
+const DERIVED_LINE_SHARE = 0.5;
+const DERIVED_MIN_TRIGRAMS = 20;
+
+const trigramsOf = (text: string): Set<string> => {
+  const words = comparableText(text).split(/[^\p{L}\p{N}%]+/u).filter(Boolean);
+  const grams = new Set<string>();
+  for (let i = 0; i + 2 < words.length; i++) grams.add(`${words[i]} ${words[i + 1]} ${words[i + 2]}`);
+  return grams;
+};
+
+const sharedShare = (grams: Set<string>, against: Set<string>): number => {
+  let shared = 0;
+  for (const gram of grams) if (against.has(gram)) shared++;
+  return grams.size === 0 ? 0 : shared / grams.size;
+};
+
+/** The lines of a message a reworded replacement draws on, from the first to the last, without the request around them. */
+function derivedSpan(text: string, markdown: string, markdownGrams: Set<string>): string {
+  const keyOf = (line: string): string => comparableText(line).replace(/\s+/g, ' ').trim();
+  const markdownLines = new Set(markdown.split('\n').map(keyOf).filter(Boolean));
+  const drawnOn = (line: string): boolean => {
+    const key = keyOf(line);
+    return key !== '' && (markdownLines.has(key) || sharedShare(trigramsOf(line), markdownGrams) >= DERIVED_LINE_SHARE);
+  };
+  const lines = text.split('\n');
+  const first = lines.findIndex(drawnOn);
+  if (first < 0) return '';
+  let last = lines.length - 1;
+  while (last > first && !drawnOn(lines[last] ?? '')) last--;
+  return lines.slice(first, last + 1).join('\n').trim();
+}
+
+/**
+ * The supplied text a whole-note replacement reworded instead of reproducing: the user's pasted text, or the draft last
+ * shown in chat, most of whose three-word runs the replacement still contains. Lets the review compare the two.
+ */
+export function derivedReplacementSourceOf(markdown: string, history: readonly ConversationMessage[], message: string): { source: ReplacementSource; text: string } | undefined {
+  const grams = trigramsOf(markdown);
+  if (grams.size === 0) return undefined;
+  const sourceShare = (text: string): number => {
+    const source = trigramsOf(text);
+    return source.size < DERIVED_MIN_TRIGRAMS ? 0 : sharedShare(source, grams);
+  };
+  const recent = history.slice(-AUTHORITY_LOOKBACK);
+  for (const turn of [message, ...recent.filter(item => item.role === 'user').map(item => item.content).reverse()]) {
+    const span = derivedSpan(dialogueRequestText(turn), markdown, grams);
+    if (span && sourceShare(span) >= DERIVED_SHARE) return { source: 'user-supplied', text: span };
+  }
+  const draft = [...recent].reverse().find(item => item.role === 'assistant' && item.content.length >= CHAT_DRAFT_MIN_CHARS);
+  return draft && sourceShare(draft.content) >= DERIVED_SHARE ? { source: 'approved-chat-draft', text: draft.content } : undefined;
+}
+
+/**
+ * The whole-note instruction a short follow-up stands on: an accepted offer to replace the note,
+ * or a complaint or nudge that repeats the user's last whole-note request for this note.
+ */
+export function fullRewriteAuthority(history: ConversationMessage[], message: string, noteId: string, editorialType?: string): string | undefined {
+  const sameNote = (text: string): boolean => text.startsWith('[Viewing note: "') && text.split('\n', 1)[0]?.endsWith(`(id:${noteId})]`) === true;
+  if (message.startsWith('[Viewing ') && !sameNote(message) || acceptsChatOffer(history, message)) return undefined;
+  const offer = acceptedNoteOffer(history, message);
+  if (offer) return WHOLE_OFFER.test(offer) ? `${offer}\n${dialogueRequestText(message)}` : undefined;
+  const previous = history.at(-1);
+  // "You didn't fix the title" complains about one part; it does not repeat a whole-note request.
+  const complaints = dialogueRequestText(message).split(/(?<=[.!?])\s+|\n+/).filter(sentence => isEditComplaint(sentence));
+  const wholeComplaint = complaints.length > 0 && !complaints.every(sentence => PART_OF_NOTE.test(sentence));
+  const followUp = wholeComplaint || (acceptsOffer(message) || isRetryNudge(message)) && previous?.role === 'assistant'
+    && (!!previous.incompleteDraft || offeredDestination(previous.content) === 'note');
+  if (!followUp) return undefined;
+  for (const turn of history.slice(-AUTHORITY_LOOKBACK).reverse()) {
+    if (turn.role !== 'user') continue;
+    if (!sameNote(turn.content)) return undefined;
+    if (isEditComplaint(turn.content) && !allowsFullNoteRewrite(turn.content, editorialType) || acceptsOffer(turn.content) || isRetryNudge(turn.content)) continue;
+    return allowsFullNoteRewrite(turn.content, editorialType) ? dialogueRequestText(turn.content) : undefined;
+  }
+  return undefined;
 }
 
 export function allowsScriptSectionDeletion(message: string): boolean {
@@ -212,6 +410,64 @@ function searchableTexts(blocks: NoteBlock[]): string[] {
   return [...flattenBlocks(blocks).map(block => blockText(block)), ...tableCellTexts(blocks)];
 }
 
+/** Each table row as indices of its cells in searchableTexts, so edits across adjacent cells can be checked in order. */
+function tableRowIndices(blocks: NoteBlock[]): number[][] {
+  const flat = flattenBlocks(blocks);
+  let next = flat.length;
+  return flat.flatMap((b) => {
+    const content = b.content as { type?: string; rows?: Array<{ cells?: unknown[] }> } | undefined;
+    if (!content || Array.isArray(content) || content.type !== 'tableContent' || !Array.isArray(content.rows)) return [];
+    return content.rows.map(row => (row.cells ?? []).map(() => next++));
+  });
+}
+
+/**
+ * The text units (and table rows, numbered from `start`) that queued markdown adds, read as the editor will read them
+ * once the shared applier has parsed it: list markers and ** emphasis are structure and styling, not matchable text.
+ */
+function parsedAddition(markdown: string, start: number): { texts: string[]; rows: number[][] } {
+  const editor = new JsonNoteEditor([]);
+  applyNoteEdits(editor, [{ action: 'append', markdown, summary: '' }]);
+  const blocks = editor.document as NoteBlock[];
+  return { texts: searchableTexts(blocks), rows: tableRowIndices(blocks).map(row => row.map(index => index + start)) };
+}
+
+/** Saved blocks as the live editor loads them: plain-string content and untyped text runs become text items. */
+function editorBlocks(blocks: unknown[]): unknown[] {
+  const items = (content: unknown): unknown => typeof content === 'string'
+    ? content === '' ? [] : [{ type: 'text', text: content, styles: {} }]
+    : Array.isArray(content) ? content.map((item: unknown) => !item || typeof item !== 'object' ? item
+      : !('type' in item) && 'text' in item && typeof item.text === 'string' ? { type: 'text', styles: {}, ...item }
+      : 'type' in item && item.type === 'link' && 'content' in item ? { ...item, content: items(item.content) } : item) : content;
+  return blocks.map(block => {
+    if (!block || typeof block !== 'object') return block;
+    const record = block as Record<string, unknown>;
+    return { ...record, ...('content' in record && { content: items(record['content']) }),
+      ...(Array.isArray(record['children']) && { children: editorBlocks(record['children'] as unknown[]) }) };
+  });
+}
+
+/** The note after a full rewrite as the shared applier leaves it (its title kept), or null when the applier refuses it. */
+function rewrittenNote(blocks: NoteBlock[], markdown: string): NoteBlock[] | null {
+  try {
+    const editor = new JsonNoteEditor(blocks);
+    return applyNoteEdits(editor, [{ action: 'replace_all', markdown, summary: '' }]).applied === 1 ? editor.document as NoteBlock[] : null;
+  } catch { return null; }
+}
+
+/** A table as markdown rows; its cells sit outside `content` arrays, so a plain text projection would show nothing. */
+function tableMarkdown(block: NoteBlock): string {
+  const content = block.content as { type?: string; headerRows?: number; rows?: Array<{ cells?: unknown[] }> } | undefined;
+  if (!content || Array.isArray(content) || content.type !== 'tableContent' || !Array.isArray(content.rows)) return '';
+  const rows = content.rows.map(row => (row.cells ?? []).map(cell =>
+    blockText({ content: Array.isArray(cell) ? cell : (cell as { content?: unknown }).content }).replace(/\s*\n\s*/g, ' ')));
+  const width = Math.max(0, ...rows.map(cells => cells.length));
+  if (width === 0) return '';
+  const row = (cells: string[]): string => `| ${[...cells, ...Array<string>(width - cells.length).fill('')].join(' | ')} |`;
+  const header = Math.min(content.headerRows ?? 0, rows.length);
+  return [...rows.slice(0, header).map(row), ...header > 0 ? [row(Array<string>(width).fill('---'))] : [], ...rows.slice(header).map(row)].join('\n');
+}
+
 const FORMATTABLE_TYPES = new Set(['paragraph', 'heading', 'bulletListItem', 'numberedListItem', 'checkListItem', 'quote']);
 const LAYOUT_CODES: Record<string, string> = { paragraph: 'p', bulletListItem: 'ul', numberedListItem: 'ol', checkListItem: 'chk', quote: 'q' };
 const STYLE_OF_TYPE = (block: NoteBlock): NoteFormatStyle | null => {
@@ -316,6 +572,12 @@ export function noteHeadings(blocks: NoteBlock[]): string[] {
     .filter((t) => t.trim() !== '');
 }
 
+/** One receipt line: Athena's description of the change, then its kind; never the replacement text itself. */
+export function noteEditReceiptLine(edit: Pick<NoteEditProposal, 'action' | 'summary'>, target?: string): string {
+  const kind = edit.action === 'replace_all' ? 'whole note' : edit.action.replaceAll('_', ' ');
+  return `${edit.summary.trim().replace(/[.!?…]+$/, '')} (${kind}${target ? ` in “${target}”` : ''})`;
+}
+
 /** Keep both grouped and flat Script bodies in scope until the next card. */
 function targetedBlocks(blocks: NoteBlock[], edits: NoteEditProposal[], originalIds?: ReadonlySet<string>): NoteBlock[] {
   if (!edits.length || edits.some(edit => !edit.sectionId)) return blocks;
@@ -397,6 +659,12 @@ function titleHeading(blocks: NoteBlock[], script: boolean): NoteBlock | undefin
   return blocks.find(block => block.type === 'heading' && blockText(block).trim());
 }
 
+/** The title line the editor keeps above a Script's cards or a whole-note replacement, written as projected markdown writes it. */
+export function noteTitleLine(blocks: NoteBlock[], script: boolean): string | undefined {
+  const title = titleHeading(blocks, script);
+  return title ? `${'#'.repeat(title.props?.level ?? HEADING_LEVELS.default)} ${blockText(title)}` : undefined;
+}
+
 /**
  * Problems with proposed edits against the note's current blocks: section headings that aren't in
  * the note, and "find" text that isn't in it. Edits apply in order, so each is checked against the
@@ -410,9 +678,10 @@ export function checkEditsAgainstNote(edits: NoteEditProposal[], blocks: NoteBlo
   }
   let headings = blocks.filter(block => block.type === 'heading').map(block => norm(blockText(block))).filter(Boolean);
   let texts = searchableTexts(blocks);
+  let rows = tableRowIndices(blocks);
   const problems: string[] = [];
   const title = titleHeading(blocks, script);
-  const titleIndex = title === undefined ? -1 : flattenBlocks(blocks).indexOf(title);
+  let titleIndex = title === undefined ? -1 : flattenBlocks(blocks).indexOf(title);
   // `alreadyProposed` edits (earlier calls this turn) shape the headings but aren't reported on again; numbering restarts after them.
   const label = (i: number): string => String(i - alreadyProposed + 1);
   const hasHeading = (target: string): boolean => headings.some((h) => h === target || h.includes(target) || (target.includes(h) && h !== ''));
@@ -468,8 +737,19 @@ export function checkEditsAgainstNote(edits: NoteEditProposal[], blocks: NoteBlo
     if (e.action === 'replace_text' && e.find !== undefined) {
       const find = e.find;
       const matches = texts.filter(t => t.includes(find));
-      if (matches.length !== 1 || matches[0]?.indexOf(find) !== matches[0]?.lastIndexOf(find)) {
-        if (reported) problems.push(`edit ${n}: "find" must match exactly once in a single paragraph or list item; copy a unique passage from the note`);
+      const span = matches.length === 0 ? tableRowSpan(rows.map(row => row.map(index => texts[index] ?? '')), find, markdown ?? '') : null;
+      if (span) {
+        rows[span.row]?.forEach((index, c) => {
+          const part = c - span.cell;
+          const from = span.find[part];
+          const to = span.replace[part];
+          const text = texts[index];
+          if (from === undefined || to === undefined || text === undefined) return;
+          const at = tableRowSpanOffset(text, from, part);
+          texts[index] = text.slice(0, at) + to + text.slice(at + from.length);
+        });
+      } else if (matches.length !== 1 || matches[0]?.indexOf(find) !== matches[0]?.lastIndexOf(find)) {
+        if (reported) problems.push(`edit ${n}: "find" must match exactly once in a single paragraph, list item or table cell; table cells are matched one at a time, so never include the | separators. Copy a unique passage from the note`);
       } else {
         texts = texts.map(text => text.includes(find) ? text.replace(find, () => markdown ?? '') : text);
       }
@@ -478,7 +758,17 @@ export function checkEditsAgainstNote(edits: NoteEditProposal[], blocks: NoteBlo
     const written = markdownHeadings(e.markdown);
     if (e.action === 'replace_all') {
       headings = written;
-      texts = (markdown ?? '').split('\n').filter((l) => l.trim() !== '');
+      // Queued text is matched as the editor will hold it once parsed; script annotations keep the line view.
+      const rewritten = script ? null : rewrittenNote(blocks, markdown ?? '');
+      if (rewritten) {
+        texts = searchableTexts(rewritten);
+        rows = tableRowIndices(rewritten);
+        const kept = titleHeading(rewritten, false);
+        titleIndex = kept === undefined ? -1 : flattenBlocks(rewritten).indexOf(kept);
+      } else {
+        texts = (markdown ?? '').split('\n').filter((l) => l.trim() !== '');
+        rows = [];
+      }
     } else if (e.action === 'replace_section' && wanted !== '') {
       const at = headings.findIndex((h) => h === wanted || h.includes(wanted) || (wanted.includes(h) && h !== ''));
       // A replacement that brings its own heading replaces the heading too; otherwise the heading stays.
@@ -489,9 +779,155 @@ export function checkEditsAgainstNote(edits: NoteEditProposal[], blocks: NoteBlo
     } else if (written.length > 0) {
       headings.push(...written);
     }
-    if (e.action !== 'replace_all' && e.action !== 'replace_text' && markdown !== undefined) texts = [...texts, ...markdown.split('\n').filter((l) => l.trim() !== '')];
+    if (e.action !== 'replace_all' && e.action !== 'replace_text' && markdown !== undefined) {
+      const added = script ? null : parsedAddition(markdown, texts.length);
+      texts = [...texts, ...(added?.texts ?? markdown.split('\n').filter((l) => l.trim() !== ''))];
+      if (added) rows = [...rows, ...added.rows];
+    }
   });
   return problems;
+}
+
+/**
+ * Edits the shared applier would skip, run on a copy of the saved note and numbered like checkEditsAgainstNote. The
+ * checks above approximate the editor; this catches what they miss, so a batch that would only half-apply is not queued.
+ */
+export function editorRejections(edits: NoteEditProposal[], blocks: NoteBlock[], alreadyProposed = 0): string[] {
+  let outcomes: ReturnType<typeof applyNoteEdits>['outcomes'];
+  try { outcomes = applyNoteEdits(new JsonNoteEditor(editorBlocks(blocks)), edits).outcomes; }
+  catch { return []; }
+  return outcomes.flatMap((outcome, i) => i >= alreadyProposed && outcome.outcome === 'skipped' && edits[i]?.action !== 'replace_every'
+    ? [`edit ${String(i - alreadyProposed + 1)}: ${outcome.reason ?? outcome.summary}`] : []);
+}
+
+const BLOCK_PREFIX = /^(?:#{1,6}\s+|>\s*|\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)/;
+const FOLD_TARGETS: ReadonlySet<NoteEditAction> = new Set(['append', 'prepend', 'add_to_section', 'replace_section', 'replace_all']);
+const FOLD_BARRIERS: ReadonlySet<NoteEditAction> = new Set(['replace_all', 'replace_section', 'delete_section', 'replace_every']);
+
+/**
+ * Corrections a batch makes to text queued earlier in the same turn, made in the queued markdown itself. A "find"
+ * copied from queued markdown ("- result was **15%**") can never match the editor's parsed text ("result was 15%"),
+ * so the queued addition is corrected instead. A correction to a queued single-line replacement ("Pending result" →
+ * "43% reduction", then "43% reduction" → "43%") becomes one replacement. Folds only an unambiguous single-line
+ * passage: once in one queued edit, nowhere in the saved note or any other edit, and with no structural change.
+ * Null when nothing folds.
+ */
+export function foldQueuedCorrections(prior: NoteEditProposal[], edits: NoteEditProposal[], blocks: NoteBlock[]):
+  { prior: NoteEditProposal[]; edits: NoteEditProposal[]; folded: number } | null {
+  const all = [...prior, ...edits].map(edit => ({ ...edit }));
+  const dropped = new Set<number>();
+  const saved = searchableTexts(blocks);
+  const savedTitle = titleHeading(blocks, false);
+  const titleText = savedTitle === undefined ? '' : blockText(savedTitle);
+  const parsed = (markdown: string): string[] => {
+    try { return parsedAddition(markdown, 0).texts; } catch { return []; }
+  };
+  // An emphasis or code marker left open would restyle the rest of the queued line once parsed.
+  const unbalanced = (text: string): boolean => {
+    const body = text.replace(BLOCK_PREFIX, '');
+    return ['**', '__', '~~', '`'].some(mark => (body.split(mark).length - 1) % 2 === 1)
+      || (body.replace(/\*\*/g, '').split('*').length - 1) % 2 === 1;
+  };
+  const prefixKey = (prefix: string): string => prefix.replace(/\d+/g, '1').replace(/\s+/g, ' ').trim();
+  const chainable = (edit: NoteEditProposal): boolean => edit.action === 'replace_text' && edit.sectionId === undefined
+    && !!edit.find?.trim() && !/[\r\n]/.test(edit.find) && edit.markdown !== undefined && !/[\r\n]/.test(edit.markdown);
+  let folded = 0;
+  for (let c = prior.length; c < all.length; c++) {
+    const fix = all[c];
+    if (!fix || fix.action !== 'replace_text' || fix.sectionId !== undefined) continue;
+    const find = fix.find ?? '';
+    const replacement = fix.markdown ?? '';
+    if (!find.trim() || /[\r\n]/.test(find) || /[\r\n]/.test(replacement) || unbalanced(find) || unbalanced(replacement)) continue;
+    const variants = [...new Set([find, ...parsed(find)])].filter(text => text.trim() !== '');
+    const contains = (text: string): boolean => variants.some(variant => text.includes(variant));
+    const live = all.flatMap((edit, i) => i < c && !dropped.has(i) ? [{ edit, i }] : []);
+    const lastRewrite = live.reduce((at, { edit, i }) => edit.action === 'replace_all' ? i : at, -1);
+    if (contains(titleText) || lastRewrite < 0 && saved.some(contains)) continue;
+    const targets = live.filter(({ edit, i }) => i >= lastRewrite && edit.markdown !== undefined && (FOLD_TARGETS.has(edit.action) || chainable(edit)));
+    const hits = targets.filter(({ edit }) => (edit.markdown ?? '').includes(find));
+    const target = hits.length === 1 ? hits[0] : undefined;
+    const markdown = target?.edit.markdown ?? '';
+    if (!target || markdown.indexOf(find) !== markdown.lastIndexOf(find)) continue;
+    if (all.some((edit, i) => i !== c && i !== target.i && !dropped.has(i) && (edit.action === 'replace_text' || edit.action === 'replace_every')
+      && (contains(edit.find ?? '') || contains(edit.markdown ?? '')))) continue;
+    if (targets.some(({ edit, i }) => i !== target.i && (contains(edit.markdown ?? '') || parsed(edit.markdown ?? '').some(contains)))) continue;
+    if (live.some(({ edit, i }) => i > target.i && (FOLD_BARRIERS.has(edit.action)
+      || edit.action === 'replace_text' && edit.find !== undefined && markdown.includes(edit.find)))) continue;
+    const at = markdown.indexOf(find);
+    const lineStart = markdown.lastIndexOf('\n', at - 1) + 1;
+    const linePrefix = BLOCK_PREFIX.exec(markdown.slice(lineStart))?.[0] ?? '';
+    // A find that starts inside a list marker or heading hashes would change the block, not its words.
+    if (at > lineStart && at < lineStart + linePrefix.length) continue;
+    let text = replacement;
+    if (at === lineStart) {
+      const findPrefix = BLOCK_PREFIX.exec(find)?.[0] ?? '';
+      const replacementPrefix = BLOCK_PREFIX.exec(replacement)?.[0] ?? '';
+      if (replacementPrefix !== '' && prefixKey(replacementPrefix) !== prefixKey(findPrefix)) continue;
+      if (findPrefix !== '' && replacementPrefix === '') text = findPrefix + replacement;
+    }
+    const next = markdown.replace(find, () => text);
+    // A chain that restores the original text is not a correction to fold.
+    if (target.edit.action === 'replace_text' && next === target.edit.find) continue;
+    all[target.i] = { ...target.edit, markdown: next };
+    dropped.add(c);
+    folded++;
+  }
+  if (folded === 0) return null;
+  return { prior: all.slice(0, prior.length), edits: all.slice(prior.length).filter((_, i) => !dropped.has(i + prior.length)), folded };
+}
+
+const QUEUED_ADDITIONS: ReadonlySet<NoteEditAction> = new Set(['append', 'prepend', 'add_to_section']);
+const SECTION_FOLD_BARRIERS: ReadonlySet<NoteEditAction> = new Set(['replace_all', 'replace_every', 'move_section', 'format_blocks']);
+
+/**
+ * A section added earlier in this turn and then deleted or replaced is changed in the queued addition itself, so the
+ * batch adds the final section once instead of adding, deleting and re-adding it. Folds only a heading that is absent
+ * from the saved note and appears exactly once across the queued markdown. Prior edits emptied by the fold are
+ * removed, so the result's prior list may be shorter. Null when nothing folds.
+ */
+export function foldQueuedSectionEdits(prior: NoteEditProposal[], edits: NoteEditProposal[], blocks: NoteBlock[]):
+  { prior: NoteEditProposal[]; edits: NoteEditProposal[]; folded: number } | null {
+  const all: Array<NoteEditProposal | null> = [...prior, ...edits].map(edit => ({ ...edit }));
+  const savedHeadings = new Set(flattenBlocks(blocks).filter(block => block.type === 'heading').map(block => norm(blockText(block))));
+  const level = (line: string): number => /^(#{1,6})\s/.exec(line)?.[1]?.length ?? 0;
+  const headingOf = (line: string): string | undefined => {
+    const text = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line)?.[1];
+    return text === undefined ? undefined : norm(text);
+  };
+  let folded = 0;
+  for (let c = 0; c < all.length; c++) {
+    const fix = all[c];
+    if (!fix || fix.action !== 'delete_section' && fix.action !== 'replace_section' || fix.sectionId !== undefined) continue;
+    const heading = norm(fix.heading ?? '');
+    if (!heading || savedHeadings.has(heading)) continue;
+    const live = all.flatMap((edit, i) => i < c && edit ? [{ edit, i }] : []);
+    if (live.some(({ edit }) => SECTION_FOLD_BARRIERS.has(edit.action)
+      || edit.action === 'replace_text' && norm(`${edit.find ?? ''} ${edit.markdown ?? ''}`).includes(heading))) continue;
+    // The heading must come from exactly one queued addition, and no other earlier edit may also target it.
+    const carriers = live.filter(({ edit }) => markdownHeadings(edit.markdown).includes(heading));
+    const target = carriers.length === 1 && QUEUED_ADDITIONS.has(carriers[0]?.edit.action ?? 'append') ? carriers[0] : undefined;
+    if (!target || markdownHeadings(target.edit.markdown).filter(found => found === heading).length !== 1) continue;
+    if (live.some(({ edit, i }) => i !== target.i && norm(edit.heading ?? '') === heading)) continue;
+    const lines = (target.edit.markdown ?? '').split('\n');
+    const start = lines.findIndex(line => headingOf(line) === heading);
+    const depth = level(lines[start] ?? '');
+    const next = lines.findIndex((line, i) => i > start && level(line) > 0 && level(line) <= depth);
+    const end = next < 0 ? lines.length : next;
+    let replacement: string[] = [];
+    if (fix.action === 'replace_section') {
+      const added = (fix.markdown ?? '').trim().split('\n');
+      const first = added.find(line => line.trim());
+      // Like the editor, a replacement that does not start with a heading keeps the section's own heading.
+      replacement = first !== undefined && level(first) > 0 ? added : [lines[start] ?? '', '', ...added];
+    }
+    const markdown = [...lines.slice(0, start), ...replacement, '', ...lines.slice(end)].join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    all[target.i] = markdown ? { ...target.edit, markdown } : null;
+    all[c] = null;
+    folded++;
+  }
+  if (folded === 0) return null;
+  return { prior: all.slice(0, prior.length).filter((edit): edit is NoteEditProposal => edit !== null),
+    edits: all.slice(prior.length).filter((edit): edit is NoteEditProposal => edit !== null), folded };
 }
 
 /** How many places each replace_every edit will change, applying the edits in order. */
@@ -530,7 +966,8 @@ export function projectedNoteMarkdown(edits: NoteEditProposal[], blocks: NoteBlo
   const title = titleHeading(blocks, blocks.some(block => block.props?.scriptSection));
   const titleLine = title ? `${'#'.repeat(title.props?.level ?? HEADING_LEVELS.default)} ${blockText(title)}` : undefined;
   let lines = flattenBlocks(blocks).map(block => block.type === 'heading'
-    ? `${'#'.repeat(block.props?.level ?? HEADING_LEVELS.default)} ${blockText(block)}` : blockText(block)).filter(line => line.trim());
+    ? `${'#'.repeat(block.props?.level ?? HEADING_LEVELS.default)} ${blockText(block)}`
+    : block.type === 'table' ? tableMarkdown(block) : blockText(block)).filter(line => line.trim());
   const section = (title: string | undefined): [number, number] | null => {
     if (!title) return null;
     const start = lines.findIndex(line => heading(line) > 0 && norm(line) === norm(title));
@@ -542,7 +979,9 @@ export function projectedNoteMarkdown(edits: NoteEditProposal[], blocks: NoteBlo
   for (const edit of edits) {
     const added = (edit.markdown ?? '').split('\n').filter(line => line.trim());
     const range = section(edit.heading);
-    if (edit.action === 'replace_all') lines = added;
+    // A full redraft replaces the body; the editor keeps the note's title above it and drops a repeat of it.
+    if (edit.action === 'replace_all') lines = titleLine === undefined ? added
+      : [titleLine, ...(norm(added[0] ?? '') === norm(titleLine) ? added.slice(1) : added)];
     else if (edit.action === 'append') lines.push(...added);
     else if (edit.action === 'prepend') lines.unshift(...added);
     else if (edit.action === 'add_to_section') lines.splice(range ? range[1] : lines.length, 0, ...added);
@@ -556,8 +995,13 @@ export function projectedNoteMarkdown(edits: NoteEditProposal[], blocks: NoteBlo
       lines = lines.map((line, index) => index === titleIndex ? line
         : replaceMatches(line, find, edit.markdown ?? '', edit.wholeWord === true).text);
     } else if (edit.action === 'replace_text' && edit.find) {
-      lines = lines.join('\n').replace(edit.find, () => edit.markdown ?? '').split('\n');
+      // Like the editor, change only the one paragraph, item or table cell holding the text.
+      const find = edit.find;
+      const at = lines.findIndex(line => line.includes(find));
+      if (at >= 0) lines[at] = lines[at]!.replace(find, () => edit.markdown ?? '');
     }
   }
-  return lines.join('\n\n');
+  const tableRow = (line: string | undefined): boolean => /^\s*\|/.test(line ?? '');
+  return lines.reduce((text, line, index) => index === 0 ? line
+    : `${text}${tableRow(line) && tableRow(lines[index - 1]) ? '\n' : '\n\n'}${line}`, '');
 }

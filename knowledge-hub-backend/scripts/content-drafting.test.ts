@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { getDb } from '../src/db/db.js';
 import { editorialAgent } from '../src/agents/agentIdentity.js';
-import { ChatContentDrafts, draftDiscussion, draftUserText, requestsPublicDraft, scriptPromotion } from '../src/ai/chatContentDraft.js';
+import { ChatContentDrafts, blogDraftMarkdown, draftDiscussion, draftUserText, requestsPublicDraft, scriptPromotion } from '../src/ai/chatContentDraft.js';
+import { parseNoteBlogPackage } from '../src/services/noteBlogPackage.js';
 import { AI_DRAFT_SOURCE_MAX_CHARS } from '../src/config/constants.js';
 import { getFoundryClient } from '../src/ai/foundryClient.js';
 import { mockFoundry } from './fixtures/mockFoundry.js';
 import { generateLinkedInDraft } from '../src/ai/linkedInDraft.js';
+import { requestsOpenNoteEdit } from '../src/ai/dialoguePolicy.js';
 
 const request = 'Write a LinkedIn post in chat.';
 const context = { request, userText: [request], guidance: '', tokens: 700 };
@@ -66,6 +68,19 @@ test('questions and accepted reads are not commissions; accepting an offer to dr
   assert.equal(draftDiscussion('Did you fix the note?', []), true);
   assert.equal(draftDiscussion('Do not draft anything. (Requested action — draft: write a post)', []), true);
   assert.equal(draftDiscussion('Don’t edit the note. Write a LinkedIn post in chat.', []), false);
+});
+
+test('protecting part of the open note does not cancel the requested edit, but refusing the whole edit does', () => {
+  for (const request of ['Add a new Takeaways section at the end of the podcast Prep note saying the catalogue updates pilot result was 63%. Keep the existing prep unchanged and do not change the script cards.',
+    'Fix the heading but don’t change the rest of the note.', 'Add a closing line. Do not change the script.']) {
+    assert.equal(draftDiscussion(request, []), false, request);
+    assert.equal(requestsOpenNoteEdit([], request), true, request);
+  }
+  for (const refusal of ['Don’t edit the note, just tell me what is wrong.', 'Do not change anything yet.', 'Don’t edit it — fix the typo in chat.',
+    'Never update the note without asking me first.', 'Don’t change the draft, just tell me what is wrong.']) {
+    assert.equal(draftDiscussion(refusal, []), true, refusal);
+    assert.equal(requestsOpenNoteEdit([], refusal), false, refusal);
+  }
 });
 
 test('describing a newsletter angle is discussion until the user asks for copy', () => {
@@ -178,6 +193,65 @@ test('a reviewed public handle determines the new Think note type without changi
     assert.deepEqual(turn.materialize('create_note_draft', input, true), { ...input, contentType, content: copy });
     assert.throws(() => turn.materialize('create_note_draft', { ...input, meetingEventId: 'other' }, true), /meeting/);
   }
+});
+
+test('a blog draft written as fields is saved as the labelled package a Blog note publishes from', async () => {
+  const fields = { title: 'Pilot results', slug: 'pilot-results',
+    content: '<h2>What changed</h2><p>Queues fell by <strong>18%</strong> in <a href="https://example.org/r">the trial</a>.</p><ul><li>Staff time</li></ul>',
+    excerpt: 'The pilot shortened the queue.', summary: 'Queues fell by 18% in the trial.',
+    keyTakeaways: ['Queues fell by 18%.', 'Staff time was freed.'], categories: ['Microsoft 365'], tags: ['Copilot', 'Pilot'] };
+  for (const [format, written, postType] of [['article', JSON.stringify(fields), 'article'],
+    ['quick-blog', `\`\`\`json\n${JSON.stringify(fields, null, 2)}\n\`\`\``, 'quick']] as const) {
+    const turn = new ChatContentDrafts();
+    turn.add('original', 'Our first pilot had a shorter queue.');
+    const { draftRef } = await turn.author({ ...args, format }, context, async () => written, async () => ({ pass: true, reason: 'Supported.' }));
+    const saved = turn.resolve(draftRef) ?? '';
+    assert.doesNotMatch(saved, /[{}<>]/, format);
+    const { content, ...parsed } = parseNoteBlogPackage(saved, '');
+    assert.deepEqual(parsed, { postType, title: 'Pilot results', slug: 'pilot-results', excerpt: fields.excerpt, summary: fields.summary,
+      keyTakeaways: fields.keyTakeaways, categories: ['Microsoft 365'], tags: ['Copilot', 'Pilot'], missing: [] }, format);
+    assert.match(content, /<h2>What changed<\/h2>/);
+    assert.match(content, /<strong>18%<\/strong> in <a href="https:\/\/example\.org\/r">the trial<\/a>/);
+    assert.match(content, /<li>Staff time<\/li>/);
+  }
+  assert.equal(blogDraftMarkdown('Plain copy.'), 'Plain copy.');
+  assert.equal(blogDraftMarkdown('{"title":"No body"}'), '{"title":"No body"}');
+});
+
+test('a prefixed source reference names the source it read, and unverifiable extra material does not sink the draft', () => {
+  const turn = new ChatContentDrafts();
+  const text = 'The pilot cut the queue by a fifth.';
+  turn.add('abc', text);
+  const expected = { request, commission: request, sources: [{ text }], userMaterial: undefined };
+  for (const ref of ['abc', 'note:abc', 'output: abc', 'record#abc']) {
+    assert.deepEqual(turn.prepare({ ...args, sources: [ref] }, context).brief.evidence, expected, ref);
+  }
+  assert.deepEqual(turn.prepare({ ...args, sources: ['open', 'abc'] }, context).brief.evidence, expected);
+  assert.throws(() => turn.prepare({ ...args, sources: ['note:other'] }, context), /not been read/);
+  const invented = 'A figure the user never gave.';
+  assert.deepEqual(turn.prepare({ ...args, sources: ['abc'], userMaterial: invented }, context).brief.evidence, expected);
+  assert.throws(() => turn.prepare({ ...args, sources: [], userMaterial: invented }, context), /substantive source material/);
+});
+
+test('a reviewed draft named inside quotes or code marks is saved verbatim; altered copy is refused', async () => {
+  const turn = new ChatContentDrafts();
+  turn.add('original', 'Our first pilot had a shorter queue.');
+  const { draftRef } = await turn.author(args, context, async () => copy, async () => ({ pass: true, reason: 'Supported.' }));
+  for (const content of [`"${draftRef}"`, `\`${draftRef}\``, ` **${draftRef}**. `, `“${draftRef}”`]) {
+    assert.equal(turn.materialize('create_note_draft', { content, title: 'Pilot' }, true).content, copy, content);
+  }
+  assert.throws(() => turn.materialize('create_note_draft', { content: `${draftRef} plus my edit`, title: 'Pilot' }, true), /exact draftRef/);
+});
+
+test('a chat reply wrapping one known draftRef delivers only the reviewed copy; unknown or several refs are not delivered', async () => {
+  const turn = new ChatContentDrafts();
+  turn.add('original', 'Our first pilot had a shorter queue.');
+  const { draftRef } = await turn.author(args, context, async () => copy, async () => ({ pass: true, reason: 'Supported.' }));
+  assert.equal(turn.resolveSole(`Here's your LinkedIn post:\n\n${draftRef}\n\nWant any changes?`), copy);
+  assert.equal(turn.resolveSole(`Here it is: ${draftRef} and again ${draftRef}`), copy);
+  assert.equal(turn.resolveSole('Here it is: [[draft:unknown]]'), undefined);
+  assert.equal(turn.resolveSole(`${draftRef} or [[draft:unknown]]`), undefined);
+  assert.equal(turn.resolveSole('No draft here.'), undefined);
 });
 
 test('named earlier chats need both originals, not an unrelated match or a previously excluded source', () => {

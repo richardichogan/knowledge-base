@@ -1,4 +1,5 @@
 import { createHash, randomInt } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
 
 export type Verdict = { status: 'pass' | 'fail' | 'uncertain'; findings: string[] };
 type Phase = 'baseline' | 'retry' | 'holdout';
@@ -71,6 +72,91 @@ export function stageCandidates(candidates: readonly { setting: string; base: st
     else conflicts.push(setting);
   }
   return { settings, conflicts };
+}
+
+/** Feature guidance as the migrations seed it, with guarded appends applied once. Reads the files; never executes SQL. */
+export function migrationGuidance(dir: URL = new URL('../src/db/migrations/', import.meta.url)): Map<string, string> {
+  const settings = new Map<string, string>();
+  for (const file of readdirSync(dir).filter(f => /^\d+_.*\.sql$/.test(f)).sort()) {
+    const sql = readFileSync(new URL(file, dir), 'utf8');
+    const pattern = /'instruction',\s*(?:\$prompt\$([\s\S]*?)\$prompt\$|'((?:''|[^'])*)'),\s*'feature',\s*'([^']+)',\s*'active'/g;
+    for (const match of sql.matchAll(pattern)) settings.set(match[3]!, match[1] ?? match[2]!.replaceAll("''", "'"));
+    for (const match of sql.matchAll(/SET content = content \|\| E'\\n' \|\| \$add\$([\s\S]*?)\$add\$,[\s\S]*?scope_value = '([^']+)'/g)) {
+      const current = settings.get(match[2]!);
+      if (current !== undefined && !current.includes(match[1]!)) settings.set(match[2]!, `${current}\n${match[1]!}`);
+    }
+  }
+  return settings;
+}
+
+/** Appends each confirmed repair once; wording the user has since changed is kept. */
+export function guidanceMigration(comment: readonly string[], changes: readonly { setting: string; addition: string }[]): string {
+  if (!changes.length) throw new Error('No confirmed guidance changes');
+  const statements = changes.map(({ setting, addition }) => {
+    if (!/^[a-z0-9-]+$/.test(setting) || !addition.trim() || addition.includes('$add$')) throw new Error(`Unsafe guidance change: ${setting}`);
+    return [`UPDATE athena_memories`, `SET content = content || E'\\n' || $add$${addition}$add$,`, `    updated_at = NOW()`,
+      `WHERE kind = 'instruction' AND scope_type = 'feature' AND scope_value = '${setting}'`,
+      `  AND STRPOS(content, $add$${addition}$add$) = 0;`].join('\n');
+  });
+  return `${comment.map(line => `-- ${line.replaceAll(/\s+/g, ' ')}`).join('\n')}\n${statements.join('\n\n')}\n`;
+}
+
+export type FamilyResult = { family: string; reason: string; changes: number };
+
+/** Repairs that passed against one exported base. Distinct repairs for a shared setting are combined; confirmation decides. */
+export function mergeCandidates(base: Readonly<Record<string, string>>, candidates: readonly { setting: string; addition: string }[]): {
+  settings: Record<string, string>; additions: Record<string, string>; skipped: string[];
+} {
+  const found = new Map<string, string[]>();
+  const skipped = new Set<string>();
+  for (const { setting, addition } of candidates) {
+    const text = addition.trim();
+    const current = base[setting];
+    if (!text) continue;
+    if (current === undefined) { skipped.add(setting); continue; }
+    const additions = found.get(setting) ?? [];
+    if (!current.includes(text) && !additions.includes(text)) additions.push(text);
+    found.set(setting, additions);
+  }
+  const settings = { ...base };
+  const additions: Record<string, string> = {};
+  for (const [setting, texts] of found) {
+    if (!texts.length) continue;
+    additions[setting] = texts.join('\n');
+    settings[setting] = `${base[setting]}\n${additions[setting]}`;
+  }
+  return { settings, additions, skipped: [...skipped].sort() };
+}
+
+/** All or nothing: every family that passed before must pass the combined repairs unchanged, against unchanged live guidance. */
+export function promotionPlan(options: {
+  base: Readonly<Record<string, string>>; merged: Readonly<Record<string, string>>; live: Readonly<Record<string, string>>;
+  baseline: readonly FamilyResult[]; confirmation: readonly FamilyResult[];
+}): { changes: { setting: string; addition: string }[]; problems: string[] } {
+  const problems: string[] = [];
+  const changes: { setting: string; addition: string }[] = [];
+  for (const setting of Object.keys(options.base)) {
+    if (!Object.hasOwn(options.merged, setting)) problems.push(`${setting}: missing from the confirmed settings`);
+  }
+  for (const [setting, value] of Object.entries(options.merged)) {
+    const base = options.base[setting];
+    if (value === base) continue;
+    if (base === undefined || !value.startsWith(`${base}\n`) || !value.slice(base.length + 1).trim()) {
+      problems.push(`${setting}: not an addition to the evaluated guidance`);
+      continue;
+    }
+    if (options.live[setting] !== base) problems.push(`${setting}: live guidance changed after the evaluation`);
+    changes.push({ setting, addition: value.slice(base.length + 1) });
+  }
+  const confirmed = new Map<string, FamilyResult[]>();
+  for (const result of options.confirmation) confirmed.set(result.family, [...confirmed.get(result.family) ?? [], result]);
+  for (const { family } of options.baseline.filter(result => result.reason === 'passed')) {
+    const results = confirmed.get(family) ?? [];
+    const failed = results.find(result => result.reason !== 'passed' || result.changes !== 0);
+    if (!results.length) problems.push(`${family}: not confirmed`);
+    else if (failed) problems.push(`${family}: ${failed.reason} in confirmation`);
+  }
+  return { changes: problems.length ? [] : changes, problems };
 }
 
 /** Enforced at the transport, including retries and indirect model requests. */

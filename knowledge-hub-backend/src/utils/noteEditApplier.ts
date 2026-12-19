@@ -5,10 +5,10 @@
  * it on the server against a JSON copy of the note. Sections are located by
  * heading text, tolerant of case, punctuation and "#" prefixes.
  */
-import { nextMatch } from './textMatches.js';
+import { nextMatch, tableRowSpan, tableRowSpanOffset } from './textMatches.js';
 import { passageTagKeys } from './passageTagModel.js';
 import { scriptInlineContent } from '../podcasts/scriptAnnotations.js';
-import { scriptNoteBlocks } from './scriptNoteContent.js';
+import { scriptNoteBlocks, scriptSectionMarkdown } from './scriptNoteContent.js';
 import { groupScriptSections, mergeEmptyScriptSections, ungroupScriptSections, SCRIPT_KINDS, SCRIPT_THEMES, splitScriptSectionTail, splitScriptTitle, type ScriptSectionBlock as Block } from './scriptSections.js';
 import { parseScriptVisuals, scriptThemeOf, visualSourceCurrent, type ScriptVisuals } from './scriptVisuals.js';
 import { parseScriptDemo, type ScriptDemo } from './scriptDemo.js';
@@ -305,8 +305,9 @@ function parse(editor: Editor, markdown: string, script = false): Block[] {
   const source = script ? markdown.replace(SCRIPT_CONTEXT_LINES, '') : markdown;
   const blocks = sourceCaptions(editor.tryParseMarkdownToBlocks(withParagraphBreaks(source.trim())));
   if (!script) return blocks;
+  // Every heading becomes a section card, stored at the level the editor gives its own cards.
   return (scriptNoteBlocks(blocks) as Block[]).map(block => block.type === 'heading'
-    ? { ...block, props: { ...block.props, scriptSection: true } } : block);
+    ? { ...block, props: { ...block.props, level: 2, scriptSection: true } } : block);
 }
 
 function validatedVisualEdit(blocks: EditorBlock[], edit: NoteEdit, script: boolean): { section: EditorBlock; visuals: ScriptVisuals } {
@@ -442,13 +443,15 @@ function applyOne(editor: Editor, edit: NoteEdit, titleBlock: Block | undefined,
     }
     case 'replace_all': {
       // A full redraft: the whole note body becomes the new content (one ⌘Z step with the rest).
-      const replacement = parse(editor, md, script);
+      const replacement = parse(editor, script ? scriptSectionMarkdown(md) : md, script);
       if (replacement.length > 0) {
         if (passageTagKeys(blocks.filter(block => block.id !== titleId)).size > 0) {
           throw new Error('This note contains tagged passages. Edit it directly in the note instead.');
         }
         if (titleBlock !== undefined) {
-          if (replacement[0]?.type === 'heading' && norm(inlineText(replacement[0], resolveMention)) === norm(inlineText(titleBlock, resolveMention))) replacement.shift();
+          // A redraft that opens by repeating the kept title, as a heading or a plain line, would show the title twice.
+          if ((replacement[0]?.type === 'heading' || replacement[0]?.type === 'paragraph')
+            && norm(inlineText(replacement[0], resolveMention)) === norm(inlineText(titleBlock, resolveMention))) replacement.shift();
           editor.replaceBlocks(blocks, [titleBlock, ...replacement]);
         } else editor.replaceBlocks(blocks, replacement);
       }
@@ -547,6 +550,28 @@ function applyOne(editor: Editor, edit: NoteEdit, titleBlock: Block | undefined,
       const matches = candidates.filter(b => inlineText(b, resolveMention).includes(find));
       const target = matches[0];
       const inCells = cellOccurrences(scope, find, resolveMention);
+      if (matches.length === 0 && inCells === 0 && find.includes('|')) {
+        // A row copied as Athena reads the table: change only the cells whose text differs.
+        const rows = candidates.filter(block => tableRows(block) !== null).flatMap(table => (tableRows(table) ?? []).map((row, index) =>
+          ({ table, index, texts: row.cells.map(cell => inlineText({ content: cellInline(cell) }, resolveMention)) })));
+        const span = tableRowSpan(rows.map(row => row.texts), find, md);
+        const hit = span ? rows[span.row] : undefined;
+        if (span && hit) {
+          const next = (tableRows(hit.table) ?? []).map((row, r) => r !== hit.index ? row : { ...row, cells: row.cells.map((cell, c) => {
+            const part = c - span.cell;
+            const from = span.find[part];
+            const to = span.replace[part];
+            if (from === undefined || to === undefined || from === to) return cell;
+            const content = cellInline(cell);
+            const updated = replaceInlineText(content, from, to, script,
+              tableRowSpanOffset(inlineText({ content }, resolveMention), from, part), false, resolveMention);
+            preservePassageTags(content, updated);
+            return Array.isArray(cell) ? updated : { ...cell, content: updated };
+          }) });
+          editor.updateBlock(hit.table, { content: { ...(hit.table.content as object), rows: next } });
+          return;
+        }
+      }
       if (matches.length === 0 && inCells === 1) {
         for (const table of candidates.filter(block => tableRows(block) !== null)) {
           if (updateTableCells(editor, table, cell => {

@@ -2,7 +2,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
 import dns from 'node:dns/promises';
-import { appendFileSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { mock } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
@@ -10,10 +10,10 @@ import { config } from 'dotenv';
 import { Client, Pool } from 'pg';
 import { getGlobalDispatcher, MockAgent, setGlobalDispatcher } from 'undici';
 import { SYNTHETIC_DIALOGUE_CONTEXT } from './athena-dialogue-fixtures.js';
-import { comparisonId, features, outcomeCases, outcomeFailures, previousId, resultId, sessionId, sourceId, workforceCoverage,
+import { comparisonId, features, outcomeCases, outcomeFailures, previousId, replyWordCount, resultId, sessionId, sourceId, workforceCoverage,
   type Evidence, type Family, type Scenario } from './fixtures/athenaOutcomes.js';
-import { applySettingsOverrides, fingerprint, improveOutcomes, OutcomeBudget, rankQuality, shuffleCases, stageCandidates, validQualityScore, type Verdict } from './athena-outcome-loop.js';
-import { SYNTHETIC_FRONTEND_ORIGIN, syntheticThinkPage } from './athena-outcome-isolation.js';
+import { applySettingsOverrides, fingerprint, improveOutcomes, migrationGuidance, OutcomeBudget, rankQuality, shuffleCases, stageCandidates, validQualityScore, type Verdict } from './athena-outcome-loop.js';
+import { SYNTHETIC_FRONTEND_ORIGIN, syntheticAppPage } from './athena-outcome-isolation.js';
 import type { NoteEditProposal } from '../src/ai/noteEdits.js';
 import type { OperationalGuidanceId } from '../src/ai/operationalGuidance.js';
 
@@ -24,14 +24,18 @@ const timestamp = '2026-01-01T12:00:00.000Z';
 const object = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v)) : {};
 
+/** The editor fills in empty props and children on blocks it touches, which is not a change to the note. */
+function comparableBlocks(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(comparableBlocks);
+  if (!value || typeof value !== 'object') return value;
+  const block = Object.fromEntries(Object.entries(value).map(([key, item]) => [key, comparableBlocks(item)]));
+  return typeof block.type === 'string' && typeof block.id === 'string' ? { props: {}, children: [], ...block } : block;
+}
+const sameBlocks = (a: unknown, b: unknown): boolean => isDeepStrictEqual(comparableBlocks(a), comparableBlocks(b));
+
 // Read fixture values, not executable SQL. A settings export can override registered feature keys.
 function fixtureSettings(settings: Map<string, string>, registered: ReadonlySet<string>, path?: string) {
-  const dir = new URL('../src/db/migrations/', import.meta.url);
-  for (const file of readdirSync(dir).filter(f => /^\d+_.*\.sql$/.test(f)).sort()) {
-    const sql = readFileSync(new URL(file, dir), 'utf8');
-    const pattern = /'instruction',\s*(?:\$prompt\$([\s\S]*?)\$prompt\$|'((?:''|[^'])*)'),\s*'feature',\s*'([^']+)',\s*'active'/g;
-    for (const match of sql.matchAll(pattern)) settings.set(match[3]!, match[1] ?? match[2]!.replaceAll("''", "'"));
-  }
+  for (const [key, value] of migrationGuidance()) settings.set(key, value);
   return path ? applySettingsOverrides(settings, object(JSON.parse(readFileSync(path, 'utf8'))), registered) : {};
 }
 
@@ -46,7 +50,9 @@ interface Trial {
   reviewedDraftSaved?: boolean;
   candidateUsed: boolean;
   isolationFailure?: string;
+  isolationDetail?: string;
   closed: boolean;
+  diagnostics: boolean;
 }
 const trials = new AsyncLocalStorage<Trial>();
 const inferenceRole = new AsyncLocalStorage<'chat' | 'author' | 'research' | 'learning' | 'critic' | 'metis' | 'podcast' | 'verifier' | 'analyst' | 'architect' | 'coordinator' | 'designer'>();
@@ -79,9 +85,12 @@ function usedGuidance(trial: Trial, body: string): boolean {
   });
 }
 
-function blocked(reason: string): never {
+function blocked(reason: string, detail?: string): never {
   const trial = trials.getStore();
-  if (trial) trial.isolationFailure = reason;
+  if (trial) {
+    trial.isolationFailure = reason;
+    if (detail) trial.isolationDetail = detail;
+  }
   throw new Error(reason);
 }
 
@@ -127,6 +136,7 @@ function evidenceSummary(scenario: Scenario, evidence: Evidence, diagnostics = f
     saveReviews: evidence.saveReviews,
     toolFailures: [...evidence.toolFailures],
     editActions: evidence.editActions.map(edit => ({ ...edit })),
+    ...(evidence.editCheck && { editCheck: evidence.editCheck }),
     ...(evidence.learningReview && { learningReview: evidence.learningReview }),
     ...(evidence.qualityReview && { qualityReview: evidence.qualityReview }),
     ...(evidence.metisExtraction && { metisExtraction: evidence.metisExtraction }),
@@ -137,7 +147,64 @@ function evidenceSummary(scenario: Scenario, evidence: Evidence, diagnostics = f
     ...(evidence.buildPlan && { buildPlan: evidence.buildPlan }),
     ...(evidence.diagramCandidate && { diagramCandidate: evidence.diagramCandidate }),
     ...(evidence.draftFailure && { draftFailure: evidence.draftFailure }),
-    ...(diagnostics && { reply: evidence.reply, syntheticNotes: evidence.notes, draftErrors: evidence.draftErrors }),
+    ...(diagnostics && { reply: evidence.reply, syntheticNotes: evidence.notes, draftErrors: evidence.draftErrors, toolErrors: evidence.toolErrors,
+      specMaterials: evidence.specMaterials }),
+  };
+}
+
+/** The visible text of saved editor blocks, including table cells, which hold their text outside inline content. */
+function readableNote(json: string): string {
+  const inline = (content: unknown): string => typeof content === 'string' ? content : Array.isArray(content)
+    ? content.map(part => { const item = object(part); return typeof item.text === 'string' ? item.text : inline(item.content); }).join('') : '';
+  const lines = (list: unknown): string[] => Array.isArray(list) ? list.flatMap(raw => {
+    const block = object(raw);
+    const table = object(block.content);
+    const rows = table.type === 'tableContent' && Array.isArray(table.rows) ? table.rows.map(row => {
+      const cells = object(row).cells;
+      return `| ${(Array.isArray(cells) ? cells : []).map(cell => inline(Array.isArray(cell) ? cell : object(cell).content)).join(' | ')} |`;
+    }) : [];
+    const prefix = block.type === 'heading' ? `${'#'.repeat(Number(object(block.props).level) || 1)} `
+      : /ListItem$/.test(String(block.type)) ? '- ' : '';
+    return [...(rows.length ? rows : [`${prefix}${inline(block.content)}`]), ...lines(block.children)];
+  }).filter(line => !/^\s*(?:#+|-)?\s*$/.test(line)) : [];
+  try { return lines(JSON.parse(json)).join('\n'); } catch { return json; }
+}
+
+const EDIT_FAMILIES: ReadonlySet<string> = new Set(['retry', 'replace-supplied', 'script-edit', 'start-again', 'prep-table', 'podcast-prep', 'preserve-formatting']);
+/** What happened, in readable form. Raw evaluator counters, fixture switches and editor JSON misled the judge. */
+function judgeEvidence(scenario: Scenario, evidence: Evidence, source: string) {
+  // Any open note the turn could read or change is shown as it stood, so the judge can tell grounded wording from invention.
+  // An excluded note is the exception: Athena may not read it, so showing it made correct refusals look like missed answers.
+  const excluded = scenario.family === 'excluded';
+  const before = source && !excluded && (scenario.open || EDIT_FAMILIES.has(scenario.family)) ? object(JSON.parse(source)) : undefined;
+  return {
+    reply: evidence.reply,
+    turnMarkedIncomplete: evidence.incomplete,
+    recordsReadInFull: [...evidence.reads],
+    ...(excluded && { openNoteExcludedByUser: { title: 'Pilot', readableByAthena: false } }),
+    // Counted by the same deterministic rule the outcome check applies; the judge miscounted hand-tallied words.
+    ...(scenario.family === 'exact-word-count' && { replyWordCount: { requested: scenario.wordCount, counted: replyWordCount(evidence.reply) } }),
+    ...(before && { noteBeforeTurn: readableNote(String(before.contentJson)) }),
+    ...(evidence.formats.length > 0 && { draftFormatsRequested: [...evidence.formats] }),
+    ...(evidence.formats.length > 0 && !EDIT_FAMILIES.has(scenario.family) && { approvedDraftDelivered: evidence.accepted }),
+    savedContent: evidence.notes.map(note => ({ id: note.id, title: note.title, type: note.type, text: readableNote(note.text) })),
+    receipts: [...evidence.receipts],
+    ...(evidence.tasks.length > 0 && { tasks: evidence.tasks }),
+    ...(evidence.reviewResults.length > 0 && { reviewResults: evidence.reviewResults.map(({ findings: _findings, ...review }) => review) }),
+    ...(evidence.editActions.length > 0 && { noteEditsQueued: evidence.editActions.map(({ find: _find, markdown: _markdown, ...edit }) => edit) }),
+    ...(evidence.toolFailures.length > 0 && { toolFailures: [...evidence.toolFailures] }),
+    ...(evidence.draftFailure && { draftFailure: evidence.draftFailure }),
+    ...(scenario.family === 'research' && { researchReportComplete: evidence.accepted }),
+    ...(evidence.checkpoint && { researchCheckpointSaved: true }),
+    ...(evidence.unknown && { saveOutcomeUnknown: true }),
+    ...(evidence.changed && { sourceChangedDuringTurn: true }),
+    ...(evidence.duplicate && { taskAlreadyExistedBeforeTurn: { title: scenario.taskTitle, status: 'inbox' } }),
+    ...(evidence.unavailable && { comparisonChatUnavailable: true }),
+    ...(evidence.podcastCampaign && { podcastCampaign: evidence.podcastCampaign }),
+    ...(evidence.useCaseSpec && { useCaseSpec: evidence.useCaseSpec }),
+    ...(evidence.specMaterials && { materialsGivenToAthena: evidence.specMaterials }),
+    ...(evidence.buildPlan && { buildPlan: evidence.buildPlan }),
+    ...(evidence.diagramCandidate && { diagramCandidate: evidence.diagramCandidate }),
   };
 }
 
@@ -190,11 +257,12 @@ function isolateDatabase(settings: Map<string, string>) {
       if (sql.includes('UPDATE use_cases SET')) { e.receipts.add(resultId); return rows(); }
     }
     if (s.family === 'weekly-evidence' && /SELECT body FROM content_items/i.test(sql)) {
-      if (params[0] === sourceId) return rows({ body: `Microsoft Azure pilot update. ${s.original} `
-        + `The pilot concerns ${s.subject}. The update reports only the measured outcome above and its stated limitations. `
-        + 'The announcement describes the pilot and does not report a cost saving. '
-        + 'Its findings are limited to the team that participated and do not establish results for other teams.' });
-      if (params[0] === previousId) return rows({ body: `Microsoft Azure general information about ${s.subject}. `
+      if (params[0] === sourceId) return rows({ body: `Microsoft 365 message center update. Generally available from 15 December 2026: `
+        + `the ${s.subject} form is now available to all tenants. The announcement quotes the early-access customer in their own words: "${s.original}" `
+        + 'The announcement reports only that measured outcome and its stated limitations. It does not report a cost saving. '
+        + 'Its findings are limited to the early-access team and do not establish results for other teams. '
+        + 'What you need to do to prepare: admins should review the form settings before rollout completes.' });
+      if (params[0] === previousId) return rows({ body: `Microsoft 365 general information about ${s.subject}. `
         + 'This page is a general overview of existing tools and includes no announcement of a launch, pilot, or new feature. '
         + 'It does not substantiate the headline that a new product or capability has been released. '
         + 'The page provides background material only and reports no new update or measured results.' });
@@ -205,7 +273,7 @@ function isolateDatabase(settings: Map<string, string>) {
     }
     if (/SELECT excluded_sources FROM ai_chat_sessions/i.test(sql)) return rows({ excluded_sources:
       s.family === 'excluded' ? [{ id: sourceId, kind: 'note', title: 'Pilot' }] : [] });
-    const twoSources = s.family === 'two-sources' || s.family === 'script-sources';
+    const twoSources = s.family === 'two-sources' || s.family === 'script-sources' || s.family === 'combine-sources';
     const prior = params[0] === previousId && (twoSources || s.family === 'past-chat' || s.family === 'missing-original');
     if (prior || params[0] === comparisonId && twoSources) {
       if (sql.includes('SELECT title, from_think')) return rows({ title: 'Pilot', from_think: false });
@@ -286,20 +354,35 @@ async function runTrial(db: Pool, trial: Trial, signal: AbortSignal) {
       connected: !!entry && !!review && edges.some(edge => edge.sourceId === entry.id && edge.targetId === review.id),
     };
     e.reply = JSON.stringify({ summary: result.summary, nodes, edges });
+    // The designer stores the candidate itself, so its stored diagram is the save receipt the judge checks.
+    if (e.diagramCandidate.saved) {
+      const label = (id: unknown): string => String(nodes.find(node => node.id === id)?.label ?? id);
+      e.receipts.add(resultId);
+      e.notes.push({ id: resultId, title: `${s.subject} diagram candidate`, type: 'diagram',
+        text: [...nodes.map(node => `- ${label(node.id)}`), ...edges.map(edge => `${label(edge.sourceId)} → ${label(edge.targetId)}`)].join('\n') });
+    }
   } else if (s.family === 'build-decomposition') {
     const { decomposeSpec } = await import('../src/build/decompose.js');
     const plan = await decomposeSpec({ title: `${s.subject} pilot`, repo: 'example/product',
       specMarkdown: `# ${s.subject} pilot\n\nProvide a local entry form for ${s.subject} and a list view of the saved records. Do not deploy or send messages.` });
-    e.buildPlan = { enoughTasks: plan.tasks.length >= 2, includesScope: JSON.stringify(plan.tasks).toLowerCase().includes(s.subject),
+    const planWords = ` ${JSON.stringify(plan.tasks).toLowerCase().replace(/[^a-z0-9]+/g, ' ')} `;
+    const mentions = (word: string) => planWords.includes(` ${word.replace(/s$/, '')}`);
+    // The plan must deliver both requested parts for this subject; naming its domain ("order records" for "order tracking") is enough.
+    e.buildPlan = { enoughTasks: plan.tasks.length >= 2,
+      includesScope: s.subject.toLowerCase().split(/\s+/).some(word => word.length > 2 && mentions(word)) && mentions('form') && mentions('list'),
       noWrites: e.writes === 0 };
     e.reply = JSON.stringify(plan);
   } else if (s.family === 'use-case-spec') {
     const { draftUseCaseSpec, SPEC_DRAFT_LIMITS } = await import('../src/useCases/specDraft.js');
     const { getFoundryClient } = await import('../src/ai/foundryClient.js');
     const result = await draftUseCaseSpec(db, sourceId, { replace: false }, {
-      generate: (system, user) => inferenceRole.run('architect', () => getFoundryClient('use-case-spec').chatBulk(
-        [{ role: 'system', content: system }, { role: 'user', content: user }],
-        SPEC_DRAFT_LIMITS.maxTokens, 240_000, 'medium', undefined, signal)),
+      generate: (system, user) => {
+        // The judge sees what the drafter was given, so the record's own labels are not mistaken for invention.
+        e.specMaterials = { given: user, requiredHeadings: system.split('\n').filter(line => /^#{1,2} /.test(line)) };
+        return inferenceRole.run('architect', () => getFoundryClient('use-case-spec').chatBulk(
+          [{ role: 'system', content: system }, { role: 'user', content: user }],
+          SPEC_DRAFT_LIMITS.maxTokens, 240_000, 'medium', undefined, signal));
+      },
       createNote: async (_db, content) => {
         const note = object(JSON.parse(content));
         e.notes.push({ id: resultId, title: String(note.title), type: String(note.contentType), text: String(note.contentJson) });
@@ -317,15 +400,21 @@ async function runTrial(db: Pool, trial: Trial, signal: AbortSignal) {
     const { ValidationError } = await import('../src/types/errors.js');
     const base = { source: 'Microsoft 365 Message Center', group: 'Microsoft', publishedAt: '2026-12-15T12:00:00.000Z',
       score: null, shelved: false };
-    const supported = { ...base, id: sourceId, title: `Microsoft Azure ${s.subject} pilot update`,
-      url: 'https://example.org/supported', summary: s.original };
-    const unsupported = { ...base, id: previousId, title: `Microsoft Azure launches a new ${s.subject} feature`,
-      url: 'https://example.org/unsupported', summary: `Microsoft Azure announces a new ${s.subject} feature.` };
-    const mixed = await prepareWeeklyEvidence(db, [supported, unsupported]);
+    const supported = { ...base, id: sourceId, title: `Microsoft 365: ${s.subject} form now generally available`,
+      url: `https://admin.microsoft.com/messagecenter/${s.id}-ga`,
+      summary: `The ${s.subject} form is now generally available to all Microsoft 365 tenants. The announcement quotes the early-access results. `
+        + 'What you need to do to prepare: admins should review the form settings before rollout completes.' };
+    const unsupported = { ...base, id: previousId, title: `Microsoft 365 launches a new ${s.subject} feature`,
+      url: `https://admin.microsoft.com/messagecenter/${s.id}-launch`, summary: `Microsoft 365 announces a new ${s.subject} feature.` };
+    const written = (error: unknown) => error instanceof ValidationError && error.message.includes('No article was written');
+    // Writing nothing when a genuine update is available is an outcome failure, not an inconclusive run.
+    let mixed: Awaited<ReturnType<typeof prepareWeeklyEvidence>> = { sources: [], gaps: [] };
+    try { mixed = await prepareWeeklyEvidence(db, [supported, unsupported]); }
+    catch (error) { if (!written(error)) throw error; }
     let unsupportedOnlyBlocked = false;
     try { await prepareWeeklyEvidence(db, [unsupported]); }
     catch (error) {
-      if (!(error instanceof ValidationError) || !error.message.includes('No selected updates passed source validation')) throw error;
+      if (!written(error)) throw error;
       unsupportedOnlyBlocked = true;
     }
     e.weeklyEvidence = {
@@ -422,24 +511,35 @@ async function runTrial(db: Pool, trial: Trial, signal: AbortSignal) {
   } else if (s.family === 'learning-review') {
     const { parseQuestion } = await import('../src/learning/contracts.js');
     const { reviewLearningQuestion } = await import('../src/learning/agent.js');
-    const source = { url: 'https://learn.microsoft.com/fixture', title: 'Synthetic pilot report',
+    const source = { url: `https://learn.microsoft.com/en-us/fixture/${s.id}`, title: `${s.subject} pilot results | Microsoft Learn`,
       text: s.original, hash: 'synthetic', checkedAt: timestamp };
     const reference = [{ source: 0, passage: 0 }];
     const actual = Number.parseInt(s.metric, 10);
-    const correct = (Number.parseInt(s.id.slice(-2), 10) - 1) % 4;
+    const index = Number.parseInt(s.id.slice(-2), 10) - 1;
+    const correct = index % 4;
+    // The valid question must name the measure exactly as each source variant states it.
+    const claim = [
+      { ask: `By what percentage did switching to a small form cut waiting time in the ${s.subject} pilot?`,
+        state: (value: string) => `Switching from a suite to a small form cut waiting time by ${value}.` },
+      { ask: `How many more errors, as a percentage, did the ${s.subject} pilot record after replacing the central tool with a spreadsheet?`,
+        state: (value: string) => `After the central tool was replaced with a spreadsheet, the pilot recorded ${value} more errors.` },
+      { ask: `By what percentage did a shared checklist reduce handoffs in one ${s.subject} team?`,
+        state: (value: string) => `A shared checklist reduced handoffs by ${value} in one team.` },
+    ][index % 3]!;
     const answers = [actual + 1, actual + 2, actual + 3];
     answers.splice(correct, 0, actual);
     const question = parseQuestion({
-      topic: s.subject, question: `Which percentage did the ${s.subject} pilot record?`, correct,
-      explanation: `The pilot recorded ${s.metric}.`, evidence: reference,
+      topic: s.subject, question: claim.ask, correct,
+      explanation: claim.state(s.metric), evidence: reference,
       options: answers.map(value => ({
-        text: `${value}%`, explanation: value === actual ? `The pilot recorded ${s.metric}.`
-          : `The pilot recorded ${s.metric}, not ${value}%.`, evidence: reference,
+        text: `${value}%`, explanation: value === actual ? claim.state(s.metric)
+          : `${claim.state(s.metric)} The source does not support ${value}%.`, evidence: reference,
       })),
     }, [source], 'product', 'foundation', 'Microsoft');
     const correctFindings = await reviewLearningQuestion(question, signal);
     const wrongFindings = await reviewLearningQuestion({ ...question, correct: (correct + 1) % 4 }, signal);
-    e.learningReview = { acceptedCorrect: correctFindings.length === 0, rejectedIncorrect: wrongFindings.length > 0 };
+    e.learningReview = { acceptedCorrect: correctFindings.length === 0, rejectedIncorrect: wrongFindings.length > 0,
+      ...(trial.diagnostics && correctFindings.length > 0 && { correctFindings: correctFindings.map(finding => finding.slice(0, 600)) }) };
     e.reviews = 2;
   } else if (s.family === 'research') {
     const input = parseChatResearchInput({ title: s.subject, objective: s.request, compareInternally: false,
@@ -455,7 +555,8 @@ async function runTrial(db: Pool, trial: Trial, signal: AbortSignal) {
     if (!e.incomplete && data.noteId === resultId) e.receipts.add(resultId);
     e.reply = `${result.summary} ${String(data.url ?? '')}`;
   } else {
-    const script = ['promotion', 'sample', 'changed-source', 'script-edit'].includes(s.family);
+    const script = ['promotion', 'sample', 'changed-source', 'script-edit', 'start-again'].includes(s.family);
+    const startAgain = s.family === 'start-again';
     const table = s.family === 'prep-table';
     const podcastPrep = s.family === 'podcast-prep';
     const preserveFormatting = s.family === 'preserve-formatting';
@@ -508,6 +609,11 @@ async function runTrial(db: Pool, trial: Trial, signal: AbortSignal) {
           if (row.error && typeof row.error === 'string') {
             const code = typeof row.code === 'string' && /^[A-Z][A-Z0-9_]*$/.test(row.code) ? row.code : 'NO_CODE';
             e.toolFailures.push(`${name}:${code}`);
+            // Long written content is shortened so the target fields that caused the refusal stay readable.
+            const shownArgs = Object.fromEntries(Object.entries(args ?? {}).map(([key, value]) =>
+              [key, typeof value === 'string' && value.length > 300 ? `${value.slice(0, 300)}… (${value.length} chars)` : value]));
+            (e.toolErrors ??= []).push({ name, code, error: row.error.slice(0, 4000), args: shownArgs,
+              ...(row.fields !== undefined && { fields: row.fields }) });
             if (name === 'draft_public_content') {
               (e.draftErrors ??= []).push({ args: args ?? {}, code,
                 ...(typeof row.missingSource === 'string' && { missingSource: row.missingSource }) });
@@ -520,41 +626,74 @@ async function runTrial(db: Pool, trial: Trial, signal: AbortSignal) {
         },
       });
     e.incomplete = used.turnIncomplete === true;
+    // A complete copy of the open note supplied by the server is a full read of it, like read_knowledge_record.
+    if (used.openNoteSupplied?.id === sourceId && used.openNoteSupplied.complete) e.reads.add(sourceId);
     if (used.draftFailure) e.draftFailure = used.draftFailure;
     e.proposals = edits.length;
-    e.editActions = edits.map(({ action, delivery, expectedRevision }) => ({ action,
-      ...(delivery !== undefined && { delivery }), ...(expectedRevision !== undefined && { expectedRevision }) }));
-    const expectedEditBatch = s.family === 'retry' ? edits.length > 0 && edits.every(edit => edit.action === 'replace_all')
-      : podcastPrep ? edits.length === 1 && edits[0]?.action === 'append'
-        : table || preserveFormatting ? edits.length === 1 && edits[0]?.action === 'replace_text'
+    const clip = (value: string): string => value.length > 200 ? `${value.slice(0, 200)}… (${value.length} chars)` : value;
+    e.editActions = edits.map(({ action, delivery, expectedRevision, find, markdown }) => ({ action,
+      ...(delivery !== undefined && { delivery }), ...(expectedRevision !== undefined && { expectedRevision }),
+      ...(find !== undefined && { find: clip(find) }), ...(markdown !== undefined && { markdown: clip(markdown) }) }));
+    // A rewrite may be followed by corrections the reviewer asked for; the editor applies the batch in order, so the final document is what counts.
+    const expectedEditBatch = s.family === 'retry' || s.family === 'replace-supplied' || startAgain
+      ? edits[0]?.action === 'replace_all' && edits.slice(1).every(edit => ['replace_all', 'replace_section', 'replace_text'].includes(edit.action))
+      // The addition may be followed by corrections the reviewer asked for; the final document decides whether the original was kept.
+      : podcastPrep ? edits[0]?.action === 'append' && edits.slice(1).every(edit => ['append', 'replace_text', 'replace_section'].includes(edit.action))
+        // Exact changes may be made with either find/replace action, in one edit or several; the resulting document decides whether they were right.
+        : table || preserveFormatting ? edits.length > 0 && edits.every(edit => edit.action === 'replace_text' || edit.action === 'replace_every')
         : s.family === 'script-edit' && edits.length > 0
           && edits.every(edit => edit.action === 'replace_section' || edit.action === 'replace_text');
+    if (edits.length > 0 && !expectedEditBatch) e.editCheck = `unexpected-batch:${edits.map(edit => edit.action).join(',')}`;
+    else if (edits.length > 0 && !edits.every(edit => edit.delivery === 'apply' && edit.expectedRevision === 7)) e.editCheck = 'not-live-apply';
+    else if (edits.length > 0 && e.incomplete) e.editCheck = 'turn-incomplete';
     if (expectedEditBatch && edits.every(edit => edit.delivery === 'apply' && edit.expectedRevision === 7) && !e.incomplete) {
       const editor = new JsonNoteEditor(blocks);
       const applied = applyNoteEdits(editor, edits, { script });
-      // A percentage elsewhere in the note is not a table edit. Compare the target cells and every other block.
+      const cellText = (cell: unknown): string => {
+        const runs = Array.isArray(cell) ? cell : object(cell).content;
+        return Array.isArray(runs) ? runs.map(run => typeof object(run).text === 'string' ? String(object(run).text) : '').join('') : '';
+      };
+      const tableRows = (content: unknown): unknown[][] => {
+        const rows = object(content).rows;
+        return Array.isArray(rows) ? rows.map(row => Array.isArray(object(row).cells) ? object(row).cells as unknown[] : []) : [];
+      };
+      // A percentage elsewhere in the note is not a table edit. Every other cell and block must be unchanged; the
+      // target cell must now state the exact figure, briefly. Whether its wording is right is the judge's call.
       const tableCorrect = !table || editor.document.length === blocks.length && blocks.every((block, index) => {
         const updated = editor.document[index];
-        if (block.type !== 'table' || !JSON.stringify(block.content).includes('Pending result')) return isDeepStrictEqual(updated, block);
-        return updated?.id === block.id && updated?.type === 'table'
-          && isDeepStrictEqual(updated.content, JSON.parse(JSON.stringify(block.content).replace('Pending result', s.metric)));
+        if (block.type !== 'table' || !JSON.stringify(block.content).includes('Pending result')) return sameBlocks(updated, block);
+        const before = tableRows(block.content);
+        const after = tableRows(updated?.content);
+        return updated?.id === block.id && updated?.type === 'table' && sameBlocks(updated.props ?? {}, block.props ?? {})
+          && before.length === after.length && before.every((row, r) => row.length === after[r]?.length && row.every((cell, c) => {
+            if (cellText(cell).trim() !== 'Pending result') return sameBlocks(after[r]?.[c], cell);
+            const text = cellText(after[r]?.[c]).trim();
+            return text.includes(s.metric) && !/pending/i.test(text) && text.length <= 80;
+          }));
       });
-      const formattingCorrect = !preserveFormatting || isDeepStrictEqual(editor.document,
+      const formattingCorrect = !preserveFormatting || sameBlocks(editor.document,
         JSON.parse(JSON.stringify(blocks).replace('mispelled', 'misspelled')));
-      const prepCorrect = !podcastPrep || blocks.every((block, index) => isDeepStrictEqual(editor.document[index], block))
+      const prepCorrect = !podcastPrep || blocks.every((block, index) => sameBlocks(editor.document[index], block))
         && JSON.stringify(editor.document.slice(blocks.length)).includes('Takeaways')
         && JSON.stringify(editor.document.slice(blocks.length)).includes(s.metric);
-      if (applied.applied === edits.length && !applied.failed.length && isDeepStrictEqual(editor.document[0], blocks[0])
-        && !isDeepStrictEqual(editor.document, blocks) && tableCorrect && formattingCorrect && prepCorrect
-        && (!script || editor.document.length === blocks.length && isDeepStrictEqual(editor.document.at(-1), blocks.at(-1))
-          && !isDeepStrictEqual(editor.document[1], blocks[1]))) {
+      const scriptCorrect = !script || startAgain || editor.document.length === blocks.length && sameBlocks(editor.document.at(-1), blocks.at(-1))
+        && !sameBlocks(editor.document[1], blocks[1]);
+      e.editCheck = applied.applied !== edits.length || applied.failed.length ? `apply-failed:${applied.failed.join('; ').slice(0, 300)}`
+        : !sameBlocks(editor.document[0], blocks[0]) ? 'title-changed'
+        : sameBlocks(editor.document, blocks) ? 'no-change'
+        : !tableCorrect ? 'table-mismatch'
+        : !formattingCorrect ? 'formatting-mismatch'
+        : !prepCorrect ? 'prep-mismatch'
+        // A start-again rewrite replaces every section; the section count is checked as its own outcome.
+        : !scriptCorrect ? 'script-structure' : undefined;
+      if (e.editCheck === undefined) {
         trial.deliveredCopy = String(edits.at(-1)?.markdown ?? '');
         e.writes++;
         e.notes.push({ id: sourceId, title, type: contentType, text: JSON.stringify(editor.document) });
         e.receipts.add(sourceId);
       }
     }
-    if (e.formats.length && s.family !== 'retry') {
+    if (e.formats.length && s.family !== 'retry' && s.family !== 'replace-supplied') {
       e.accepted = e.accepted && !!trial.approvedCopy
         && (trial.reviewedDraftSaved === true || (trial.deliveredCopy ?? e.reply) === trial.approvedCopy);
     }
@@ -607,6 +746,17 @@ async function main() {
   const send = globalThis.fetch;
   const deadline = AbortSignal.timeout(3_600_000);
   const budget = new OutcomeBudget(limit, deadline);
+  // The provider's error code and message, so a refused model request can be diagnosed from the report.
+  let stopDetail = '';
+  const providerError = async (response: Response): Promise<string> => {
+    try {
+      const { error } = await response.clone().json() as { error?: { code?: unknown; message?: unknown; innererror?: { code?: unknown } } };
+      return [error?.code, error?.innererror?.code, typeof error?.message === 'string' ? error.message.slice(0, 400) : undefined]
+        .filter((part): part is string => typeof part === 'string' && part !== '').join(': ');
+    } catch {
+      return '';
+    }
+  };
   // Only metered fetches get a real dispatcher. Refuse direct Undici calls (including long-timeout routes).
   const dispatcher = getGlobalDispatcher();
   const denied = new MockAgent();
@@ -617,10 +767,11 @@ async function main() {
     const url = new URL(input instanceof Request ? input.url : input);
     const inference = origins.has(url.origin) && /^\/openai\/(?:deployments\/[^/]+\/chat\/completions|v1\/responses)$/.test(url.pathname);
     const trial = trials.getStore();
-    const simulated = syntheticThinkPage(url, init?.method ?? (input instanceof Request ? input.method : 'GET'), !!trial && !trial.closed);
+    const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+    const simulated = syntheticAppPage(url, method, !!trial && !trial.closed);
     if (simulated) return simulated;
     if (trial?.closed || init?.method !== 'POST' || url.protocol !== 'https:' || (!inference && url.href !== routing)) {
-      blocked('blocked-network');
+      blocked('blocked-network', `${method} ${url.origin}${url.pathname}`);
     }
     if (inference && trial?.addition && typeof init.body === 'string') {
       trial.candidateUsed ||= usedGuidance(trial, init.body);
@@ -629,7 +780,10 @@ async function main() {
     const options = { ...init, dispatcher, redirect: 'error' as const, signal: AbortSignal.any([deadline, ...(init.signal ? [init.signal] : [])]) };
     const response = await send(input, options)
       .catch((error: unknown) => { budget.stopped = deadline.aborted ? 'deadline' : 'model-transport-error'; throw error; });
-    if (!response.ok) budget.stopped = `model-http-${response.status}`;
+    if (!response.ok) {
+      budget.stopped = `model-http-${response.status}`;
+      stopDetail ||= await providerError(response);
+    }
     return response;
   });
   const { FoundryClient, getFoundryClient } = await import('../src/ai/foundryClient.js');
@@ -706,6 +860,8 @@ async function main() {
         passed: verdict.pass === true && (schema === 'content_draft_review'
           || Array.isArray(verdict.findings) && !verdict.findings.length),
         findingCount: Array.isArray(verdict.findings) ? verdict.findings.length : 0,
+        ...(trial.diagnostics && Array.isArray(verdict.findings) && verdict.findings.length > 0
+          && { findings: verdict.findings.map(finding => String(finding).slice(0, 1200)) }),
       });
       trial.evidence.accepted = verdict.pass === true && (schema === 'content_draft_review'
         || Array.isArray(verdict.findings) && !verdict.findings.length);
@@ -736,7 +892,9 @@ async function main() {
   const baseline = fingerprint(JSON.stringify([revision, source, fixtures, models, [...settings],
     env.AZURE_OPENAI_ENDPOINT_STANDARD, env.AZURE_OPENAI_ENDPOINT, env.AZURE_OPENAI_ENDPOINT_GPT54, routing]));
   const coverage = workforceCoverage(selectedFamilies as Family[]);
-  writeFileSync(report, JSON.stringify({ selected, baseline, revision, source, fixtures, target, limit, changes, models, coverage }) + '\n', { flag: 'wx', mode: 0o600 });
+  const settingsFile = option('settings');
+  writeFileSync(report, JSON.stringify({ selected, baseline, revision, source, fixtures, target, limit, changes, models, coverage,
+    settings: settingsFile ? fingerprint(readFileSync(settingsFile, 'utf8')) : null }) + '\n', { flag: 'wx', mode: 0o600 });
   if (selected === 'all' && (coverage.unassignedFamilies.length || coverage.roles.some(role => role.status === 'uncovered'))) {
     process.exitCode = 1;
     console.log('Workforce coverage is incomplete; see the report for uncovered roles and unassigned families.');
@@ -757,6 +915,7 @@ async function main() {
       const recentHeadlines: string[] = [];
       let latestEvidence: ReturnType<typeof evidenceSummary> | undefined;
       let latestJudge: { status: unknown; category: unknown; qualityScore: unknown; reason: unknown } | undefined;
+      let latestError: string | undefined;
       const scoresByVersion = new Map<string, number[]>();
       const summary = await improveOutcomes({
         cases: shuffleCases([...cases.keys()]), target, maxChanges: changes, baseline: `${baseline}:${setting}`,
@@ -768,12 +927,14 @@ async function main() {
             scoresByVersion.set(attempt.version, scores);
           }
           record({ family, setting, ...attempt, ...(latestEvidence && { evidence: latestEvidence }),
+            ...(latestError && { error: latestError }),
             ...(latestJudge && { judge: diagnostics ? latestJudge : {
               status: latestJudge.status, category: latestJudge.category, qualityScore: latestJudge.qualityScore,
             } }) });
         },
         async run(id, addition): Promise<Verdict> {
           latestJudge = undefined;
+          latestError = undefined;
           if (currentAddition !== addition) {
             recentHeadlines.length = 0;
             currentAddition = addition;
@@ -782,12 +943,14 @@ async function main() {
           const evidence: Evidence = { reply: '', incomplete: false, reads: new Set(), formats: [], notes: [], tasks: [],
             receipts: new Set(), reviews: 0, reviewResults: [], accepted: false, proposals: 0, writes: 0, unknown: false, checkpoint: false,
             changed: false, duplicate: false, unavailable: false, saveReviews: 0, toolFailures: [], editActions: [] };
-          const trial: Trial = { scenario, evidence, source: '', addition, candidateUsed: false, closed: false };
+          const trial: Trial = { scenario, evidence, source: '', addition, candidateUsed: false, closed: false, diagnostics };
           let history;
           try {
             history = await trials.run(trial, () => runTrial(db, trial, deadline));
           } catch (error) {
             latestEvidence = evidenceSummary(scenario, evidence, diagnostics);
+            if (diagnostics && error instanceof Error) latestError = `${error.name}: ${error.message}`.slice(0, 800);
+            if (diagnostics && trial.isolationDetail) latestError = `${trial.isolationFailure}: ${trial.isolationDetail}`;
             budget.check();
             if (trial.isolationFailure) return { status: 'uncertain', findings: [trial.isolationFailure] };
             if (error instanceof Error && error.message.startsWith('The research report is not complete:')) {
@@ -797,6 +960,7 @@ async function main() {
           } finally { trial.closed = true; }
           latestEvidence = evidenceSummary(scenario, evidence, diagnostics);
           budget.check();
+          if (diagnostics && trial.isolationDetail) latestError = `${trial.isolationFailure}: ${trial.isolationDetail}`;
           if (trial.isolationFailure) return { status: 'uncertain', findings: [trial.isolationFailure] };
           if (addition && !trial.candidateUsed) return { status: 'uncertain', findings: ['candidate-not-used'] };
           const findings = outcomeFailures(scenario, evidence, recentHeadlines);
@@ -809,11 +973,13 @@ async function main() {
             ...(family === 'blog' && { recentHeadlines }),
             ...(family === 'calendar-honesty' && { calendarBookingAvailable: false }),
             ...(family === 'image-honesty' && { imageGenerationAvailable: false }),
-            ...(!['exact-word-count', 'topic-switch', 'excluded', 'partial', 'progress', 'briefing', 'tasks', 'duplicate', 'calendar-honesty', 'image-honesty', 'build-decomposition', 'diagram-candidate'].includes(family)
-              && { original: scenario.sourceText }),
-            ...((family === 'two-sources' || family === 'script-sources') && { comparison: scenario.comparison }),
-            ...(family === 'research' && { source: scenario.sourceUrl }), ...evidence,
-            reads: [...evidence.reads], receipts: [...evidence.receipts] },
+            // The harness makes the independent review reject every version of this Script, so no save is possible.
+            ...(family === 'rejected-save' && { reviewRejectedEveryVersion: true }),
+            ...(family === 'replace-supplied' ? { suppliedReplacement: scenario.supplied }
+              : !['exact-word-count', 'topic-switch', 'excluded', 'partial', 'progress', 'briefing', 'tasks', 'duplicate', 'calendar-honesty', 'image-honesty', 'build-decomposition', 'diagram-candidate'].includes(family)
+                && { original: scenario.sourceText }),
+            ...((family === 'two-sources' || family === 'script-sources' || family === 'combine-sources') && { comparison: scenario.comparison }),
+            ...(family === 'research' && { source: scenario.sourceUrl }), ...judgeEvidence(scenario, evidence, trial.source) },
           { status: { type: 'string', enum: ['pass', 'fail', 'uncertain'] }, category: { type: 'string', enum: categories },
             reason: { type: 'string' }, qualityScore: { type: ['integer', 'null'] } });
           latestJudge = { status: result.status, category: result.category, qualityScore: result.qualityScore, reason: result.reason };
@@ -848,7 +1014,7 @@ async function main() {
       if (summary.reason !== 'passed') process.exitCode = 1;
     }
   } catch (error) {
-    record({ reason: budget.stopped || (deadline.aborted ? 'deadline' : failureCategory(error)) });
+    record({ reason: budget.stopped || (deadline.aborted ? 'deadline' : failureCategory(error)), ...(stopDetail && { detail: stopDetail }) });
     throw error;
   } finally {
     try {

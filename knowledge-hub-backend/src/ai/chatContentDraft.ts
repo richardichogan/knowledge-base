@@ -5,7 +5,7 @@ import { roadmapItemId } from '../integrations/discovery/feedReader.js';
 import { ValidationError } from '../types/errors.js';
 import type { LlmToolDefinition } from './foundryClient.js';
 import { requireRoadmapEvidence } from './sourceReader.js';
-import { continuesConversation, dialogueRequestText, dialogueTurnMode, isConversationalTurn, isDiscussionOnlyTurn, isSmallTalk, referencesConversation, requestsComposition, requestsWrittenContent, writingIntentText } from './dialoguePolicy.js';
+import { acceptsOffer, continuesConversation, dialogueRequestText, dialogueTurnMode, isConversationalTurn, isDiscussionOnlyTurn, isSmallTalk, referencesConversation, refusesEdit, requestsComposition, requestsWrittenContent, writingIntentText } from './dialoguePolicy.js';
 import { excludedSafeUserContent } from '../services/knowledge/historyScrub.js';
 import { extractLinks } from './linkFinder.js';
 import type { ConversationMessage } from '../types/aiContext.js';
@@ -51,12 +51,13 @@ const NO_DRAFT = /\b(?:don['’]?t|do not|never)\s+(?:write|draft|redraft|re-?wr
 const QUESTION = /^(?:what|which|when|where|who|why|how|is|are|was|were|has|have|should|does|did|do(?! (?:it|that|this|not)\b)|(?:can|could|would|will)(?! you\b))\b/i;
 const EXPLANATION = /^(?:please )?(?:(?:can|could|would|will) you )?(?:please )?(?:explain|compare|tell me|show me|check|see|confirm|find out|clarify)\b/i;
 const ACTION = /(?:^|\b(?:and|then)\s+)(?:(?:can|could|would|will) you )?(?:please )?(?:fix|correct|apply|update|save|amend|replace|insert|add|append|integrate|edit|write|rewrite|draft|publish|send|schedule)\b/i;
-const ACCEPT_OFFER = /^(?:yes|yep|ok|okay|do it|go ahead)(?:,? please)?[.!\s]*$/i;
 const commission = (text: string): boolean => COMMISSION.test(writingIntentText(text)) || requestsComposition(text);
 
 /** Don't borrow a verb or destination from a question when a separate instruction follows it. */
 function actionRequest(message: string): string | null {
-  const text = writingIntentText(dialogueRequestText(message).replace(/\n*\(Requested action[^)]*\)\s*$/i, '').trim());
+  // "why not, just delete it" is an instruction with an exasperated lead-in, not a question.
+  const text = writingIntentText(dialogueRequestText(message).replace(/\n*\(Requested action[^)]*\)\s*$/i, '').trim())
+    .replace(/(^|[.!?]\s+)why not\b[\s,!.:;-]*(?=\S)(?![^.!?]*\?)/gi, '$1');
   if (NO_DRAFT.test(text)) return null;
   const sentences = text.split(/[.!?]\s+/);
   const instructions = sentences.filter(sentence => {
@@ -73,8 +74,8 @@ export function requestsPublicDraft(message: string, history: ConversationMessag
   const text = actionRequest(message);
   if (text === null) return false;
   const previous = history.at(-1);
-  if (ACCEPT_OFFER.test(text)) {
-    return previous?.role === 'assistant' && /\b(?:shall I|I can|would you like me to)\s+(?:draft|write|rewrite|compose|generate)\b/i.test(previous.content)
+  if (acceptsOffer(text)) {
+    return previous?.role === 'assistant' && /\b(?:shall I|should I|I can|I could|I['’]ll|would you like me to|do you want me to|want me to)\s+(?:go ahead and\s+)?(?:draft|write|rewrite|compose|generate)\b/i.test(previous.content)
       && !!(editorialContext || publicFormat(previous.content));
   }
   if (!commission(text)) return false;
@@ -103,8 +104,8 @@ export function draftDiscussion(message: string, history: ConversationMessage[])
   const text = actionRequest(message);
   if (text === null) return true;
   if (requestsPublicDraft(message, history, true) || /\(Requested action — (?:draft|note):/i.test(message)) return false;
-  if (/\b(?:don['’]?t|do not|never)\s+(?:edit|change|update|save|overwrite)\b/i.test(text)) return true;
-  if (ACCEPT_OFFER.test(text)) {
+  if (refusesEdit(text)) return true;
+  if (acceptsOffer(text)) {
     const previous = history.at(-1);
     return previous?.role === 'assistant' && /\b(?:shall I|I can|would you like me to)\s+(?:re-?)?(?:read|check|inspect|verify|look)\b/i.test(previous.content);
   }
@@ -115,14 +116,25 @@ export function draftDiscussion(message: string, history: ConversationMessage[])
   return /\?\s*$/.test(text);
 }
 
+const normalisedText = (text: string): string => text.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim();
+
+/** An article pasted under a short framing line is material in full, even where its prose mentions writing. */
+function pastedMaterial(turn: string): string | undefined {
+  const match = /^([^\n]{0,200})\n\s*\n([\s\S]{400,})$/.exec(dialogueRequestText(turn).trim());
+  if (!match) return undefined;
+  return commission(match[1]!) ? match[2] : `${match[1]}\n\n${match[2]}`;
+}
+
 function quotedMaterial(passage: string, turns: readonly string[]): boolean {
-  const quote = passage.trim();
-  if (!/\p{L}/u.test(quote.replace(/https?:\/\/\S+/g, '')) || commission(quote) || ACCEPT_OFFER.test(quote)
+  const quote = normalisedText(passage);
+  if (!/\p{L}/u.test(quote.replace(/https?:\/\/\S+/g, ''))) return false;
+  if (quote.length >= 40 && turns.some(turn => normalisedText(pastedMaterial(turn) ?? '').includes(quote))) return true;
+  if (quote.length <= 400 && commission(quote) || acceptsOffer(quote)
     || isSmallTalk(quote) || isConversationalTurn(quote) || continuesConversation(quote) && !referencesConversation(quote)) return false;
-  return turns.some(turn => turn.includes(quote) && (!commission(turn) || turn.split(/(?:\r?\n|[;:!?]|\.(?=\s|$))+/).some(part => {
-    if (!commission(part.trim())) return part.includes(quote.replace(/[.!?]$/, ''));
+  return turns.some(turn => normalisedText(turn).includes(quote) && (!commission(turn) || turn.split(/(?:\r?\n|[;:!?]|\.(?=\s|$))+/).some(part => {
+    if (!commission(part.trim())) return normalisedText(part).includes(quote.replace(/[.!?]$/, ''));
     const subject = /\b(?:about|based on|using (?:this|my) idea)\s+(.+)/i.exec(part)?.[1];
-    return !!subject && subject.includes(quote);
+    return !!subject && normalisedText(subject).includes(quote);
   })));
 }
 
@@ -160,7 +172,7 @@ function verifiedMaterial(supplied: unknown, context: DraftContext, hasSources: 
   const { request, userText } = context;
   // A follow-up can commission the discussion itself. Derive evidence from the speaker, never a generated recap.
   if (context.useConversation && !hasSources && !context.selectedSourceId && !draftSourceUrls(request).length
-    && (referencesConversation(request) || ACCEPT_OFFER.test(request))) {
+    && (referencesConversation(request) || acceptsOffer(request))) {
     const statements = userText.filter(turn => turn !== request && substantiveStatement(turn));
     if (statements.length) return statements;
   }
@@ -170,6 +182,8 @@ function verifiedMaterial(supplied: unknown, context: DraftContext, hasSources: 
     const quotes = supplied.split(/\n+/).map(line => line.trim().replace(/^(?:"(.+)"|“(.+)”)$/, '$1$2'));
     if (quotes.every(quote => quotedMaterial(quote, userText))) return quotes;
   }
+  // Read sources carry the draft; unverifiable "user material" alongside them is dropped rather than failing the draft.
+  if (hasSources) return undefined;
   throw new ValidationError('Quote the user’s substantive source material, not the writing instruction.', { userMaterial: 'unverified' });
 }
 
@@ -201,6 +215,48 @@ function passageLocators(material: unknown): string[] {
 }
 const obj = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : null;
+
+/** Paragraphs, headings, lists, emphasis and links from an HTML article body; other markup is dropped. */
+function htmlBodyMarkdown(html: string): string {
+  if (!/<\/?(?:p|h[1-6]|ul|ol|li|br|strong|b|em|i|a)\b[^>]*>/i.test(html)) return html.trim();
+  return html
+    .replace(/<a\s[^>]*href\s*=\s*["']([^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi, '[$2]($1)')
+    .replace(/<(strong|b)>([\s\S]*?)<\/\1>/gi, '**$2**')
+    .replace(/<(em|i)>([\s\S]*?)<\/\1>/gi, '*$2*')
+    .replace(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi, (_match, level: string, text: string) => `\n\n${'#'.repeat(Math.max(2, Number(level)))} ${text.trim()}\n\n`)
+    .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, '\n- $1')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|ul|ol)>/gi, '\n\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, '\'').replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** A blog draft written as a field object is saved as the labelled CMS package a Blog note publishes from. */
+export function blogDraftMarkdown(copy: string, quick = false): string {
+  let value: unknown;
+  try { value = JSON.parse(copy.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')); }
+  catch { return copy; }
+  const draft = obj(value);
+  const text = (key: string): string => {
+    const field = draft?.[key];
+    return typeof field === 'string' ? field.trim() : '';
+  };
+  const list = (key: string): string => {
+    const field = draft?.[key];
+    return Array.isArray(field) ? field.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+      .map(item => item.trim()).join(key === 'keyTakeaways' ? '\n\n' : ', ') : text(key);
+  };
+  if (!draft || !text('content')) return copy;
+  const fields: Array<[string, string]> = [
+    ['Title', text('title')], ['Slug', text('slug')], ['Content', htmlBodyMarkdown(text('content'))], ['Excerpt', text('excerpt')],
+    ['Summary TL;DR', text('summary')], ['Key takeaways', list('keyTakeaways')], ['Categories', list('categories')], ['Tags', list('tags')],
+    ['Post type', quick ? 'quick' : ''],
+  ];
+  return fields.filter(([, field]) => field).map(([label, field]) => `**${label}**\n\n${field}`).join('\n\n');
+}
 
 export class DraftSourceError extends ValidationError {
   constructor(readonly key: string | undefined, message = 'The original has not been read in full.') {
@@ -349,12 +405,18 @@ export class ChatContentDrafts {
     if (!format || !Array.isArray(args.sources) || typeof args.instruction !== 'string' || !args.instruction.trim()) {
       throw new ValidationError('Specify a public draft format, the commission and source references.');
     }
-    const keys = new Set(args.sources.map((key: unknown) => {
-      if (typeof key !== 'string' || !key) throw new DraftSourceError(undefined);
-      if (context.openNoteId && (key === 'open' || key === `note:${context.openNoteId}`)) return context.openNoteId;
+    const keys = new Set(args.sources.flatMap((raw: unknown) => {
+      if (typeof raw !== 'string' || !raw) throw new DraftSourceError(undefined);
+      // "note:<id>" or "output:<id>" names the same read source as its bare ID.
+      const bare = raw.trim().replace(/^(?:note|output|record|knowledge(?:[-_ ]record)?|spark|source|item)s?\s*[:#]\s*/i, '');
+      const known = (value: string): boolean => this.sources.has(value) || this.articleUrls.has(value) || value === context.openNoteId;
+      const key = known(raw) || !known(bare) ? raw : bare;
+      if (context.openNoteId && (key === 'open' || key === `note:${context.openNoteId}`)) return [context.openNoteId];
+      // With nothing open, "open" names no source; the other sources still stand.
+      if (key === 'open' && !this.sources.has('open')) return [];
       const session = key.replace(/^\/chat\?session=/i, '').toLowerCase();
-      if (this.pastChats.has(session)) return session;
-      return this.articleUrls.get(key) ?? key;
+      if (this.pastChats.has(session)) return [session];
+      return [this.articleUrls.get(key) ?? key];
     }));
     if (context.openNoteId) keys.add(context.openNoteId);
     // A chat read supplies individual user messages, not a completed report or the entire conversation.
@@ -425,14 +487,26 @@ export class ChatContentDrafts {
   async author(args: Record<string, unknown>, context: DraftContext,
     write = createContentDraft, critique = critiqueContentDraft): Promise<{ draftRef: string }> {
     const { brief, originals, format } = this.prepare(args, context);
-    const copy = await authorReviewedDraft(brief, write, critique);
+    const reviewed = await authorReviewedDraft(brief, write, critique);
+    const copy = format === 'article' || format === 'quick-blog' ? blogDraftMarkdown(reviewed, format === 'quick-blog') : reviewed;
     const draftRef = `[[draft:${randomUUID()}]]`;
     this.drafts.set(draftRef, { copy, format, originals });
     return { draftRef };
   }
 
-  resolve(ref: string): string | undefined { return this.drafts.get(ref.trim())?.copy; }
-  formatOf(ref: unknown): Format | undefined { return typeof ref === 'string' ? this.drafts.get(ref.trim())?.format : undefined; }
+  /** The reviewed draft a value names, when the value is only its draftRef (whitespace, quotes or code marks around it are ignored). */
+  private draftOf(value: unknown): { copy: string; format: Format; originals: Map<string, Source> } | undefined {
+    if (typeof value !== 'string') return undefined;
+    const ref = /^[\s"'`“”‘’*_]*(\[\[draft:[^\]\s]+\]\])[\s"'`“”‘’*_.]*$/.exec(value)?.[1] ?? value.trim();
+    return this.drafts.get(ref);
+  }
+  resolve(ref: string): string | undefined { return this.draftOf(ref)?.copy; }
+  /** The reviewed copy when a reply names exactly one draftRef and it is known; words around the ref are dropped, never shown. */
+  resolveSole(reply: string): string | undefined {
+    const refs = new Set(reply.match(/\[\[draft:[^\]\s]+\]\]/g) ?? []);
+    return refs.size === 1 ? this.drafts.get([...refs][0]!)?.copy : undefined;
+  }
+  formatOf(ref: unknown): Format | undefined { return this.draftOf(ref)?.format; }
   ownerOf(args: Record<string, unknown>): 'calliope' | 'echo' {
     const raw = JSON.stringify(args);
     return [...this.drafts].some(([ref, draft]) => draft.format === 'podcast' && raw.includes(ref)) ? 'echo' : 'calliope';
@@ -443,12 +517,14 @@ export class ChatContentDrafts {
       if (typeof value !== 'string' || !value.trim()) return value;
       const copy = this.resolve(value);
       if (copy !== undefined) return copy;
-      if (required || value.includes('[[draft:')) throw new ValidationError('Use the exact draftRef from draft_public_content, not rewritten or unreviewed copy.');
+      if (required || value.includes('[[draft:')) {
+        throw new ValidationError('Use the exact draftRef from draft_public_content, not rewritten or unreviewed copy.', { draftRef: 'unverified' });
+      }
       return value;
     };
     if (['create_note_draft', 'save_output', 'update_note'].includes(name) && 'content' in args) {
       const content = replace(args.content);
-      const draft = typeof args.content === 'string' ? this.drafts.get(args.content.trim()) : undefined;
+      const draft = this.draftOf(args.content);
       if (draft && name === 'create_note_draft' && ['article', 'quick-blog', 'newsletter', 'linkedin', 'bluesky'].includes(draft.format)) {
         if (args.meetingEventId !== undefined || args.dailyReflectionDate !== undefined) {
           throw new ValidationError('A reviewed public draft cannot be saved as a meeting or daily reflection.');

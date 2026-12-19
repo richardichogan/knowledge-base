@@ -160,7 +160,7 @@ test('diagram handoff only narrows when the topic decision is confident and no e
   } as unknown as Pool;
   const access = { sessionId, userId: 'owner', excludedIds: new Set<string>(), exclusionsFailed: false, strictProjectId: null, readOnly: false };
   const routing = { topicShift: 'New topic', confidentTopicShift: true, confidentTopicContinuity: false,
-    pageUnrelated: false, workstreamUnrelated: false };
+    pageUnrelated: false, workstreamUnrelated: false, decided: false, authorisesEdit: false, noteEdit: false, replacesWholeNote: false };
   const enabled = env.ATHENA_CONTEXT_SELECTION;
   mutableEnv.ATHENA_CONTEXT_SELECTION = true;
   try {

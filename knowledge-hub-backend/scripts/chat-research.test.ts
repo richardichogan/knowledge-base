@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { commissionChatResearch, parseChatResearchInput, parseResearchBrief, parseResearchCheckpoint, researchPassDisposition, researchSearchUrls, runChatResearch, selectPageSections } from '../src/work/chatResearch.js';
+import { commissionChatResearch, parseChatResearchInput, parseResearchBrief, parseResearchCheckpoint, researchCompletionSummary, researchPassDisposition, researchSearchUrls, runChatResearch, selectPageSections } from '../src/work/chatResearch.js';
 import { FoundryClient } from '../src/ai/foundryClient.js';
 import { mockFoundry } from './fixtures/mockFoundry.js';
 import { editorialAgent } from '../src/agents/agentIdentity.js';
@@ -17,6 +17,39 @@ test('research reading produces cited synthesis without optional quotation extra
   } }, undefined, false);
   const result = await steps.summarise('A supported finding.', '', 'Research the feature');
   assert.deepEqual(result.excerpts, []);
+});
+
+test('the research completion message says what was found and claims a comparison only when one was requested', () => {
+  const report = '# Obsidian Bases\n\nBases turns note properties into sortable database views.\n\n| Feature | Notes |\n|---|---|\n\n'
+    + 'Views can be filtered and embedded in notes.';
+  const findings = [{ sources: [{}, {}], failures: [{}] }];
+  const summary = researchCompletionSummary(report, findings, false);
+  assert.equal(summary, 'Bases turns note properties into sortable database views.\n\nViews can be filtered and embedded in notes.\n\n'
+    + 'The full report is saved in Think (2 sources read, 1 could not be read). No existing content was overwritten.');
+  assert.match(researchCompletionSummary(report, findings, true), /including the requested comparison with saved content/);
+  const long = `${'The pilot reduced handoffs. '.repeat(80)}Final sentence.`;
+  assert.ok(researchCompletionSummary(long, [], false).startsWith('The pilot reduced handoffs. The pilot'));
+  assert.ok(researchCompletionSummary(long, [], false).split('\n\n')[0]!.length <= 1_500);
+});
+
+test('the research completion message keeps the findings and every listed limit, not the brief or the source list', () => {
+  const objective = 'Report the result of the rota changes pilot and the limits of its evidence, citing the pilot report.';
+  const tight = `# rota changes\n## Objective\n${objective}\n## Findings\nA shared checklist reduced handoffs by 71% in one team.  \n`
+    + 'Source: https://example.org/pilots/30\n## Limits of the evidence\nThe same report also limits what can be concluded:\n\n'
+    + '- **The finance team did not take part**, so finance outcomes are not established.  \n  Source: https://example.org/pilots/30\n\n'
+    + '- No budget figures were collected, so no cost impact is established.\n## Source coverage\nOne source was read:\n\n'
+    + '- Pilot report: https://example.org/pilots/30\n\nNo unavailable sources were listed.';
+  const summary = researchCompletionSummary(tight, [{ sources: [{}], failures: [] }], false, objective);
+  assert.equal(summary, 'A shared checklist reduced handoffs by 71% in one team.  \nSource: https://example.org/pilots/30\n\n'
+    + 'The same report also limits what can be concluded:\n'
+    + '- **The finance team did not take part**, so finance outcomes are not established.  \n  Source: https://example.org/pilots/30\n'
+    + '- No budget figures were collected, so no cost impact is established.\n\n'
+    + 'The full report is saved in Think (1 source read). No existing content was overwritten.');
+  const echoed = `# rota changes\n\n${objective}\n\nA shared checklist reduced handoffs by 71% in one team.\n\nComparison:\n\n| Team | Result |\n|---|---|`;
+  assert.equal(researchCompletionSummary(echoed, [], false, objective).split('\n\n')[0], 'A shared checklist reduced handoffs by 71% in one team.');
+  const crowded = `# Pilot\n\nThe limits are:\n${Array.from({ length: 30 }, (_, index) => `- Limit ${index} ${'is stated in the report. '.repeat(3)}`).join('\n')}`;
+  const fitted = researchCompletionSummary(crowded, [], false).split('\n\nThe full report')[0]!;
+  assert.ok(fitted.startsWith('The limits are:\n- Limit 0 ') && fitted.length <= 1_500 && fitted.endsWith('report. '));
 });
 
 const brief = {

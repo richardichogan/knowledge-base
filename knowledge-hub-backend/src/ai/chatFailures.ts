@@ -167,13 +167,17 @@ export function unconfirmedWrite(name: string, result: unknown, args: Record<str
 
 export function draftFailureMessage(name: string, result: unknown, reviewed: boolean): string {
   const code = result && typeof result === 'object' && 'code' in result ? result.code : undefined;
+  const outcomeUnknown = Boolean(result && typeof result === 'object' && 'outcomeUnknown' in result && result.outcomeUnknown);
   if (name === 'draft_public_content' && code === 'NOTE_REVISION_CHANGED') return 'The source Script changed while I was writing. I haven’t released the post.';
-  if (name === 'propose_note_edit' && result && typeof result === 'object' && !('outcomeUnknown' in result && result.outcomeUnknown)) {
+  if (name === 'propose_note_edit' && result && typeof result === 'object' && !outcomeUnknown) {
     if (code === 'NOTE_REWRITE_SCOPE') return 'The note is unchanged. Your message wasn’t read as approving a replacement of the whole note, so the editor rejected that proposal before anything was queued. Say “replace the whole note” to confirm, or tell me which section to change.';
     if (code === 'NOTE_REVISION_CHANGED') return 'The note changed while I was writing. I didn’t queue the edit against the newer revision.';
     if (failedToolResult(result)) return 'The edit failed validation before it reached the editor. I didn’t queue that change.';
   }
-  if (reviewed) return 'The draft passed review, but I couldn’t confirm delivery. Check the destination before trying to save it again.';
+  if (reviewed) {
+    return !outcomeUnknown && failedToolResult(result) ? 'The draft passed review, but the save was rejected, so nothing changed.'
+      : 'The draft passed review, but I couldn’t confirm delivery. Check the destination before trying to save it again.';
+  }
   if (name === 'hand_off_to_specialist') return 'I couldn’t confirm that the writer started on the selected item. Check Background work before asking again.';
   switch (code) {
     case 'CHAT_EXCLUSIONS_CHANGED': return 'The available sources changed. Check the selection before starting the draft again.';
@@ -183,6 +187,7 @@ export function draftFailureMessage(name: string, result: unknown, reviewed: boo
     case 'DRAFT_QUOTE': return 'I couldn’t verify the wording I passed to the writer against your original messages. I haven’t saved a draft.';
     case 'DRAFT_EMPTY': return 'I couldn’t find original text to draft from in the available material. I haven’t saved a draft.';
     case 'DRAFT_INPUT': return 'I couldn’t prepare the brief for the writer. I haven’t saved a draft.';
+    case 'DRAFT_REF': return 'I didn’t save it, because the copy wasn’t the exact reviewed draft. Nothing changed.';
     default: return 'I couldn’t finish writing and reviewing the draft. I haven’t released an unchecked version.';
   }
 }
@@ -198,7 +203,7 @@ export function draftClarification(reason: NonNullable<ConversationMessage['inco
 }
 
 const normalise = (text: string): string => text.toLowerCase().replace(/[`*_"'’]/g, '').replace(/\s+/g, ' ').trim();
-const DRAFT_DIAGNOSTIC = /not been read in full in this scope|read the original before drafting|(?:a selected source|the original) has not been read in full\b/i;
+const DRAFT_DIAGNOSTIC = /not been read in full in this scope|read the original before drafting|(?:a selected source|the original) has not been read in full\b|quote the users? substantive source material|specify a public draft format|no readable source or original user material|use the exact draft ?ref\b/i;
 const INTERNAL = /\[\[draft:|\bdraftRef\b|\btool_call_id\b|AI layer error:|^\s*\{[\s\S]*"error"\s*:|\b(?:TypeError|ReferenceError|SyntaxError|ValidationError):|\bat [\w.]+ \(.+:\d+:\d+\)/i;
 const CHANGE = '(saved|published|sent|scheduled|updated|created|applied|completed|deleted|moved)';
 const TARGET = '(?:(?:(?:the|your|this|that|a|an) )?(?:(?:new|open|current) )?(?:think )?(task|note|blog post|linkedin post|bluesky post|post|output|campaign|script|content plan|spark|diagram|email|message|change|edit)s?|it|they|them|(?:this|that)(?=[.!;,]|$| (?:to|in|as|on|for)\\b))';
@@ -217,20 +222,50 @@ const PENDING_CLAIM = new RegExp(`${ASSERTION}(?:${TARGET}${AUXILIARY}(?: ${MODI
 const STREAM_LOOKBACK = 256;
 const MIN_DIAGNOSTIC_SUBSTRING = 8;
 const FULL_READ_CLAIM = /\bi(?:ve| have)? (?:now )?(?:read|reviewed|checked|verified) (?:all|everything|(?:the |this )?(?:full|whole|entire|complete)|[^.!?\n]{1,80} in full)\b/i;
+const DRAFT_FAILURE_CODES = new Set(['NOTE_REVISION_CHANGED', 'CHAT_EXCLUSIONS_CHANGED', 'DRAFT_SOURCE', 'DRAFT_LENGTH', 'DRAFT_REVIEW',
+  'DRAFT_QUOTE', 'DRAFT_EMPTY', 'DRAFT_INPUT', 'DRAFT_REF']);
 
-function toolBlocker(name: string, result: object, write: boolean): string {
+function toolBlocker(name: string, result: object, write: boolean, args: Record<string, unknown> = {}): string {
   if ('outcomeUnknown' in result && result.outcomeUnknown === true) {
     if (name === 'publish_blog_note') return 'I couldn’t confirm whether the blog received the post. Check the blog before sending it again.';
     if (name === 'hand_off_to_specialist') return 'I couldn’t confirm whether the specialist started. Check Background work before asking again.';
     if (name === 'set_content_plan' && 'updated' in result && Array.isArray(result.updated) && result.updated.length) {
       return 'Part of the schedule was saved. Check the remaining dates before changing them again.';
     }
+    // The write may have landed; say so and name it, or the user retries and gets a duplicate they cannot identify.
+    if (name === 'create_note_draft' || name === 'update_note') {
+      const kind = args.contentType === 'script' ? 'Script' : 'note';
+      const title = nonempty(args.title) ? ` “${args.title.trim().replace(/\s+/g, ' ').slice(0, 120)}”` : '';
+      return `I couldn’t confirm whether the ${kind}${title} was saved. It may have been, so check Think for it before trying again to avoid a duplicate.`;
+    }
+    if (write) return 'I couldn’t confirm whether the change went through. It may have, so check the destination before trying again.';
   }
   if ('code' in result && result.code === 'scope_mismatch' || 'status' in result && result.status === 'excluded') {
     return 'I couldn’t use that source in this chat. Check the selected sources and filters.';
   }
+  // A failed draft or an altered draftRef has a specific, accurate explanation; never the generic "couldn't verify".
+  // A blocked or uncoded call (for example a draft attempted when nothing was commissioned) keeps the generic wording.
+  const code = 'code' in result && typeof result.code === 'string' ? result.code : '';
+  if (name === 'draft_public_content' ? DRAFT_FAILURE_CODES.has(code) : code === 'DRAFT_REF') return draftFailureMessage(name, result, false);
   return write ? 'I couldn’t confirm the requested change. Check the destination before trying it again.'
     : 'I couldn’t verify the information needed for that answer. Check the selected item or narrow the request.';
+}
+
+const TASK_PLACES: Record<string, string> = { inbox: 'is already in your Inbox', backlog: 'is already in your Backlog',
+  'in-progress': 'is already in progress', blocked: 'already exists and is blocked', waiting: 'already exists and is waiting',
+  completed: 'already exists and is marked complete' };
+
+/** Names the item that already exists and where it is, so the user can find it rather than guess. */
+function existingItemReport(name: string, result: object): { target: string; message: string } {
+  const task = 'task' in result && result.task && typeof result.task === 'object' ? result.task : undefined;
+  if (name === 'create_task' || task) {
+    const title = task && 'title' in task && nonempty(task.title) ? `“${task.title}”` : 'That task';
+    const status = task && 'status' in task && typeof task.status === 'string' ? task.status : '';
+    return { target: 'task', message: `${title} ${TASK_PLACES[status] ?? 'already exists'}, so I didn’t add it again.` };
+  }
+  const note = 'note' in result && result.note && typeof result.note === 'object' ? result.note : undefined;
+  const title = note && 'title' in note && nonempty(note.title) ? `“${note.title}”` : 'That note';
+  return { target: 'note', message: `${title} already exists in Think, so I didn’t create another copy or overwrite it.` };
 }
 
 /** Per-turn only. A tool's diagnostic is useful to the model for repair, never a final answer. */
@@ -241,6 +276,8 @@ export class ChatToolFailures {
   private readonly names = new Set<string>();
   private readonly receipts = new Set<string>();
   private readonly rejectedWrites = new Set<string>();
+  /** Requested records that already existed: nothing was written, but nothing failed either. */
+  private readonly existing = new Set<string>();
   private readonly failedReads = new Set<string>();
   private readonly pages = new Map<string, { version: string; total: number; next: number; cursor: string }>();
   private lastFailure = '';
@@ -250,6 +287,10 @@ export class ChatToolFailures {
   get seen(): boolean { return this.lastFailure !== ''; }
   get hasRejectedWrite(): boolean { return this.rejectedWrites.size > 0; }
   get hasReceipts(): boolean { return this.receipts.size > 0; }
+  /** What this turn's tools confirmed, and the latest blocker, for a structured repair message. */
+  get evidence(): { confirmed: string[]; blocker?: string } {
+    return { confirmed: [...this.receipts], ...(this.lastFailure && { blocker: this.lastFailure }) };
+  }
 
   private confirm(target: string, ...verbs: string[]): void {
     for (const verb of verbs) {
@@ -293,7 +334,7 @@ export class ChatToolFailures {
         const message = detail && typeof detail === 'object' && 'message' in detail ? detail.message : detail;
         if (nonempty(message)) this.details.add(normalise(message));
       }
-      this.lastFailure = toolBlocker(name, result, write);
+      this.lastFailure = toolBlocker(name, result, write, args);
       return;
     }
     if (!write) {
@@ -318,8 +359,9 @@ export class ChatToolFailures {
       return;
     }
     if ('duplicate' in result && result.duplicate === true || 'alreadyExists' in result && result.alreadyExists === true) {
-      this.rejectedWrites.add(target);
-      this.lastFailure = 'I found an existing item. I didn’t create another one.';
+      const { target: kind, message } = existingItemReport(name, result);
+      this.existing.add(kind);
+      this.lastFailure = message;
       return;
     }
     if ('proposed' in result && result.proposed === true && 'statusChanged' in result && result.statusChanged === false) {
@@ -397,10 +439,13 @@ export class ChatToolFailures {
     for (const [claim, target, verb] of text.matchAll(PASSIVE_CLAIM)) {
       if (this.priorPublication && verb === 'published' && (target === 'post' || target === 'blog post')
         && !/\b(?:just|now)\b/.test(claim)) continue;
+      // "It was already created" is true of a record the tool reported as existing; "I created it" is not.
+      if (/\balready\b/.test(claim) && (verb === 'created' || verb === 'saved')
+        && (target ? this.existing.has(target) : this.existing.size > 0)) continue;
       if (verb && !this.supports(verb, target)) return true;
     }
     if (!this.seen) return false;
-    return !text || this.hasRejectedWrite && /^done\b/.test(text)
+    return !text || (this.hasRejectedWrite || this.existing.size > 0) && /^done\b/.test(text)
       || [...this.names].some(name => name.includes('_') && reply.toLowerCase().includes(name))
       || [...this.details].some(detail => text === detail || detail.length >= MIN_DIAGNOSTIC_SUBSTRING && text.includes(detail));
   }

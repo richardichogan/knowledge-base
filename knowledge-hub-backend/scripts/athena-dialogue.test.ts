@@ -3,10 +3,10 @@ import { mock, test } from 'node:test';
 import { assembleMessages, assembleSmallTalkMessages } from '../src/ai/contextBuilder.js';
 import { activeTopicHistory, excludeUnrelatedPage, excludeUnrelatedWorkstream, startDecisionRouting, topicShiftInstruction } from '../src/ai/decisionRouting.js';
 import { env } from '../src/config/env.js';
-import { DIALOGUE_POLICY_PROMPT, buildDialogueTurnPrompt, chatDraftNoteAction, commissionsSpokenScript, dialogueRepairInstruction, dialogueTurnMode, draftRequestedInChat, episodeStageSaved, executionFollowThroughRepair, inViewReviewScope, isDialogueOnlyTurn, requestsOpenNoteEdit, requestsWrittenContent, unconfirmedNoteEditClaim } from '../src/ai/dialoguePolicy.js';
+import { DIALOGUE_POLICY_PROMPT, buildDialogueTurnPrompt, chatDraftNoteAction, commissionsSpokenScript, continuesChatDraft, dialogueRepairInstruction, dialogueTurnMode, draftRequestedInChat, episodeStageSaved, executionFollowThroughRepair, inViewReviewScope, isDialogueOnlyTurn, requestsOpenNoteEdit, requestsWrittenContent, unconfirmedNoteEditClaim } from '../src/ai/dialoguePolicy.js';
 import { DIALOGUE_SCENARIOS, SYNTHETIC_DIALOGUE_CONTEXT, dialogueFindings } from './athena-dialogue-fixtures.js';
 import { chatCoreGuidance } from './fixtures/chatCoreGuidance.js';
-import { additionalDraftWork, excludesNewResearch, excludesTaskCreation, requestsTaskCreation } from '../src/ai/dialoguePolicy.js';
+import { additionalDraftWork, exactWordRequest, excludesNewResearch, excludesTaskCreation, meetsExactWordCount, requestsTaskCreation, wordCount } from '../src/ai/dialoguePolicy.js';
 import { blogSkill } from './skill-test-fixture.js';
 import { skillInstructions } from '../src/ai/skillConfig.js';
 import type { AthenaPersona, ConversationMessage } from '../src/types/aiContext.js';
@@ -79,7 +79,7 @@ test('Decision-1 topic prediction uses the latest turn and preserves long-task p
       history: [{ role: 'user', content: 'Earlier design work' }],
       onLongTask: () => { promoted = true; },
     });
-    assert.match(result.topicShift, /Decision-1 identified a new topic/);
+    assert.match(result.topicShift, /Decision-1\.1 identified a new topic/);
     assert.equal(promoted, true);
   } finally {
     fetch.mock.restore();
@@ -224,6 +224,16 @@ test('a training opening and its follow-up use spoken Script rules, not a podcas
   }
 });
 
+test('merging earlier material into a new script commissions a fresh spoken Script, not an edit of the last draft', () => {
+  const request = 'Thanks. Now merge the best parts of both into a new script in think: the result and caveat from the first session and the pilot duration from the second.';
+  assert.equal(commissionsSpokenScript(request, []), true);
+  const history: ConversationMessage[] = [{ role: 'assistant', content: 'Link: /think?noteId=11111111-1111-4111-8111-111111111111' }];
+  assert.deepEqual(chatDraftNoteAction(history, request), { tool: 'create_note_draft' });
+  for (const other of ['Combine both sessions into a Python script.', 'Merge the two branches into main.', 'Merge these notes into one summary.']) {
+    assert.equal(commissionsSpokenScript(other, []), false, other);
+  }
+});
+
 test('a task commission is distinct from discussing, listing or explicitly declining tasks', () => {
   for (const command of ['Please create these tasks.', 'Please add that action to Plan as a task.',
     'I asked you to create the task, not summarise it. Do it now.']) {
@@ -250,6 +260,18 @@ test('an additional commission is distinct from a reference to research in progr
   assert.equal(additionalDraftWork('Write a blog post and a separate LinkedIn post.').notes, 2);
 });
 
+test('an exact word count set for a short piece is recognised and checked word for word', () => {
+  assert.equal(exactWordRequest('Give the team a friendly greeting in exactly five words.'), 5);
+  assert.equal(exactWordRequest('Write a tagline in exactly 12 words'), 12);
+  for (const loose of ['Write about five words on the pilot.', 'Write a greeting in exactly 500 words.', 'Keep it short.']) {
+    assert.equal(exactWordRequest(loose), undefined, loose);
+  }
+  assert.equal(wordCount('Hello team, it’s pilot-launch day!'), 6);
+  assert.equal(meetsExactWordCount('Hello Pilot team, warm wishes!', 5), true);
+  assert.equal(meetsExactWordCount('Here it is:\nHello Pilot team, warm wishes!', 5), true, 'the piece beside a lead-in line');
+  assert.equal(meetsExactWordCount('Hello Pilot team, I hope you are well!', 5), false);
+});
+
 test('requested note updates cannot be replaced by prose or an unsupported save claim', () => {
   // Phrasings taken from real chats where the edit was missed.
   for (const demand of ['just bloody re-write it!!!', 'so fix it!!!', 'YOU DID NOT REPLACE THE TEXT!!!!', 'completeyl re-write.',
@@ -263,6 +285,9 @@ test('requested note updates cannot be replaced by prose or an unsupported save 
     assert.equal(requestsOpenNoteEdit([], `[Viewing note: "Script" (id:1)] ${piece}`), false, piece);
   }
   assert.equal(requestsOpenNoteEdit([], 'Did you update the note?'), false);
+  // "ok, do it" follows the destination of the last offer: the open note, or a reply in chat.
+  assert.equal(requestsOpenNoteEdit([{ role: 'assistant', content: 'Shall I replace the entire article with this version?' }], 'ok, do it'), true);
+  assert.equal(requestsOpenNoteEdit([{ role: 'assistant', content: 'I can show you the full revised text here in chat first.' }], 'ok, do it'), false);
   assert.equal(requestsOpenNoteEdit([], 'Re-write/amend the actual note!!!'), true);
   assert.equal(requestsOpenNoteEdit([], 'Merge the best version and save it with save_output.'), true);
   assert.equal(requestsOpenNoteEdit([], 'Fix the issues you highlighted.'), true);
@@ -285,6 +310,32 @@ test('requested note updates cannot be replaced by prose or an unsupported save 
   assert.equal(draftRequestedInChat('the location is this bloody window, get on with it'), true);
   assert.equal(draftRequestedInChat('Just put the pitch in this window.'), true);
   assert.equal(draftRequestedInChat('Write a post about this maintenance window.'), false);
+  // The chat can be where the replacement text is, not where the answer goes (19 December production session).
+  for (const source of ['replace the note with the draft in the chat', 'now replace the note text with the draft you showed in this chat window',
+    'overwrite the note with the new draft in this chat']) assert.equal(draftRequestedInChat(source), false, source);
+  for (const destination of ['Show me the new version in this chat before you update the note', 'Put the new version in this chat',
+    "Don't update the note with the draft in the chat", 'you said you were going to show the new draft in this chat window!!!!']) {
+    assert.equal(draftRequestedInChat(destination), true, destination);
+  }
+});
+
+test('a follow-up to a draft asked for in chat stays in chat; a note action or accepted note offer does not', () => {
+  const asked: ConversationMessage[] = [
+    { role: 'user', content: 'Please draft a short message about the pilot using the open note, here in chat, not in a note.' },
+    { role: 'assistant', content: 'I will put the draft in this conversation and leave the note unchanged.' },
+  ];
+  for (const followUp of ['Please give me the actual message now.', 'Write the message in full here.', 'go on then',
+    'Show me the draft in this chat, using the pilot result in the open note.']) {
+    assert.equal(continuesChatDraft(asked, followUp), true, followUp);
+  }
+  assert.equal(continuesChatDraft([], 'Please give me the actual message now.'), false);
+  assert.equal(continuesChatDraft(asked, 'Now update the note with that.'), false);
+  assert.equal(continuesChatDraft([{ role: 'user', content: "Explain in chat what's wrong with the intro." },
+    { role: 'assistant', content: 'The intro buries the result.' }], 'OK fix those issues'), false);
+  assert.equal(continuesChatDraft([...asked, { role: 'user', content: 'Give me the message.' },
+    { role: 'assistant', content: 'Here it is.\n\nShall I update the note with this version?' }], 'do it'), false);
+  assert.equal(continuesChatDraft([{ role: 'user', content: '[Viewing note: "A" (id:1)]\nDraft it here in chat.' },
+    { role: 'assistant', content: 'Here is the draft.' }], '[Viewing note: "B" (id:2)]\nGive me the message.'), false);
 });
 
 test('accepting an offered saved-state check requires a read, not speculation or another offer', () => {

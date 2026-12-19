@@ -575,14 +575,16 @@ test('a failed build revision cannot fall back to the rejected original plan', a
   await assert.rejects(decomposeSpec({ title: 'Spec', specMarkdown: 'Requirements', repo: 'fixture/repo' }), /revision/i);
 });
 
-test('a revised build plan must pass its own review, while an initial pass is not reviewed again', async t => {
+test('a revised build plan must pass its own review within two rewrite rounds, while an initial pass is not reviewed again', async t => {
   usage(t);
   const draft = JSON.stringify({ plan_notes: '', tasks: [{ key: 'a', title: 'Implement', body: 'Do it', agent: 'copilot', size: 'S', depends_on: [] }] });
-  for (const [responses, succeeds] of [
+  const fail = (issue: string) => JSON.stringify({ pass: false, issues: [issue] });
+  for (const [responses, outcome] of [
     [[draft, '{"pass":true,"issues":[]}'], true],
-    [[draft, '{"pass":false,"issues":["Missing a requirement"]}', draft, '{"pass":true,"issues":[]}'], true],
-    [[draft, '{"pass":false,"issues":["Missing a requirement"]}', draft, '{"pass":false,"issues":["Still missing"]}'], false],
-    [[draft, '{"pass":false,"issues":["Missing a requirement"]}', draft, '{}'], false],
+    [[draft, fail('Missing a requirement'), draft, '{"pass":true,"issues":[]}'], true],
+    [[draft, fail('Missing a requirement'), draft, fail('Still missing'), draft, '{"pass":true,"issues":[]}'], true],
+    [[draft, fail('Missing a requirement'), draft, fail('Still missing'), draft, fail('Final gap')], /did not pass review[\s\S]*Final gap/],
+    [[draft, fail('Missing a requirement'), draft, '{}'], /review/i],
   ] as const) {
     let calls = 0;
     const chat = t.mock.method(FoundryClient.prototype, 'chat', async () => {
@@ -592,8 +594,8 @@ test('a revised build plan must pass its own review, while an initial pass is no
     });
     try {
       const result = decomposeSpec({ title: 'Spec', specMarkdown: 'Requirements', repo: 'fixture/repo' });
-      if (succeeds) assert.equal((await result).tasks.length, 1);
-      else await assert.rejects(result, /review/i);
+      if (outcome === true) assert.equal((await result).tasks.length, 1);
+      else await assert.rejects(result, outcome);
       assert.equal(calls, responses.length);
     } finally { chat.mock.restore(); }
   }

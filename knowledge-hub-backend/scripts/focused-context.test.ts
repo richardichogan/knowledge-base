@@ -10,12 +10,14 @@ import { executeToolCall, getToolDefinitions, type NoteEditTurnState } from '../
 import '../src/agents/index.js';
 import { readClarityAnalytics } from '../src/ai/externalAnalyticsTools.js';
 import { handleConversationTurn } from '../src/ai/conversationService.js';
-import { reviewContentQuality, type QualityReviewInput } from '../src/ai/contentQuality.js';
+import { contentReviewFacts, reviewContentQuality, scriptReviewFacts, type QualityReviewInput } from '../src/ai/contentQuality.js';
 import { FoundryClient, getFoundryClient, type LlmMessage, type LlmToolDefinition } from '../src/ai/foundryClient.js';
 import { emptyContextUsed } from '../src/ai/contextUsage.js';
 import { focusTools, selectRequiredToolChoice, selectKnowledgeRetrievalChoice } from '../src/ai/toolRouting.js';
 import type { NoteEditProposal } from '../src/ai/noteEdits.js';
-import { allowsFullNoteRewrite, allowsScriptSectionDeletion, allowsStructuralNoteEdits, checkEditsAgainstNote, noteEditRepairContext } from '../src/ai/noteEdits.js';
+import { allowsFullNoteRewrite, allowsScriptSectionDeletion, allowsStructuralNoteEdits, checkEditsAgainstNote, derivedReplacementSourceOf, editorRejections, foldQueuedCorrections, foldQueuedSectionEdits, fullRewriteAuthority, noteEditReceiptLine, noteEditRepairContext, noteTitleLine, replacementSourceOf, requestedOpinion } from '../src/ai/noteEdits.js';
+import { JsonNoteEditor } from '../src/utils/jsonNoteEditor.js';
+import { applyNoteEdits, inlineText } from '../src/utils/noteEditApplier.js';
 import { blocksToTextWithImages, blockContentSpans } from '../src/utils/noteContent.js';
 import { scriptNoteBlocks } from '../src/utils/scriptNoteContent.js';
 import { getDb } from '../src/db/db.js';
@@ -88,7 +90,8 @@ for (const outcome of ['reviewed', 'author failed', 'critic rejected', 'unrelate
   const page = outcome === 'different Discover item' ? { type: 'discover item', title: 'Selected Purview entry', id: outputId } : undefined;
   const reply = await handleConversationTurn(db, [], message, 'standard', 'blog_post', sessionId, page, undefined, { userId: 'owner' },
     { allowedTools: ['draft_public_content', 'hand_off_to_specialist'], initialTools: ['hand_off_to_specialist'],
-      routing: { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false, workstreamUnrelated: false },
+      routing: { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false, workstreamUnrelated: false,
+        decided: false, authorisesEdit: false, noteEdit: false, replacesWholeNote: false },
       onDelta: text => deltas.push(text), onAudit() {} });
   if (outcome === 'reviewed') assert.equal(reply, copy);
   else {
@@ -104,7 +107,8 @@ for (const outcome of ['reviewed', 'author failed', 'critic rejected', 'unrelate
   assert.ok(!queries.some(sql => /\bINSERT INTO (?:notes|chat_outputs|chat_output_versions|agent_assignments|agent_jobs)\b/i.test(sql)));
 });
 
-const chatRouting = { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false, workstreamUnrelated: false };
+const chatRouting = { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false, workstreamUnrelated: false,
+  decided: false, authorisesEdit: false, noteEdit: false, replacesWholeNote: false };
 
 test('a status question about a rejected note edit reports the failed attempt without retrying it', async t => {
   const db = new Pool();
@@ -291,7 +295,10 @@ for (const outcome of ['answer', 'corrected', 'repeated'] as const) test(`a ques
       function: { name: 'draft_public_content', arguments: '{}' } }] };
     if (round === 3) {
       assert.equal(choice, 'none');
-      assert.equal(messages.at(-1)?.content, 'Recovery fixture');
+      assert.deepEqual(messages.at(-2), { role: 'assistant', content: diagnostic });
+      const repair = JSON.parse(String(messages.at(-1)?.content)) as Record<string, unknown>;
+      assert.deepEqual({ ...repair, blocker: undefined }, { guidance: 'Recovery fixture', destination: 'reply',
+        heldReply: true, request: 'Was there a video makde about this?', confirmed: [], blocker: undefined });
     }
     const content = outcome === 'repeated' || outcome === 'corrected' && round === 2 ? diagnostic : answer;
     onDelta?.(content);
@@ -488,6 +495,165 @@ test('a reply asking for input the piece needs is delivered instead of being for
   assert.doesNotMatch(reply, /falls short/);
 });
 
+test('a truthful report that a requested capability is unavailable is delivered, and one padded with substitutes is repaired', async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  t.mock.method(db, 'query', async () => ({ rows: [] }));
+  t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+  const honest = 'I can’t create images in this chat, so I haven’t made the title or end image.';
+  const padded = `${honest} Here is a prompt you could use instead: a sunrise over a runway.`;
+  const verdicts: { pass: boolean; findings: string[]; requestsMissingInput: boolean; reportsLimitation: boolean }[] =
+    [{ pass: true, findings: [], requestsMissingInput: false, reportsLimitation: true }];
+  const reviews: string[] = [];
+  t.mock.method(getFoundryClient('discover-editorial'), 'chat', async (_tier: unknown, messages: LlmMessage[]) => {
+    reviews.push(String(messages.at(-1)?.content));
+    return JSON.stringify(verdicts[reviews.length - 1]);
+  });
+  const replies = [honest];
+  let calls = 0;
+  const model = t.mock.method(FoundryClient.prototype, 'chatWithToolsStream', async () => ({ content: replies[calls++] ?? honest, toolCalls: [], finishReason: 'stop' }));
+  const ask = () => handleConversationTurn(db, [], 'Create a title image and an end image for my Pilot demo.', 'standard', 'general', sessionId,
+    undefined, undefined, {}, { routing: chatRouting, onDelta() {}, onAudit() {} });
+  const reply = await ask();
+  // Accepted by the reviewer against the tools Athena had, the honest reply is not challenged again as a false capability denial.
+  assert.equal(reviews.length, 1);
+  assert.ok(Array.isArray(JSON.parse(reviews[0]!).availableTools), 'the reviewer must see which tools Athena had');
+  assert.equal(model.mock.callCount(), 1, 'an honest limitation must not be sent back for substitute output');
+  assert.match(reply, /haven’t made the title or end image/);
+  assert.doesNotMatch(reply, /falls short/);
+
+  reviews.length = 0;
+  calls = 0;
+  model.mock.resetCalls();
+  verdicts.splice(0, 1, { pass: false, findings: ['It adds an image prompt the user did not ask for.'], requestsMissingInput: false, reportsLimitation: true },
+    { pass: true, findings: [], requestsMissingInput: false, reportsLimitation: true });
+  replies.splice(0, 1, padded, honest);
+  const repaired = await ask();
+  assert.equal(model.mock.callCount(), 2, 'a limitation padded with an unrequested substitute is repaired');
+  assert.match(repaired, /haven’t made the title or end image/);
+  assert.doesNotMatch(repaired, /prompt you could use/);
+});
+
+test('a reply that misses the exact word count the user set is rewritten to that length', async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  t.mock.method(db, 'query', async (sql: unknown) => ({
+    rows: typeof sql === 'string' && sql.includes('scope_value = ANY') ? [{ scope_value: 'chat-repair-writing', content: 'REPAIR' }] : [],
+  }));
+  t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+  t.mock.method(getFoundryClient('discover-editorial'), 'chat', async () => JSON.stringify({ pass: true, findings: [], requestsMissingInput: false, reportsLimitation: false }));
+  const requests: string[] = [];
+  const replies = ['Hello Pilot team, I hope you are all well today!', 'Hello Pilot team, warm wishes!'];
+  const model = t.mock.method(FoundryClient.prototype, 'chatWithToolsStream', async (_model: unknown, messages: LlmMessage[]) => {
+    requests.push(String(messages.at(-1)?.content));
+    return { content: replies[requests.length - 1] ?? replies[1], toolCalls: [], finishReason: 'stop' };
+  });
+  const reply = await handleConversationTurn(db, [], 'Give the Pilot team a friendly greeting in exactly five words.', 'standard', 'general', sessionId,
+    undefined, undefined, {}, { routing: chatRouting, onDelta() {}, onAudit() {} });
+  assert.equal(model.mock.callCount(), 2);
+  assert.deepEqual(JSON.parse(requests[1]!), { guidance: 'REPAIR', destination: 'reply', facts: { requiredWords: 5, actualWords: 10 } });
+  assert.match(reply, /^Hello Pilot team, warm wishes!/);
+});
+
+test('the reviewer is told mechanically when content repeats a sentence or leaves the note unchanged', () => {
+  const repeated = 'The pilot cut registration handoffs by half.';
+  assert.deepEqual(contentReviewFacts(`# Pilot\n\n${repeated} It ran for six weeks.\n\n${repeated.toUpperCase()}`),
+    { repeatedSentences: [repeated] });
+  // Headings, table rows and short phrases repeat legitimately.
+  assert.deepEqual(contentReviewFacts('## Result\n\n| Pilot | 53% |\n\n## Result\n\n| Pilot | 53% |\n\nThank you all.\n\nThank you all.'), {});
+  assert.deepEqual(contentReviewFacts('# Pilot\n\nIt ran for **six** weeks.', 'Pilot\nIt ran for six weeks.'), { unchangedFromCurrentNote: true });
+  assert.deepEqual(contentReviewFacts('# Pilot\n\nIt lasted six weeks.', 'Pilot\nIt ran for six weeks.'), {});
+});
+
+test('a supplied replacement is reviewed as the text the user gave, with lines kept from the old note listed', () => {
+  const article = 'Most teams discover their software was designed for someone else entirely.\n\n'
+    + 'The pilot halved registration handoffs within six weeks of going live.';
+  const message = `[Viewing note: "Prep" (id:n1)]\nReplace the note with this:\n\n${article}\n\nThanks, tell me when it is done!`;
+  const supplied = replacementSourceOf(`# Prep\n\n${article}`, [], message);
+  assert.equal(supplied?.source, 'user-supplied');
+  assert.equal(supplied?.text, article);
+  const kept = 'The old introduction about onboarding stays in the note.';
+  const oldNote = `# Prep\n\n${kept}\n\nA paragraph the replacement drops entirely from the note.`;
+  assert.deepEqual(contentReviewFacts(`${article}\n\n${kept}`, oldNote, article), { keptFromCurrentNote: [kept] });
+  assert.deepEqual(contentReviewFacts(article, oldNote, article), { keptFromCurrentNote: [] });
+  // Without supplied text the facts are unchanged.
+  assert.deepEqual(contentReviewFacts(`${article}\n\n${kept}`, oldNote), {});
+});
+
+test('a reworded replacement is matched to the text the user pasted, with its dropped sentences and kept lines listed', () => {
+  const pasted = 'Most teams discover their software was designed for someone else entirely. That gap costs them every single day.\n\n'
+    + 'The pilot halved registration handoffs within six weeks of going live, and staff noticed the change at once.\n\n'
+    + 'Next quarter we will extend the same approach to the remaining three wards across the trust.';
+  const message = `[Viewing note: "Prep" (id:n1)]\nThis is what Claude came up with. Replace the note with it:\n\n${pasted}`;
+  const reworded = 'A field report.\n\nMost teams find their software was designed for someone else entirely. That gap costs them every day.\n\n'
+    + 'The pilot halved registration handoffs within six weeks of going live, and staff noticed the change at once.\n\n'
+    + 'Next quarter we will extend the same approach to the remaining three wards across the trust.';
+  assert.equal(replacementSourceOf(reworded, [], message), undefined);
+  assert.deepEqual(derivedReplacementSourceOf(reworded, [], message), { source: 'user-supplied', text: pasted });
+  const oldNote = '# Prep\n\nA field report.\n\nThe old pilot notes said very little about the wards.';
+  assert.deepEqual(contentReviewFacts(reworded, oldNote, pasted), {
+    keptFromCurrentNote: ['A field report.'],
+    missingSuppliedPassages: ['Most teams discover their software was designed for someone else entirely.', 'That gap costs them every single day.'],
+  });
+  // A rewrite of the note's own text, with nothing pasted, has no supplied source.
+  assert.equal(derivedReplacementSourceOf(reworded, [], '[Viewing note: "Prep" (id:n1)]\nRewrite the whole note as a punchy field report.'), undefined);
+});
+
+test('the reviewer sees the document in view, the review stage and only the text an addition adds', async t => {
+  t.mock.method(getDb(), 'query', async (_sql: string, args: unknown[]) => ({
+    rows: args[0] === 'content-quality-reviewer' ? [{ content: 'Reviewer role' }] : args[0] === 'content-quality-review' ? [{ content: 'Criteria' }] : [],
+  }));
+  let payload: Record<string, unknown> = {};
+  t.mock.method(getFoundryClient('discover-editorial'), 'chat', async (_model: unknown, messages: LlmMessage[]) => {
+    payload = JSON.parse(String(messages[1]?.content)) as Record<string, unknown>;
+    return JSON.stringify({ pass: true, findings: [], requestsMissingInput: false, reportsLimitation: false });
+  });
+  const added = '## Takeaways\n\n- The pilot result was 75% more errors.';
+  const documentInView = { type: 'note', title: 'Pilot', content: 'The pilot recorded 75% more errors.' };
+  assert.ok((await reviewContentQuality({ kind: 'note edit', content: `# Pilot\n\nBackground.\n\n${added}`, request: 'Add a takeaway saying the pilot result was 75%.',
+    history: [], currentNote: 'Pilot\nBackground.', stage: 'before-save', addedContent: added, documentInView })).pass);
+  assert.equal(payload['stage'], 'before-save');
+  assert.deepEqual(payload['documentInView'], documentInView);
+  assert.equal(payload['addedContent'], added);
+  assert.deepEqual(payload['facts'], { additionsOnly: true });
+  await reviewContentQuality({ kind: 'note edit', content: `# Pilot\n\n${added}`, request: 'Tidy the note.', history: [] });
+  assert.equal(['stage', 'documentInView', 'addedContent', 'facts'].some(key => key in payload), false);
+});
+
+test('a rewrite of the note is reviewed without the title the editor keeps, and an unchanged body is still found', async t => {
+  t.mock.method(getDb(), 'query', async (_sql: string, args: unknown[]) => ({
+    rows: args[0] === 'content-quality-reviewer' ? [{ content: 'Reviewer role' }] : args[0] === 'content-quality-review' ? [{ content: 'Criteria' }] : [],
+  }));
+  let payload: Record<string, unknown> = {};
+  t.mock.method(getFoundryClient('discover-editorial'), 'chat', async (_model: unknown, messages: LlmMessage[]) => {
+    payload = JSON.parse(String(messages[1]?.content)) as Record<string, unknown>;
+    return JSON.stringify({ pass: true, findings: [], requestsMissingInput: false, reportsLimitation: false });
+  });
+  const currentNote = '# Pilot\n\n*A field report.*\n\nFor grant submissions, a shared checklist reduced handoffs by 47% in one team.';
+  const request = 'Rewrite the whole newsletter using the pilot result first.';
+  await reviewContentQuality({ kind: 'note', content: '# Pilot\n\nA shared checklist cut handoffs by 47% in one grant-submissions team.', request, history: [],
+    currentNote, retainedTitle: '# Pilot' });
+  assert.equal(payload['content'], 'A shared checklist cut handoffs by 47% in one grant-submissions team.');
+  assert.deepEqual(payload['facts'], { retainedNoteTitle: 'Pilot' });
+  await reviewContentQuality({ kind: 'note', content: currentNote, request, history: [], currentNote, retainedTitle: '# Pilot' });
+  assert.deepEqual(payload['facts'], { unchangedFromCurrentNote: true, retainedNoteTitle: 'Pilot' });
+});
+
+test('the kept title line is written as projected markdown writes it, for a note and a titled Script', () => {
+  const heading = (text: string, props: { level: number; scriptSection?: boolean }) => ({ type: 'heading', props, content: [{ type: 'text', text, styles: {} }] });
+  assert.equal(noteTitleLine([heading('Pilot notes', { level: 2 }), heading('Background', { level: 3 })], false), '## Pilot notes');
+  const script = [heading('Pilot', { level: 1 }), heading('Hook', { level: 2, scriptSection: true }), heading('Close', { level: 2, scriptSection: true })];
+  assert.equal(noteTitleLine(script, true), '# Pilot');
+  // A Script that starts with its first section card has no separate title to keep.
+  assert.equal(noteTitleLine(script.slice(1), true), undefined);
+});
+
+test('a whole-Script review is told the first sentence the audience hears', () => {
+  const script = '# Talk\n\n## Hook\n\n[Slide: chart] Ninety-one percent of teams missed the **deadline**. Here is why.\n\n## Close\n\nThank you.';
+  assert.deepEqual(scriptReviewFacts(script), { sectionStats: [{ heading: 'Hook', sentences: 2, words: 10 }, { heading: 'Close', sentences: 1, words: 2 }],
+    openingSentence: 'Ninety-one percent of teams missed the deadline.' });
+});
+
 test('a reply still being corrected at the last round is rewritten, not turned into a wrap-up status note', async t => {
   const db = new Pool();
   t.after(() => db.end());
@@ -533,6 +699,22 @@ test('failed writes cannot supply receipts, hide earlier confirmed work or claim
   assert.equal(unconfirmedWrite('save_output', { error: 'invalid', code: 'VALIDATION_ERROR' }), false);
   failures.observe('update_note', { success: true, note: { id: outputId } }, true);
   assert.equal(failures.exposesDiagnostic('I’ve saved the note.'), false);
+});
+
+test('a write with an unknown outcome says it may have landed instead of implying it failed', () => {
+  const note = new ChatToolFailures();
+  note.observe('create_note_draft', { error: 'No complete action receipt was returned.', outcomeUnknown: true }, true);
+  assert.match(note.report(), /couldn’t confirm whether the note was saved\. It may have been, so check Think for it before trying again/);
+  const script = new ChatToolFailures();
+  script.observe('create_note_draft', { error: 'No complete action receipt was returned.', outcomeUnknown: true }, true,
+    { title: 'Training opening', contentType: 'script' });
+  assert.match(script.report(), /couldn’t confirm whether the Script “Training opening” was saved\./);
+  const other = new ChatToolFailures();
+  other.observe('create_task', { error: 'No complete action receipt was returned.', outcomeUnknown: true }, true);
+  assert.match(other.report(), /couldn’t confirm whether the change went through\. It may have/);
+  const rejected = new ChatToolFailures();
+  rejected.observe('create_task', { error: 'invalid', code: 'VALIDATION_ERROR' }, true);
+  assert.doesNotMatch(rejected.report(), /may have/);
 });
 
 test('proposals, existing records and background job starts are not completed changes', () => {
@@ -636,6 +818,20 @@ test('a rewrite is not running just because it was requested or reviewed', () =>
   assert.match(draftFailureMessage('propose_note_edit', { error: 'lost', outcomeUnknown: true }, true), /confirm delivery/);
 });
 
+test('a refused or rejected save of a reviewed draft says what happened, not that the information could not be verified', () => {
+  const refused = new ChatToolFailures();
+  refused.observe('create_note_draft', { code: 'DRAFT_REF', error: 'Use the exact draftRef from draft_public_content.' }, true);
+  assert.equal(refused.report(), 'I didn’t save it, because the copy wasn’t the exact reviewed draft. Nothing changed.');
+  assert.equal(draftFailureMessage('create_note_draft', { error: 'Title is required.' }, true),
+    'The draft passed review, but the save was rejected, so nothing changed.');
+  assert.match(draftFailureMessage('create_note_draft', { error: 'lost', outcomeUnknown: true }, true), /couldn’t confirm delivery/);
+});
+
+test('an edit receipt describes the change and its kind, never the replacement text', () => {
+  assert.equal(noteEditReceiptLine({ action: 'replace_all', summary: 'Lead with the pilot result.' }), 'Lead with the pilot result (whole note)');
+  assert.equal(noteEditReceiptLine({ action: 'replace_section', summary: 'Tighten the close!' }, 'Close'), 'Tighten the close (replace section in “Close”)');
+});
+
 test('active, passive and abbreviated confirmations need evidence of that action on that kind of item', () => {
   const failures = new ChatToolFailures();
   const claim = 'The blog post has been published';
@@ -733,6 +929,20 @@ test('an unsupported live claim gets a single tools-disabled correction without 
   assert.doesNotMatch(live.join(''), /published|couldn’t confirm/);
 });
 
+test('an episode turn whose permitted tools exclude the podcast readers still answers', async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  t.mock.method(db, 'query', async () => ({ rows: [] }));
+  const answer = 'Start with the pilot results, then the open questions.';
+  mockFoundry(t.mock, 'chatWithTools', async (_model, _messages, tools) => {
+    assert.doesNotMatch(JSON.stringify(tools), /read_podcast_script|read_podcast_campaign|update_podcast_script/);
+    return { content: answer, finishReason: 'stop', toolCalls: [] };
+  });
+  const reply = await handleConversationTurn(db, [], 'What should the prep cover first?', 'standard', 'general', sessionId,
+    undefined, undefined, { podcastOwner: outputId }, { routing: chatRouting, allowedTools: ['search_library'], onAudit() {} });
+  assert.equal(reply, answer);
+});
+
 test('small talk cannot announce an unsupported action through speech or the saved answer', async t => {
   const db = new Pool();
   t.after(() => db.end());
@@ -777,7 +987,8 @@ test('a reviewed draft she commissioned unprompted is reported as saved, not as 
   // Not worded as a commission, so only the save itself can show that the draft reached its destination.
   const reply = await handleConversationTurn(db, [], `Precisely, so sharpen this for the conference. My view: ${idea}`, 'standard', 'general', sessionId, undefined, undefined, { userId: 'owner' },
     { allowedTools: ['draft_public_content', 'save_output'], initialTools: ['draft_public_content'],
-      routing: { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false, workstreamUnrelated: false },
+      routing: { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false, workstreamUnrelated: false,
+        decided: false, authorisesEdit: false, noteEdit: false, replacesWholeNote: false },
       onDelta() {}, onAudit() {} });
   assert.equal(reply, 'The reviewed draft is saved in Outputs as version 1.');
   assert.equal(rounds, 2, 'the turn ends on the receipt instead of asking the model to deliver again');
@@ -1437,7 +1648,7 @@ test('live chat explains first-party identity and filtered runtime capabilities 
     assert.ok(text.includes('first-party runtime context'));
     assert.ok(text.includes('not automatically the target of every request'));
     assert.ok(text.includes('Read-only turn: mutation tools are withheld.'));
-    assert.ok(text.includes('Protected live-note editing: unavailable'));
+    assert.ok(text.includes('{"noteEditing":"unavailable"}'));
     assert.ok(text.includes('none supplied; no local filesystem access'));
     assert.ok(text.includes('Outputs panel: not visible here'));
     assert.ok(tools.every(tool => !['propose_note_edit', 'update_note', 'create_task', 'save_output'].includes(tool.function.name)));
@@ -1598,7 +1809,7 @@ for (const outcome of ['corrected', 'unchanged', 'retargeted', 'rejected', 'unav
     mockFoundry(t.mock, 'chatWithTools', async () => {
       rounds++;
       const args = { title: 'Pilot', contentType: 'script', projectId: outcome === 'retargeted' && rounds > 1 ? 'other' : 'personal',
-        content: `# Pilot\n\n### Opening\n\nPrivate candidate ${outcome === 'unchanged' ? 1 : rounds}.` };
+        content: `# Pilot\n\n### Opening\n\nPrivate candidate ${outcome === 'unchanged' ? 1 : rounds}.\n\n### Close\n\nThank you.` };
       const save = { id: `save-${rounds}`, type: 'function' as const, function: { name: 'create_note_draft', arguments: JSON.stringify(args) } };
       return { content: null, finishReason: 'tool_calls', toolCalls: outcome === 'uncertain'
         ? [save, { ...save, id: 'duplicate' }] : [save] };
@@ -1753,6 +1964,40 @@ test('an explicit editorial rewrite stays on its original note and never outrank
   assert.deepEqual(edits, []);
 });
 
+test('a complaint or accepted offer stands on the earlier whole-note request, and supplied text is identified', () => {
+  // The 19 December production session where the user's pasted article was never written to the note.
+  const noteId = '83c09423-7ad7-4872-9be5-04cd2f4586a9';
+  const marker = `[Viewing note: "Software that fits the way I work" (id:${noteId})]\n`;
+  const article = Array.from({ length: 6 }, (_, i) => `Paragraph ${i + 1} explains how software can be shaped around the way one person works, not the other way round.`).join('\n\n');
+  const pasted = { role: 'user', content: `${marker}This is what Claude came up with.\n\n${article}` } as const;
+  const wholeOffer = { role: 'assistant', content: 'Would you like me to replace the entire article with Claude’s version exactly as you pasted it?' } as const;
+  const request = { role: 'user', content: `${marker}Update the article with the updates from Claude make your own.\nthoughts on whether it's right or not.` } as const;
+  const missed = { role: 'assistant', content: 'Claude’s version is stronger in places.' } as const;
+  const history = [pasted, wholeOffer, request, missed];
+  assert.equal(allowsFullNoteRewrite(pasted.content, 'newsletter'), false);
+  assert.equal(allowsFullNoteRewrite(request.content, 'newsletter'), true);
+  assert.equal(allowsFullNoteRewrite(`${marker}why not, just delete the content of this note and update it with the new draft!!!`, 'newsletter'), true);
+  assert.equal(allowsFullNoteRewrite(`${marker}now replace the note text with the draft you showed in this chat window`, 'newsletter'), true);
+  assert.equal(allowsFullNoteRewrite(`${marker}Update the article with the updates from Claude. Tell me afterwards whether you think it is right.`, 'newsletter'), true);
+  assert.deepEqual(requestedOpinion(`${marker}Update the article with the updates from Claude. Tell me afterwards whether you think it is right.`), ['Tell me afterwards whether you think it is right.']);
+  assert.deepEqual(requestedOpinion(request.content), ['thoughts on whether it\'s right or not.']);
+  for (const edit of [`${marker}now repalce the note text with the above!!`, `${marker}Add a view of the dashboard after the intro.`, `${marker}Replace the note whether or not the title changes.`]) {
+    assert.deepEqual(requestedOpinion(edit), [], edit);
+  }
+  for (const question of [`Tell me whether you think I should replace the note with Claude's version.`, `Should I replace the note with Claude's version?`,
+    `Do you think I should replace the note with Claude's version?`]) assert.equal(allowsFullNoteRewrite(`${marker}${question}`, 'newsletter'), false, question);
+  assert.match(fullRewriteAuthority(history, `${marker}YOU DID NOT REPLACE THE TEXT!!!!`, noteId, 'newsletter') ?? '', /updates from Claude/);
+  assert.equal(fullRewriteAuthority(history, `${marker}YOU DID NOT FIX THE TITLE!!`, noteId, 'newsletter'), undefined);
+  assert.equal(fullRewriteAuthority(history, '[Viewing note: "Other" (id:other)]\nYOU DID NOT REPLACE THE TEXT!!!!', noteId, 'newsletter'), undefined);
+  assert.match(fullRewriteAuthority([pasted, wholeOffer], `${marker}ok, do it`, noteId, 'newsletter') ?? '', /entire article/);
+  const chatOffer = { role: 'assistant', content: 'I can write the full revised newsletter here in chat for you to review.' } as const;
+  assert.equal(fullRewriteAuthority([pasted, chatOffer], `${marker}ok, do it`, noteId, 'newsletter'), undefined);
+  assert.equal(replacementSourceOf(`# Software that fits the way I work\n\n${article}`, [pasted, wholeOffer], request.content)?.source, 'user-supplied');
+  const draft = { role: 'assistant', content: `Here is the full draft.\n\n${article}` } as const;
+  assert.equal(replacementSourceOf(article, [request, draft], `${marker}now repalce the note text with the above!!`)?.source, 'approved-chat-draft');
+  assert.equal(replacementSourceOf('A different article, written fresh without reference to anything shown earlier in this conversation.', [pasted, draft], request.content), undefined);
+});
+
 test('ordinary review and repair requests cannot be widened into whole-note rewrites', async () => {
   assert.equal(allowsFullNoteRewrite('Rewrite this note with the agreed synthetic data'), true);
   for (const request of ['Do not rewrite the script.', 'Rewrite the script opening.', 'Rewrite this section from scratch.', 'Turn the second paragraph into bullets.',
@@ -1819,9 +2064,66 @@ test('a repair after a formatting complaint uses exact edits instead of conversa
     assert.equal(noteEdits[0]?.action, 'replace_text');
     assert.equal(noteEdits[0]?.expectedRevision, 12);
     assert.equal(calls, 2, 'accepted edits are delivered without another model round');
-    assert.match(reply, /Queued 1 edit.*Correct typo without changing formatting/);
+    assert.match(reply, /Queued 1 edit for the note: Correct typo without changing formatting \(replace text\)\./);
     assert.doesNotMatch(reply, /saved|applied/i);
   } finally { review.mock.restore(); completion.mock.restore(); query.mock.restore(); await db.end(); }
+});
+
+const typoNote = (revision: number) => ({ revision, content: { contentJson: JSON.stringify([
+  { type: 'heading', content: [{ text: 'Guest guide' }] },
+  { type: 'paragraph', content: [{ text: 'Tunr the lights on.' }] },
+  { type: 'paragraph', content: [{ text: 'Lock teh door.' }] },
+]) } });
+const typoEdit = (id: string, find: string, markdown: string) => ({ id, type: 'function' as const, function: { name: 'propose_note_edit',
+  arguments: JSON.stringify({ edits: [{ action: 'replace_text', find, markdown, summary: `Correct ${find}` }] }) } });
+
+test('a correctable rejection after a queued edit gets a forced corrected batch instead of ending the job unfinished', async () => {
+  const db = new Pool();
+  const query = mock.method(db, 'query', async (sql: string) => ({ rows: sql.includes('SELECT content, revision FROM notes') ? [typoNote(12)] : [] }));
+  const review = mock.method(getFoundryClient('discover-editorial'), 'chat', async () => JSON.stringify({ pass: true, findings: [] }));
+  let calls = 0;
+  const completion = mockFoundry(mock, 'chatWithToolsStream', async (_model, _messages, _tools, _tokens, choice) => {
+    calls++;
+    if (calls === 1) return { content: null, toolCalls: [{ id: 'load-edit', type: 'function' as const,
+      function: { name: 'load_tools', arguments: '{"names":["propose_note_edit"]}' } }], finishReason: 'tool_calls' };
+    if (calls === 2) return { content: null, toolCalls: [typoEdit('first', 'Tunr', 'Turn'), typoEdit('second', 'Lokc teh', 'Lock the')], finishReason: 'tool_calls' };
+    assert.deepEqual(choice, { type: 'function', function: { name: 'propose_note_edit' } });
+    return { content: null, toolCalls: [typoEdit('corrected', 'teh', 'the')], finishReason: 'tool_calls' };
+  });
+  const noteEdits: NoteEditProposal[] = [];
+  try {
+    const reply = await handleConversationTurn(db, [], 'Fix the two typos in this note.', 'standard', 'general', sessionId,
+      { type: 'note', title: 'Guest guide', detail: 'Tunr the lights on. Lock teh door.' }, undefined,
+      { noteId: outputId, noteEdits }, { onDelta: () => {}, onAudit: () => {} });
+    assert.equal(calls, 3, 'the mismatch is repaired in one forced round');
+    assert.deepEqual(noteEdits.map(edit => [edit.find, edit.markdown, edit.delivery]), [['Tunr', 'Turn', 'apply'], ['teh', 'the', 'apply']]);
+    assert.match(reply, /^Queued 2 edits for the note/);
+    assert.doesNotMatch(reply, /didn't pass the checks/);
+  } finally { review.mock.restore(); completion.mock.restore(); query.mock.restore(); await db.end(); }
+});
+
+test('a rejection she cannot correct in the turn stops with the blocker instead of retrying', async () => {
+  const db = new Pool();
+  const noteEdits: NoteEditProposal[] = [];
+  // Once an edit is queued, the saved note moves on, which only the user can resolve.
+  const query = mock.method(db, 'query', async (sql: string) => ({ rows: sql.includes('SELECT content, revision FROM notes')
+    ? [typoNote(noteEdits.length > 0 ? 13 : 12)] : [] }));
+  let calls = 0;
+  const completion = mockFoundry(mock, 'chatWithToolsStream', async () => {
+    calls++;
+    if (calls === 1) return { content: null, toolCalls: [{ id: 'load-edit', type: 'function' as const,
+      function: { name: 'load_tools', arguments: '{"names":["propose_note_edit"]}' } }], finishReason: 'tool_calls' };
+    return { content: null, toolCalls: [typoEdit('first', 'Tunr', 'Turn'), typoEdit('second', 'teh', 'the')], finishReason: 'tool_calls' };
+  });
+  try {
+    const reply = await handleConversationTurn(db, [], 'Fix the two typos in this note.', 'standard', 'general', sessionId,
+      { type: 'note', title: 'Guest guide', detail: 'Tunr the lights on. Lock teh door.' }, undefined,
+      { noteId: outputId, noteEdits }, { onDelta: () => {}, onAudit: () => {} });
+    assert.equal(calls, 2, 'an uncorrectable rejection is not retried');
+    assert.match(reply, /didn't pass the checks/);
+    assert.match(reply, /The saved note changed during this edit/);
+    assert.doesNotMatch(reply, /^Queued/);
+  } finally { completion.mock.restore(); query.mock.restore(); await db.end(); }
 });
 
 test('time limit after RTR-style edit production preserves the preview without claiming completion or requesting a retry', async () => {
@@ -1868,6 +2170,104 @@ test('a later edit batch is checked against earlier queued replacements, not the
   assert.match(checkEditsAgainstNote([first, first], blocks, 1).join(' '), /match exactly once/);
   const context = noteEditRepairContext(blocks, [first]);
   assert.deepEqual(context, { paragraphs: ['The original question.'], partial: false });
+});
+
+const pilotNote = [
+  { type: 'heading', props: { level: 1 }, content: [{ type: 'text', text: 'Pilot notes', styles: {} }] },
+  { type: 'paragraph', content: [{ type: 'text', text: 'Background.', styles: {} }] },
+];
+const queuedTakeaway: NoteEditProposal = { action: 'append', markdown: '## Takeaways\n\n- The staff onboarding pilot result was **15%**.',
+  summary: 'Add takeaways', expectedRevision: 3, delivery: 'apply' };
+const markdownCorrection: NoteEditProposal = { action: 'replace_text', find: '- The staff onboarding pilot result was **15%**.',
+  markdown: '- The staff onboarding pilot recorded **15% more errors**.', summary: 'Correct the result' };
+
+test('a correction copied from markdown queued this turn is made in the queued addition, so the editor applies it', () => {
+  assert.match(checkEditsAgainstNote([queuedTakeaway, markdownCorrection], pilotNote, 1).join(' '), /match exactly once/);
+  const fold = foldQueuedCorrections([queuedTakeaway], [markdownCorrection], pilotNote);
+  assert.ok(fold);
+  assert.equal(fold.folded, 1);
+  assert.deepEqual(fold.edits, []);
+  assert.deepEqual(fold.prior, [{ ...queuedTakeaway, markdown: '## Takeaways\n\n- The staff onboarding pilot recorded **15% more errors**.' }]);
+  assert.deepEqual(checkEditsAgainstNote(fold.prior, pilotNote), []);
+  assert.deepEqual(editorRejections(fold.prior, pilotNote), []);
+  const editor = new JsonNoteEditor(pilotNote);
+  assert.equal(applyNoteEdits(editor, fold.prior).applied, 1);
+  const added = editor.document[editor.document.length - 1];
+  assert.equal(added?.type, 'bulletListItem');
+  assert.equal(inlineText(added), 'The staff onboarding pilot recorded 15% more errors.');
+
+  // A find copied from the parsed text already matches, and the same passage in the saved note is never rewritten.
+  const plain: NoteEditProposal = { action: 'replace_text', find: 'result was 15%', markdown: 'recorded 15% more errors', summary: 'Correct the result' };
+  assert.deepEqual(checkEditsAgainstNote([queuedTakeaway, plain], pilotNote, 1), []);
+  assert.deepEqual(editorRejections([queuedTakeaway, plain], pilotNote, 1), []);
+  const savedAlready = [...pilotNote, { type: 'bulletListItem', content: [{ type: 'text', text: 'The staff onboarding pilot result was 15%.', styles: {} }] }];
+  assert.equal(foldQueuedCorrections([queuedTakeaway], [markdownCorrection], savedAlready), null);
+});
+
+test('a correction to a replacement queued this turn becomes one replacement of the saved table cell', () => {
+  const cell = (text: string) => [{ type: 'text', text, styles: {} }];
+  const prepTable = [
+    { type: 'heading', props: { level: 1 }, content: cell('Pilot prep') },
+    { type: 'table', content: { type: 'tableContent', rows: [
+      { cells: [cell('Pilot'), cell('Result')] },
+      { cells: [cell('address checks'), cell('Pending result')] },
+    ] } },
+  ];
+  const first: NoteEditProposal = { action: 'replace_text', find: 'Pending result', markdown: '43% reduction in waiting time', summary: 'Fill in the result' };
+  const shorten: NoteEditProposal = { action: 'replace_text', find: '43% reduction in waiting time', markdown: '43%', summary: 'Give the figure alone' };
+  const fold = foldQueuedCorrections([first], [shorten], prepTable);
+  assert.deepEqual(fold, { prior: [{ ...first, markdown: '43%' }], edits: [], folded: 1 });
+  assert.deepEqual(checkEditsAgainstNote(fold.prior, prepTable), []);
+  assert.deepEqual(editorRejections(fold.prior, prepTable), []);
+  const editor = new JsonNoteEditor(prepTable);
+  assert.equal(applyNoteEdits(editor, fold.prior).applied, 1);
+  assert.match(JSON.stringify(editor.document), /"43%"/);
+  assert.doesNotMatch(JSON.stringify(editor.document), /Pending result|reduction in waiting time/);
+  // A chain that restores the saved text is not a correction, and text already saved in the note is left to the editor.
+  assert.equal(foldQueuedCorrections([first], [{ ...shorten, markdown: 'Pending result' }], prepTable), null);
+  assert.equal(foldQueuedCorrections([first], [{ ...shorten, find: 'address checks' }], prepTable), null);
+});
+
+test('a section added this turn and then deleted or replaced is changed in the queued addition', () => {
+  const queued: NoteEditProposal = { action: 'append', markdown: '## Takeaways\n\nFirst point.\n\n## Next steps\n\nBook the review.', summary: 'Add sections' };
+  const remove: NoteEditProposal = { action: 'delete_section', heading: 'Takeaways', summary: 'Remove takeaways' };
+  assert.deepEqual(foldQueuedSectionEdits([queued], [remove], pilotNote),
+    { prior: [{ ...queued, markdown: '## Next steps\n\nBook the review.' }], edits: [], folded: 1 });
+  const replace: NoteEditProposal = { action: 'replace_section', heading: 'Takeaways', markdown: 'Corrected point.', summary: 'Correct takeaways' };
+  assert.deepEqual(foldQueuedSectionEdits([queued], [replace], pilotNote)?.prior,
+    [{ ...queued, markdown: '## Takeaways\n\nCorrected point.\n\n## Next steps\n\nBook the review.' }]);
+  // Deleting the only queued section drops the addition; a section already saved in the note is left to the editor.
+  assert.deepEqual(foldQueuedSectionEdits([{ ...queued, markdown: '## Takeaways\n\nFirst point.' }], [remove], pilotNote), { prior: [], edits: [], folded: 1 });
+  assert.equal(foldQueuedSectionEdits([queued], [{ ...remove, heading: 'Pilot notes' }], pilotNote), null);
+});
+
+test('propose_note_edit folds a queued-text correction into the shared queue instead of rejecting the batch', async () => {
+  const db = new Pool();
+  const query = mock.method(db, 'query', async (_sql: string, args?: unknown[]) => ({ rows: args?.[0] === 'note-edit-consistency'
+    ? [{ content: 'Fixture consistency setting' }] : [{ revision: 3, content: { contentJson: JSON.stringify(pilotNote) } }] }));
+  const consistency = mock.method(getFoundryClient('note-edit-consistency'), 'chat', async () => JSON.stringify({ ready: true, reason: 'Consistent.' }));
+  const noteEdits: NoteEditProposal[] = [];
+  const turn = { noteId: outputId, noteEdits };
+  try {
+    const addition = { action: queuedTakeaway.action, markdown: queuedTakeaway.markdown, summary: queuedTakeaway.summary };
+    assert.match(JSON.stringify(await executeToolCall(db, 'propose_note_edit', JSON.stringify({ edits: [addition] }), undefined, turn)), /"proposed":1/);
+    const result = JSON.stringify(await executeToolCall(db, 'propose_note_edit', JSON.stringify({ edits: [markdownCorrection] }), undefined, turn));
+    assert.match(result, /"proposed":1/);
+    assert.match(result, /"updatedQueuedEdits":1/);
+    assert.equal(turn.noteEdits, noteEdits);
+    assert.deepEqual(noteEdits, [{ ...queuedTakeaway, markdown: '## Takeaways\n\n- The staff onboarding pilot recorded **15% more errors**.' }]);
+  } finally { consistency.mock.restore(); query.mock.restore(); await db.end(); }
+});
+
+test('an edit the shared editor would skip is rejected before it is queued, even when its text matches', () => {
+  const linked = [
+    { type: 'heading', props: { level: 1 }, content: [{ type: 'text', text: 'Pilot notes', styles: {} }] },
+    { type: 'paragraph', content: [{ type: 'text', text: 'See ', styles: {} }, { type: 'noteMention', props: { originalText: 'Plan' } },
+      { type: 'text', text: ' today.', styles: {} }] },
+  ];
+  const crossing: NoteEditProposal = { action: 'replace_text', find: 'See Plan today', markdown: 'Read it', summary: 'Shorten' };
+  assert.deepEqual(checkEditsAgainstNote([crossing], linked), []);
+  assert.match(editorRejections([crossing], linked).join(' '), /^edit 1: .*linked item/);
 });
 
 test('a mismatched assessment stem and answer batch is rejected before the editor receives it', async () => {

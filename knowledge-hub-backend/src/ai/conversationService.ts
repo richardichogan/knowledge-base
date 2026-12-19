@@ -1,4 +1,4 @@
-import { projectedNoteMarkdown, noteEditRepairContext, scriptSectionReviewContext, type NoteEditProposal, allowsStructuralNoteEdits, allowsFullNoteRewrite, allowsScriptSectionDeletion } from './noteEdits.js';
+import { projectedNoteMarkdown, noteEditReceiptLine, noteEditRepairContext, scriptSectionReviewContext, type NoteEditProposal, type ReplacementSource, allowsStructuralNoteEdits, allowsFullNoteRewrite, allowsScriptSectionDeletion, fullRewriteAuthority, replacementSourceOf, derivedReplacementSourceOf, noteTitleLine, requestedOpinion } from './noteEdits.js';
 import { noteInsightsContextBlock } from './noteInsights.js';
 import { noteDocumentsContextBlock } from '../services/noteDocuments.js';
 import { randomUUID } from 'node:crypto';
@@ -46,7 +46,9 @@ import { buildDecisionsBlock } from './chatDecisions.js';
 import { buildScreensBlock } from './chatScreens.js';
 import type { LlmMessage, LlmToolChoice } from './foundryClient.js';
 import type { NoteEditTurnState, ToolImages } from './chatTools.js';
-import { buildAiContext, assembleMessages, assembleSmallTalkMessages, loadChatGuidance, chatGuidanceText, type ChatGuidance } from './contextBuilder.js';
+import { buildAiContext, assembleMessages, assembleSmallTalkMessages, loadChatGuidance, chatGuidanceText, FULL_DOCUMENT_CHAR_THRESHOLD, type ChatGuidance } from './contextBuilder.js';
+import { renderBlocksAsText } from '../services/noteTextService.js';
+import type { Block } from '../utils/noteContent.js';
 import type { ChatPromptId } from './promptGuidance/chat.js';
 import { getToolDefinitions } from './chatToolDefinitions.js';
 import { executeToolCall, loadNoteBlocks } from './chatTools.js';
@@ -86,9 +88,10 @@ import { deferredTurnTraceRecorder, recordTurnTrace, setTraceProject, withTurnTr
 import { guardArgumentLinks, guardLinks, linkBlockedMessage, linkFixNote, linkRepairInstruction, toolEvidence, type LinkFix } from './linkFinder.js';
 import { activeTopicHistory, excludeUnrelatedPage, excludeUnrelatedWorkstream, startDecisionRouting, type RoutingPrediction } from './decisionRouting.js';
 import { readStructuredResult } from './knowledge/structuredReading.js';
-import { type QualityVerdict, qualityFindingsText, reviewContentQuality, hasWrittenContent } from './contentQuality.js';
+import { type QualityVerdict, qualityFindingsText, reviewContentQuality, hasWrittenContent, scriptReviewFacts } from './contentQuality.js';
+import { scriptSectionsProblem } from './chatDraftTools.js';
 import { type ScriptDuration, describeDuration, parseScriptDuration, requestedScriptDuration, scriptTooShort } from './scriptLength.js';
-import { additionalDraftWork, asksAboutFailedNoteEdit, asksForClarification, chatDraftNoteAction, commissionsSpokenScript, draftRequestedInChat, episodeStageSaved, excludesNewResearch, excludesTaskCreation, executionFollowThroughRepair, isConversationalTurn, requestsOpenNoteEdit, requestsScript, requestsTaskCreation, retryNoteRequest, requestsWrittenContent, unconfirmedNoteEditClaim, workingDraftNoteId } from './dialoguePolicy.js';
+import { acceptsChatOffer, additionalDraftWork, asksAboutFailedNoteEdit, asksForClarification, chatDraftNoteAction, commissionsSpokenScript, continuesChatDraft, dialogueRequestText, draftRequestedInChat, episodeStageSaved, exactWordRequest, excludesNewResearch, excludesTaskCreation, executionFollowThroughRepair, isConversationalTurn, meetsExactWordCount, requestsOpenNoteEdit, requestsScript, requestsTaskCreation, retryNoteRequest, requestsWrittenContent, unconfirmedNoteEditClaim, wordCount, workingDraftNoteId } from './dialoguePolicy.js';
 import { describeBackgroundJobs, hasBackgroundNoteEdit } from './turnJobs.js';
 import { effectiveOperationalGuidance, promptGuidance } from './operationalGuidance.js';
 import { scriptKind, scriptKindShows, type ScriptSectionBlock } from '../utils/scriptSections.js';
@@ -241,6 +244,9 @@ for (const name of CHIEF_OF_STAFF_WRITE_TOOLS) WRITE_TOOLS.add(name);
 /** Writes whose saved text can carry web links to people: every link in them is checked before saving. */
 const LINK_UNCHECKED_WRITES = new Set(['propose_local_file_write', 'forget_memory', 'apply_diagram_candidate', 'manage_scheduled_jobs', 'manage_publishing_feeds', 'manage_goals', 'manage_proactive', 'manage_decide_queue', 'refresh_discover_picks', 'import_meeting_list', 'hand_off_to_specialist']);
 const QUALITY_REVIEWED_SAVES = new Set(['create_note_draft', 'update_note', 'save_output']);
+/** Arguments that choose where a reviewed save lands; a corrected retry inherits any it leaves out. */
+const SAVE_DESTINATION_FIELDS = ['noteId', 'output_id', 'contentType', 'dailyReflectionDate', 'meetingEventId', 'projectId'] as const;
+const BACKGROUND_WORK_TOOLS = new Set(['hand_off_to_specialist', 'design_script_visuals', 'create_weekly_microsoft_digest']);
 const LINK_CHECKED_TOOLS = new Set([...WRITE_TOOLS].filter(name => !LINK_UNCHECKED_WRITES.has(name)));
 
 function userLinkText(userMessage: string, history: ConversationMessage[]): string[] {
@@ -393,6 +399,9 @@ async function conversationTurn(
     podcastOwner?: string | undefined; podcastState?: PodcastTurnState;
     noteEdits?: NoteEditProposal[];
     allowStructuralNoteEdits?: boolean; allowFullNoteRewrite?: boolean; allowDeleteScriptSection?: boolean;
+    /** The user's own words that permit replacing the whole open note, when a short follow-up stands on them. */
+    rewriteAuthority?: string | undefined;
+    replacementSource?: ((markdown: string) => ReplacementSource | undefined) | undefined;
     editorialRevision?: number;
     mapChanges?: MapChangeProposal[];
     scriptDuration?: ScriptDuration | null | undefined; scriptRewrite?: boolean | undefined;
@@ -631,6 +640,25 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   const editorialType = !design && !toolContext.podcastOwner && pageContext?.type === 'note'
     && !pageContext.selectedId && !pageContext.selectedIds && (!pageContext.id || pageContext.id === toolContext.noteId)
     ? openNote?.editorialType : undefined;
+  // A page that sent only the open note's title gets its saved text, so a review or an addition starts from what it says.
+  const openNoteText = openNote && pageContext?.type === 'note' && !pageContext.detail?.trim()
+    && (!pageContext.id || pageContext.id === toolContext.noteId)
+    ? await renderBlocksAsText(db, openNote.blocks as Block[], openNote.script).catch((error: unknown) => {
+      console.error('[chat] Open note text unavailable:', error instanceof Error ? error.message : error);
+      return '';
+    }) : '';
+  const pageForPrompt = openNoteText.trim() && pageContext
+    ? { ...pageContext, detail: `Content type: ${openNote?.script ? 'script' : openNote?.editorialType ?? 'note'}\n\nContent:\n${openNoteText}` }
+    : pageContext;
+  // Text over the full-document threshold is excerpted for the prompt, so only a complete copy counts as reading the note.
+  const openNoteSupplied = pageForPrompt !== pageContext && (pageForPrompt?.detail?.length ?? Infinity) <= FULL_DOCUMENT_CHAR_THRESHOLD;
+  // What was on screen when the user asked, so reviewers count figures taken from it as supported.
+  const documentInView = !pageExcluded && pageForPrompt?.detail?.trim()
+    ? { ...(pageForPrompt.type && { type: pageForPrompt.type }), ...(pageForPrompt.title && { title: pageForPrompt.title }), content: pageForPrompt.detail }
+    : undefined;
+  if (used !== undefined && pageForPrompt !== pageContext && toolContext.noteId) {
+    used.openNoteSupplied = { id: toolContext.noteId, chars: openNoteText.length, complete: openNoteSupplied };
+  }
   const retry = editorialType && toolContext.noteId ? retryNoteRequest(safeHistory, userMessage, toolContext.noteId) : undefined;
   const editRequest = retry ?? userMessage;
   const promotion = openNote?.script && !design && !toolContext.podcastOwner && !hooks.readOnlyTools
@@ -640,9 +668,21 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     if (hooks.contextUsed) hooks.contextUsed.turnIncomplete = true;
     return 'I couldn’t match the selection to the open Script. Nothing was drafted or changed.';
   }
+  // "ok, do it" after an offer to show the text in chat accepts that offer, not a note change.
+  const chatOfferAccepted = acceptsChatOffer(safeHistory, userMessage);
+  // "Give me the actual message now" after asking for it in chat still wants it in chat.
+  const chatDraftContinued = !draftRequestedInChat(editRequest) && continuesChatDraft(safeHistory, editRequest);
+  const inChat = promotion?.example === true || draftRequestedInChat(editRequest) || chatDraftContinued || chatOfferAccepted;
   if (toolContext.noteId) {
-    // Decision-1.1 decides edit permission; the wording rules apply only when it did not answer.
-    toolContext.allowFullNoteRewrite = routing.decided ? routing.replacesWholeNote : allowsFullNoteRewrite(editRequest, editorialType);
+    const authority = pageExcluded || inChat ? undefined : fullRewriteAuthority(safeHistory, userMessage, toolContext.noteId, editorialType);
+    // Decision-1.1 decides edit permission, but an explicit whole-text instruction, an accepted whole-note offer or a
+    // complaint repeating an earlier request also counts: Decision sees clipped turns, not the supplied text or draft.
+    // Text the user asked to see in chat never replaces the note, whatever Decision answered.
+    toolContext.allowFullNoteRewrite = !inChat && ((routing.decided && routing.replacesWholeNote)
+      || allowsFullNoteRewrite(editRequest, editorialType) || authority !== undefined);
+    // The words that approved the replacement brief its review, so superseded requests are not held against it.
+    toolContext.rewriteAuthority = toolContext.allowFullNoteRewrite ? authority : undefined;
+    toolContext.replacementSource = markdown => replacementSourceOf(markdown, safeHistory, userMessage)?.source;
     if (editorialType && openNote) toolContext.editorialRevision = openNote.revision;
     if (openNote?.script && !promotion && !excluded.has(toolContext.noteId.toLowerCase())) {
       // Exclusion scrubbing has already stripped viewing markers. Match those turns in storage first.
@@ -659,7 +699,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       || (routing.decided ? routing.authorisesEdit && routing.noteEdit : allowsStructuralNoteEdits(editRequest));
     toolContext.allowDeleteScriptSection = allowsScriptSectionDeletion(userMessage);
   }
-  const baseMessages = await assembleMessages(context, writingHistory, userMessage, persona, pageExcluded ? undefined : pageContext, systemExtras, chatGuidance);
+  const baseMessages = await assembleMessages(context, writingHistory, userMessage, persona, pageExcluded ? undefined : pageForPrompt, systemExtras, chatGuidance);
   hooks.signal?.throwIfAborted();
   const messages: LlmMessage[] = baseMessages.map((m) => ({ role: m.role, content: m.content }) as LlmMessage);
   const images = hooks.screenImages ?? [];
@@ -693,9 +733,9 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   hooks.signal?.throwIfAborted();
   const researchReport = hooks.researchReport === true && hooks.readOnlyTools === true;
   const editorialRewrite = !!editorialType && toolContext.allowFullNoteRewrite === true;
-  const discussionOnly = !researchReport && !promotion && !(routing.decided && routing.authorisesEdit) && draftDiscussion(editRequest, safeHistory);
+  const discussionOnly = !researchReport && !promotion && !(routing.decided && routing.authorisesEdit)
+    && toolContext.allowFullNoteRewrite !== true && draftDiscussion(editRequest, safeHistory);
   const chatWriting = !researchReport && !discussionOnly;
-  const inChat = promotion?.example === true || draftRequestedInChat(editRequest);
   const requestedWriting = chatWriting && !inChat && (!!promotion || editorialRewrite || requestsWrittenContent(editRequest));
   const reviewReply = chatWriting && requestsWrittenContent(editRequest, 'reply');
   const requestedNoteEdit = chatWriting && !inChat && !promotion && (editorialRewrite
@@ -709,6 +749,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     .filter(t => t.function.name !== 'create_task' || !excludesTaskCreation(userMessage))
     .filter(t => !spokenScript || t.function.name !== CHAT_DRAFT_TOOL)
     .filter(t => !inChat || !reviewReply || !WRITE_TOOLS.has(t.function.name))
+    .filter(t => !(chatOfferAccepted || chatDraftContinued) || !['propose_note_edit', 'create_note_draft', 'update_note', 'save_output', 'publish_blog_note'].includes(t.function.name))
     .filter(t => !promotion || !WRITE_TOOLS.has(t.function.name) || !inChat && t.function.name === 'create_note_draft')
     .filter(t => !explicitlyExcludedPage || ![
       ...DESIGN_CHAT_TOOLS.map(tool => tool.function.name), ...PODCAST_CHAT_TOOLS.map(tool => tool.function.name),
@@ -746,8 +787,9 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     return !filtered && (BUILD_READ_TOOLS.includes(name as typeof BUILD_READ_TOOLS[number]) || name === 'read_use_case'
       || STRUCTURED_TOOL_NAMES.has(name) || name === 'read_project_progress_reviews' || name === 'read_design_package' || name === 'read_design_blueprint' || name === 'read_design_workflow' || name === 'read_design_build' || name === 'read_design_acceptance' || name === 'read_podcast_script' || name === 'read_work_content' || name === 'list_drafts');
   };
-  if (design) catalog.load(['read_design_package']);
-  if (toolContext.podcastOwner) catalog.load(['read_podcast_script', 'read_podcast_campaign']);
+  // Restricted turns (allowedTools, read-only) may not permit these readers; preloading must never end the turn.
+  if (design) catalog.loadPermitted(['read_design_package']);
+  if (toolContext.podcastOwner) catalog.loadPermitted(['read_podcast_script', 'read_podcast_campaign']);
   if (openDiagram && permittedTools.some(tool => tool.function.name === 'hand_off_to_specialist')) catalog.load(['hand_off_to_specialist']);
   const contextCapabilities = catalog.loadPermitted([
     ...(openCompanyId ? ['read_open_company'] : []),
@@ -856,7 +898,10 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     ...(canDraft && chatGuidance['chat-public-draft'] ? [chatGuidance['chat-public-draft']] : []),
     ...(chatGuidance['chat-tool-recovery'] ? [chatGuidance['chat-tool-recovery']] : []),
     `Persona: ${persona ?? 'general'}. ${hooks.readOnlyTools === true ? 'Read-only turn: mutation tools are withheld.' : 'Only the supplied tools can perform actions. Every capability listed in the tool catalogue is available: a "loadable" tool is not missing or disabled. Load it with load_tools and use it; never tell the user you cannot do something, or cannot do it from this turn, because its schema is not loaded yet.'}`,
-    `Protected live-note editing: ${permittedTools.some(tool => tool.function.name === 'propose_note_edit') ? 'available; explicitly requested edits apply and save automatically through the live editor. delivery=preview only for an explicitly requested preview. The tool acceptance is not a save receipt: the editor reports save success or failure. Do not tell the user to click Apply for ordinary edits.' : 'unavailable in this turn'}.`,
+    chatGuidance['chat-note-editing'],
+    JSON.stringify({ noteEditing: permittedTools.some(tool => tool.function.name === 'propose_note_edit') ? 'available'
+      : !noteOpen || pageExcluded || hooks.readOnlyTools === true ? 'unavailable'
+      : inChat ? 'show-in-chat' : discussionOnly ? 'discussion' : 'elsewhere' }),
     chatGuidance['chat-draft-research'],
     `Canvas change preview: ${permittedTools.some(tool => tool.function.name === 'propose_map_changes') ? 'available; requires user application' : 'unavailable in this turn'}.`,
     researchReport ? '' : promotion
@@ -937,8 +982,12 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   let replyConstraintRepaired = false;
   let noteEditFailures = 0;
   let noteEditRejectedAfterQueue = false;
+  let noteEditRetryable = false;
   let noteEditBlocker: string | undefined;
   let noteClaimRepaired = false;
+  // A reply the user set an exact length for is recounted mechanically, because the writer miscounts short pieces.
+  const requiredWords = exactWordRequest(editRequest);
+  let wordCountRepairs = 0;
   const calledTools = new Set<string>();
   const pendingReads = new Map<string, PendingRead>();
   let readingMs = 0;
@@ -947,11 +996,14 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   let maxRounds = hooks.maxToolRounds ?? (hooks.researchMode ? RESEARCH_TURN_BUDGET.maxModelRounds
     : persona === 'podcast_show_notes' ? SHOW_NOTES_MAX_TOOL_ITERATIONS : AI_MAX_TOOL_ITERATIONS);
   const minimumToolRounds = 2;
-  const noteEditState: NoteEditTurnState = {};
+  const noteEditState: NoteEditTurnState = {
+    readRequired: permittedTools.some(tool => ['read_knowledge_record', 'read_note_layout'].includes(tool.function.name)),
+    ...(openNoteSupplied && { noteRead: true }),
+  };
   const noteEditReceipt = (): string => {
     if (noteEditState.receipt?.trim() && !toolContext.noteEdits?.some(edit => edit.delivery === 'preview')) return noteEditState.receipt.trim();
     const edits = toolContext.noteEdits ?? [];
-    const details = edits.map(edit => `${edit.action.replace(/_/g, ' ')}${edit.heading ? ` in "${edit.heading}"` : ''}: ${edit.summary}`);
+    const details = edits.map(edit => noteEditReceiptLine(edit, edit.heading));
     const preview = edits.length > 0 && edits.every(edit => edit.delivery === 'preview');
     return `${preview ? 'Prepared' : 'Queued'} ${String(edits.length)} edit${edits.length === 1 ? '' : 's'}${details.length ? `: ${details.join('; ')}` : ''}.${preview ? ' Nothing has been saved.' : ''}`;
   };
@@ -988,6 +1040,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   let qualityReviewedEdits = '';
   let qualityReviewPending = false;
   let lastQualityFindings: string[] = [];
+  let lastReviewedScript: string | undefined;
   // Content she creates in the note is held to the user's brief: length first, then an independent review, fixed and re-reviewed until clean.
   const noteContentGate = async (round: number, finalRound: boolean): Promise<string | null> => {
     const edits = toolContext.noteEdits ?? [];
@@ -1030,17 +1083,39 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     }
     qualityReviewedEdits = editFingerprint;
     hooks.onActivity?.('Checking it against your brief');
+    // Supplied replacement text is judged against the turns that authorise it, not superseded requests from earlier in the chat.
+    const replacement = edits.find(edit => edit.action === 'replace_all')?.markdown;
+    // A replacement that reworded the supplied text instead of reproducing it is still judged against that text.
+    const supplied = replacement ? replacementSourceOf(replacement, safeHistory, userMessage)
+      ?? derivedReplacementSourceOf(replacement, safeHistory, userMessage) : undefined;
+    // "Replace the note with the above" is judged against the approved draft itself, without the chat framing around it.
+    const suppliedText = supplied?.source === 'approved-chat-draft'
+      ? supplied.text.trim().replace(/^[^\n]{0,160}:[ \t]*\n+/, '').replace(/\n+[^\n]{0,200}\?\s*$/, '')
+      : supplied?.text ?? '';
+    const suppliedBrief = supplied && [...new Set([toolContext.rewriteAuthority ?? '', suppliedText,
+      dialogueRequestText(userMessage)].map(turn => turn.trim()).filter(Boolean))];
+    const currentNote = saved.script ? '' : projectedNoteMarkdown([], saved.blocks);
+    const retainedTitle = saved.script ? noteTitleLine(saved.blocks, true) : currentNote.split('\n').find(line => line.trim() !== '')?.trim();
+    // An edit that only adds text is judged on what it adds; the rest of the projected note is the note as it stands.
+    const addedContent = !saved.script && edits.every(edit => ['append', 'prepend', 'add_to_section'].includes(edit.action))
+      ? edits.map(edit => edit.markdown ?? '').filter(text => text.trim()).join('\n\n') : '';
     let verdict: QualityVerdict;
     try {
       verdict = await reviewContentQuality({ kind: saved.script ? 'spoken script' : 'note', content: noteEditState.scriptMarkdown ?? projectedNoteMarkdown(edits, saved.blocks),
         request: editRequest, history: saved.script ? (fullReview ? scriptBrief : []) : safeHistory,
+        ...(supplied && { brief: suppliedBrief, replacementSource: supplied.source, suppliedText }),
+        ...(retainedTitle?.startsWith('#') && { retainedTitle }),
+        ...(addedContent ? { addedContent } : {}),
+        ...(!saved.script && { currentNote,
+          ...(qualityReviewPending && lastQualityFindings.length > 0 && { previousFindings: lastQualityFindings }) }),
         ...(saved.script && { scriptEdit: {
           scope: fullReview ? 'full' : 'changed-sections',
           ...(!fullReview && { changedContent: {
             targets: edits.map(({ action, sectionId, heading, find, markdown, summary }) => ({ action, sectionId, heading, find, markdown, summary })),
             sourceContext: noteEditRepairContext(saved.blocks, edits),
           } }),
-          ...(fullReview && { previousSections: scriptSectionReviewContext(saved.blocks) }),
+          ...(fullReview && { previousSections: scriptSectionReviewContext(saved.blocks),
+            ...scriptReviewFacts(noteEditState.scriptMarkdown ?? '', qualityReviewPending ? lastReviewedScript : undefined) }),
           previousFindings: qualityReviewPending ? lastQualityFindings : [],
         } }),
         rules: [saved.script ? await scriptWritingRules(db, saved.blocks) : '', skillContext, standingBlock].filter(Boolean).join('\n\n'),
@@ -1052,6 +1127,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       return incomplete("The quality check against your brief couldn't run, so I haven't put this into the note unchecked. Ask me again and I'll write and check it.");
     }
     qualityReviews += 1;
+    lastReviewedScript = noteEditState.scriptMarkdown;
     await recordTurnTrace('quality.review', { attempt: qualityReviews, pass: verdict.pass, findings: verdict.findings });
     if (verdict.pass) {
       qualityReviewPending = false;
@@ -1078,52 +1154,90 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     return incomplete(`I checked it against your brief and it still falls short on:\n\n${qualityFindingsText(verdict.findings)}\n\nI haven't put a version that misses your brief into the note.`);
   };
   // Anything she saves (notes, documents, Outputs) is reviewed against the user's brief before it is written, and refused with the findings until it passes.
-  let pendingSave: { name: string; target: string; attempts: number; rejected: string; stop: string } | undefined;
-  const checkSavedContent = async (name: string, argumentsJson: string): Promise<void> => {
-    const args = parseToolArgs(argumentsJson);
+  let pendingSave: { name: string; target: string; args: Record<string, unknown>; projectId?: string | undefined; attempts: number; rejected: string; findings: string[]; stop: string; unchangedRetried?: boolean | undefined } | undefined;
+  // Returns the arguments to save with: a corrected retry keeps the rejected draft's destination where it leaves those fields out.
+  const checkSavedContent = async (name: string, argumentsJson: string): Promise<string> => {
+    let args = parseToolArgs(argumentsJson);
+    if (pendingSave?.name === name) {
+      const previous = pendingSave.args;
+      const omitted = SAVE_DESTINATION_FIELDS.filter(field => args[field] === undefined && previous[field] !== undefined);
+      if (omitted.length > 0) {
+        args = { ...args, ...Object.fromEntries(omitted.map(field => [field, previous[field]])) };
+        argumentsJson = JSON.stringify(args);
+      }
+    }
     const content = typeof args.content === 'string' ? args.content : '';
-    const target = JSON.stringify([name, args.noteId, args.output_id, args.contentType, args.kind, args.format, args.projectId, args.mode, args.dailyReflectionDate,
-      args.meetingEventId, args.expectedUpdatedAt, args.expected_version]);
-    if (pendingSave && (target !== pendingSave.target || content.trim() === pendingSave.rejected || !hasWrittenContent(content))) {
+    // Only the fields that choose where the piece lands. A corrected retry may legitimately change format or version arguments,
+    // or name a project it left out, but moving a rejected draft to a different project is not a correction.
+    const target = JSON.stringify([name, args.noteId, args.output_id, args.contentType, args.dailyReflectionDate, args.meetingEventId]);
+    const projectId = typeof args.projectId === 'string' && args.projectId.trim() ? args.projectId.trim() : undefined;
+    const movedProject = projectId !== undefined && pendingSave?.projectId !== undefined && projectId !== pendingSave.projectId;
+    if (pendingSave && (target !== pendingSave.target || movedProject || !hasWrittenContent(content))) {
       pendingSave.stop = 'The rejected draft was not corrected for the same destination. It was not saved.';
       throw new ValidationError(pendingSave.stop);
     }
-    if (!hasWrittenContent(content)) return;
+    if (pendingSave && content.trim() === pendingSave.rejected) {
+      // Resubmitting the rejected text once is a slip, not a refusal: return the same findings, marked as unchanged, for one real rewrite.
+      const repair = chatGuidance['chat-repair-writing'];
+      if (repair && !pendingSave.stop && !pendingSave.unchangedRetried) {
+        pendingSave.unchangedRetried = true;
+        throw new ValidationError(`${repair}\n${JSON.stringify({ name, findings: pendingSave.findings, unchanged: true })}`);
+      }
+      pendingSave.stop = 'The rejected draft was not corrected for the same destination. It was not saved.';
+      throw new ValidationError(pendingSave.stop);
+    }
+    const destination = { name, target, args, projectId: projectId ?? pendingSave?.projectId, unchangedRetried: pendingSave?.unchangedRetried };
+    if (!hasWrittenContent(content)) return argumentsJson;
+    const sectionsProblem = name === 'create_note_draft' && args.contentType === 'script' ? scriptSectionsProblem(content) : undefined;
+    if (sectionsProblem) throw new ValidationError(sectionsProblem);
     const attempt = (pendingSave?.attempts ?? 0) + 1;
     hooks.onActivity?.('Checking it against your brief');
     let verdict: QualityVerdict;
     try {
       verdict = await reviewContentQuality({ kind: typeof args.contentType === 'string' ? args.contentType : name === 'save_output' ? 'document' : 'note',
-        content, request: editRequest, history: safeHistory, rules: [scriptDraft ? await scriptWritingRules(db) : '', skillContext, standingBlock].filter(Boolean).join('\n\n'),
-        evidence: toolEvidence(messages).join('\n\n'), signal: hooks.signal });
+        content, request: editRequest, history: safeHistory, stage: 'before-save', documentInView,
+        rules: [scriptDraft || name === 'create_note_draft' && args.contentType === 'script' ? await scriptWritingRules(db) : '', skillContext, standingBlock].filter(Boolean).join('\n\n'),
+        previousFindings: pendingSave?.findings, evidence: toolEvidence(messages).join('\n\n'), signal: hooks.signal });
     } catch (error) {
       if (isStopped(hooks)) throw error;
       console.warn('[ai] Content quality review failed:', error);
       await recordTurnTrace('quality.review_failed', { name, error: error instanceof Error ? error.message : String(error) });
-      pendingSave = { name, target, attempts: attempt, rejected: content.trim(), stop: 'The independent review could not run. This draft was not saved.' };
+      pendingSave = { ...destination, attempts: attempt, rejected: content.trim(), findings: pendingSave?.findings ?? [], stop: 'The independent review could not run. This draft was not saved.' };
       throw new ValidationError(pendingSave.stop);
     }
     await recordTurnTrace('quality.review', { name, attempt, pass: verdict.pass, findings: verdict.findings });
-    if (verdict.pass) { pendingSave = undefined; return; }
+    if (verdict.pass) { pendingSave = undefined; return argumentsJson; }
     const repair = chatGuidance['chat-repair-writing'];
     const stop = attempt >= NOTE_EDIT_QUALITY_REVIEW_MAX_ATTEMPTS || !repair
-      ? 'The draft still fell short of your brief after review. It was not saved.' : '';
-    pendingSave = { name, target, attempts: attempt, rejected: content.trim(), stop };
+      ? `I checked the draft against your brief and it still falls short on:\n\n${qualityFindingsText(verdict.findings)}\n\nIt was not saved.` : '';
+    pendingSave = { ...destination, attempts: attempt, rejected: content.trim(), findings: verdict.findings, stop };
     throw new ValidationError(stop || `${repair}\n${JSON.stringify({ name, findings: verdict.findings })}`);
   };
   // Emails, Teams messages and other copy written straight into the reply get the same review before the user sees them.
   let replyQualityReviews = 0;
+  let lastReplyFindings: string[] = [];
+  // A reply the reviewer accepted as a truthful report that a requested capability is unavailable, judged against the tools
+  // this turn actually had; the generic capability check must not then push that reply into substitute work.
+  let acceptedLimitation: string | null = null;
   // Set when the last round asked for a corrected reply; the next round must write that correction, not a status report.
   let replyRepairPending = false;
   const replyContentGate = async (reply: string, round: number, finalRound: boolean): Promise<string | null> => {
+    // Work handed to a background job is delivered by that job; the reply is its receipt, not the piece itself.
     if (!reviewReply || publicDrafts.size > 0 || (toolContext.noteEdits?.length ?? 0) > 0
-      || [...succeededTools].some(name => QUALITY_REVIEWED_SAVES.has(name))) return null;
+      || [...succeededTools].some(name => QUALITY_REVIEWED_SAVES.has(name) || BACKGROUND_WORK_TOOLS.has(name))) return null;
     if (!hasWrittenContent(reply)) return null;
     hooks.onActivity?.('Checking it against your brief');
     let verdict: QualityVerdict;
     try {
+      // A corrected reply is judged against the findings it answers, so each review cannot move the goalposts.
       verdict = await reviewContentQuality({ kind: 'content written in the chat reply (for example an email, Teams message, post or document)', content: reply,
-        request: userMessage, history: safeHistory, rules: [skillContext, standingBlock].filter(Boolean).join('\n\n'),
+        request: userMessage, history: safeHistory, documentInView, rules: [skillContext, standingBlock].filter(Boolean).join('\n\n'),
+        ...(replyQualityReviews > 0 && { previousFindings: lastReplyFindings }),
+        availableTools: permittedTools.map(tool => tool.function.name),
+        requestedButUnavailable: [
+          ...(visual.picture && !permittedTools.some(tool => tool.function.name === 'create_image') ? ['create_image'] : []),
+          ...(visual.diagram && !permittedTools.some(tool => ['hand_off_to_specialist', 'create_diagram'].includes(tool.function.name)) ? ['create_diagram'] : []),
+        ],
         evidence: toolEvidence(messages).join('\n\n'), signal: hooks.signal });
     } catch (error) {
       if (isStopped(hooks)) throw error;
@@ -1133,9 +1247,13 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     }
     replyQualityReviews += 1;
     await recordTurnTrace('quality.review', { name: 'reply', attempt: replyQualityReviews, pass: verdict.pass, findings: verdict.findings,
-      requestsMissingInput: verdict.requestsMissingInput });
-    // Asking for input the piece cannot be written without is the right reply; forcing a draft would invent it.
+      requestsMissingInput: verdict.requestsMissingInput, reportsLimitation: verdict.reportsLimitation });
+    // Asking for input the piece cannot be written without, or truthfully reporting that a capability is unavailable, is the
+    // right reply; forcing a draft would invent the input or substitute a different deliverable. A limitation report that also
+    // fails review (for example by padding it with unrequested substitutes) is repaired like any other reply.
+    acceptedLimitation = verdict.reportsLimitation && verdict.pass ? reply : null;
     if (verdict.pass || verdict.requestsMissingInput) return null;
+    lastReplyFindings = verdict.findings;
     hooks.onReset?.();
     const roomLeft = !finalRound && turnBudgetMs - (Date.now() - turnStart - readingMs) > REVIEW_REPAIR_MIN_MS;
     if (roomLeft && replyQualityReviews < NOTE_EDIT_QUALITY_REVIEW_MAX_ATTEMPTS) {
@@ -1168,6 +1286,30 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       return { repair: linkRepairInstruction(guard.unresolved) };
     }
     return { text: incomplete([linkBlockedMessage(guard.unresolved), note].filter(Boolean).join('\n\n')) };
+  };
+  // Queued edits otherwise end the turn with the receipt alone, dropping a view the user asked for in the same message.
+  let noteEditOpinionAsked = false;
+  const askNoteEditOpinion = (round: number): boolean => {
+    const guidance = chatGuidance['chat-note-edit-opinion']?.trim();
+    const opinion = requestedOpinion(editRequest);
+    if (noteEditOpinionAsked || !guidance || !opinion.length || round >= maxRounds - 1
+      || turnBudgetMs - (Date.now() - turnStart - readingMs) <= REVIEW_REPAIR_MIN_MS) return false;
+    noteEditOpinionAsked = true;
+    hooks.onReset?.();
+    messages.push({ role: 'user', content: JSON.stringify({ guidance, opinionRequested: opinion, queuedEdits: noteEditReceipt() }) });
+    nextRoundTool = 'none';
+    return true;
+  };
+  const noteEditOpinionReply = async (reply: string): Promise<string> => {
+    const receipt = draftReceipt || noteEditReceipt();
+    hooks.onReset?.();
+    const opinion = reply.trim();
+    if (!opinion || unconfirmedNoteEditClaim(opinion) || failures.exposesDiagnostic(opinion)) {
+      await recordTurnTrace('action.note_edit_opinion_dropped', { reply: opinion });
+      return receipt;
+    }
+    const guard = await guardLinks(opinion, linkOptions());
+    return guard.unresolved.length ? receipt : `${receipt}\n\n${guard.text}`;
   };
   const checkToolLinks = async (name: string, argumentsJson: string): Promise<string> => {
     const guard = await guardArgumentLinks(parseToolArgs(argumentsJson), linkOptions());
@@ -1249,6 +1391,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       const contentGate = await noteContentGate(i, wrapUp);
       if (contentGate === 'continue') continue;
       if (contentGate !== null) return contentGate;
+      if (noteEditOpinionAsked && (toolContext.noteEdits?.length ?? 0) > 0 && !noteEditRejectedAfterQueue) return noteEditOpinionReply(reply);
       if (draftReceipt && !noteEditRejectedAfterQueue) {
         if (!remainingDraftWork()) return draftReceipt;
         if (!continuedAfterSave && !wrapUp && i < maxRounds - 1 && chatGuidance['chat-execution-repair']) {
@@ -1261,7 +1404,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         }
         return incomplete('I couldn’t confirm the rest of the request.');
       }
-      const reviewedCopy = inChat ? publicDrafts.resolve(reply) : undefined;
+      const reviewedCopy = inChat ? publicDrafts.resolve(reply) ?? publicDrafts.resolveSole(reply) : undefined;
       if (reviewedCopy !== undefined) {
         await checkDraftScope();
         const constraint = hooks.beforeReply?.();
@@ -1272,10 +1415,10 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         hooks.onReset?.();
         return reviewedCopy;
       } else if (reply.includes('[[draft:')) {
-        if (inChat || !publicDrafts.resolve(reply)) return incomplete('I couldn’t verify that this was the exact reviewed copy, so I haven’t shared it.');
+        if (inChat || !(publicDrafts.resolve(reply) ?? publicDrafts.resolveSole(reply))) return incomplete('I couldn’t verify that this was the exact reviewed copy, so I haven’t shared it.');
         if (remindedToDraft || wrapUp || !chatGuidance['chat-public-draft']) return incomplete('I couldn’t confirm that the reviewed draft was saved. Check its destination before trying again.');
         remindedToDraft = true;
-        messages.push({ role: 'user', content: chatGuidance['chat-public-draft'] });
+        messages.push({ role: 'user', content: JSON.stringify({ guidance: chatGuidance['chat-public-draft'], requestedInChat: false }) });
         continue;
       } else if (publicCommission || publicDrafts.size || draftFailure) {
         if (draftFailure) return incomplete(failures.report(draftFailure));
@@ -1293,7 +1436,10 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         if (diagnosticRepair || wrapUp || i >= maxRounds - 1 || !chatGuidance['chat-tool-recovery']) return incomplete(failures.report());
         hooks.onReset?.();
         diagnosticRepair = true;
-        messages.push({ role: 'user', content: chatGuidance['chat-tool-recovery'] });
+        // Bare guidance reads as a new user message; carry the held reply and the request so the model answers the user.
+        messages.push({ role: 'assistant', content: reply });
+        messages.push({ role: 'user', content: JSON.stringify({ guidance: chatGuidance['chat-tool-recovery'], destination: 'reply',
+          heldReply: true, request: userMessage, ...failures.evidence }) });
         continue;
       }
       if (activitySurveyNeedsSources && !originalSourceRead) {
@@ -1312,6 +1458,20 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         replyConstraintRepaired = true;
         hooks.onReset?.();
         messages.push({ role: 'user', content: `[Runtime evidence requirement: ${constraint}]` });
+        continue;
+      }
+      const replyIsPiece = !chatDraft && publicDrafts.size === 0 && (toolContext.noteEdits?.length ?? 0) === 0
+        && ![...succeededTools].some(name => QUALITY_REVIEWED_SAVES.has(name) || BACKGROUND_WORK_TOOLS.has(name));
+      if (requiredWords !== undefined && replyIsPiece && wordCountRepairs < 2 && !wrapUp && i < maxRounds - 1
+        && chatGuidance['chat-repair-writing'] && !meetsExactWordCount(reply, requiredWords)) {
+        wordCountRepairs += 1;
+        const actualWords = wordCount(reply);
+        await recordTurnTrace('reply.word_count_repair', { round: i, requiredWords, actualWords });
+        hooks.onReset?.();
+        messages.push({ role: 'assistant', content: reply });
+        messages.push({ role: 'user', content: JSON.stringify({ guidance: chatGuidance['chat-repair-writing'], destination: 'reply',
+          facts: { requiredWords, actualWords } }) });
+        nextRoundTool = 'none';
         continue;
       }
       const replyGate = chatDraft || requestedNoteEdit && noteOpen ? null : await replyContentGate(reply, i, wrapUp);
@@ -1359,8 +1519,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         if (writeMissing && expectedWriteTool) {
           // On an episode the stage decides the tool, so the script is never forced into the Prep note.
           if (episodeWrite) catalog.loadPermitted(['propose_note_edit', 'read_podcast_script', 'update_podcast_script']);
-          else if (!missingTask) {
-            catalog.load([expectedWriteTool]);
+          else if (!missingTask && catalog.loadPermitted([expectedWriteTool]).length > 0) {
             nextRoundTool = { type: 'function', function: { name: expectedWriteTool } };
           }
         }
@@ -1378,7 +1537,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         hooks.onReset?.();
         return `A diagram save was recorded for ${confirmedSave.targetId} at revision ${confirmedSave.revision}. That does not confirm the layout met your request or that the open editor displayed it. I have not repeated the change.`;
       }
-      if (deniesEditingCapability(reply) && permittedTools.some(tool => WRITE_TOOLS.has(tool.function.name))) {
+      if (acceptedLimitation !== reply && deniesEditingCapability(reply) && permittedTools.some(tool => WRITE_TOOLS.has(tool.function.name))) {
         await recordTurnTrace('capability.denial', { reply, contextCapabilities, correctionAttempted: capabilityClaimRepaired,
           note: 'Possible capability mismatch; permitted writes do not establish that this particular request is authorised.' });
         if (!capabilityClaimRepaired && !wrapUp && i < maxRounds - 1) {
@@ -1679,7 +1838,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
             draftContent = String(parseToolArgs(toolArguments).content ?? '').trim();
             if (savedDrafts.has(draftContent)) throw new ValidationError('This content was already saved. No duplicate was created.');
           }
-          if ((!authoredBy || pendingSave) && QUALITY_REVIEWED_SAVES.has(call.function.name) && hooks.readOnlyTools !== true) await checkSavedContent(call.function.name, toolArguments);
+          if ((!authoredBy || pendingSave) && QUALITY_REVIEWED_SAVES.has(call.function.name) && hooks.readOnlyTools !== true) toolArguments = await checkSavedContent(call.function.name, toolArguments);
           const invoke = async (name: string, argumentsJson: string): Promise<unknown> => {
             const started = Date.now();
             try {
@@ -1715,11 +1874,13 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
                 else if (!selectedSourceId && links.length === 1) args.sources = links;
               }
               if (editorialRewrite && toolContext.noteId) hooks.onEditorialRewrite?.(toolContext.noteId);
+              // An empty declared scope sets no boundary; only real collection/time/workstream limits exclude the conversation.
+              const boundedRetrieval = Boolean(strictProjectId || retrievalScope && Object.keys(retrievalScope.filter).length);
               const author = (): ReturnType<typeof publicDrafts.author> => publicDrafts.author(args, { db, request: editRequest,
-                userText: retrievalScope || strictProjectId ? [] : draftUserText(editRequest, safeHistory),
+                userText: boundedRetrieval ? [] : draftUserText(editRequest, safeHistory),
                 ...((promotion || editorialType && requestedNoteEdit && !explicitNewDraft) && toolContext.noteId && { openNoteId: toolContext.noteId }),
                 useConversation: publicCommission && !draftSelection && !hooks.hasExplicitReferenceContext
-                  && !retrievalScope && !strictProjectId && !explicitlyExcludedPage && !routingExcluded.size && !excluded.size,
+                  && !boundedRetrieval && !explicitlyExcludedPage && !routingExcluded.size && !excluded.size,
                 ...(selectedSourceId && { selectedSourceId }),
                 guidance: [chatGuidance['chat-draft-copy'], skillContext, standingBlock].filter(Boolean).join('\n'), tokens: NOTE_EDIT_MAX_TOKENS, signal: hooks.signal });
               // A missing handle is raised before the writer runs. Only recover an identified original, never a write.
@@ -1891,6 +2052,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
           : call.function.name === CHAT_DRAFT_TOOL && err instanceof ValidationError
             ? err.fields.review === 'rejected' ? 'DRAFT_REVIEW' : err.fields.sources === 'too_long' ? 'DRAFT_LENGTH'
               : err.fields.userMaterial === 'unverified' ? 'DRAFT_QUOTE' : err.fields.userMaterial === 'missing' ? 'DRAFT_EMPTY' : 'DRAFT_INPUT'
+            : err instanceof ValidationError && err.fields.draftRef === 'unverified' ? 'DRAFT_REF'
             : err instanceof KnowledgeHubError ? err.code : undefined;
         result = { ...(writeDispatched ? toolException(err, 'The change could not be confirmed.')
           : { error: err instanceof Error ? err.message : 'Tool execution failed' }),
@@ -1910,7 +2072,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       if (failedRead && result !== null && typeof result === 'object') {
         if (publicCommission && [CHAT_DRAFT_TOOL, 'hand_off_to_specialist'].includes(call.function.name) || usedReviewedCopy
           || call.function.name === CHAT_DRAFT_TOOL && reviewReply) {
-          draftFailure = draftFailureMessage(call.function.name, result, publicDrafts.size > 0);
+          draftFailure = draftFailureMessage(call.function.name, result, usedReviewedCopy);
           const code = 'code' in result ? result.code : undefined;
           draftFailureReason = uncertain || failures.hasReceipts || toolContext.noteEdits?.length ? 'other'
             : code === 'DRAFT_QUOTE' ? 'quote' : code === 'DRAFT_REVIEW' ? 'review'
@@ -1919,6 +2081,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         if (call.function.name === 'propose_note_edit') {
           noteEditFailures++;
           noteEditRejectedAfterQueue ||= (toolContext.noteEdits?.length ?? 0) > 0;
+          noteEditRetryable = 'retry' in result && result.retry === true;
           const blocker = 'blocker' in result && typeof result.blocker === 'string'
             ? result.blocker : 'error' in result && typeof result.error === 'string' ? result.error : undefined;
           if (blocker) noteEditBlocker = blocker.replace(/\s+/g, ' ').slice(0, NOTE_EDIT_BLOCKER_CHARS);
@@ -1926,6 +2089,10 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         }
         toolErrorCount++;
         console.warn(`[ai] tool ${call.function.name} returned an error: ${String('error' in result ? result.error : 'unsuccessful result').slice(0, TOOL_ERROR_LOG_CHARS)}`);
+      } else if (call.function.name === 'propose_note_edit' && result && typeof result === 'object'
+        && 'proposed' in result && typeof result.proposed === 'number' && result.proposed > 0) {
+        // A corrected batch was accepted, so the earlier rejection no longer leaves the job unfinished.
+        noteEditRejectedAfterQueue = false;
       } else if (writeDispatched && !uncertain && result && typeof result === 'object'
         && !('alreadyExists' in result && result.alreadyExists) && !pendingConfirmation(result)
         && !('ambiguous' in result && result.ambiguous) && !('proposed' in result)
@@ -2062,10 +2229,21 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       const contentGate = await noteContentGate(i, false);
       if (contentGate === 'continue') continue;
       if (contentGate !== null) return contentGate;
+      if (askNoteEditOpinion(i)) continue;
       if (draftReceipt) return draftReceipt;
     }
     if ((toolContext.noteEdits?.length ?? 0) > 0) {
       if (noteEditRejectedAfterQueue) {
+        // The rejection asks for a corrected batch; ending here threw away a repair she was told to make.
+        if (noteEditRetryable && noteEditFailures < NOTE_EDIT_MAX_FAILURES
+          && turnBudgetMs - (Date.now() - turnStart - readingMs) > REVIEW_REPAIR_MIN_MS) {
+          if (hooks.maxToolRounds === undefined) maxRounds = Math.max(maxRounds, i + 1 + REVIEW_REPAIR_ROUNDS);
+          if (i < maxRounds - 2) {
+            catalog.load(['propose_note_edit']);
+            nextRoundTool = { type: 'function', function: { name: 'propose_note_edit' } };
+            continue;
+          }
+        }
         return incomplete('Some of those edits didn\'t pass the checks, so I haven\'t treated the job as done.');
       }
       if (Date.now() - turnStart - readingMs < turnBudgetMs) {

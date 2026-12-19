@@ -8,13 +8,20 @@ import { dailyReflectionNoteId } from '../services/dailyReflection.js';
 import { linkMeetingOutcome, meetingEvent, outcomeNoteFor, type MeetingEvent } from '../services/meetingOutcomes.js';
 import { insertNoteRecord } from '../services/noteRecords.js';
 import { createSpark } from '../services/sparkService.js';
-import { scriptNoteBlocks } from '../utils/scriptNoteContent.js';
+import { scriptNoteBlocks, scriptSectionMarkdown, spokenScriptSections } from '../utils/scriptNoteContent.js';
 import { NOTE_CONTENT_TYPES } from './chatToolDefinitions.js';
 import { FoundryClient } from './foundryClient.js';
 import { textToBlocks } from './markdownToNoteBlocks.js';
 
 const MEETING_TITLE_CHARS = 160;
 const STRONG_PROJECT_FIT = 2;
+const SCRIPT_MIN_SECTIONS = 2;
+const SCRIPT_SECTIONS_ERROR = { error: 'Script not created: it needs at least two section headings (## Section name), each followed by its own spoken text. A leading # line is the title, not a section.', code: 'SCRIPT_SECTIONS_MISSING' } as const;
+
+/** The reason a new Script cannot be created as written, or undefined when it has enough spoken sections. */
+export function scriptSectionsProblem(content: string): string | undefined {
+  return spokenScriptSections(scriptSectionMarkdown(content)) < SCRIPT_MIN_SECTIONS ? SCRIPT_SECTIONS_ERROR.error : undefined;
+}
 
 /** e.g. "Daily reflection - 21 May 2026". */
 export function dailyReflectionTitle(date: string): string {
@@ -119,7 +126,10 @@ export async function createNoteDraft(db: Pool, args: Record<string, unknown>): 
     : meeting ? await meetingOutcomeProject(db, requested, meeting)
     : await resolveNoteProject(db, requested, title, content, contentType);
 
-  let blocks: unknown[] = textToBlocks(content);
+  const markdown = contentType === 'script' ? scriptSectionMarkdown(content) : content;
+  // Each section heading becomes a Script card that can carry a slide; one card holding the whole script is undivided.
+  if (contentType === 'script' && spokenScriptSections(markdown) < SCRIPT_MIN_SECTIONS) return SCRIPT_SECTIONS_ERROR;
+  let blocks: unknown[] = textToBlocks(markdown);
   if (contentType === 'script') {
     try { blocks = scriptNoteBlocks(blocks); }
     catch (error) { return { error: `Script not created: ${error instanceof Error ? error.message : 'Invalid delivery annotations.'}` }; }

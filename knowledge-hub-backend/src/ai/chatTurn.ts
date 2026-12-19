@@ -12,7 +12,7 @@ import { resolveChatReferences } from './chatReferences.js';
 import { outputsChangedSince, moveDeliverableToOutputs, removeSavedCopiesFromReply } from './chatOutputs.js';
 import { emptyContextUsed, getExcludedSources, type ContextUsed } from './contextUsage.js';
 import { suggestNextSteps } from './nextSteps.js';
-import { draftRequestedInChat, isConversationalTurn } from './dialoguePolicy.js';
+import { continuesChatDraft, isConversationalTurn } from './dialoguePolicy.js';
 import { considerEditorialExchange, editorialInput, saveEditorialExchange } from './editorialSparks.js';
 import { resolveRetrievalScope } from './knowledge/retrievalScope.js';
 import { noteChatNextStepChoice, proposalEnabled, recordChatNextSteps } from '../goals/proposals.js';
@@ -324,7 +324,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   // copy is taken out of the reply; if she didn't but wrote one the user asked for, it's moved to Outputs.
   // (Only where the Outputs panel is shown.)
   const deliveredReply = contextUsed.turnIncomplete || outputsPanel === false || designOwner !== undefined || podcastOwner !== undefined
-    || draftRequestedInChat(message) || draftDiscussion(message, modelHistory) || toolsUsed.has('draft_public_content')
+    || continuesChatDraft(modelHistory, message) || draftDiscussion(message, modelHistory) || toolsUsed.has('draft_public_content')
     ? modelReply
     : await (toolsUsed.has('save_output')
       ? removeSavedCopiesFromReply(db, effectiveSessionId, turnStartedAt, modelReply)

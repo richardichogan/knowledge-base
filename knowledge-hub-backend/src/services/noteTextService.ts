@@ -40,7 +40,11 @@ export async function renderNoteAsText(db: Pool, rawContentJson: string): Promis
   const blocks = /"type"\s*:\s*"(noteMention|entityMention)"/.test(JSON.stringify(parsed.blocks))
     ? await resolveNoteLinks(db, rawContentJson) as Block[] : parsed.blocks;
   if (blocks.length === 0) return rawContentJson;
+  return renderBlocksAsText(db, blocks, parsed.contentType === 'script');
+}
 
+/** Renders already-parsed note blocks as plain text, substituting each image block with its stored vision analysis. */
+export async function renderBlocksAsText(db: Pool, blocks: Block[], script: boolean): Promise<string> {
   const imageUrls = extractImageBlockUrls(blocks);
   const visionByBlobId = new Map<string, string>();
   if (imageUrls.length > 0) {
@@ -61,5 +65,5 @@ export async function renderNoteAsText(db: Pool, rawContentJson: string): Promis
     }
   }
 
-  return blocksToTextWithImages(blocks, visionByBlobId, parsed.contentType === 'script');
+  return blocksToTextWithImages(blocks, visionByBlobId, script);
 }

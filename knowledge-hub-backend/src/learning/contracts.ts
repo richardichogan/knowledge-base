@@ -53,6 +53,15 @@ export function sourcePassages(text: string): { id: number; text: string }[] {
 }
 export const sourceInput = (sources: LearningSource[]): unknown =>
   sources.map(source => ({ url: source.url, title: source.title, passages: sourcePassages(source.text) }));
+/** Saved evidence keeps only the copied quotation; reviewers also need the passage ID it was copied from. */
+export function evidenceView(items: Evidence[], sources: LearningSource[]): { source: number; passage: number; quote: string }[] {
+  const passages = sources.map(source => sourcePassages(source.text));
+  return items.map(item => ({ source: item.source, passage: passages[item.source]?.findIndex(passage => passage.text === item.quote) ?? -1, quote: item.quote }));
+}
+export const reviewInput = (question: LearningQuestion): unknown => ({
+  ...question, sources: sourceInput(question.sources), evidence: evidenceView(question.evidence, question.sources),
+  options: question.options.map(option => ({ ...option, evidence: evidenceView(option.evidence, question.sources) })),
+});
 export function evidence(value: unknown, sources: LearningSource[]): Evidence[] {
   if (!Array.isArray(value) || !value.length || value.length > LEARNING_LIMITS.evidenceCount) throw new ValidationError('Learning claims require official-source evidence.');
   return value.map(item => {
