@@ -169,7 +169,7 @@ export function draftFailureMessage(name: string, result: unknown, reviewed: boo
   const code = result && typeof result === 'object' && 'code' in result ? result.code : undefined;
   if (name === 'draft_public_content' && code === 'NOTE_REVISION_CHANGED') return 'The source Script changed while I was writing. I haven’t released the post.';
   if (name === 'propose_note_edit' && result && typeof result === 'object' && !('outcomeUnknown' in result && result.outcomeUnknown)) {
-    if (code === 'NOTE_REWRITE_SCOPE') return 'I tried to replace the entire note without a clear whole-note instruction. The editor rejected that proposal before anything was queued.';
+    if (code === 'NOTE_REWRITE_SCOPE') return 'The note is unchanged. Your message wasn’t read as approving a replacement of the whole note, so the editor rejected that proposal before anything was queued. Say “replace the whole note” to confirm, or tell me which section to change.';
     if (code === 'NOTE_REVISION_CHANGED') return 'The note changed while I was writing. I didn’t queue the edit against the newer revision.';
     if (failedToolResult(result)) return 'The edit failed validation before it reached the editor. I didn’t queue that change.';
   }

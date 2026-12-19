@@ -20,7 +20,7 @@ import { formatDefinitionsContext } from './definitions.js';
 import { isIcaEnabled } from './icaClient.js';
 import { getSessionProjectId } from './chatSessionStore.js';
 import { loadCurrentProjectContext, formatCurrentProjectContext, WORKSTREAM_CONTEXT_GUIDANCE, type CurrentProjectContext } from './projectContext.js';
-import { excludeUnrelatedWorkstream, type RoutingPrediction } from './routingShadow.js';
+import { excludeUnrelatedWorkstream, type RoutingPrediction } from './decisionRouting.js';
 import { embedBatch, cosineSimilarity, isEmbeddingConfigured } from './embeddings.js';
 import type { AiContext, ConversationMessage, ChatPageContext } from '../types/aiContext.js';
 

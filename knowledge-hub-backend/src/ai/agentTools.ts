@@ -16,7 +16,7 @@ import { applyDiagramCandidate, captureDiagramRequest, type DiagramAccess } from
 import type { RetrievalScope } from './knowledge/retrievalScope.js';
 import { CHAT_RESEARCH_SPECIALIST, commissionChatResearch } from '../work/chatResearchRequest.js';
 import { DOCUMENT_COMPILER_SPECIALIST, commissionDocumentCompilation } from '../work/documentCompiler.js';
-import type { RoutingPrediction } from './routingShadow.js';
+import type { RoutingPrediction } from './decisionRouting.js';
 import { PODCAST_CAMPAIGN_WRITER, validatePodcastPrepare } from '../publishing/podcastCampaignStore.js';
 import { HTTP_STATUS } from '../config/constants.js';
 

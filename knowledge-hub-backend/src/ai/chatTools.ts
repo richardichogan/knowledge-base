@@ -20,7 +20,7 @@ import { validateNoteEdits, checkEditsAgainstNote, noteHeadings, noteEditRepairC
 import { checkScriptLength, describeDuration, scriptTooShort, type ScriptDuration, type ScriptLengthCheck } from './scriptLength.js';
 import { readOpenCompany, type DirectoryReader } from '../services/directory.js';
 import type { TrustedChatBlogAction } from '../agents/workforce/blogCommission.js';
-import type { RoutingPrediction } from './routingShadow.js';
+import type { RoutingPrediction } from './decisionRouting.js';
 import { executeJobTool } from './jobTools.js';
 import { scriptVisualNarration } from '../services/scriptVisualDesigner.js';
 import { listIntegrationStatus } from '../services/integrationStatus.js';

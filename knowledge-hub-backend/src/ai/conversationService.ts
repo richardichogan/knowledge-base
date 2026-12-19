@@ -84,7 +84,7 @@ import { visualGuidance, visualRequest } from './visualRequests.js';
 import { ukClock } from '../sync/ukClock.js';
 import { deferredTurnTraceRecorder, recordTurnTrace, setTraceProject, withTurnTrace, withTurnSpan } from './turnTrace.js';
 import { guardArgumentLinks, guardLinks, linkBlockedMessage, linkFixNote, linkRepairInstruction, toolEvidence, type LinkFix } from './linkFinder.js';
-import { activeTopicHistory, excludeUnrelatedPage, excludeUnrelatedWorkstream, startRoutingShadow, type RoutingPrediction } from './routingShadow.js';
+import { activeTopicHistory, excludeUnrelatedPage, excludeUnrelatedWorkstream, startDecisionRouting, type RoutingPrediction } from './decisionRouting.js';
 import { readStructuredResult } from './knowledge/structuredReading.js';
 import { type QualityVerdict, qualityFindingsText, reviewContentQuality, hasWrittenContent } from './contentQuality.js';
 import { type ScriptDuration, describeDuration, parseScriptDuration, requestedScriptDuration, scriptTooShort } from './scriptLength.js';
@@ -425,7 +425,7 @@ async function conversationTurn(
   await recordTurnTrace('context.resolved', { pageContext: explicitlyExcludedPage ? undefined : pageContext,
     target: explicitlyExcludedPage ? undefined : { noteId: toolContext.noteId, designOwner: toolContext.designOwner, podcastOwner: toolContext.podcastOwner },
     model, persona, readOnly: hooks.readOnlyTools === true });
-  const routing = hooks.routing ?? await startRoutingShadow({ userMessage, history,
+  const routing = hooks.routing ?? await startDecisionRouting({ userMessage, history,
     pageContext: explicitlyExcludedPage ? undefined : pageContext, persona, onLongTask: hooks.promoteToBackground });
   const topicShift = routing.topicShift;
   const pageWouldExclude = excludeUnrelatedPage(true, routing, pageContext, userMessage, persona,
@@ -641,7 +641,8 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     return 'I couldn’t match the selection to the open Script. Nothing was drafted or changed.';
   }
   if (toolContext.noteId) {
-    toolContext.allowFullNoteRewrite = allowsFullNoteRewrite(editRequest, editorialType);
+    // Decision-1.1 decides edit permission; the wording rules apply only when it did not answer.
+    toolContext.allowFullNoteRewrite = routing.decided ? routing.replacesWholeNote : allowsFullNoteRewrite(editRequest, editorialType);
     if (editorialType && openNote) toolContext.editorialRevision = openNote.revision;
     if (openNote?.script && !promotion && !excluded.has(toolContext.noteId.toLowerCase())) {
       // Exclusion scrubbing has already stripped viewing markers. Match those turns in storage first.
@@ -654,7 +655,8 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       toolContext.scriptDuration = requestedScriptDuration(scriptBrief, userMessage);
       toolContext.scriptRewrite = parseScriptDuration(userMessage) !== null || toolContext.allowFullNoteRewrite;
     }
-    toolContext.allowStructuralNoteEdits = toolContext.allowFullNoteRewrite || allowsStructuralNoteEdits(editRequest);
+    toolContext.allowStructuralNoteEdits = toolContext.allowFullNoteRewrite
+      || (routing.decided ? routing.authorisesEdit && routing.noteEdit : allowsStructuralNoteEdits(editRequest));
     toolContext.allowDeleteScriptSection = allowsScriptSectionDeletion(userMessage);
   }
   const baseMessages = await assembleMessages(context, writingHistory, userMessage, persona, pageExcluded ? undefined : pageContext, systemExtras, chatGuidance);
@@ -691,12 +693,13 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   hooks.signal?.throwIfAborted();
   const researchReport = hooks.researchReport === true && hooks.readOnlyTools === true;
   const editorialRewrite = !!editorialType && toolContext.allowFullNoteRewrite === true;
-  const discussionOnly = !researchReport && !promotion && draftDiscussion(editRequest, safeHistory);
+  const discussionOnly = !researchReport && !promotion && !(routing.decided && routing.authorisesEdit) && draftDiscussion(editRequest, safeHistory);
   const chatWriting = !researchReport && !discussionOnly;
   const inChat = promotion?.example === true || draftRequestedInChat(editRequest);
   const requestedWriting = chatWriting && !inChat && (!!promotion || editorialRewrite || requestsWrittenContent(editRequest));
   const reviewReply = chatWriting && requestsWrittenContent(editRequest, 'reply');
-  const requestedNoteEdit = chatWriting && !inChat && !promotion && (editorialRewrite || requestsOpenNoteEdit(safeHistory, editRequest));
+  const requestedNoteEdit = chatWriting && !inChat && !promotion && (editorialRewrite
+    || (routing.decided ? routing.authorisesEdit && routing.noteEdit : requestsOpenNoteEdit(safeHistory, editRequest)));
   const spokenScript = chatWriting && !promotion && !toolContext.podcastOwner && !design && commissionsSpokenScript(editRequest, safeHistory);
   const withheldWriting = (name: string): boolean => !chatWriting
     && [CHAT_DRAFT_TOOL, 'propose_note_edit', 'create_note_draft', 'update_note', 'save_output', 'publish_blog_note',
@@ -802,6 +805,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       : pageContext.type === 'spark' || pageContext.type === 'spark-theme' ? { type: pageContext.type, id: pageContext.id } as const : undefined
     : undefined;
   let draftFailure = '';
+  let noteEditFailure = '';
   let draftFailureReason: NonNullable<ConversationMessage['incompleteDraft']> = 'other';
   let draftReceipt = '';
   const failures = new ChatToolFailures(() => !!sessionId && !!toolContext.noteId
@@ -1918,6 +1922,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
           const blocker = 'blocker' in result && typeof result.blocker === 'string'
             ? result.blocker : 'error' in result && typeof result.error === 'string' ? result.error : undefined;
           if (blocker) noteEditBlocker = blocker.replace(/\s+/g, ' ').slice(0, NOTE_EDIT_BLOCKER_CHARS);
+          noteEditFailure ||= draftFailureMessage(call.function.name, result, false);
         }
         toolErrorCount++;
         console.warn(`[ai] tool ${call.function.name} returned an error: ${String('error' in result ? result.error : 'unsuccessful result').slice(0, TOOL_ERROR_LOG_CHARS)}`);
@@ -2076,7 +2081,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       if (toolContext.podcastOwner && episodeStageSaved(succeededTools)) {
         return incomplete('That change is saved on the episode. The Prep note edit was rejected, so the Prep note is unchanged.');
       }
-      return incomplete(draftFailure || 'The note is unchanged. I couldn’t apply the edit safely. Check the current wording and select the section to change.');
+      return incomplete(draftFailure || noteEditFailure || 'The note is unchanged. I couldn’t apply the edit safely. Check the current wording and select the section to change.');
     }
     if (roundImages.length > 0) {
       messages.push({

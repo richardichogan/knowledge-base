@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { assembleMessages, assembleSmallTalkMessages } from '../src/ai/contextBuilder.js';
-import { activeTopicHistory, excludeUnrelatedPage, excludeUnrelatedWorkstream, startRoutingShadow, topicShiftInstruction } from '../src/ai/routingShadow.js';
+import { activeTopicHistory, excludeUnrelatedPage, excludeUnrelatedWorkstream, startDecisionRouting, topicShiftInstruction } from '../src/ai/decisionRouting.js';
 import { env } from '../src/config/env.js';
 import { DIALOGUE_POLICY_PROMPT, buildDialogueTurnPrompt, chatDraftNoteAction, commissionsSpokenScript, dialogueRepairInstruction, dialogueTurnMode, draftRequestedInChat, episodeStageSaved, executionFollowThroughRepair, inViewReviewScope, isDialogueOnlyTurn, requestsOpenNoteEdit, requestsWrittenContent, unconfirmedNoteEditClaim } from '../src/ai/dialoguePolicy.js';
 import { DIALOGUE_SCENARIOS, SYNTHETIC_DIALOGUE_CONTEXT, dialogueFindings } from './athena-dialogue-fixtures.js';
@@ -74,7 +74,7 @@ test('Decision-1 topic prediction uses the latest turn and preserves long-task p
     return new Response(JSON.stringify({ answers: { topic_shift: { noul: 0.9 }, long_task: { noul: 0.9 } } }), { status: 200 });
   });
   try {
-    const result = await startRoutingShadow({
+    const result = await startDecisionRouting({
       userMessage: 'A different topic',
       history: [{ role: 'user', content: 'Earlier design work' }],
       onLongTask: () => { promoted = true; },
@@ -89,7 +89,8 @@ test('Decision-1 topic prediction uses the latest turn and preserves long-task p
 });
 
 test('page selection keeps explicit, ambiguous and attached sources', () => {
-  const prediction = { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: true, workstreamUnrelated: false };
+  const prediction = { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: true, workstreamUnrelated: false,
+    decided: true, authorisesEdit: false, noteEdit: false, replacesWholeNote: false };
   const page = { type: 'note', id: 'note-123', title: 'Release notes', detail: 'Actual content' };
   assert.equal(excludeUnrelatedPage(false, prediction, page, 'What is the weather?'), false);
   assert.equal(excludeUnrelatedPage(true, prediction, page, 'What is the weather?'), true);
@@ -116,7 +117,8 @@ test('page selection keeps explicit, ambiguous and attached sources', () => {
 
 test('workstream selection preserves explicit and uncertain references and identity changes', () => {
   const workstream = { id: 'workstream-123', name: 'Cloud project' };
-  const prediction = { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false, workstreamUnrelated: true, workstreamId: workstream.id, workstreamName: workstream.name };
+  const prediction = { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false, workstreamUnrelated: true, workstreamId: workstream.id, workstreamName: workstream.name,
+    decided: true, authorisesEdit: false, noteEdit: false, replacesWholeNote: false };
   assert.equal(excludeUnrelatedWorkstream(true, prediction, workstream, 'What is the weather?'), true);
   assert.equal(excludeUnrelatedWorkstream(false, prediction, workstream, 'What is the weather?'), false);
   assert.equal(excludeUnrelatedWorkstream(true, prediction, workstream, 'What about this?'), false);
@@ -139,7 +141,7 @@ test('Decision-1 page selection requires a valid score of at least 0.9', async (
     for (const [value, expected] of [[undefined, false], [null, false], [-1, false], [0.899, false],
       [0.9, true], [1, true], [1.01, false], ['0.9', false]] as const) {
       score = value;
-      const prediction = await startRoutingShadow({ userMessage: 'What is the weather?', history: [], pageContext: page, workstream });
+      const prediction = await startDecisionRouting({ userMessage: 'What is the weather?', history: [], pageContext: page, workstream });
       assert.equal(prediction.pageUnrelated, expected, `score ${String(value)}`);
       assert.equal(prediction.workstreamUnrelated, expected, `workstream score ${String(value)}`);
     }
@@ -157,11 +159,37 @@ test('a failed relevance prediction preserves the page and workstream', async ()
   mutableEnv.DECISION1_API_KEY = 'test-key';
   const fetch = mock.method(globalThis, 'fetch', async () => { throw new Error('Decision-1 unavailable'); });
   try {
-    const prediction = await startRoutingShadow({ userMessage: 'What is the weather?', history: [],
+    const prediction = await startDecisionRouting({ userMessage: 'What is the weather?', history: [],
       pageContext: { type: 'canvas', title: 'Current canvas' }, workstream: { id: 'work', name: 'Work' } });
     assert.equal(prediction.pageUnrelated, false);
     assert.equal(prediction.workstreamUnrelated, false);
     assert.equal(prediction.confidentTopicContinuity, false);
+    assert.equal(prediction.decided, false);
+    assert.equal(prediction.authorisesEdit, false);
+  } finally {
+    fetch.mock.restore();
+    mutableEnv.DECISION1_ENDPOINT = previousEndpoint;
+    mutableEnv.DECISION1_API_KEY = previousKey;
+  }
+});
+
+test('Decision-1.1 decides whole-note replacement regardless of wording', async () => {
+  const previousEndpoint = env.DECISION1_ENDPOINT;
+  const previousKey = env.DECISION1_API_KEY;
+  mutableEnv.DECISION1_ENDPOINT = 'https://decision.example.invalid';
+  mutableEnv.DECISION1_API_KEY = 'test-key';
+  let answers: Record<string, { noul: number }> = {};
+  const fetch = mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ answers }), { status: 200 }));
+  try {
+    const route = () => startDecisionRouting({ userMessage: 'now repalce the note text with the above!!', history: [],
+      pageContext: { type: 'note', id: 'note-1', title: 'Software that fits the way I work' } });
+    answers = { authorises_edit: { noul: 0.99 }, replaces_whole_note: { noul: 0.97 }, needs_note_edit: { noul: 0.95 } };
+    let prediction = await route();
+    assert.deepEqual([prediction.decided, prediction.authorisesEdit, prediction.noteEdit, prediction.replacesWholeNote], [true, true, true, true]);
+    answers = { authorises_edit: { noul: 0.2 }, replaces_whole_note: { noul: 0.97 }, needs_note_edit: { noul: 0.95 } };
+    prediction = await route();
+    assert.equal(prediction.decided, true);
+    assert.equal(prediction.replacesWholeNote, false, 'whole-note replacement still needs edit authorisation');
   } finally {
     fetch.mock.restore();
     mutableEnv.DECISION1_ENDPOINT = previousEndpoint;

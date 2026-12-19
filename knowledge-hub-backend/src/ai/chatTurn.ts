@@ -3,7 +3,7 @@ import { backgroundWorkContextBlock } from './agentTools.js';
 import { markSharedLink } from '../integrations/discovery/projectFit.js';
 import { getDb } from '../db/db.js';
 import { handleConversationTurn, type TurnHooks, rollUpConversationSummary, generateSessionTitle } from './conversationService.js';
-import { activeTopicHistory, startRoutingShadow } from './routingShadow.js';
+import { activeTopicHistory, startDecisionRouting } from './decisionRouting.js';
 import { excludedSafeUserContent, needsWithheldTurnNotice, scrubExcludedHistory, WITHHELD_TURN_NOTICE } from '../services/knowledge/historyScrub.js';
 import { getOrCreateSessionHistory, getModelHistory, appendTurn, toConversationMessages, setSessionTitleIfMissing, rollUpSummaryIfNeeded, rollUpExcludedUserSummaryIfNeeded, getSessionPersona, setSessionPersona, setSessionProjectId, linkSessionToNote, linkSessionToItem, ITEM_KEY_PATTERN, setGeneratedSessionTitle, countUserTurns, setNextSteps } from './chatSessionStore.js';
 import { pageHasExcludedSource } from '../services/knowledge/pageExclusions.js';
@@ -192,7 +192,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     return { rows: [] };
   })).rows[0];
   const routingWorkstream = sessionScope?.id && sessionScope.name ? { id: sessionScope.id, name: sessionScope.name } : undefined;
-  const routingPrediction = startRoutingShadow({
+  const routingPrediction = startDecisionRouting({
     userMessage: message, history: modelHistory, pageContext: routingPageExcluded ? undefined : pageContext, persona, workstream: routingWorkstream, onLongTask: hooks.promoteToBackground,
   });
 

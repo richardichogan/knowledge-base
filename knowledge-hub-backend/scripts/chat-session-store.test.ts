@@ -7,7 +7,7 @@ import { appendTurn, getModelHistory, getNoteLinkedBriefHistory, getSessionHisto
 import { AI_ROLLING_SUMMARY_TRIGGER_MESSAGES } from '../src/config/constants.js';
 import { optionalChatTurnId, parseNoteEditReceipt, noteEditReceiptText, setNoteEditReceipt, toConversationMessages } from '../src/ai/chatSessionStore.js';
 import { listAlternates, saveAlternate, useAlternate } from '../src/ai/chatAlternates.js';
-import { topicShiftInstruction } from '../src/ai/routingShadow.js';
+import { topicShiftInstruction } from '../src/ai/decisionRouting.js';
 
 test('note receipts require coherent counts and cannot replace a confirmed verdict', async () => {
   const receipt = { state: 'saved' as const, applied: 1, failed: [] };

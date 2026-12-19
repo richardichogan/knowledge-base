@@ -5,7 +5,7 @@ import { getScreenImage, listScreens } from '../ai/chatScreens.js';
 import { getExcludedSources } from '../ai/contextUsage.js';
 import { scrubExcludedHistory } from './knowledge/historyScrub.js';
 import { env } from '../config/env.js';
-import type { RoutingPrediction } from '../ai/routingShadow.js';
+import type { RoutingPrediction } from '../ai/decisionRouting.js';
 import { recordTurnTrace } from '../ai/turnTrace.js';
 import { lockAgentAttempt } from '../agents/attempt.js';
 import { contentSignature } from '../agents/workforce/contracts.js';

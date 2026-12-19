@@ -6,10 +6,11 @@ import { continuesConversation } from './dialoguePolicy.js';
 const ROUTING_METRICS = { historyMessages: 4, percentScale: 100 };
 
 /**
- * Microsoft Decision-1 predicts capability families, long work and possible topic changes.
- * Capability and edit predictions remain observational; topic changes control active history.
+ * Microsoft Decision-1.1 routes each turn: it decides whether the user has authorised an edit,
+ * whether that edit replaces the whole open note, long work and topic changes.
+ * Capability family scores are recorded for review only.
  */
-const SHADOW_VERSION = 'decision-1-shadow-v5';
+const ROUTING_VERSION = 'decision-1.1-v6';
 // Normally answers in under a second; a stalled call falls back to the defaults rather than delaying the reply.
 const TIMEOUT_MS = 2_500;
 const PREDICT_THRESHOLD = 0.5;
@@ -63,7 +64,7 @@ export function toolFamily(name: string): RoutingFamily | undefined {
   return FAMILY_RULES.find(([, pattern]) => pattern.test(lower))?.[0];
 }
 
-interface ShadowInput {
+interface RoutingInput {
   userMessage: string;
   history: ConversationMessage[];
   pageContext?: ChatPageContext | undefined;
@@ -82,7 +83,18 @@ export interface RoutingPrediction {
   workstreamId?: string | undefined;
   workstreamName?: string | undefined;
   editorialExchange?: boolean;
+  /** True only when Decision-1.1 answered; edit permissions then come from it rather than wording rules. */
+  decided: boolean;
+  /** The latest message, read with the conversation, explicitly asks for or approves a change to saved content. */
+  authorisesEdit: boolean;
+  /** The turn needs to change the open note or canvas, or create a note draft. */
+  noteEdit: boolean;
+  /** The authorised change replaces the whole text of the open item rather than part of it. */
+  replacesWholeNote: boolean;
 }
+
+const UNDECIDED: RoutingPrediction = { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false,
+  workstreamUnrelated: false, decided: false, authorisesEdit: false, noteEdit: false, replacesWholeNote: false };
 
 export function excludeUnrelatedWorkstream(
   enabled: boolean, prediction: RoutingPrediction, workstream: { id: string; name: string } | undefined, userMessage: string,
@@ -120,7 +132,7 @@ function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
-function shadowState(input: ShadowInput): string {
+function routingState(input: RoutingInput): string {
   const recent = input.history.slice(-ROUTING_METRICS.historyMessages).map(message => ({ role: message.role, content: clip(message.content, HISTORY_CHARS) }));
   return JSON.stringify({
     latestUserMessage: clip(input.userMessage, MESSAGE_CHARS),
@@ -131,7 +143,7 @@ function shadowState(input: ShadowInput): string {
   });
 }
 
-function shadowQuestions(): Record<string, unknown> {
+function routingQuestions(): Record<string, unknown> {
   const questions: Record<string, unknown> = {};
   for (const [family, description] of Object.entries(ROUTING_FAMILIES)) {
     questions[`needs_${family}`] = {
@@ -143,6 +155,11 @@ function shadowQuestions(): Record<string, unknown> {
     type: 'noul',
     instructions: 'Does the latest user message, read with the recent conversation, authorise creating or changing saved content?',
     criteria: { true: 'Explicitly asks for, or approves, a save, edit, creation or deletion', false: 'Discussion, a question, opinion or review only' },
+  };
+  questions['replaces_whole_note'] = {
+    type: 'noul',
+    instructions: 'Read with the recent conversation, does the latest user message ask for or approve replacing the whole text of the open item, for example rewriting it from start to finish or putting a draft from this chat in place of its content?',
+    criteria: { true: 'The whole open item is to be rewritten, replaced or swapped for a new draft', false: 'Only part of it changes, nothing changes, or the draft is wanted in the chat only' },
   };
   questions['long_task'] = {
     type: 'noul',
@@ -200,7 +217,7 @@ export function topicShiftInstruction(score: unknown, message = ''): string {
   // A status check or a return to the brief is not a new topic just because the task changed.
   if (typeof score === 'number' && score < HIGH_CONFIDENCE_THRESHOLD && continuesConversation(message)) return '';
   return typeof score === 'number' && Number.isFinite(score) && score >= TOPIC_SHIFT_THRESHOLD && score <= 1
-    ? 'Decision-1 identified a new topic. Earlier conversation is outside the active context for this turn. Answer the latest request on its own terms; do not inherit an earlier task, deliverable, source selection or framing. Retrieve earlier exchanges with the past-chat tools only when the user explicitly refers back to them. The saved conversation has not been deleted.'
+    ? 'Decision-1.1 identified a new topic. Earlier conversation is outside the active context for this turn. Answer the latest request on its own terms; do not inherit an earlier task, deliverable, source selection or framing. Retrieve earlier exchanges with the past-chat tools only when the user explicitly refers back to them. The saved conversation has not been deleted.'
     : '';
 }
 
@@ -209,28 +226,28 @@ export function activeTopicHistory(history: ConversationMessage[], topicShift: s
 }
 
 /**
- * Starts the prediction alongside context preparation. The result is recorded in the turn trace;
- * a topic-change decision starts a fresh active context without deleting saved messages.
+ * Starts routing alongside context preparation. The result is recorded in the turn trace and decides
+ * edit permission; a topic-change decision starts a fresh active context without deleting saved messages.
  */
-export async function startRoutingShadow(input: ShadowInput): Promise<RoutingPrediction> {
+export async function startDecisionRouting(input: RoutingInput): Promise<RoutingPrediction> {
   const endpoint = env.DECISION1_ENDPOINT;
   const apiKey = env.DECISION1_API_KEY;
-  if (!endpoint || !apiKey) return { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false, workstreamUnrelated: false };
+  if (!endpoint || !apiKey) return UNDECIDED;
   const record = deferredTurnTraceRecorder();
   const startedAt = Date.now();
   try {
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'api-key': apiKey },
-      body: JSON.stringify({ model: env.DECISION1_DEPLOYMENT, state: shadowState(input), questions: shadowQuestions() }),
+      body: JSON.stringify({ model: env.DECISION1_DEPLOYMENT, state: routingState(input), questions: routingQuestions() }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     const body = await response.json().catch(() => null) as { model?: string; answers?: Record<string, DecisionAnswer>; usage?: unknown; error?: { message?: string } } | null;
     if (!response.ok || !body?.answers) {
-      await record?.('routing.shadow', { version: SHADOW_VERSION, status: 'error', latencyMs: Date.now() - startedAt,
+      await record?.('routing.decision', { version: ROUTING_VERSION, status: 'error', latencyMs: Date.now() - startedAt,
         reason: body?.error?.message ?? `HTTP ${response.status}` });
-      console.error('[routing] Decision-1 prediction failed:', body?.error?.message ?? `HTTP ${response.status}`);
-      return { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false, workstreamUnrelated: false };
+      console.error('[routing] Decision-1.1 routing failed:', body?.error?.message ?? `HTTP ${response.status}`);
+      return UNDECIDED;
     }
     const families = Object.fromEntries(Object.keys(ROUTING_FAMILIES)
       .map(family => [family, Number(body.answers?.[`needs_${family}`]?.noul ?? 0)]));
@@ -246,10 +263,16 @@ export async function startRoutingShadow(input: ShadowInput): Promise<RoutingPre
     const workstreamScore = body.answers['workstream_unrelated']?.noul;
     const workstreamUnrelated = input.workstream !== undefined && typeof workstreamScore === 'number'
       && Number.isFinite(workstreamScore) && workstreamScore >= HIGH_CONFIDENCE_THRESHOLD && workstreamScore <= 1;
-    await record?.('routing.shadow', {
-      version: SHADOW_VERSION, model: body.model ?? env.DECISION1_DEPLOYMENT, status: 'ok', latencyMs: Date.now() - startedAt, threshold: PREDICT_THRESHOLD,
+    const score = (key: string): number => {
+      const value = body.answers?.[key]?.noul;
+      return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+    };
+    const authorisesEdit = score('authorises_edit');
+    const replacesWholeNote = score('replaces_whole_note');
+    await record?.('routing.decision', {
+      version: ROUTING_VERSION, model: body.model ?? env.DECISION1_DEPLOYMENT, status: 'ok', latencyMs: Date.now() - startedAt, threshold: PREDICT_THRESHOLD,
       topicShiftThreshold: TOPIC_SHIFT_THRESHOLD, topicChanged: !!boundary,
-      families, authorisesEdit: Number(body.answers['authorises_edit']?.noul ?? 0), topicShift, pageUnrelated, pageScore, workstreamUnrelated, workstreamScore,
+      families, authorisesEdit, replacesWholeNote, topicShift, pageUnrelated, pageScore, workstreamUnrelated, workstreamScore,
       longTask, turnMode: mode?.choice ?? null, turnModeConfidence: mode?.confidence ?? null, usage: body.usage ?? null,
     });
     return { topicShift: boundary,
@@ -257,38 +280,41 @@ export async function startRoutingShadow(input: ShadowInput): Promise<RoutingPre
         && topicShift >= HIGH_CONFIDENCE_THRESHOLD && topicShift <= 1,
       confidentTopicContinuity: input.history.length > 0 && typeof topicShift === 'number' && Number.isFinite(topicShift)
         && topicShift >= 0 && topicShift <= 1 && 1 - topicShift >= HIGH_CONFIDENCE_THRESHOLD,
-      pageUnrelated, workstreamUnrelated,
+      pageUnrelated, workstreamUnrelated, decided: true,
+      authorisesEdit: authorisesEdit >= PREDICT_THRESHOLD,
+      noteEdit: (families['note_edit'] ?? 0) >= PREDICT_THRESHOLD,
+      replacesWholeNote: authorisesEdit >= PREDICT_THRESHOLD && replacesWholeNote >= PREDICT_THRESHOLD,
       ...(typeof editorial === 'number' && Number.isFinite(editorial) && { editorialExchange: editorial >= PREDICT_THRESHOLD }),
       ...(input.workstream ? { workstreamId: input.workstream.id, workstreamName: input.workstream.name } : {}) };
   } catch (error) {
-    if (record) await record('routing.shadow', { version: SHADOW_VERSION, status: 'error', latencyMs: Date.now() - startedAt,
+    if (record) await record('routing.decision', { version: ROUTING_VERSION, status: 'error', latencyMs: Date.now() - startedAt,
       reason: error instanceof Error ? error.message : String(error) }).catch(() => undefined);
-    console.error('[routing] Decision-1 prediction failed:', error);
-    return { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false, workstreamUnrelated: false };
+    console.error('[routing] Decision-1.1 routing failed:', error);
+    return UNDECIDED;
   }
 }
 
 interface ReviewEvent { sequence: number; kind: string; payload: unknown }
-export interface RoutingShadowCheck {
-  criterion: 'routing_shadow'; verdict: 'pass' | 'uncertain'; reason: string; evidenceSequences: number[];
+export interface DecisionRoutingCheck {
+  criterion: 'decision_routing'; verdict: 'pass' | 'uncertain'; reason: string; evidenceSequences: number[];
 }
 
-/** Compares the recorded Decision-1 prediction with the tools the main model actually called. */
-export function reviewRoutingShadow(events: ReviewEvent[]): RoutingShadowCheck {
+/** Compares the recorded Decision-1.1 routing with the tools the main model actually called. */
+export function reviewDecisionRouting(events: ReviewEvent[]): DecisionRoutingCheck {
   const object = (value: unknown): Record<string, unknown> =>
     value !== null && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : {};
-  const shadow = events.find(event => event.kind === 'routing.shadow');
-  if (!shadow) return { criterion: 'routing_shadow', verdict: 'uncertain', evidenceSequences: [],
-    reason: 'No Decision-1 shadow prediction was recorded for this turn (not configured, timed out before capture, or an older trace).' };
-  const prediction = object(shadow.payload);
-  if (prediction.status !== 'ok') return { criterion: 'routing_shadow', verdict: 'uncertain', evidenceSequences: [shadow.sequence],
-    reason: `Decision-1 shadow call failed: ${String(prediction.reason ?? 'unknown error')}.` };
+  const decision = events.find(event => event.kind === 'routing.decision' || event.kind === 'routing.shadow');
+  if (!decision) return { criterion: 'decision_routing', verdict: 'uncertain', evidenceSequences: [],
+    reason: 'No Decision-1.1 routing was recorded for this turn (not configured, timed out before capture, or an older trace).' };
+  const prediction = object(decision.payload);
+  if (prediction.status !== 'ok') return { criterion: 'decision_routing', verdict: 'uncertain', evidenceSequences: [decision.sequence],
+    reason: `Decision-1.1 routing failed: ${String(prediction.reason ?? 'unknown error')}.` };
   const threshold = typeof prediction.threshold === 'number' ? prediction.threshold : PREDICT_THRESHOLD;
   const scores = object(prediction.families);
   const predicted = new Set(Object.entries(scores).filter(([, p]) => typeof p === 'number' && p >= threshold).map(([family]) => family));
   const writeTools = new Set<string>();
   const called = new Set<string>();
-  const evidence = [shadow.sequence];
+  const evidence = [decision.sequence];
   for (const event of events) {
     const payload = object(event.payload);
     if (event.kind === 'capability.catalog' && Array.isArray(payload.capabilities)) {
@@ -306,13 +332,13 @@ export function reviewRoutingShadow(events: ReviewEvent[]): RoutingShadowCheck {
   const predictedEdit = typeof prediction.authorisesEdit === 'number' && prediction.authorisesEdit >= threshold;
   const actualEdit = [...called].some(name => writeTools.has(name));
   const percent = (value: unknown): string => typeof value === 'number' ? `${Math.round(value * ROUTING_METRICS.percentScale)}%` : 'n/a';
-  const summary = `Decision-1 predicted [${[...predicted].join(', ') || 'none'}], edit ${percent(prediction.authorisesEdit)}, mode ${String(prediction.turnMode ?? 'n/a')}; `
+  const summary = `Decision-1.1 predicted [${[...predicted].join(', ') || 'none'}], edit ${percent(prediction.authorisesEdit)}, mode ${String(prediction.turnMode ?? 'n/a')}; `
     + `the main model used [${[...actual].join(', ') || 'none'}]${actualEdit ? ' including a write' : ', no write'}.`;
   const agrees = missed.length === 0 && extra.length === 0 && predictedEdit === actualEdit;
   return {
-    criterion: 'routing_shadow', verdict: agrees ? 'pass' : 'uncertain', evidenceSequences: evidence,
-    reason: agrees ? `Shadow routing agreed. ${summary}`
-      : `Shadow routing disagreed${missed.length ? `; missed ${missed.join(', ')}` : ''}${extra.length ? `; extra ${extra.join(', ')}` : ''}`
+    criterion: 'decision_routing', verdict: agrees ? 'pass' : 'uncertain', evidenceSequences: evidence,
+    reason: agrees ? `Decision-1.1 routing agreed. ${summary}`
+      : `Decision-1.1 routing disagreed${missed.length ? `; missed ${missed.join(', ')}` : ''}${extra.length ? `; extra ${extra.join(', ')}` : ''}`
         + `${predictedEdit !== actualEdit ? `; edit ${predictedEdit ? 'predicted but not made' : 'made but not predicted'}` : ''}. ${summary} `
         + 'A disagreement is a review signal: either router may be wrong.',
   };
