@@ -58,6 +58,7 @@ import { proposeJob } from '../jobs/store.js';
 import type { Pool } from 'pg';
 import { saveOutputVersion, readOutputForChat } from './chatOutputs.js';
 import { buildTodayScheduleBlock, looksLikeMeetingList, importMeetingList } from '../integrations/ibm/ibmMeetings.js';
+import { getPodcastPrepStatus, savePodcastPrepSettings } from './podcastPrep.js';
 import { textToBlocks } from './markdownToNoteBlocks.js';
 import { demoBookendsFromArgs, type DemoBookends } from '../utils/demoBookends.js';
 import type { ChatImage } from '../utils/chatImages.js';
@@ -846,6 +847,22 @@ export async function executeToolCall(
     case 'create_spark':          return createSparkFromChat(db, args);
     case 'remember':              return rememberInstruction(db, args, turn.sessionId);
     case 'get_today_schedule': return { schedule: await buildTodayScheduleBlock(db) };
+    case 'get_podcast_prep': return getPodcastPrepStatus(db);
+    case 'save_podcast_prep_dates': {
+      const scheduledRecording = args['scheduledRecording'];
+      const recordingDate = args['recordingDate'];
+      const researchFrom = args['researchFrom'];
+      const researchThrough = args['researchThrough'];
+      const expectedRevision = args['expectedRevision'];
+      if (typeof scheduledRecording !== 'string' || typeof recordingDate !== 'string'
+        || typeof researchFrom !== 'string' || typeof researchThrough !== 'string'
+        || typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+        throw new ValidationError('Podcast recording dates, research period, and current settings revision are required.');
+      }
+      return savePodcastPrepSettings(db, {
+        scheduledRecording, recordingDate, researchFrom, researchThrough, expectedRevision,
+      });
+    }
     case 'import_meeting_list': {
       const text = typeof args['text'] === 'string' ? args['text'].trim() : '';
       if (!text || turn.userMessage === undefined || !turn.userMessage.includes(text) || !looksLikeMeetingList(text)) {

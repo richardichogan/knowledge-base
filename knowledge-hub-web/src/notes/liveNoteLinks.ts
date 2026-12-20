@@ -126,7 +126,7 @@ export class LiveNoteLinks {
       if (tr.docChanged) {
         if (!mounted()) {
           const schema = this.editor.schema;
-          const blocks = docToBlocks(tr.doc, state.schema, schema.blockSchema, schema.inlineContentSchema, schema.styleSchema);
+          const blocks = docToBlocks<typeof schema.blockSchema, typeof schema.inlineContentSchema, typeof schema.styleSchema>(tr.doc);
           return { suggestions: [], detachedBody: JSON.stringify(blocks) };
         }
         tiptap.view.dispatch(tr);

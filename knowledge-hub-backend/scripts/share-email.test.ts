@@ -14,6 +14,7 @@ const input = () => ({ requestId: crypto.randomUUID(), confirmed: true, recipien
 const settings = { username: 'athena.themicrosoftcloudblog.com', password: 'fixture-not-real', replyTo: 'replies@example.com' };
 const result = (accepted = ['one@example.com', 'two@example.com'], rejected: string[] = []): SMTPTransport.SentMessageInfo => ({
   accepted, rejected, pending: [], envelope: { from: SHARE_FROM, to: accepted }, messageId: 'fixture-id', response: '250 accepted',
+  envelopeTime: 0, messageTime: 0, messageSize: 0,
 });
 async function fixture() {
   const db = new PGlite();

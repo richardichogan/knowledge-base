@@ -13,7 +13,6 @@ import { QuickSparkModal } from './sparks/QuickSparkModal';
 import { NavigationMenu } from './NavigationMenu';
 import { DayCheckinBanner } from '../features/plan/DayCheckin';
 import { EveningReflectionBanner } from './athena/EveningReflectionBanner';
-import { PodcastPrepNotification } from './today/PodcastPrepCard';
 import { PRIMARY_DESTINATIONS, TOOL_GROUPS, matchesDestination, selectedTool, type NavigationDestination } from '../navigation/destinations';
 import { usePendingTags } from '../hooks/useTaxonomy';
 import { useGlobalShortcuts } from '../hooks/useGlobalShortcuts';
@@ -167,7 +166,6 @@ export const AppShell: React.FC = () => {
           <AppUpdateBar />
           <DayCheckinBanner />
           <EveningReflectionBanner />
-          <PodcastPrepNotification />
           <div className="kh-shell__page" id="kh-main-content" tabIndex={-1}><Outlet /></div>
         </div>
       </div>

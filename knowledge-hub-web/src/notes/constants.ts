@@ -182,7 +182,7 @@ export const BLOCKNOTE_G100_THEME = {
     sideMenu: '#6f6f6f',
   },
   borderRadius: 2,
-  fontFamily: "'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif",
+  fontFamily: { default: "'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" },
 } as const;
 
 // ── GitHub modal strings ──────────────────────────────────────────────────────

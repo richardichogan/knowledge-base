@@ -256,7 +256,7 @@ export async function getToolDefinitions({ script, guidance, external = true }: 
       type: 'function',
       function: {
         name: 'read_past_chat',
-        description: 'Reads one saved conversation found with search_past_chats. Without query returns the most recent 40 messages; with query returns up to 8 matching messages with full relevant excerpts, oldest first.',
+        description: 'Reads one saved conversation found with search_past_chats or returned by get_podcast_prep. Without query returns the most recent 40 messages; with query returns up to 8 matching messages with full relevant excerpts, oldest first.',
         parameters: {
           type: 'object',
           properties: {
@@ -720,6 +720,33 @@ export async function getToolDefinitions({ script, guidance, external = true }: 
         name: 'get_today_schedule',
         description: 'Reads today\'s recorded personal and pasted work meetings, with current UK date/time. Use for questions about today\'s diary, availability, clashes or meeting preparation. The calendar is not loaded automatically; do not infer availability from missing context.',
         parameters: { type: 'object', properties: {} },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'get_podcast_prep',
+        description: 'Reads the effective Podcast Prep recording date, research period, preparation state, and settings revision. The run sessionId can be passed to read_past_chat to retrieve the saved brief. Does not start research.',
+        parameters: { type: 'object', properties: {}, additionalProperties: false },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'save_podcast_prep_dates',
+        description: 'Saves a one-off Podcast Prep recording date and inclusive research period for the current scheduled recording. Requires the schedule date and settings revision from a current read. Leaves the recurring schedule unchanged and does not start research.',
+        parameters: {
+          type: 'object',
+          properties: {
+            scheduledRecording: { type: 'string', description: 'Current scheduled recording date from get_podcast_prep, in YYYY-MM-DD format.' },
+            recordingDate: { type: 'string', description: 'One-off recording date, in YYYY-MM-DD format.' },
+            researchFrom: { type: 'string', description: 'Inclusive first research date, in YYYY-MM-DD format.' },
+            researchThrough: { type: 'string', description: 'Inclusive final research date, in YYYY-MM-DD format.' },
+            expectedRevision: { type: 'integer', minimum: 0, description: 'settingsRevision from the current get_podcast_prep result.' },
+          },
+          required: ['scheduledRecording', 'recordingDate', 'researchFrom', 'researchThrough', 'expectedRevision'],
+          additionalProperties: false,
+        },
       },
     },
     {

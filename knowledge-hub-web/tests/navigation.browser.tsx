@@ -53,7 +53,10 @@ api.getNavAttention = async () => success({ think: 0, discover: 0, plan: 0, buil
 api.getTaxonomy = async () => success([]);
 api.getRepoMappings = async () => success([]);
 api.getUnsurfacedClusterCount = async () => success({ count: 1 });
-api.getPodcastPrep = async () => success({ nextRecording: null, scheduleWarning: 'No recording date set.', run: null, latestBrief: null });
+api.getPodcastPrep = async () => success({
+  scheduledRecording: null, nextRecording: null, researchFrom: null, researchThrough: null,
+  oneOffOverride: false, settingsRevision: 0, scheduleWarning: 'No recording date set.', run: null, latestBrief: null,
+});
 api.getDayCheckin = async () => success({ day: '2026-10-15', hour: 8, status: null, items: [], completedToday: [] });
 api.getProjects = async () => success([]);
 api.getProjectGroups = async () => success([]);

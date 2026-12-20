@@ -146,7 +146,7 @@ try {
         : markdownExportChecks ? 'typeof window.runMarkdownExportChecks === "function" && document.querySelector(".notes-export-anchor > button") !== null'
         : discoverChecks ? 'typeof window.runDiscoverChecks === "function" && document.querySelector(".dc-card .dc-action--explore") !== null'
         : sparkChecks ? 'typeof window.runSparkChecks === "function" && document.querySelector(".spark-item__drag") !== null'
-        : podcastPrepChecks ? 'typeof window.runPodcastPrepChecks === "function" && document.querySelector(".podcast-prep-notification") !== null'
+        : podcastPrepChecks ? 'typeof window.runPodcastPrepChecks === "function" && document.querySelector(".podcast-prep input[type=date]") !== null'
         : panelTypographyChecks ? 'typeof window.runPanelTypographyChecks === "function" && document.querySelector(".panel-review") !== null'
         : muralChecks ? 'typeof window.runDiagramMuralChecks === "function"'
         : muralBoardChecks ? 'typeof window.runMuralBoardChecks === "function"'

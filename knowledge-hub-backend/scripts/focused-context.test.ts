@@ -2073,6 +2073,45 @@ test('the open-note edit tool remains available when the router misses an approv
   assert.equal(noteEdits[0]?.expectedRevision, 12);
 });
 
+test('a refused whole-note rewrite is retried as a targeted edit', async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  mockChatQuery(t.mock, db, async (sql: string, args?: unknown[]) => {
+    if (sql.includes('SELECT content, revision FROM notes')) return { rows: [{ revision: 12, content: {
+      contentType: 'blog',
+      contentJson: JSON.stringify([{ type: 'paragraph', content: [{ text: 'Current opening.' }] }]),
+    } }] };
+    return chatCoreGuidanceRows(sql, args) ?? { rows: [] };
+  });
+  t.mock.method(getFoundryClient('discover-editorial'), 'chat', async () => JSON.stringify({ pass: true, findings: [] }));
+  let calls = 0;
+  mockFoundry(t.mock, 'chatWithToolsStream', async (_model, messages, tools, _tokens, choice) => {
+    calls++;
+    assert.ok(tools.some(tool => tool.function.name === 'propose_note_edit'));
+    if (calls === 1) return { content: null, finishReason: 'tool_calls', toolCalls: [{ id: 'rewrite', type: 'function' as const,
+      function: { name: 'propose_note_edit', arguments: JSON.stringify({ edits: [
+        { action: 'replace_all', markdown: 'A completely revised blog post.', summary: 'Sharpen the blog' },
+      ] }) } }] };
+    assert.deepEqual(choice, { type: 'function', function: { name: 'propose_note_edit' } });
+    assert.ok(messages.some(message => message.role === 'tool' && String(message.content).includes('NOTE_REWRITE_SCOPE')));
+    return { content: null, finishReason: 'tool_calls', toolCalls: [{ id: 'targeted', type: 'function' as const,
+      function: { name: 'propose_note_edit', arguments: JSON.stringify({ edits: [
+        { action: 'replace_text', find: 'Current opening.', markdown: 'A sharper opening.', summary: 'Sharpen the opening' },
+      ] }) } }] };
+  });
+  const noteEdits: NoteEditProposal[] = [];
+  const reply = await handleConversationTurn(db, [], 'Sharpen the opening of this blog.', 'standard', 'general', sessionId,
+    { type: 'note', id: outputId, title: 'Blog', detail: 'Current opening.' }, undefined, { noteId: outputId, noteEdits },
+    { routing: { ...chatRouting, decided: true, authorisesEdit: true, noteEdit: true }, allowedTools: ['propose_note_edit', 'read_note_layout'],
+      initialTools: ['propose_note_edit'], onDelta() {}, onAudit() {} });
+  assert.equal(calls, 2);
+  assert.deepEqual(noteEdits.map(edit => [edit.action, edit.find, edit.markdown]), [
+    ['replace_text', 'Current opening.', 'A sharper opening.'],
+  ]);
+  assert.match(reply, /Queued 1 edit for the note: Sharpen the opening/);
+  assert.doesNotMatch(reply, /replace the whole note/);
+});
+
 test('discussion of an open note does not force an edit', async t => {
   const db = new Pool();
   t.after(() => db.end());

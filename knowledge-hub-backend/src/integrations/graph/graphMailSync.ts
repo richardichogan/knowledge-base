@@ -24,7 +24,7 @@ import { addSourceFailure, syncFailureSummary, type SyncFailure } from '../../sy
 
 const SYNC_SOURCE = 'email';
 const SYNC_STATE_KEY = 'graph-mail';
-const SYNC_WINDOW_DAYS = 30; // eslint-disable-line @typescript-eslint/no-magic-numbers
+const SYNC_WINDOW_DAYS = 30;
 const MAX_BODY_CHARS = 5_000;
 
 interface GraphMessage {

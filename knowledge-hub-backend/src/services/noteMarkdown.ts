@@ -1,4 +1,5 @@
 import { ServerBlockNoteEditor } from '@blocknote/server-util';
+import { getDocument } from '@blocknote/server-util/dom';
 import { parseWriting } from '../utils/noteWriting.js';
 import { ValidationError } from '../types/errors.js';
 import { textToBlocks } from '../ai/markdownToNoteBlocks.js';
@@ -6,8 +7,8 @@ import { getDb } from '../db/db.js';
 import { resolveNoteLinks } from './noteLinks.js';
 import { env } from '../config/env.js';
 
-// The official exporter uses a temporary DOM; serialize calls so concurrent
-// saves cannot interfere with its global window/document bindings.
+// The exporter shares this JSDOM document across calls, so serialize conversions.
+const exportDocument = getDocument();
 let rendering: Promise<unknown> = Promise.resolve();
 function serial<T>(run: () => Promise<T>): Promise<T> {
   const next = rendering.then(run, run);
@@ -18,7 +19,7 @@ function serial<T>(run: () => Promise<T>): Promise<T> {
 export function noteMarkdown(content: string, noteId: string): Promise<string> {
   return serial(async () => {
     const writing = parseWriting(content);
-    const exporter = ServerBlockNoteEditor.create();
+    const exporter = ServerBlockNoteEditor.create({}, exportDocument);
     // Machine-read contracts and public copy must not acquire internal Markdown URLs.
     const literal = writing.contentType === 'podcast-show-notes' || (writing.contentType === 'architecture'
       && (JSON.parse(content) as { workforceContract?: boolean }).workforceContract === true);

@@ -4,7 +4,7 @@ import { RETRIEVAL_SCOPE_PARAMETERS } from './knowledge/retrievalScope.js';
 const CORE_TOOLS = new Set([
   'search_knowledge_base', 'read_knowledge_record', 'search_library',
   'search_past_chats', 'read_past_chat', 'search_diagrams', 'read_diagram',
-  'get_today_schedule', 'list_tasks', 'get_discover_sources', 'get_discover_watchlist_records',
+  'get_today_schedule', 'get_podcast_prep', 'list_tasks', 'get_discover_sources', 'get_discover_watchlist_records',
   'fetch_web_page', 'read_output', 'knowledge_count_tasks', 'knowledge_list_tasks', 'knowledge_list_changes',
 ]);
 const DESCRIPTION_CHARS = 320;

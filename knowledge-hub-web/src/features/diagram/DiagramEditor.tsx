@@ -3564,7 +3564,6 @@ function LabelEditor({ initial, box, limit, multiline, onCommit, onCancel, onDra
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('focusin', onFocusIn, true);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- finish reads refs only
   }, []);
   return (
     <textarea

@@ -47,7 +47,10 @@ api.getTimeline = async (query) => {
 }))));
 };
 api.getSources = async () => success([]);
-api.getPodcastPrep = async () => success({ nextRecording: null, scheduleWarning: 'No recording date set.', run: null, latestBrief: null });
+api.getPodcastPrep = async () => success({
+  scheduledRecording: null, nextRecording: null, researchFrom: null, researchThrough: null,
+  oneOffOverride: false, settingsRevision: 0, scheduleWarning: 'No recording date set.', run: null, latestBrief: null,
+});
 api.getDiscoverFeed = async () => success(paginated([]));
 api.listSparkClusters = async () => success([]);
 api.listCanvases = async () => success([]);

@@ -1,4 +1,4 @@
-import { basename } from 'node:path';
+import { win32 } from 'node:path';
 import * as koffi from 'koffi';
 
 export interface CaptureSession {
@@ -12,7 +12,7 @@ export function otherMicrophoneUsers(sessions: readonly CaptureSession[], ownExe
   const own = ownExe.toLowerCase();
   return sessions
     .filter(session => session.active && session.exe?.toLowerCase() !== own)
-    .map(session => (session.exe === null ? 'an unidentified program' : basename(session.exe)));
+    .map(session => (session.exe === null ? 'an unidentified program' : win32.basename(session.exe)));
 }
 
 function guid(value: string): Buffer {

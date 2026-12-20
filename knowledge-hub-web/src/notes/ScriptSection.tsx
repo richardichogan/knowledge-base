@@ -258,31 +258,34 @@ const sectionHeading = createReactBlockSpec(config, {
   },
 })();
 
-// BlockNote's editor generic is invariant. This adapter retains the native
-// renderer/toggle behaviour for the same heading schema plus inert metadata.
-const renderNativeHeading = nativeHeading.implementation.render as unknown as typeof sectionHeading.implementation.render;
-const exportNativeHeading = nativeHeading.implementation.toExternalHTML as typeof sectionHeading.implementation.toExternalHTML;
+type ScriptHeadingSpec = BlockSpec<'heading', typeof config.propSchema, 'inline'>;
+type ScriptHeadingRender = NonNullable<ScriptHeadingSpec['implementation']['render']>;
+type ScriptHeadingBlock = Parameters<ScriptHeadingRender>[0];
+const nativeHeadingImplementation = nativeHeading.implementation as unknown as ScriptHeadingSpec['implementation'];
+const renderNativeHeading = nativeHeadingImplementation.render;
+const renderSectionHeading = sectionHeading.implementation.render as unknown as ScriptHeadingRender;
+const exportNativeHeading = nativeHeadingImplementation.toExternalHTML;
+if (!renderNativeHeading || !exportNativeHeading) throw new Error('The native heading renderer is unavailable.');
 
 // The native wrapper validates every prop against the native heading schema and
 // throws on any other prop, so it receives only the props that schema defines.
-type ScriptHeadingBlock = Parameters<typeof sectionHeading.implementation.render>[0];
 const nativePropNames = new Set(Object.keys(nativeHeading.config.propSchema));
 const nativeBlock = (block: ScriptHeadingBlock): ScriptHeadingBlock => ({
   ...block,
   props: Object.fromEntries(Object.entries(block.props).filter(([name]) => nativePropNames.has(name))) as ScriptHeadingBlock['props'],
 });
 
-export const scriptHeadingSpec: BlockSpec<'heading', typeof config.propSchema, 'inline'> = {
+export const scriptHeadingSpec: ScriptHeadingSpec = {
   config,
   implementation: {
-    ...nativeHeading.implementation,
+    ...nativeHeadingImplementation,
     render(block, editor) {
       return block.props.scriptSection
-        ? sectionHeading.implementation.render.call(this, block, editor)
+        ? renderSectionHeading.call(this, block, editor)
         : renderNativeHeading.call(this, nativeBlock(block), editor);
     },
     toExternalHTML(block, editor, context) {
-      const output = exportNativeHeading!.call(this, nativeBlock(block), editor, context);
+      const output = exportNativeHeading.call(this, nativeBlock(block), editor, context);
       if (!output) throw new Error('Could not export this script section heading.');
       return output;
     },

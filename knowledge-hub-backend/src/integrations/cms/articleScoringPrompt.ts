@@ -311,7 +311,6 @@ export function classifySourceByUrl(
   return null;
 }
 
-/* eslint-disable max-len */
 /**
  * The scoring brief. `covered` is the titles of the user's own recent published
  * pieces (blog, newsletter, podcast), so the model can tell when an article
@@ -330,8 +329,6 @@ export async function buildRelevanceSystemPrompt(covered: string[], db?: Pool): 
 ONLY valid JSON, no fences:
 {"audienceFit":<0-3>,"novelty":<0-3>,"strategicSignificance":<0-2>,"analyticalDepth":<0-2>,"composite":<0-10>,"sourceType":"<as provided>","platform":"<Full Blog Post|Newsletter Candidate|Podcast Topic|LinkedIn Standalone|Archive>","spark":<true|false>,"sparkReason":"<specific cited material or empty string>","explanation":"<one sentence>","articleType":"<Security Disclosure|Product Announcement|Research Report|Opinion or Analysis|Press Release|Tutorial or How-To|News or Roundup>","alreadyCovered":<0-2>,"coveredBy":"<title of the user's piece, or empty string>","formatFit":{"newsletter":<0-3>,"podcast":<0-3>,"fullBlog":<0-3>,"quickBlog":<0-3>,"social":<0-3>}}`].filter(Boolean).join('\n\n');
 }
-/* eslint-enable max-len */
-
 /** Server-side enforcement of scoring rules on top of model output. */
 export function enforceScoreCaps(
   parsed: ScoringResult,

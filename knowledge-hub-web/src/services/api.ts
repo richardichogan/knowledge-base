@@ -50,7 +50,7 @@ import type { GitHubPublication, GitHubPushPayload } from '../notes/types';
 import type {
   CreateUseCaseInput, DraftSpecResult, HandoffInput, HandoffResult, UseCase, UseCaseDetail, UseCasePatch, UseCaseSourceRef,
 } from '../types/useCases';
-import type { PodcastPrepStatus } from '../types/podcastPrep';
+import type { PodcastPrepSettings, PodcastPrepStatus } from '../types/podcastPrep';
 import type { DiscoverPicksResponse } from '../types/discoverPicks';
 import type { GoalsOverview, GoalMove, DateProposal, ProgressEntry, ProactiveAction, ProactiveOverview, DealDeskRow, DecisionAction, DecideItem, DecideAction } from '../types/goals';
 import { requestCompletionNotifications } from '../chat/completionNotification';
@@ -2959,6 +2959,10 @@ export class KnowledgeHubApi {
     return (await this.client.get<ApiResponse<PodcastPrepStatus>>('/api/today/podcast-prep')).data;
   }
 
+  async savePodcastPrepSettings(settings: PodcastPrepSettings): Promise<ApiResponse<PodcastPrepStatus>> {
+    return (await this.client.post<ApiResponse<PodcastPrepStatus>>('/api/today/podcast-prep/settings', settings)).data;
+  }
+
   async getEveningReflectionStatus(date?: string): Promise<ApiResponse<EveningReflectionStatus>> {
     return (await this.client.get<ApiResponse<EveningReflectionStatus>>('/api/today/evening-reflection/status',
       date === undefined ? undefined : { params: { date } })).data;
@@ -2966,10 +2970,6 @@ export class KnowledgeHubApi {
 
   async generatePodcastPrep(): Promise<ApiResponse<PodcastPrepStatus>> {
     return (await this.client.post<ApiResponse<PodcastPrepStatus>>('/api/today/podcast-prep')).data;
-  }
-
-  async acknowledgePodcastPrep(recordingDate: string, generatedAt: string): Promise<ApiResponse<null>> {
-    return (await this.client.post<ApiResponse<null>>('/api/today/podcast-prep/acknowledge', { recordingDate, generatedAt })).data;
   }
 
   async learningOverview(): Promise<ApiResponse<LearningOverview>> {

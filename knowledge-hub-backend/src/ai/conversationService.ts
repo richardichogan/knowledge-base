@@ -2197,7 +2197,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         return incomplete(draftFailureMessage(CHAT_DRAFT_TOOL, result, false));
       }
       if (call.function.name === 'propose_note_edit' && failedRead && result && typeof result === 'object' && 'code' in result
-        && (result.code === 'NOTE_REVISION_CHANGED' || result.code === 'NOTE_REWRITE_SCOPE' && usedReviewedCopy)) {
+        && result.code === 'NOTE_REVISION_CHANGED') {
         return incomplete(failures.report(draftFailureMessage(call.function.name, result, usedReviewedCopy)));
       }
       if (uncertain) {
@@ -2260,6 +2260,15 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         return incomplete('That change is saved on the episode. The Prep note edit was rejected, so the Prep note is unchanged.');
       }
       return incomplete(draftFailure || noteEditFailure || 'The note is unchanged. I couldn’t apply the edit safely. Check the current wording and select the section to change.');
+    } else if (noteEditFailures > 0 && noteEditRetryable
+      && turnBudgetMs - (Date.now() - turnStart - readingMs) > REVIEW_REPAIR_MIN_MS) {
+      if (hooks.maxToolRounds === undefined) maxRounds = Math.max(maxRounds, i + 1 + REVIEW_REPAIR_ROUNDS);
+      if (i < maxRounds - 2) {
+        catalog.load(['propose_note_edit']);
+        nextRoundTool = { type: 'function', function: { name: 'propose_note_edit' } };
+        continue;
+      }
+      return incomplete(draftFailure || noteEditFailure || 'The note is unchanged. I couldn’t correct the rejected edit within this turn.');
     }
     if (roundImages.length > 0) {
       messages.push({

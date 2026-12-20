@@ -8,13 +8,24 @@ import { sourceCaptionSpec } from './SourceCaption';
 
 const codeBlockSpec = createCodeBlockSpec(codeBlockOptions);
 // Set this before mounting: mutating code marks afterwards feeds ProseMirror's DOM observer.
-const codeStyleSpec = createStyleSpecFromTipTapMark(
+const { extensions: codeStyleExtensions, ...codeStyleSpec } = createStyleSpecFromTipTapMark(
   defaultStyleSpecs.code.implementation.mark.configure({ HTMLAttributes: { spellcheck: 'false' } }), 'boolean',
 );
+type NormalizedStyleSpecs<T extends Record<string, { extensions?: unknown }>> = {
+  [K in keyof T]: Omit<T[K], 'extensions'> & (undefined extends T[K]['extensions']
+    ? { extensions?: Exclude<T[K]['extensions'], undefined> }
+    : {});
+};
+const normalizedDefaultStyleSpecs = Object.fromEntries(Object.entries(defaultStyleSpecs).map(([name, style]) => {
+  const { extensions, ...spec } = style;
+  return [name, { ...spec, ...(extensions && { extensions }) }];
+})) as NormalizedStyleSpecs<typeof defaultStyleSpecs>;
 const codeBlockWithSpelling = createBlockSpec(codeBlockSpec.config, {
   ...codeBlockSpec.implementation,
   render(...args) {
-    const rendered = codeBlockSpec.implementation.render.call(this, ...args);
+    const renderCodeBlock = codeBlockSpec.implementation.render;
+    if (!renderCodeBlock) throw new Error('The code block renderer is unavailable.');
+    const rendered = renderCodeBlock.call(this, ...args);
     rendered.contentDOM?.setAttribute('spellcheck', 'false');
     return rendered;
   },
@@ -35,5 +46,9 @@ export const editorSchema = BlockNoteSchema.create({
     entityMention: entityMentionSpec,
     scriptCue: scriptCueSpec,
   },
-  styleSpecs: { ...defaultStyleSpecs, code: codeStyleSpec, ...passageTagStyles },
+  styleSpecs: {
+    ...normalizedDefaultStyleSpecs,
+    code: { ...codeStyleSpec, ...(codeStyleExtensions && { extensions: codeStyleExtensions }) },
+    ...passageTagStyles,
+  },
 });

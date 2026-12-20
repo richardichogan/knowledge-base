@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import nodemailer from 'nodemailer';
+import nodemailer, { type SendMailOptions, type Transporter } from 'nodemailer';
 import type SMTPTransport from 'nodemailer/lib/smtp-transport/index.js';
 import type { Pool } from 'pg';
 import { XMLValidator } from 'fast-xml-parser';
@@ -35,7 +35,7 @@ interface ValidatedEmail {
   note?: { title: string; markdown: string };
 }
 type Store = Pick<Pool, 'query'>;
-type SendMail = (options: nodemailer.SendMailOptions) => Promise<SMTPTransport.SentMessageInfo>;
+type SendMail = (options: SendMailOptions) => Promise<SMTPTransport.SentMessageInfo>;
 function smtpFailure(error: unknown, detail: string): IntegrationError {
   const failure = new IntegrationError('smtp2go', detail);
   failure.cause = error;
@@ -89,7 +89,7 @@ export async function saveShareEmailConfig(db: Store, input: unknown): Promise<S
     ON CONFLICT (source) DO UPDATE SET last_cursor = EXCLUDED.last_cursor, updated_at = NOW()`, [CONFIG_KEY, encrypted]);
   return shareEmailStatus(db);
 }
-function transport(config: Config): nodemailer.Transporter<SMTPTransport.SentMessageInfo> {
+function transport(config: Config): Transporter<SMTPTransport.SentMessageInfo> {
   return nodemailer.createTransport({
     host: HOST, port: PORT, secure: false, requireTLS: true,
     auth: { user: config.username, pass: config.password },

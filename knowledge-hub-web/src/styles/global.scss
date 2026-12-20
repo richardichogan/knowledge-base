@@ -19919,7 +19919,7 @@ a.ai-used__title { color: var(--kh-accent); text-decoration: none; &:hover { tex
   color: var(--cds-text-secondary);
   font-size: var(--kh-text-body);
 }
-.podcast-prep, .podcast-prep-notification {
+.podcast-prep {
   color: var(--cds-text-primary, #f4f4f4);
   background: var(--cds-layer-01, #262626);
   border: 1px solid var(--cds-border-subtle-01, #393939);
@@ -19947,11 +19947,7 @@ a.ai-used__title { color: var(--kh-accent); text-decoration: none; &:hover { tex
   &__error { color: #ffb3b8; }
   &__warning { color: var(--cds-support-warning); }
 }
-.podcast-prep-notification {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
-  .podcast-prep__actions { margin-top: 0; }
-}
-.day-checkin-banner, .podcast-prep-notification {
+.day-checkin-banner {
   flex-shrink: 0;
   margin: 0.75rem 3rem 0;
   padding: 0.625rem 0.75rem 0.625rem 1rem;

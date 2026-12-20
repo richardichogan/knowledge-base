@@ -6,7 +6,7 @@ import { getTodaysBriefing, generateMorningBriefing, type Briefing } from '../ai
 import { enqueue, getJob } from '../jobs/store.js';
 import { randomUUID } from 'node:crypto';
 import { env } from '../config/env.js';
-import { getPodcastPrepStatus, generatePodcastPrep, acknowledgePodcastPrep } from '../ai/podcastPrep.js';
+import { getPodcastPrepStatus, generatePodcastPrep, savePodcastPrepSettings } from '../ai/podcastPrep.js';
 import { ValidationError } from '../types/errors.js';
 import { HTTP_STATUS } from '../config/constants.js';
 import { latestTaskReview } from '../work/taskReview.js';
@@ -35,16 +35,26 @@ todayRouter.get('/evening-reflection/status', (req, res, next) => {
 todayRouter.get('/podcast-prep', (_req, res, next) => {
   void getPodcastPrepStatus(getDb()).then((data) => { res.json({ success: true, data }); }).catch(next);
 });
+todayRouter.post('/podcast-prep/settings', (req, res, next) => {
+  const body = req.body as Record<string, unknown> | null;
+  const scheduledRecording = body?.['scheduledRecording'];
+  const recordingDate = body?.['recordingDate'];
+  const researchFrom = body?.['researchFrom'];
+  const researchThrough = body?.['researchThrough'];
+  const expectedRevision = body?.['expectedRevision'];
+  if (typeof scheduledRecording !== 'string' || typeof recordingDate !== 'string'
+    || typeof researchFrom !== 'string' || typeof researchThrough !== 'string') {
+    next(new ValidationError('Scheduled date, recording date and research dates are required')); return;
+  }
+  if (typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+    next(new ValidationError('Podcast settings revision must be a non-negative integer')); return;
+  }
+  void savePodcastPrepSettings(getDb(), {
+    scheduledRecording, recordingDate, researchFrom, researchThrough, expectedRevision,
+  }).then((data) => { res.json({ success: true, data }); }).catch(next);
+});
 todayRouter.post('/podcast-prep', (_req, res, next) => {
   void generatePodcastPrep(getDb(), true, new Date(), true).then((data) => { res.status(HTTP_STATUS.ACCEPTED).json({ success: true, data }); }).catch(next);
-});
-todayRouter.post('/podcast-prep/acknowledge', (req, res, next) => {
-  const body = req.body as { recordingDate?: unknown; generatedAt?: unknown };
-  if (typeof body?.recordingDate !== 'string' || typeof body.generatedAt !== 'string') {
-    next(new ValidationError('Recording date and brief generation time are required')); return;
-  }
-  void acknowledgePodcastPrep(getDb(), body.recordingDate, body.generatedAt)
-    .then(() => { res.json({ success: true, data: null }); }).catch(next);
 });
 
 /** GET /api/today/discover-picks — the saved "Worth posting today" picks, filtered by current article state. */

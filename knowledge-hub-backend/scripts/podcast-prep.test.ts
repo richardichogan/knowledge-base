@@ -6,10 +6,12 @@ import { PGlite } from '@electric-sql/pglite';
 import type { FoundryClient } from '../src/ai/foundryClient.js';
 import { AiError, AiOutputLimitError } from '../src/types/errors.js';
 import { AI_PODCAST_PREP_REQUEST_TIMEOUT_MS } from '../src/config/constants.js';
+import { getToolDefinitions } from '../src/ai/chatToolDefinitions.js';
+import { executeToolCall } from '../src/ai/chatTools.js';
 import { articleProse } from '../src/utils/articleReading.js';
 import { getSchedule } from '../src/ai/contentSchedule.js';
-import { acknowledgePodcastPrep, claimPodcastPrep, generatePodcastPrep, getPodcastPrepStatus, podcastPrepDue, podcastRecordingDate } from '../src/ai/podcastPrep.js';
-import { isFreshEvidence, isMicrosoftRelevant, mapPodcastResearch, parsePodcastProposal, rankPodcastCandidates, selectPodcastSources, readPodcastSource, readPodcastEvidence, isNewsItem, showLaneScore, tavilyNewsTopic, renderPodcastBrief, selectEpisodeDocuments, summarisePodcastCoverage, type PodcastEvidence, type PodcastTopic, type ShowEpisode } from '../src/ai/podcastPrepResearch.js';
+import { claimPodcastPrep, generatePodcastPrep, getPodcastPrepStatus, podcastPrepDue, podcastRecordingDate, savePodcastPrepSettings } from '../src/ai/podcastPrep.js';
+import { isFreshEvidence, isMicrosoftRelevant, mapPodcastResearch, parsePodcastProposal, rankPodcastCandidates, selectPodcastSources, readPodcastSource, readPodcastEvidence, isNewsItem, showLaneScore, tavilyNewsTopic, renderPodcastBrief, selectEpisodeDocuments, summarisePodcastCoverage, type PodcastEvidence, type PodcastResearchPeriod, type PodcastTopic, type ShowEpisode } from '../src/ai/podcastPrepResearch.js';
 
 const now = new Date('2026-10-15T06:00:00Z');
 const recording = '2026-10-16';
@@ -18,15 +20,19 @@ const evidence: PodcastEvidence[] = Array.from({ length: 6 }, (_, i) => ({
   url: `https://example.com/news/${i + 1}`,
 }));
 const topics: PodcastTopic[] = evidence.map((e, i) => ({
-  title: `Enterprise topic ${i + 1}`, synopsis: 'What happened.', angle: 'An enterprise decision.',
-  relevance: ['Changes procurement.', 'Changes adoption.'], sourceIds: [e.id],
+  title: `Enterprise topic ${i + 1}`, synopsis: {
+    intro: 'Here is the development.',
+    importance: 'It matters because enterprises need to make a decision.',
+    impact: 'The practical impact is a change to the operating model.',
+    gotchas: 'The caveat is that the evidence is still developing.',
+  }, angle: 'An enterprise decision.', sourceIds: [e.id],
   showThreadId: i === 0 ? 'show-1' : null, showThread: i === 0 ? 'Agents need an HR-style owner; the new release makes that owner mandatory.' : '',
-  points: Array.from({ length: i === 0 ? 6 : i === 1 ? 4 : 2 }, () => ({ text: 'Evidence-backed point.', evidenceIds: [e.id] })),
   priorCoverage: 'EP44: earlier discussion.', change: 'A new dated announcement changes the earlier conclusion.',
   handoff: 'Ask Sam about architectural consequences.', conclusion: 'Check the operational model.', question: 'Who owns the decision?',
 }));
 const archive: ShowEpisode[] = [{ id: 'show-1', title: 'What Would HR Do With an AI Agent?', date: '2026-10-06', thesis: 'Treat agents like staff.' }];
-const prepared = { proposal: { topics, warnings: [] }, evidence, warnings: [], archive };
+const researchPeriod: PodcastResearchPeriod = { from: '2026-10-09', through: recording };
+const prepared = { proposal: { topics, warnings: [] }, evidence, warnings: [], archive, researchPeriod, researchCutoff: now.toISOString() };
 
 async function fixture(): Promise<{ memory: PGlite; db: Pool }> {
   const memory = new PGlite();
@@ -34,11 +40,18 @@ async function fixture(): Promise<{ memory: PGlite; db: Pool }> {
     CREATE TABLE content_schedule(format text PRIMARY KEY,next_date date,interval_days int,note text,updated_at timestamptz DEFAULT NOW());
     INSERT INTO content_schedule VALUES('podcast','2026-10-16',14,NULL,NOW());
     CREATE TABLE content_items(id uuid,title text,body text,source text,metadata jsonb,published_at timestamptz,indexed_at timestamptz);
-    CREATE TABLE ai_chat_sessions(id uuid PRIMARY KEY,title text,persona text,pinned boolean,updated_at timestamptz DEFAULT NOW());
+    CREATE TABLE ai_chat_sessions(id uuid PRIMARY KEY,title text,persona text,pinned boolean,note_id uuid,from_think boolean NOT NULL DEFAULT false,updated_at timestamptz DEFAULT NOW());
     CREATE TABLE ai_chat_messages(id serial PRIMARY KEY,session_id uuid,role text,content text,persona text,sources text[],context_used jsonb,next_steps text[],note_edit_receipt jsonb,created_at timestamptz DEFAULT NOW());
     CREATE TABLE chat_outputs(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),session_id uuid,title text,kind text,format text,updated_at timestamptz DEFAULT NOW());
-    CREATE TABLE chat_output_versions(output_id uuid,version int,content text,author text,note text,created_at timestamptz DEFAULT NOW(),PRIMARY KEY(output_id,version));`);
+    CREATE TABLE chat_output_versions(output_id uuid,version int,content text,author text,note text,created_at timestamptz DEFAULT NOW(),PRIMARY KEY(output_id,version));
+    CREATE TABLE notes(id uuid PRIMARY KEY,content text,project_id uuid,status text NOT NULL DEFAULT 'active');
+    CREATE TABLE podcast_episodes(
+      note_id uuid PRIMARY KEY,recording_date date UNIQUE,episode_number int,prep_session_id uuid,script_intro text NOT NULL DEFAULT '',
+      script_cards jsonb NOT NULL DEFAULT '[]',script_note_id uuid,transcript text,transcript_filename text,transcript_uploaded_at timestamptz,
+      show_notes_session_id uuid,show_notes_note_id uuid,revision int NOT NULL DEFAULT 1,
+      prep_document_initialized boolean NOT NULL DEFAULT false,updated_at timestamptz DEFAULT NOW());`);
   await memory.exec(await readFile(new URL('../src/db/migrations/077_podcast_prep.sql', import.meta.url), 'utf8'));
+  await memory.exec(await readFile(new URL('../src/db/migrations/249_podcast_prep_overrides.sql', import.meta.url), 'utf8'));
   const query = (sql: string, values?: unknown[]) => memory.query(sql, values);
   const client = { query, release: () => undefined };
   const db = { query, connect: async () => client } as unknown as Pool;
@@ -72,25 +85,29 @@ test('an explicitly documented Monday release resolves to Friday without rewriti
   assert.equal(entry.next, '2026-10-19');
 });
 
-test('six ranked topics have progressively lighter depth, dated links, reserves, and prior coverage', () => {
+test('shortlist renders conversational scripts, dated links, reserves and prior coverage without a key-facts list', () => {
   const parsed = parsePodcastProposal(JSON.stringify({ topics, warnings: [] }), evidence, archive);
   assert.equal(parsed.topics.length, 6);
-  assert.deepEqual(parsed.topics.slice(0, 3).map((t) => t.points.length), [6, 4, 2]);
+  assert.equal(parsed.topics[0]?.synopsis.gotchas, 'The caveat is that the evidence is still developing.');
   const markdown = renderPodcastBrief(recording, { ...prepared, proposal: parsed }, now);
   assert.match(markdown, /Recommended running order/);
+  assert.match(markdown, /Research period: 2026-10-09 through 2026-10-16 \(inclusive\)/);
+  assert.match(markdown, /Conversational script drafts/);
+  assert.match(markdown, /The practical impact is a change to the operating model\./);
+  assert.doesNotMatch(markdown, /Key Facts|Evidence-backed point/);
   assert.match(markdown, /https:\/\/example.com\/news\/1/);
   assert.match(markdown, /EP44/);
   assert.match(markdown, /\(reserve\)/);
   assert.match(markdown, /Continues Cloudy thread:\*\* "What Would HR Do With an AI Agent\?" \(2026-10-06\)/);
   assert.throws(() => parsePodcastProposal(JSON.stringify({ topics: [{ ...topics[0], sourceIds: ['invented'] }], warnings: [] }), evidence, archive), /unknown news source/);
   assert.throws(() => parsePodcastProposal(JSON.stringify({ topics: [topics[0], topics[0]], warnings: [] }), evidence, archive), /distinct/);
-  assert.throws(() => parsePodcastProposal(JSON.stringify({ topics: [{ ...topics[0], points: [] }], warnings: [] }), evidence, archive), /depth/);
-  assert.throws(() => parsePodcastProposal(JSON.stringify({ topics: [{ ...topics[0], points: [{ text: 'Invented point', evidenceIds: [] }] }], warnings: [] }), evidence, archive), /lacks/);
+  assert.throws(() => parsePodcastProposal(JSON.stringify({ topics: [{ ...topics[0], synopsis: { ...topics[0]!.synopsis, gotchas: '' } }], warnings: [] }), evidence, archive), /empty field/);
   assert.match(parsePodcastProposal(JSON.stringify({ topics: [], warnings: [] }), []).warnings[0]!, /incomplete/);
   assert.throws(() => parsePodcastProposal(JSON.stringify({ topics: [{ ...topics[0], showThreadId: '' }], warnings: [] }), evidence, archive), /lead topic must continue/);
   assert.throws(() => parsePodcastProposal(JSON.stringify({ topics: [{ ...topics[0], showThreadId: 'show-99' }], warnings: [] }), evidence, archive), /unknown Cloudy episode/);
   assert.throws(() => parsePodcastProposal(JSON.stringify({ topics: [{ ...topics[0], showThread: '' }], warnings: [] }), evidence, archive), /empty field/);
   assert.equal(isFreshEvidence('2026-10-14', new Date('2026-10-06'), now), true);
+  assert.equal(isFreshEvidence('2026-10-06', new Date('2026-10-06'), now), true);
   assert.equal(isFreshEvidence('2026-10-01', new Date('2026-10-06'), now), false);
   assert.equal(isFreshEvidence('unknown', new Date('2026-10-06'), now), false);
   assert.equal(isFreshEvidence('2026-10-17', new Date('2026-10-06'), now), false);
@@ -163,9 +180,82 @@ test('leases prevent duplicate jobs, honour retry cooldown, recover interruption
   } finally { await memory.close(); }
 });
 
-test('generation posts the brief into the conversation, acknowledgement is version-specific, refresh reads the conversation', async () => {
+test('one-off dates save without changing the schedule and generation uses the selected research period', async () => {
   const { memory, db } = await fixture();
   try {
+    const saved = await savePodcastPrepSettings(db, {
+      scheduledRecording: recording,
+      recordingDate: '2026-10-19',
+      researchFrom: '2026-10-12',
+      researchThrough: '2026-10-19',
+      expectedRevision: 0,
+    }, now);
+    assert.equal(saved.nextRecording, '2026-10-19');
+    assert.equal(saved.researchFrom, '2026-10-12');
+    assert.equal(saved.researchThrough, '2026-10-19');
+    assert.equal(saved.oneOffOverride, true);
+    assert.equal((await getSchedule(db, now, false)).podcast.next, recording);
+    await assert.rejects(savePodcastPrepSettings(db, {
+      scheduledRecording: recording,
+      recordingDate: '2026-10-19',
+      researchFrom: '2026-10-20',
+      researchThrough: '2026-10-19',
+      expectedRevision: 1,
+    }, now), /on or before its end date/);
+    assert.equal((await getPodcastPrepStatus(db, now)).nextRecording, '2026-10-19');
+    await assert.rejects(savePodcastPrepSettings(db, {
+      scheduledRecording: recording, recordingDate: '2026-10-18',
+      researchFrom: '2026-10-11', researchThrough: '2026-10-18', expectedRevision: 0,
+    }, now), /changed since they were loaded/);
+    assert.equal((await getPodcastPrepStatus(db, now)).nextRecording, '2026-10-19');
+
+    let receivedPeriod: PodcastResearchPeriod | undefined;
+    const status = await generatePodcastPrep(db, true, now, false, async (_db, _date, _previous, _now, _signal, period) => {
+      receivedPeriod = period;
+      return { ...prepared, researchPeriod: period!, researchCutoff: now.toISOString() };
+    });
+    assert.deepEqual(receivedPeriod, { from: '2026-10-12', through: '2026-10-19' });
+    assert.equal(status.run?.recordingDate, '2026-10-19');
+    const brief = await memory.query<{ content: string }>("SELECT content FROM ai_chat_messages WHERE role='assistant'");
+    assert.match(String(brief.rows[0]?.content), /Research period: 2026-10-12 through 2026-10-19 \(inclusive\)/);
+  } finally { await memory.close(); }
+});
+
+test('Athena can read and revision-check one-off Podcast Prep date changes through its tools', async () => {
+  const { memory, db } = await fixture();
+  try {
+    const definitions = await getToolDefinitions({ external: false });
+    assert.ok(definitions.some(tool => tool.function.name === 'get_podcast_prep'));
+    assert.ok(definitions.some(tool => tool.function.name === 'save_podcast_prep_dates'));
+    const initial = await executeToolCall(db, 'get_podcast_prep', '{}') as { scheduledRecording: string; settingsRevision: number };
+    assert.ok(initial.scheduledRecording);
+    assert.equal(initial.settingsRevision, 0);
+    const changedRecording = new Date(`${initial.scheduledRecording}T12:00:00Z`);
+    changedRecording.setUTCDate(changedRecording.getUTCDate() + 1);
+    const recordingDate = changedRecording.toISOString().slice(0, 10);
+    changedRecording.setUTCDate(changedRecording.getUTCDate() - 7);
+    const researchFrom = changedRecording.toISOString().slice(0, 10);
+    const saved = await executeToolCall(db, 'save_podcast_prep_dates', JSON.stringify({
+      scheduledRecording: initial.scheduledRecording, recordingDate,
+      researchFrom, researchThrough: recordingDate, expectedRevision: initial.settingsRevision,
+    })) as { nextRecording: string; researchFrom: string; researchThrough: string; settingsRevision: number };
+    assert.deepEqual([saved.nextRecording, saved.researchFrom, saved.researchThrough, saved.settingsRevision],
+      [recordingDate, researchFrom, recordingDate, 1]);
+    const readBack = await executeToolCall(db, 'get_podcast_prep', '{}') as { nextRecording: string; settingsRevision: number };
+    assert.deepEqual([readBack.nextRecording, readBack.settingsRevision], [recordingDate, 1]);
+    assert.equal((await getSchedule(db, now, false)).podcast.next, recording);
+  } finally { await memory.close(); }
+});
+
+test('generation posts the brief into the conversation and refresh reads the conversation', async () => {
+  const { memory, db } = await fixture();
+  try {
+    const noteId = '00000000-0000-4000-8000-000000000001';
+    await memory.query(`INSERT INTO notes(id,content) VALUES($1,$2)`, [
+      noteId, JSON.stringify({ title: 'Prepared episode', contentType: 'podcast-episode', contentJson: '[]' }),
+    ]);
+    await memory.query(`INSERT INTO podcast_episodes(note_id,recording_date,prep_document_initialized)
+      VALUES($1,$2,true)`, [noteId, recording]);
     const status = await generatePodcastPrep(db, true, now, false, async () => prepared);
     assert.equal(status.run?.status, 'ready');
     const run = status.run!;
@@ -175,16 +265,14 @@ test('generation posts the brief into the conversation, acknowledgement is versi
     const briefs = await memory.query<{ content: string }>("SELECT content FROM ai_chat_messages WHERE role='assistant'");
     assert.equal(briefs.rows.length, 1);
     assert.match(String(briefs.rows[0]?.content), /# Podcast preparation: 2026-10-16/);
-    await acknowledgePodcastPrep(db, recording, run.generatedAt!);
-    assert.ok((await getPodcastPrepStatus(db, now)).run?.acknowledgedAt);
-    await assert.rejects(acknowledgePodcastPrep(db, recording, '2000-01-01'), /not found/);
+    const savedBrief = await executeToolCall(db, 'read_past_chat', JSON.stringify({ sessionId: run.sessionId }));
+    assert.match(JSON.stringify(savedBrief), /Research period: 2026-10-09 through 2026-10-16 \(inclusive\)/);
     await memory.query(`INSERT INTO ai_chat_messages(session_id,role,content) VALUES($1,'user','Prefer commercial implications')`, [run.sessionId]);
     let received = '';
     const refreshed = await generatePodcastPrep(db, true, now, false, async (_db, _date, previous) => { received = previous; return prepared; });
     assert.match(received, /# Podcast preparation: 2026-10-16/);
     assert.match(received, /Prefer commercial implications/);
     assert.equal(refreshed.run?.sessionId, run.sessionId);
-    assert.equal(refreshed.run?.acknowledgedAt, null);
     assert.equal((await memory.query("SELECT * FROM ai_chat_messages WHERE role='assistant'")).rows.length, 2);
     assert.equal((await memory.query("SELECT * FROM ai_chat_messages WHERE role='user'")).rows.length, 1);
     assert.equal((await memory.query<{ persona: string }>('SELECT persona FROM ai_chat_sessions')).rows[0]?.persona, 'podcast_prep');
@@ -201,9 +289,21 @@ test('failed research is visible and rescheduled recordings cannot publish into 
     await assert.rejects(generatePodcastPrep(db, true, now, false, async () => {
       await memory.exec("UPDATE content_schedule SET next_date='2026-10-23'");
       return prepared;
-    }), /date changed/);
+    }), /dates changed/);
     assert.equal((await memory.query("SELECT * FROM ai_chat_messages WHERE role='assistant'")).rows.length, 0);
     await memory.exec("UPDATE content_schedule SET next_date='2026-10-16'");
+    await assert.rejects(generatePodcastPrep(db, true, now, false, async () => {
+      await savePodcastPrepSettings(db, {
+        scheduledRecording: recording, recordingDate: recording,
+        researchFrom: '2026-10-08', researchThrough: recording, expectedRevision: 0,
+      }, now);
+      return prepared;
+    }), /dates changed/);
+    assert.equal((await memory.query("SELECT * FROM ai_chat_messages WHERE role='assistant'")).rows.length, 0);
+    await savePodcastPrepSettings(db, {
+      scheduledRecording: recording, recordingDate: recording,
+      researchFrom: researchPeriod.from, researchThrough: researchPeriod.through, expectedRevision: 1,
+    }, now);
     await assert.rejects(generatePodcastPrep(db, true, now, false, async () => {
       await memory.exec("UPDATE podcast_prep_runs SET started_at=NOW()-interval '31 minutes'");
       return prepared;
@@ -390,6 +490,7 @@ test('preparation deadline fails the run and never saves a late result or an emp
     assert.equal((await memory.query("SELECT * FROM ai_chat_messages WHERE role='assistant'")).rows.length, 0);
     await assert.rejects(generatePodcastPrep(db, true, now, false, async () => ({
       proposal: { topics: [], warnings: [] }, evidence: [], warnings: [], archive: [],
+      researchPeriod, researchCutoff: now.toISOString(),
     })), /no evidenced topics/);
     assert.equal((await memory.query("SELECT * FROM ai_chat_messages WHERE role='assistant'")).rows.length, 0);
   } finally { await memory.close(); }
