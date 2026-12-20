@@ -76,13 +76,16 @@ const recordObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** A page is usable only when the supplied text accounts for the exact range the reader reports. */
-export function knowledgePage(result: object) {
+export function knowledgePage(result: object): {
+  content: string; version: string; startOffset: number; endOffset: number; totalChars: number; nextCursor: string | null;
+} | undefined {
   if (!('status' in result) || !('record' in result) || !recordObject(result.record)
     || !('issues' in result) || !Array.isArray(result.issues) || result.issues.length
     || failedToolResult(result) || pendingConfirmation(result)
     || 'truncated' in result && result.truncated === true || 'partial' in result && result.partial === true) return;
   const { content, version, startOffset, endOffset, totalChars, nextCursor, extractionState } = result.record;
   if (extractionState !== 'complete' || !nonempty(version) || !nonempty(content)
+    || nextCursor !== null && !nonempty(nextCursor)
     || typeof startOffset !== 'number' || typeof endOffset !== 'number' || typeof totalChars !== 'number'
     || ![startOffset, endOffset, totalChars].every(Number.isSafeInteger) || startOffset < 0
     || endOffset - startOffset !== content.length || endOffset > totalChars) return;
@@ -106,7 +109,7 @@ export function completeToolRead(name: string, result: object): boolean {
     || 'coverage' in result && result.coverage && typeof result.coverage === 'object'
       && 'complete' in result.coverage && result.coverage.complete === false) return false;
   if (name === 'read_past_chat') return 'messages' in result && Array.isArray(result.messages)
-    && result.messages.length > 0 && result.messages.every(message => nonempty(message?.content) && !message.truncated);
+    && result.messages.length > 0 && result.messages.every((message: unknown) => recordObject(message) && nonempty(message.content) && !message.truncated);
   if (name === 'fetch_web_page') return 'success' in result && result.success === true && 'truncated' in result
     && result.truncated === false && 'content' in result && nonempty(result.content);
   if (name !== 'read_knowledge_record' && !(name === 'read_diagram' && 'review' in result)) return true;

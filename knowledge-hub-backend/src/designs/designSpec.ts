@@ -17,7 +17,7 @@ import { withAiWorkflow, withAiStage } from '../ai/aiWorkflow.js';
 import { diagramEvidence } from '../services/diagramContext.js';
 import type { DiagramDocument } from '../types/diagram.js';
 import { productSpecSystem, cleanDraft } from '../useCases/specDraft.js';
-import { AiError, ConflictError, ValidationError } from '../types/errors.js';
+import { AiError, ConflictError, NotFoundError, ValidationError } from '../types/errors.js';
 import { promptGuidance } from '../ai/operationalGuidance.js';
 import type { Note } from '../types/index.js';
 import { demoSpecificationForm, demoSpecificationResponseSchema, renderDemoSpecification, validateDemoSpecificationPart, DEMO_SPECIFICATION_VERSION, MAX_DEMO_SPECIFICATION_CHARS, type DemoSpecificationPart } from '../ai/demoSpecification.js';
@@ -28,6 +28,9 @@ import {
   generateWorkforceSpecification, validateConfirmedDecisions, validateWorkforceSpecificationMarkdown, WORKFORCE_SPECIFICATION_STYLE_VERSION,
 } from './workforceSpecification.js';
 import { WORKFORCE_DEFINITION_BOUNDARY, WORKFORCE_DEFINITION_MARKER, WORKFORCE_DEFINITION_VERSION } from './workforceDefinitionScope.js';
+import { readDesignSaveReceipt, saveDesignReceipt } from './designSaveReceipt.js';
+import { readNoteRecord } from '../services/noteRecords.js';
+import { requiredDesignGuidance } from './designGuidance.js';
 
 const MAX_TOKENS = 16_000;
 const IMAGINE_SECTION_TOKENS = 16_000;
@@ -42,24 +45,13 @@ const ARCHITECTURE_CHARS = MAX_DEMO_SPECIFICATION_CHARS;
 const DIAGRAM_CHARS = 10_000;
 const SCOPED_ARCHITECTURE_LINK_FOOTER = /\n\nWorkforce Specification: \[[^\n]*\]\(\/think\?noteId=[^)]+\)\n\nSource Use Case: \[[^\n]*\]\(\/think\?noteId=[^)]+\)\s*$/;
 
-// Editable task and writing direction lives in feature guidance ('design-spec-rewrite-task', 'design-spec-rewrite', 'design-spec-completeness',
-// 'imagine-spec-task', 'imagine-spec-writing', 'imagine-spec-field-use'). Output contracts, the required heading and no-invention/scope rules stay in code.
-const REWRITE_HEADING = '- Start with "# <spec title>".';
-const SPEC_SAFETY = `Technical proposals must be labelled Proposed, not confirmed business requirements. Never invent identities, approvals or observed results.
-Keep prototype/simulation versus working live integrations explicit and preserve confirmed scope.`;
-const IMAGINE_SCOPE = `You are writing only the requested section group, not the whole specification.
-Return JSON matching the schema: name, values for EVERY supplied field ID, additionalRows for EVERY supplied table ID (empty arrays where no extra rows are needed),
-and detailed sectionDetails for the requested numbered sections. Every string must be a single line, without newline characters.
-The server renders the original template; do not return Markdown instead.`;
-const IMAGINE_CONTRACT = `Unknown facts must be explicit unresolved blockers, not invented data or blanket empty filler. Supplied synthetic fixtures remain synthetic.
-Changing template does not authorise changing the delivery scope.`;
-
 async function specSystem(imagine: boolean, rewrite: boolean): Promise<string> {
-  const completeness = [await promptGuidance('design-spec-completeness'), SPEC_SAFETY].filter(Boolean).join('\n');
+  const completeness = [await promptGuidance('design-spec-completeness'), await requiredDesignGuidance('design-spec-safety')].filter(Boolean).join('\n');
   if (imagine) {
-    return [await promptGuidance('imagine-spec-task'), IMAGINE_SCOPE, await promptGuidance('imagine-spec-writing'), await promptGuidance('imagine-spec-field-use'), IMAGINE_CONTRACT, completeness, WORKSTREAM_CONTEXT_GUIDANCE].filter(Boolean).join('\n');
+    return [await promptGuidance('imagine-spec-task'), await requiredDesignGuidance('imagine-spec-section-contract'), await promptGuidance('imagine-spec-writing'),
+      await promptGuidance('imagine-spec-field-use'), await requiredDesignGuidance('imagine-spec-scope-safety'), completeness, WORKSTREAM_CONTEXT_GUIDANCE].filter(Boolean).join('\n');
   }
-  const rewriting = rewrite ? [await promptGuidance('design-spec-rewrite-task'), await promptGuidance('design-spec-rewrite'), REWRITE_HEADING].filter(Boolean).join('\n') : '';
+  const rewriting = rewrite ? [await promptGuidance('design-spec-rewrite-task'), await promptGuidance('design-spec-rewrite'), await requiredDesignGuidance('design-spec-rewrite-heading')].filter(Boolean).join('\n') : '';
   return [await productSpecSystem(), completeness, WORKSTREAM_CONTEXT_GUIDANCE, rewriting].filter(Boolean).join('\n\n');
 }
 
@@ -79,10 +71,11 @@ async function requestImagineSection(system: string, user: string, completed: De
     progress(`${attempt ? 'Retrying' : 'Writing'} ${label}`);
     let raw: string;
     try {
+      const instruction = await requiredDesignGuidance('imagine-spec-section-continuity');
       raw = await withAiStage(`spec-section-${section}-attempt-${attempt + 1}`, () => getFoundryClient('use-case-spec').chatBulk([
         { role: 'system', content: system },
         { role: 'user', content: JSON.stringify({ sources: user, sections: [section], form: demoSpecificationForm([section]),
-          completedSections: completed, instruction: 'Retain the established name, actors, record IDs and scope from completed sections. Complete only the requested fields.' }) },
+          completedSections: completed, instruction }) },
       ], IMAGINE_SECTION_TOKENS, TIMEOUT_MS, 'medium', demoSpecificationResponseSchema([section]), signal));
     } catch (error) {
       signal?.throwIfAborted();
@@ -232,7 +225,7 @@ async function linkWorkforceSpecWriting(db: Pick<Pool, 'query'>, title: string, 
     contentJson: JSON.stringify(blocks.map(block => isWorkforceContractBlock(block) ? block : body[index++])) });
 }
 
-interface SpecResult { noteId: string; title: string; created: boolean; architectureNoteId: string | null; notes: Note[]; publish: string[] }
+interface SpecResult { noteId: string; title: string; created: boolean; architectureNoteId: string | null; notes: Note[]; publish: string[]; recoveredChanged?: boolean }
 export async function writeDesignSpec(
   db: Pool, designId: string, replace = false, signal?: AbortSignal, progress: (message: string) => void = () => {},
   jobId?: string, checkpointOnly = false, confirmedDecisions?: readonly string[],
@@ -244,6 +237,25 @@ async function writeDesignSpecInner(
   db: Pool, designId: string, replace: boolean, signal: AbortSignal | undefined, progress: (message: string) => void,
   jobId: string | undefined, checkpointOnly: boolean, confirmedDecisions: readonly string[] | undefined,
 ): Promise<SpecResult> {
+  const receipt = await readDesignSaveReceipt(db, designId, 'spec');
+  if (receipt?.kind === 'spec') {
+    const design = await getDesign(db, designId);
+    let notes: Note[];
+    try { notes = await Promise.all(receipt.notes.map(note => readNoteRecord(db, note.id, 'active'))); }
+    catch (error) {
+      if (error instanceof NotFoundError) throw new ConflictError('This job saved the Spec, but a saved document is now unavailable. Nothing was regenerated.', 'DESIGN_RECEIPT_MISSING');
+      throw error;
+    }
+    const sources = await sourceSnapshot(db, design);
+    const changed = design.revision !== receipt.designRevision
+      || notes.some(note => note.revision !== receipt.notes.find(saved => saved.id === note.id)?.revision)
+      || receipt.sources.some(saved => !sources.some(source => source.id === saved.id
+        && source.role === saved.role && source.revision === saved.revision));
+    progress(changed ? 'The saved specification or Design changed after this job saved it; preserving the current version'
+      : 'Recovered the specification and Architecture saved by this job');
+    return { noteId: receipt.noteId, title: receipt.title, created: receipt.created, architectureNoteId: receipt.architectureNoteId,
+      notes, publish: changed ? [] : receipt.publish, recoveredChanged: changed };
+  }
   const design = await getDesign(db, designId);
   if (!design.specificationType) throw new ValidationError('Choose Standard or IMAGINE beside Generate spec in the Design before continuing.');
   if (design.imagineDemo && design.specificationType !== 'imagine') throw new ValidationError('An Imagine demo harness requires the IMAGINE specification type. Choose it in Design properties before generating.');
@@ -456,6 +468,12 @@ async function writeDesignSpecInner(
           [design.id, architectureNoteId]);
       }
     }
+    const savedDesign = (await client.query<{ revision: number }>('SELECT revision FROM designs WHERE id=$1', [design.id])).rows[0];
+    if (!savedDesign || notes.some(note => !Number.isSafeInteger(note.revision))) throw new Error('The saved Design revisions could not be recorded.');
+    await saveDesignReceipt(client, { kind: 'spec', designId: design.id, noteId, title, created: !spec, architectureNoteId,
+      designRevision: savedDesign.revision, notes: notes.map(note => ({ id: note.id, revision: note.revision! })),
+      sources: sources.filter(source => source.role !== 'spec' && source.role !== 'architecture')
+        .map(source => ({ id: source.id, role: source.role, revision: source.revision })), publish });
     await lockAgentAttempt(client);
     await client.query('COMMIT');
   } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }

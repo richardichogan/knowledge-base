@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { chatCoreGuidanceRows } from './fixtures/chatCoreGuidance.js';
 import { Pool } from 'pg';
 import { BlobClient } from '@azure/storage-blob';
 import { Readable } from 'node:stream';
@@ -200,7 +201,9 @@ test('actual chat prompt reads the saved diagram afresh and never exposes brains
   t.mock.method(Client.prototype, 'listTools', async () => ({ tools: [] }));
   let saved = diagram;
   let failReading = false;
-  t.mock.method(Pool.prototype, 'query', async (sql: string) => {
+  t.mock.method(Pool.prototype, 'query', async (sql: string, values?: unknown[]) => {
+    const guidance = chatCoreGuidanceRows(sql, values);
+    if (guidance) return guidance;
     if (sql.includes('SELECT viewport, brainstorm_settings FROM canvases')) return { rows: [{
       viewport: { x: 0, y: 0, zoom: 1 },
       brainstorm_settings: { grid: false, snapToGrid: false, snapToShapes: true, gridSize: 20 },

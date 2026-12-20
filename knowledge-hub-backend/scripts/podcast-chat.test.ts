@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { Pool } from 'pg';
+import { readFile } from 'node:fs/promises';
 
 process.env.DATABASE_URL = 'postgresql://isolated.invalid/podcast-chat';
 process.env.NODE_ENV = 'development';
 const { executePodcastTool } = await import('../src/ai/podcastTools.js');
 const { synopsisOpeningFinding, parseScriptBrief } = await import('../src/podcasts/podcastEpisodeStore.js');
+const guidance = new Map([...(await readFile(new URL('../src/db/migrations/246_podcast_script_guidance.sql', import.meta.url), 'utf8'))
+  .matchAll(/\(\s*'([^']+)'\s*,\s*\$prompt\$([\s\S]*?)\$prompt\$\)/g)].map(match => [match[1]!, match[2]!]));
 const owner = '00000000-0000-0000-0000-000000000001';
 
 test('a brief given with a script request reaches the writer instead of being dropped', async () => {
@@ -37,6 +40,7 @@ test('a synopsis must announce its topic, because the presenter shows only "Topi
 function fixture(t: TestContext) {
   const db = new Pool({ connectionString: 'postgresql://isolated.invalid/podcast-chat' });
   t.after(() => db.end());
+  const settings = new Map(guidance);
   const script = {
     revision: 1, intro: 'Welcome to the podcast.', activeWorker: false, writes: 0,
     cards: [
@@ -47,6 +51,10 @@ function fixture(t: TestContext) {
   };
   const query = async (sql: string, values: unknown[] = []) => {
     if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rows: [], rowCount: 0 };
+    if (sql.includes('FROM athena_memories')) {
+      const content = settings.get(String(values[0]));
+      return { rows: content ? [{ content }] : [], rowCount: content ? 1 : 0 };
+    }
     if (sql.includes('FROM podcast_episodes e JOIN notes')) return { rows: [{
       note_id: owner, content: JSON.stringify({ title: 'Episode 46', contentType: 'podcast-episode' }), project_id: null,
       episode_number: 46, recording_date: null, prep_session_id: null, script_intro: script.intro,
@@ -75,8 +83,17 @@ function fixture(t: TestContext) {
   const state = { readCardIds: new Set<string>(), changed: false };
   const read = (args = {}) => executePodcastTool(db, 'read_podcast_script', owner, args, {}, state);
   const update = (args: Record<string, unknown>) => executePodcastTool(db, 'update_podcast_script', owner, args, {}, state);
-  return { db, script, state, read, update };
+  return { db, script, state, read, update, settings };
 }
+
+test('missing script guidance does not mark unread content as read or permit an edit', async t => {
+  const f = fixture(t);
+  f.settings.delete('podcast-topic-opening');
+  await assert.rejects(f.read(), /guidance.*unavailable/);
+  assert.equal(f.state.readCardIds.size, 0);
+  await assert.rejects(f.update({ expectedRevision: 1, intro: 'Replacement' }), /Read the current episode script/);
+  assert.equal(f.script.writes, 0);
+});
 
 test('Podcast read supplies actual card text and duration counts for all three stories, not the parent note', async t => {
   const f = fixture(t);

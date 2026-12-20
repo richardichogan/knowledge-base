@@ -97,7 +97,10 @@ function publicationDate(value: unknown): Date | null {
   return Number.isFinite(date.getTime()) ? date : null;
 }
 
-function articlePublication(html: string, url: string) {
+function articlePublication(html: string, url: string): {
+  doc: ReturnType<typeof parseDocument>; structuredArticles: Record<string, unknown>[];
+  time: ReturnType<typeof DomUtils.findAll>[number] | undefined;
+} {
   const doc = documentOf(html);
   const isArticlePage = meta(doc, 'og:type') === 'article';
   const structuredArticles = records(doc).filter(record => {
@@ -127,7 +130,7 @@ export function articleAttribution(html: string, url: string): { byline?: string
   const { doc, structuredArticles, time } = articlePublication(html, url);
   const article = structuredArticles.length === 1 ? structuredArticles[0] : undefined;
   const authors = article?.['author'];
-  const names = (Array.isArray(authors) ? authors : [authors]).map(author =>
+  const names = (Array.isArray(authors) ? authors : [authors]).map((author: unknown): unknown =>
     author && typeof author === 'object' && 'name' in author ? author.name : author)
     .filter((name): name is string => typeof name === 'string' && !!name.trim() && !/^https?:/i.test(name));
   const byline = (names.join(', ') || meta(doc, 'author') || meta(doc, 'citation_author')).trim();

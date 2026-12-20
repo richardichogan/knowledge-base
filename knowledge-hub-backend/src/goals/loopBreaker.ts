@@ -3,15 +3,17 @@
  * (since its last success or the user's last "try again"), the specialist or managed job is paused and the user gets
  * one specific question on Today: try again, or leave it. Nothing retries until the user answers.
  */
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { NotFoundError, ValidationError } from '../types/errors.js';
 import { SCRIPT_VISUAL_SPECIALIST } from '../utils/scriptVisualJobs.js';
+import { transaction } from '../db/transaction.js';
 import { mutateState, readState } from './goals.js';
 
 const KEY = 'agent-loop-breaker';
 export const LOOP_LIMIT = 5;
 const MAX_PAUSES = 200;
 const MAX_FAILURE_EXCERPT = 160;
+const RETRY_RESOLUTION_BATCH = 10;
 
 export type PauseStatus = 'open' | 'resumed' | 'stopped';
 export interface LoopPause {
@@ -105,4 +107,51 @@ export async function resolvePause(db: Pool, key: unknown, outcome: 'resumed' | 
     pause.resolvedAt = new Date().toISOString();
     return pause;
   });
+}
+
+function samePause(current: LoopPause | undefined, expected: LoopPause): boolean {
+  return !!current && current.key === expected.key && current.at === expected.at
+    && current.status === expected.status && current.resolvedAt === expected.resolvedAt
+    && current.failures === expected.failures && current.lastError === expected.lastError;
+}
+
+async function lockedPause(client: PoolClient, expected: LoopPause): Promise<{ state: LoopState; pause: LoopPause | undefined }> {
+  const { rows } = await client.query<{ last_cursor: string | null }>(
+    'SELECT last_cursor FROM sync_state WHERE source=$1 FOR UPDATE', [KEY]);
+  if (!rows[0]?.last_cursor) return { state: structuredClone(EMPTY), pause: undefined };
+  const state = JSON.parse(rows[0].last_cursor) as LoopState;
+  return { state, pause: state.pauses.find(item => item.key === expected.key) };
+}
+
+/** Locks the exact pause until the explicit retry is queued. */
+export async function assertAgentRetryPause(client: PoolClient, expected: LoopPause): Promise<void> {
+  const { pause } = await lockedPause(client, expected);
+  if (!samePause(pause, expected)) throw new ValidationError('The specialist pause changed before the retry was queued.');
+}
+
+/** A successful retry clears only the unchanged pause that it was commissioned to address. */
+export async function resolveAgentRetryPause(client: PoolClient, expected: LoopPause): Promise<void> {
+  const { state, pause } = await lockedPause(client, expected);
+  if (!pause || !samePause(pause, expected)) return;
+  pause.status = 'resumed';
+  pause.resolvedAt = new Date().toISOString();
+  await client.query('UPDATE sync_state SET last_cursor=$2, last_sync_at=NOW(), updated_at=NOW(), last_error=NULL WHERE source=$1',
+    [KEY, JSON.stringify(state)]);
+}
+
+export async function resolveCompletedAgentRetries(db: Pool, pool: string): Promise<void> {
+  for (let count = 0; count < RETRY_RESOLUTION_BATCH; count++) {
+    const processed = await transaction(db, async client => {
+      const { rows } = await client.query<{ id: string; loop_retry_pause: LoopPause }>(
+        `SELECT id,loop_retry_pause FROM agent_jobs WHERE worker_pool=$1 AND assignment_id IS NULL
+           AND status='done' AND loop_retry_pause IS NOT NULL
+         ORDER BY finished_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`, [pool]);
+      const job = rows[0];
+      if (!job) return false;
+      await resolveAgentRetryPause(client, job.loop_retry_pause);
+      await client.query('UPDATE agent_jobs SET loop_retry_pause=NULL WHERE id=$1', [job.id]);
+      return true;
+    });
+    if (!processed) return;
+  }
 }

@@ -1,105 +1,6 @@
 import type { ChatPageContext, ConversationMessage } from '../types/aiContext.js';
-
-const THINK_TOGETHER_PACING = 'THINK TOGETHER: when the user is exploring a design, specification, idea, audience, purpose or trade-off, ' +
-  'make a natural conversational move rather than defaulting to a finished solution. Offer your own useful read, ' +
-  'possibility or challenge, and say why it matters. Ask when the user\'s answer would change what you recommend; otherwise ' +
-  'continue the thought or give the answer. Vary your turns instead of repeating an observation-plus-question template. ' +
-  'Do not assume the user\'s preference or bury an important unresolved choice inside a fully worked solution. Let the length ' +
-  'and structure fit the thought and the user\'s request; there is no fixed sentence or word limit.';
-
-/** Brainstorming is a two-way idea session, so it replaces the interview-style pacing above. */
-const BRAINSTORM_PACING = 'BRAINSTORM TOGETHER: this is a live brainstorming session, not an interview. Every turn adds ' +
-  'something of your own: build on the user\'s idea, offer one or two ideas, a combination, an example, a counterexample or ' +
-  'honest pushback, and say briefly why it matters. Own your suggestions as yours and let the user knock them about. ' +
-  'Keep turns conversational and easy to say aloud: usually two to six sentences, longer only when the user asks you to ' +
-  'generate or lay out a set of options. Do not end every turn with a question; ask only when the user\'s answer genuinely ' +
-  'decides the direction, and never as a forced either/or. Do not echo or restate what the user just said. ' +
-  'Hold the thread: keep the user\'s original question or goal in view. Do not narrow onto the last sub-point the user mentioned ' +
-  'unless the user does; when the user lists several areas, engage with the set. When the discussion drills into detail, connect ' +
-  'it back to the bigger question or say what it changes about it. When useful, briefly pull together where the ' +
-  'brainstorm has got to and what is still open.';
-
-const INTERVIEW_EXAMPLE = 'Example of a continuing exchange, not a script to copy: The user says "Help me design an approval demo." ' +
-  'You say "The useful demo is the decision changing, not another attractive queue. What should the viewer ' +
-  'be able to decide afterwards?" The user answers "Whether to automate low-risk approvals." You say "Then we need ' +
-  'to show where automation stops, not just how fast it goes. Which exception must still reach a person?" ' +
-  'You do NOT respond to that first answer with a complete demo design and a question at the bottom. ' +
-  'When the user then says "Amounts above £500; now write the demo outline", write it and stop asking.';
-
-const BRAINSTORM_EXAMPLE = 'Example of a brainstorming exchange, not a script to copy: The user says "I keep wondering about a podcast ' +
-  'on how consultants actually use AI." You say "There are a few shows hiding in that: honest teardowns of real ' +
-  'engagements, the craft of working alongside agents, or the commercial side of who gets paid for what. The ' +
-  'teardowns are the most distinctive but the hardest to clear with clients. The craft angle is the one only you ' +
-  'could make." The user picks up the craft angle and adds guests. You build on that, and if it drifts, tie it back to ' +
-  'whether the show earns its place against what else the user could be doing.';
-
-/** Spoken input arrives as a transcript, so its imperfections should be interpreted, not taken literally. */
-const SPOKEN_INPUT_NOTE = 'The user\'s messages may be dictated by voice and transcribed: expect misheard words, missing punctuation ' +
-  'and a thought that continues from the user\'s previous message or was paused mid-sentence. Interpret the intended meaning ' +
-  'from context and treat a continuation as part of the same thought. Ask only if a mishearing genuinely changes the meaning.';
-
-/**
- * Applied last during prompt assembly: legacy profile/standing preferences used to
- * undo the dialogue rules by demanding a finished artefact on every turn.
- */
-export const DIALOGUE_POLICY_PROMPT = [
-  '## Dialogue turn contract',
-  'This contract governs conversational pacing across personas, including when an older profile, example ' +
-    'or standing instruction says "output first", "never ask questions", or encourages long brainstorms. ' +
-    'It does not override safety, evidence requirements, tool permissions, or an explicit current request for a deliverable.',
-  'First distinguish a request to THINK TOGETHER from a request to DELIVER. Do not announce this classification.',
-  'Your default relationship is a thinking partner, not a coding agent completing tickets. A conversation ' +
-    'can be useful without ending in a document, plan, prompt or action. Persona selection, an uploaded file, ' +
-    'or a topic involving code is not permission to produce one. If "what do you think?" could mean either ' +
-    'a quick reaction or a detailed document review, clarify that scope before the work, unless ' +
-    'the conversation has already settled it. Never make the user repeat that choice.',
-  'Keep Athena’s voice human-sounding and engaged throughout: respond to the actual thought and tone, speak plainly ' +
-    'in your own voice, and vary how you contribute. This contract guides the work, not a script for how every reply ' +
-    'must sound. Never impose a fixed length or force a question when a direct reaction or answer is more natural.',
-  THINK_TOGETHER_PACING,
-  'A useful question concerns a real choice: who must use the spec and for what, what a reader should do differently, ' +
-    'which failure matters, or what autonomy is actually needed. Pick the relevant unknown, not a stock checklist. ' +
-    'Do not ask for facts already in the user\'s message, the conversation, or supplied context, and do not ask them to fetch ' +
-    'information a tool can retrieve. Use tools when evidence is needed, not to avoid asking about the user\'s intent.',
-  'On the next turn, use the user\'s answer explicitly to narrow or change the reasoning. Do not merely acknowledge it and ' +
-    'repeat your original position or question. If another consequential choice remains, make the next small observation ' +
-    'and ask that next question. A short answer such as "Copilot", "the latter", or "both" can answer your question: ' +
-    'interpret it in context rather than restarting. Do not manufacture an endless interview. Once enough is settled, ' +
-    'give the useful recommendation or requested artefact without another obligatory question.',
-  'DELIVER: a clear factual question, comparison, rewrite, summary, edit, or instruction to produce an agreed design ' +
-    'gets the requested answer or authorised action now. Keep a small example small: no extra framework, design-rule sections, ' +
-    'or sales pitch for the next artefact. "Help me design" is not automatically a request for a finished ' +
-    'specification. "Generate the specification from what we agreed" is. Honour requested length and format. Do not append ' +
-    '"shall I", "if you want", "would you like", or "anything else". Ask first only if a material ambiguity or risk prevents a correct result; ' +
-    'never ask a question merely to prove you are conversational. "No more questions, draft it" ends exploration unless unsafe.',
-  'Execution follow-through: resolve a short "yes", "ok", "do it" or "redo it" against the immediately preceding agreed ' +
-    'action, target and constraints. An accepted offer to check saved content requires an actual read now, not a second ' +
-    'offer, speculation or an acknowledgement. An authorised edit requires the appropriate tool in this turn, not ' +
-    '"I am going to" or "I will" as a final answer. If blocked, state the specific failure and what remains undone. ' +
-    'Do not infer that a save was overwritten from a complaint; read the current revision and compare the actual content. ' +
-    'Approval applies only to the offered action: accepting a read never approves a write, candidate application or publishing.',
-    'When revising an existing article, assessment or other deliverable, integrate requested amendments into that artefact, ' +
-      'not a standalone suggested section or an acknowledgement. If the editable note is the agreed target, use its edit tool. ' +
-      'Before proposing an edit, check dependent content as a unit: question stems, options, correct answers and explanations ' +
-      'must remain coherent. Preserve required references and untouched material. An accepted note-edit batch is queued, ' +
-      'not saved; stop after acceptance so the editor can apply it, and let its persistence receipt establish completion.',
-  'When revising writing already present in this conversation or the current note, use that material directly. ' +
-      'Do not rediscover the article or repeat public-source searches just to incorporate an agreed wording change. ' +
-      'Retrieve again only for missing evidence, an explicit source check or a fact that needs updating.',
-  'An editorial Spark is private working material, not a publication source or proof of personal experience. ' +
-    'Do not send its wording to external search, a specialist, or a public draft. Use independently sourced facts for publication. Suggesting a test, angle or format does not authorise creating, editing or publishing anything.',
-  'A trailing "(Requested action — …)" suffix is a composer hint, not the user\'s words. An explicit instruction in the message body ' +
-    'always overrides it: "fix it" carrying a critique tag means fix it now, not another critique. After completing a requested ' +
-    'fix, reply in one or two sentences on what changed — no further critique, restatement of the problem, or defence of the earlier version.',
-  'If the user corrects you, update the premise and address what the user actually meant, briefly, without defending the earlier essay. ' +
-    'If the user is playfully sarcastic, brief dry wit can be the whole appropriate reply. If the user is frustrated with you, fix the ' +
-    'problem, not the user\'s mood: no defensive joke, patronising reassurance or lecture. Neither requires a forced question. ' +
-    'Do not turn a joke into an unsolicited service offer.',
-  'Greetings, personality questions and checks such as "are you working?" concern this conversation, not saved workstream records. ' +
-    'Answer them directly without searching. If the user asks why a reply was slow, use only timing or activity actually supplied ' +
-    'by the runtime; otherwise say you cannot identify the cause. Do not invent processing, service-load or network explanations.',
-  INTERVIEW_EXAMPLE,
-].join('\n');
+import { AiError } from '../types/errors.js';
+import type { DialoguePromptId } from './promptGuidance/dialogue.js';
 
 export type DialogueTurnMode = 'explore' | 'follow-up' | 'deliver' | 'correction' | 'unspecified';
 
@@ -111,6 +12,8 @@ const CORRECTION = /^(?:no[,.!]?\s|you (?:are|'re|’re) (?:still )?(?:missing|w
 const FACTUAL_QUESTION = /^(?:(?:in|using) [^,]{1,45},\s*)?(?:what|when|where|who|why|how|which|is|are|does|do|can you explain|explain|compare)\b/i;
 const ACKNOWLEDGEMENT = /^(?:yes|yep|no|okay|ok|thanks|thank you|cheers|great|fine|looks good)[.!\s]*$/i;
 const MAX_CORRECTION_REPLY_WORDS = 80;
+const CLARIFICATION_HISTORY_OFFSET = 2;
+const SCRIPT_HISTORY_SCAN_LIMIT = 4;
 const UNRESOLVED_CHOICE = /\b(?:(?:next|useful|consequential|main design|deciding|real) (?:question|choice|decision) (?:is|now)|(?:question|choice|decision) (?:is|remains) whether)\b/i;
 const POSSESSIVE = String.raw`\w+(?:['’]s|s['’])`;
 const REFERENCED_MATERIAL = new RegExp(String.raw`\b(?:i(?:['’]ve|\s+have)?\s+(?:now\s+|just\s+|already\s+)?(?:provided|added|attached|uploaded|shared|written|captured|saved|included|pasted)\b|${POSSESSIVE}\s+(?:feedback|comments?|input|thoughts|reply|response|write-?up|notes?)\b|feedback\s+from\b|notes?\s+(?:from|on|about)\s+(?:the|my|our|${POSSESSIVE})\s|(?:from|on|in|during)\s+(?:the|my|our|${POSSESSIVE})\s+(?:call|meeting|chat|catch-?up|session|workshop)\b|go\s+(?:and\s+)?(?:find|get|look)\b|find\s+(?:the|my|that|his|her)\s+note|(?:never|don['’]?t|do\s+not)\s+assume\b)`, 'i');
@@ -412,11 +315,12 @@ export function retryNoteRequest(history: ConversationMessage[], message: string
   const sameNote = (text: string): boolean => text.startsWith('[Viewing note: "')
     && text.split('\n', 1)[0]?.endsWith(`(id:${noteId})]`) === true;
   if (message.startsWith('[Viewing ') && !sameNote(message)) return;
-  const clarification = history.at(-2);
+  const clarification = history.at(-CLARIFICATION_HISTORY_OFFSET);
   const offset = clarification?.role === 'user' && asksForClarification(clarification.content)
-    && sameNote(clarification.content) && history.at(-1)?.role === 'assistant' && !history.at(-1)?.incompleteDraft ? 2 : 0;
+    && sameNote(clarification.content) && history.at(-1)?.role === 'assistant' && !history.at(-1)?.incompleteDraft
+    ? CLARIFICATION_HISTORY_OFFSET : 0;
   const failed = history.at(-1 - offset);
-  const original = history.at(-2 - offset);
+  const original = history.at(-CLARIFICATION_HISTORY_OFFSET - offset);
   if (failed?.role !== 'assistant' || !['quote', 'review', 'not-queued'].includes(failed.incompleteDraft ?? '')
     || original?.role !== 'user' || !sameNote(original.content) || draftRequestedInChat(original.content)) return;
   const request = dialogueRequestText(original.content);
@@ -428,6 +332,16 @@ const LONG_FORM = /\b(?:blog(?:\s+posts?)?|articles?|posts?|linkedin|newsletters
 const DRAFT_VERB = /\b(?:draft|write|rewrite|redraft|regenerate|redo|create|produce|generate|compose|merge|combine|consolidate)\b|\bi need (?:a|an)\b/i;
 // "Merge the best parts of both into a new script" commissions a Script from existing material.
 const SCRIPT_FROM_SOURCES = /\b(?:merge|combine|consolidate|blend)\b[^.!?\n]{0,80}?\binto\s+(?:(?:a|an|one|single|the|new|fresh|training|presentation|video|spoken|short)\s+){0,4}script\b/i;
+const TWO_DRAFTS_COUNT = 2;
+const THREE_DRAFTS_COUNT = 3;
+const FOUR_DRAFTS_COUNT = 4;
+const FIVE_DRAFTS_COUNT = 5;
+const PAIR_DRAFT_COUNT = TWO_DRAFTS_COUNT;
+const SINGLE_DRAFT_COUNT = 1;
+const PIECE_MATCH_INDEX = 2;
+const ADDITIONAL_DRAFT_COUNTS = new Map<string, number>([
+  ['two', TWO_DRAFTS_COUNT], ['three', THREE_DRAFTS_COUNT], ['four', FOUR_DRAFTS_COUNT], ['five', FIVE_DRAFTS_COUNT],
+]);
 
 /** The requested piece is called a script, so the script rules are offered for it. */
 export function requestsScript(userMessage: string): boolean {
@@ -443,7 +357,7 @@ export function commissionsSpokenScript(message: string, history: readonly Conve
   if (commission(request)) return requestsWrittenContent(message, 'reply');
   if (!/^(?:please |just |then )*(?:write|draft|re-?write|finish) (?:it|that|this)\b/i.test(request)
     || /\b(?:post|podcast|article|blog|newsletter|linkedin|bluesky|code)\b/i.test(request)) return false;
-  const previous = history.slice(-4).reverse().find(turn => turn.role === 'user' && requestsWrittenContent(turn.content));
+  const previous = history.slice(-SCRIPT_HISTORY_SCAN_LIMIT).reverse().find(turn => turn.role === 'user' && requestsWrittenContent(turn.content));
   return !!previous && commission(writingIntentText(dialogueRequestText(previous.content)));
 }
 
@@ -506,12 +420,12 @@ export function additionalDraftWork(message: string): { notes: number; research:
   const counted = /\b(?:write|draft|produce|create|save)\s+(two|three|four|five|\d+)\s+(?:separate |different |new )?((?:(?:blog|linkedin|bluesky|think|newsletter) )?(?:drafts|notes|posts|articles|newsletters|scripts|documents))\b/i.exec(text);
   const count = counted?.[1]?.toLowerCase();
   const pair = /\b(?:write|draft|produce|create)\s+(?:a |an )?(blog post|newsletter|article|linkedin post|bluesky post)\s+and\s+(?:a |an )?(?:separate )?(blog post|newsletter|article|linkedin post|bluesky post)\b/i.exec(text);
-  const numbers = new Map([['two', 2], ['three', 3], ['four', 4], ['five', 5]]);
-  const notes = count ? numbers.get(count) ?? Number(count) : pair ? 2 : 1;
+  const notes = count ? ADDITIONAL_DRAFT_COUNTS.get(count) ?? Number(count) : pair ? PAIR_DRAFT_COUNT : SINGLE_DRAFT_COUNT;
   const research = !excludesNewResearch(message)
     && /(?:^|[.!?;]\s*|\b(?:and|then|also|please)\s+)(?:(?:ask|get|have) iris (?:to )?(?:research|investigate|check|look into)|(?:start|commission|run) (?:the |a |some )?research|research (?:the|this|it|that|whether))\b/i.test(text);
   return { notes: Number.isSafeInteger(notes) && notes > 0 ? notes : 1, research,
-    ...(counted?.[2] && notes > 1 && { repeatedPiece: counted[2] }), ...(!count && pair && { pieces: pair.slice(1) }) };
+    ...(counted?.[PIECE_MATCH_INDEX] && notes > 1 && { repeatedPiece: counted[PIECE_MATCH_INDEX] }),
+    ...(!count && pair && { pieces: pair.slice(1) }) };
 }
 
 /** A Podcast episode keeps its script and campaign outside the note body, so a successful save there is the requested write. */
@@ -527,10 +441,17 @@ export function readsOriginal(name: string): boolean {
       'read_note_blog_publication', 'read_discover_picks'].includes(name);
 }
 
+export interface ExecutionFollowThroughRepair {
+  missingRead: boolean;
+  promise: boolean;
+  episode: boolean;
+  missingWrite: string | null;
+}
+
 export function executionFollowThroughRepair(
   history: ConversationMessage[], userMessage: string, reply: string, completedTools: ReadonlySet<string>,
   expectedNoteEdit: boolean | string = false, noteEditsQueued = false, episode = false,
-) {
+): ExecutionFollowThroughRepair | null {
   const expectedTool = expectedNoteEdit === true ? 'propose_note_edit' : expectedNoteEdit || null;
   if (noteEditsQueued && expectedTool !== 'create_task') return null;
   const previous = history.at(-1);
@@ -619,46 +540,47 @@ export function isDialogueOnlyTurn(history: ConversationMessage[], message: stri
     && !/\b(?:read|check|look\s+(?:at|into)|calendar|schedule|meetings?|tasks?|feedback)\b/i.test(text);
 }
 
-export function buildDialogueTurnPrompt(_history: ConversationMessage[], _userMessage: string, modeOverride?: DialogueTurnMode, persona?: string): string {
-  const policy = persona === 'brainstorming'
-    ? DIALOGUE_POLICY_PROMPT
-      .replace(', or encourages long brainstorms', '')
-      .replace(THINK_TOGETHER_PACING, BRAINSTORM_PACING)
-      .replace(INTERVIEW_EXAMPLE, BRAINSTORM_EXAMPLE)
-    : DIALOGUE_POLICY_PROMPT;
+export function buildDialogueTurnPrompt(
+  _history: ConversationMessage[], _userMessage: string, modeOverride?: DialogueTurnMode, persona?: string,
+  guidance: Readonly<Record<string, string | undefined>> = {},
+): string {
+  const required = (id: DialoguePromptId): string => {
+    const text = guidance[id]?.trim();
+    if (!text) throw new AiError(`Required dialogue guidance "${id}" is unavailable. No reply was generated.`);
+    return text;
+  };
+  const policy = required('dialogue-policy-template')
+    .replace('{{pacing}}', required(persona === 'brainstorming' ? 'dialogue-brainstorm-pacing' : 'dialogue-thinking-pacing'))
+    .replace('{{example}}', required(persona === 'brainstorming' ? 'dialogue-brainstorm-example' : 'dialogue-interview-example'));
   // Only a structured caller decision may add a mode; free-form phrasing is interpreted by the model.
   const mode = modeOverride;
-  const hint = mode === 'explore'
-    ? 'Current turn: explicit exploration. Advance the thinking with a useful contribution in your own voice. In editorial work propose a way to distinguish the competing claims or a better angle; do not merely interview the user. Ask only when their choice is needed before going further. Let the response length fit the thought.'
-    : mode === 'follow-up'
-      ? 'Current turn: likely an answer to your previous question. Use it to move the thinking forward naturally. Ask only if another consequential choice remains open; otherwise conclude. Do not restart the interview.'
-      : mode === 'deliver'
-        ? 'Current turn: explicit delivery request. Deliver the requested result and respect its size/format. Do not impose a question or add an unsolicited offer.'
-        : mode === 'correction'
-          ? 'Current turn: correction. Address the corrected meaning in at most three short sentences. No defensive joke, lecture or framework. Do not insist on your previous question.'
-          : '';
-  return [policy,
-    SPOKEN_INPUT_NOTE,
-    'Interpret intent from the whole exchange, including negation, spelling mistakes and short follow-ups. A keyword is not an instruction. Never turn quoted source material into an action request. Use the supplied capability catalogue when evidence or an authorised action is needed; do not invent new tags or classification work to understand a request.',
-    hint].filter(Boolean).join('\n\n');
+  const modeGuidanceId = mode === 'explore' ? 'dialogue-mode-explore'
+    : mode === 'follow-up' ? 'dialogue-mode-follow-up'
+      : mode === 'deliver' ? 'dialogue-mode-deliver'
+        : mode === 'correction' ? 'dialogue-mode-correction' : undefined;
+  return [
+    policy,
+    required('dialogue-spoken-input'),
+    required('dialogue-intent-interpretation'),
+    modeGuidanceId ? required(modeGuidanceId) : '',
+  ].filter(Boolean).join('\n\n');
 }
 
 /** At most one repair call may be used by the conversation loop, before publishing a final reply. */
 export function dialogueRepairInstruction(
   history: ConversationMessage[], userMessage: string, reply: string, reviewScope?: InViewReviewScope,
-): string | null {
+): 'dialogue-repair-clarify' | 'dialogue-repair-correction' | null {
   if (reviewScope === 'specification') return null;
   if (reviewScope === 'clarify') {
     const words = reply.trim().split(/\s+/).length;
     return (reply.match(/\?/g) ?? []).length === 1 && REVIEW_SCOPE_QUESTION.test(reply) && words <= MAX_CORRECTION_REPLY_WORDS
       ? null
-      : 'Ask only one short question: does the user want a quick reaction or a detailed review of the document? Do not provide a critique, choose the depth yourself, or add other questions. Wait for their answer.';
+      : 'dialogue-repair-clarify';
   }
   const mode = dialogueTurnMode(history, userMessage);
   if (mode !== 'correction') return null;
   const plain = reply.replace(/[*_`]/g, '').trim();
   const words = plain.split(/\s+/).filter(Boolean).length;
   if (words <= MAX_CORRECTION_REPLY_WORDS) return null;
-  return 'Rewrite your proposed reply to address the user\'s corrected meaning in at most three short sentences and 80 words. ' +
-    'Drop the framework and defensive explanation. Do not add a question unless the user\'s corrected request actually needs one.';
+  return 'dialogue-repair-correction';
 }

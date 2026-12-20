@@ -1276,7 +1276,8 @@ export async function executeToolCall(
         let mismatches: string[];
         try {
           const batch = [...queuedPrior, ...edits];
-          if (saved.script) projection = projectScriptEdits(batch, saved.blocks, !turn.scriptRewrite);
+          if (saved.script) projection = projectScriptEdits(batch, saved.blocks,
+            !turn.scriptRewrite && !batch.some(edit => edit.action === 'replace_all'));
           mismatches = projection?.failed ?? checkEditsAgainstNote(batch, saved.blocks, queuedPrior.length, saved.script);
           if (!saved.script) {
             if (mismatches.length === 0) mismatches = editorRejections(batch, saved.blocks, queuedPrior.length);

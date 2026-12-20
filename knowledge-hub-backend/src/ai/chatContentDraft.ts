@@ -206,12 +206,13 @@ export function requestsPastChat(request: string, sessionId: unknown): boolean {
   return typeof sessionId === 'string' && namedChats(pastChatRequests(request)).has(sessionId.trim().toLowerCase());
 }
 const CHAT_REFERENCE_TURNS = 8;
+const MIN_PASSAGE_LOCATOR_WORDS = 5;
 
 /** Use quoted text only as a locator. Never pass the writer the model's framing or paraphrases. */
 function passageLocators(material: unknown): string[] {
   if (typeof material !== 'string') return [];
   return material.split(/[\n"“”]+|(?:^|[\s:;])['‘]|['’](?=[.,;:\s]|$)|(?<=[.!?])\s+/)
-    .map(text => text.trim()).filter(text => text.split(/\s+/).length >= 5);
+    .map(text => text.trim()).filter(text => text.split(/\s+/).length >= MIN_PASSAGE_LOCATOR_WORDS);
 }
 const obj = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : null;

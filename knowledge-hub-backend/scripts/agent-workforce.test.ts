@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { test, type TestContext } from 'node:test';
+import { after, test, type TestContext } from 'node:test';
 import { Pool } from 'pg';
 import { PGlite } from '@electric-sql/pglite';
 import {
-  AGENT_PROTOCOL_VERSION, ASSIGNMENT_STATES, MANUAL_BLOG_STEPS, WORKFORCE_ROLES, canTransition, commissionSignature, contentSignature,
+  AGENT_MAX_ATTEMPTS, AGENT_PROTOCOL_VERSION, ASSIGNMENT_STATES, MANUAL_BLOG_STEPS, WORKFORCE_ROLES, canTransition, commissionSignature, contentSignature,
   isTerminalAssignment, parseAssignmentBrief, parseBudgetLimits, parseReviewFindings, record, type AssignmentBrief,
 } from '../src/agents/workforce/contracts.js';
 import {
@@ -19,11 +19,15 @@ import {
 import {
   claimManualBlogStep, recoverAssignmentStep, recordAssignmentFailure, renewAssignmentLease, resumeAssignment,
 } from '../src/agents/workforce/runtime.js';
-import { ConflictError } from '../src/types/errors.js';
+import { AiTimeoutError, ConflictError } from '../src/types/errors.js';
 import { deliverAssignmentNotices } from '../src/agents/workforce/notices.js';
+import { deliverAgentJobNotices } from '../src/agents/jobNotices.js';
 import { claimConfiguredAssignment, runManualBlogStep } from '../src/agents/workforce/dispatcher.js';
 import { acknowledgeAssignmentNotice, getAssignmentSummary, listAssignmentNotices, listAssignmentSummaries } from '../src/agents/workforce/status.js';
-import { getAgentJob, listAgentJobs, listLiveAgentJobs } from '../src/agents/engine.js';
+import { failBlockedJobs, getAgentJob, handOff, listAgentJobs, listLiveAgentJobs, recoverExpiredJobs, record as recordAgentOutcome } from '../src/agents/engine.js';
+import { deleteStagedDailyInsightsImport } from '../src/services/dailyInsightsImport.js';
+import { registerSpecialist } from '../src/agents/registry.js';
+import { agentPauseKey, assertAgentRetryPause, resolveAgentRetryPause, resolveCompletedAgentRetries, type LoopPause } from '../src/goals/loopBreaker.js';
 import { beginManualBlogEdit, createManualBlogExecutor } from '../src/agents/workforce/blogDomain.js';
 import { queueBlogRecheck, reviewedDraftSignature } from '../src/services/blogJobs.js';
 import { critiqueInputSignature } from '../src/ai/blogEditorial.js';
@@ -37,6 +41,10 @@ import { researchManualBlog } from '../src/agents/workforce/blogTeam.js';
 import { assertWorkforceSchemaReady, WORKFORCE_MIGRATIONS } from '../src/agents/workforce/readiness.js';
 import { agentLessonsBlock } from '../src/ai/agentLessons.js';
 import { executeToolCall } from '../src/ai/chatTools.js';
+import { generateArtifact } from '../src/designs/designArtifacts.js';
+import { saveDesignReceipt } from '../src/designs/designSaveReceipt.js';
+import { saveTeaserReceipt } from '../src/publishing/podcastTeaserReceipt.js';
+import { prepareRecordingTeaser } from '../src/publishing/podcastRecordingTeaser.js';
 
 const brief = (): AssignmentBrief => ({
   ownerId: 'fixture-owner', workflow: 'manual-blog', workflowVersion: 1, policyProfile: 'manual-blog',
@@ -47,6 +55,9 @@ const brief = (): AssignmentBrief => ({
     excludedSourceIds: [], projectId: null, readOnly: false,
   },
 });
+
+let sharedFixtureDb: PGlite | undefined;
+after(async () => { await sharedFixtureDb?.close(); });
 
 test('workforce roles are display identities, with no executable learning steward', () => {
   assert.equal(new Set(WORKFORCE_ROLES.map(role => role.id)).size, WORKFORCE_ROLES.length);
@@ -232,9 +243,10 @@ test('a critic cannot smuggle edits, stale signatures, invented quotations or br
 });
 
 async function fixture(t: TestContext) {
-  const pg = new PGlite();
+  const pg = sharedFixtureDb ??= new PGlite();
+  await pg.exec('DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;');
   const db = new Pool({ connectionString: 'postgresql://isolated.invalid/workforce' });
-  t.after(async () => { await pg.close(); await db.end(); });
+  t.after(async () => { await db.end(); });
   await pg.exec(await readFile(new URL('../src/db/migrations/110_agent_jobs.sql', import.meta.url), 'utf8'));
   const migration = await readFile(new URL('../src/db/migrations/123_workforce_foundation.sql', import.meta.url), 'utf8');
   await pg.exec(migration);
@@ -244,17 +256,27 @@ async function fixture(t: TestContext) {
   }
   await pg.exec(await readFile(new URL('../src/db/migrations/134_ai_turn_traces.sql', import.meta.url), 'utf8'));
   await pg.exec(await readFile(new URL('../src/db/migrations/166_agent_job_chat_origin.sql', import.meta.url), 'utf8'));
+  await pg.exec(await readFile(new URL('../src/db/migrations/243_agent_chat_notice_delivery.sql', import.meta.url), 'utf8'));
+  await pg.exec(await readFile(new URL('../src/db/migrations/244_agent_loop_retry.sql', import.meta.url), 'utf8'));
+  await pg.exec(await readFile(new URL('../src/db/migrations/247_agent_notice_retry_order.sql', import.meta.url), 'utf8'));
+  await pg.exec(`CREATE TABLE sync_state(source text PRIMARY KEY, last_cursor text, last_sync_at timestamptz,
+    item_count integer NOT NULL DEFAULT 0, updated_at timestamptz DEFAULT now(), last_error text)`);
+  await pg.exec('CREATE TABLE task_notes(id uuid PRIMARY KEY, task_id text, body text, activity jsonb)');
   await pg.exec('CREATE TABLE ai_usage_log(id UUID PRIMARY KEY,ok BOOLEAN,error TEXT,feature TEXT)');
   await pg.exec(await readFile(new URL('../src/db/migrations/117_ai_workflow_attribution.sql', import.meta.url), 'utf8'));
   await pg.exec(await readFile(new URL('../src/db/migrations/145_ai_workflow_failure_diagnostics.sql', import.meta.url), 'utf8'));
-  const fault = { failNoticeTimestamp: false };
+  const fault = { failNoticeTimestamp: false, failNoticeSession: null as string | null, failTaskActivity: false, failReviewerQueue: false };
   const advisoryLocks: string[] = [];
   const query = async (sql: string, values?: unknown[]) => {
     if (sql.includes('pg_advisory_xact_lock')) {
+     if (fault.failReviewerQueue && String(values?.[0]).startsWith('agent-subject:podcast-campaign:')) throw new Error('Fixture reviewer queue failure');
       advisoryLocks.push(String(values?.[0]));
       return { rows: [], rowCount: 0 };
     }
-    if (fault.failNoticeTimestamp && sql.includes('UPDATE ai_chat_sessions')) throw new Error('Fixture chat timestamp failure');
+    if ((fault.failNoticeTimestamp || fault.failNoticeSession === values?.[0]) && sql.includes('UPDATE ai_chat_sessions')) {
+      throw new Error('Fixture chat timestamp failure');
+    }
+    if (fault.failTaskActivity && sql.includes('INSERT INTO task_notes')) throw new Error('Fixture task activity failure');
     const result = await pg.query(sql, values);
     return { rows: result.rows, rowCount: result.rows.length || result.affectedRows || 0 };
   };
@@ -271,6 +293,283 @@ async function fixture(t: TestContext) {
   };
   return { pg, db, profileId, options, fault, advisoryLocks };
 }
+
+test('Daily Insights staging is removed only with a committed job outcome', async t => {
+  const { pg, db } = await fixture(t);
+  const jobId = randomUUID();
+  const stagedId = randomUUID();
+  await pg.exec('CREATE TABLE daily_insights_import_staging(id uuid PRIMARY KEY)');
+  await pg.query('INSERT INTO daily_insights_import_staging(id) VALUES($1)', [stagedId]);
+  await pg.query(`INSERT INTO agent_jobs(id,specialist,subject_type,subject_id,status,worker_pool)
+    VALUES($1,'metis-daily-insights','daily-insights-import',$2,'running','fixture-pool')`, [jobId, stagedId]);
+  const sql = "UPDATE agent_jobs SET status='done' WHERE id=$1 AND status=$2 RETURNING *";
+  const cleanup = (client: Parameters<typeof deleteStagedDailyInsightsImport>[0]) => deleteStagedDailyInsightsImport(client, stagedId);
+  await assert.rejects(recordAgentOutcome(db, sql, [jobId, 'running'], async client => {
+    await cleanup(client);
+    throw new Error('fixture outcome failure');
+  }), /fixture outcome failure/);
+  assert.equal((await pg.query('SELECT id FROM daily_insights_import_staging WHERE id=$1', [stagedId])).rows.length, 1);
+  assert.equal(await recordAgentOutcome(db, sql, [jobId, 'queued'], cleanup), undefined);
+  assert.equal((await pg.query('SELECT id FROM daily_insights_import_staging WHERE id=$1', [stagedId])).rows.length, 1);
+  assert.equal((await recordAgentOutcome(db, sql, [jobId, 'running'], cleanup))?.status, 'done');
+  assert.equal((await pg.query('SELECT id FROM daily_insights_import_staging WHERE id=$1', [stagedId])).rows.length, 0);
+});
+
+test('job recovery commits task activity with each transition and retries failures', async t => {
+  const { pg, db, fault } = await fixture(t);
+  const [exhausted, retry, prerequisite, blocked, other] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  await pg.query(`INSERT INTO agent_jobs(id,specialist,subject_type,subject_id,status,attempts,lease_until,worker_pool,depends_on)
+    VALUES ($1,'fixture-specialist','task','task-1','running',$6,clock_timestamp()-interval '1 minute','fixture-pool',NULL),
+      ($2,'fixture-specialist','task','task-2','running',1,clock_timestamp()-interval '1 minute','fixture-pool',NULL),
+      ($3,'fixture-specialist','note','note-1','failed',1,NULL,'fixture-pool',NULL),
+      ($4,'fixture-specialist','task','task-3','queued',0,NULL,'fixture-pool',$3),
+      ($5,'fixture-specialist','task','task-4','running',$6,clock_timestamp()-interval '1 minute','other-pool',NULL)`,
+  [exhausted, retry, prerequisite, blocked, other, AGENT_MAX_ATTEMPTS]);
+  fault.failTaskActivity = true;
+  await recoverExpiredJobs(db, 'fixture-pool');
+  await failBlockedJobs(db, 'fixture-pool');
+  const statuses = async () => new Map((await pg.query<{ id: string; status: string }>('SELECT id,status FROM agent_jobs')).rows.map(row => [row.id, row.status]));
+  let state = await statuses();
+  assert.equal(state.get(exhausted), 'running');
+  assert.equal(state.get(retry), 'running');
+  assert.equal(state.get(blocked), 'queued');
+  assert.equal((await pg.query('SELECT id FROM task_notes')).rows.length, 0);
+  fault.failTaskActivity = false;
+  await recoverExpiredJobs(db, 'fixture-pool');
+  await failBlockedJobs(db, 'fixture-pool');
+  await recoverExpiredJobs(db, 'fixture-pool');
+  await failBlockedJobs(db, 'fixture-pool');
+  state = await statuses();
+  assert.equal(state.get(exhausted), 'failed');
+  assert.equal(state.get(retry), 'queued');
+  assert.equal(state.get(blocked), 'failed');
+  assert.equal(state.get(other), 'running');
+  assert.equal((await pg.query('SELECT id FROM task_notes')).rows.length, 3);
+});
+
+test('a committed Blueprint receipt recovers its exact revision without regenerating or replacing newer work', async t => {
+  const { pg, db } = await fixture(t);
+  const designId = randomUUID();
+  const jobId = randomUUID();
+  const artifactId = randomUUID();
+  const newer = randomUUID();
+  const owner = randomUUID();
+  await pg.exec(`CREATE TABLE design_artifacts(id uuid PRIMARY KEY,design_id uuid,revision integer,
+    sources jsonb,blueprint jsonb,html text)`);
+  await pg.query(`INSERT INTO agent_jobs(id,specialist,subject_type,subject_id,status,attempts,lease_owner,lease_until,worker_pool)
+    VALUES($1,'blueprint-designer','design',$2,'running',1,$3,clock_timestamp()+interval '1 hour','fixture-pool')`, [jobId, designId, owner]);
+  const attempt = { jobId, attempt: 1, owner, assignmentId: null, signal: new AbortController().signal };
+  const save = () => workforceTransaction(db, async client => {
+    await client.query(`INSERT INTO design_artifacts(id,design_id,revision,sources,blueprint,html)
+      VALUES($1,$2,1,'[]','{}','saved')`, [artifactId, designId]);
+    await saveDesignReceipt(client, { kind: 'blueprint', designId, artifactId, revision: 1 });
+  });
+  await assert.rejects(withAgentAttempt(attempt, () => workforceTransaction(db, async client => {
+    await client.query(`INSERT INTO design_artifacts(id,design_id,revision,sources,blueprint,html)
+      VALUES($1,$2,1,'[]','{}','saved')`, [artifactId, designId]);
+    await saveDesignReceipt(client, { kind: 'blueprint', designId, artifactId, revision: 1 });
+    throw new Error('Receipt transaction failed');
+  })), /Receipt transaction failed/);
+  assert.equal((await pg.query('SELECT id FROM design_artifacts')).rows.length, 0);
+  assert.equal((await pg.query<{ result: unknown }>('SELECT result FROM agent_jobs WHERE id=$1', [jobId])).rows[0]!.result, null);
+  await withAgentAttempt(attempt, save);
+  await pg.query(`INSERT INTO design_artifacts(id,design_id,revision,sources,blueprint,html)
+    VALUES($1,$2,2,'[]','{}','newer')`, [newer, designId]);
+  const recovered = await withAgentAttempt(attempt, () => generateArtifact(db, designId, ''));
+  assert.equal(recovered.id, artifactId);
+  assert.equal(recovered.recoveredSuperseded, true);
+  assert.equal((await pg.query('SELECT id FROM design_artifacts')).rows.length, 2);
+  await pg.query(`UPDATE agent_jobs SET attempts=$2,lease_until=clock_timestamp()-interval '1 minute' WHERE id=$1`,
+    [jobId, AGENT_MAX_ATTEMPTS]);
+  await recoverExpiredJobs(db, 'fixture-pool');
+  assert.equal((await pg.query<{ status: string }>('SELECT status FROM agent_jobs WHERE id=$1', [jobId])).rows[0]!.status, 'queued');
+  await pg.query(`UPDATE agent_jobs SET status='running',attempts=$2,lease_until=clock_timestamp()-interval '1 minute' WHERE id=$1`,
+    [jobId, AGENT_MAX_ATTEMPTS + 1]);
+  await recoverExpiredJobs(db, 'fixture-pool');
+  const stopped = (await pg.query<{ status: string; error: string }>('SELECT status,error FROM agent_jobs WHERE id=$1', [jobId])).rows[0]!;
+  assert.equal(stopped.status, 'failed');
+  assert.match(stopped.error, /Design work was saved/);
+});
+
+for (const [specialist, receiptName] of [
+  ['podcast-script-writer', 'podcastScriptReceipt'],
+  ['podcast-recording-teaser-writer', 'podcastTeaserReceipt'],
+]) test(`a saved ${specialist} job receives one bounded recovery attempt and an honest final failure`, async t => {
+  const { pg, db } = await fixture(t);
+  const jobId = randomUUID();
+  const episodeId = randomUUID();
+  await pg.query(`INSERT INTO agent_jobs(id,specialist,subject_type,subject_id,status,attempts,lease_until,worker_pool,result)
+    VALUES($1,$4,'podcast-episode',$2,'running',$3,clock_timestamp()-interval '1 minute','fixture-pool',$5::jsonb)`,
+  [jobId, episodeId, AGENT_MAX_ATTEMPTS, specialist, JSON.stringify({ [receiptName!]: { episodeId, revision: 2 } })]);
+  await recoverExpiredJobs(db, 'fixture-pool');
+  assert.equal((await pg.query<{ status: string }>('SELECT status FROM agent_jobs WHERE id=$1', [jobId])).rows[0]!.status, 'queued');
+  await pg.query(`UPDATE agent_jobs SET status='running',attempts=$2,lease_until=clock_timestamp()-interval '1 minute' WHERE id=$1`,
+    [jobId, AGENT_MAX_ATTEMPTS + 1]);
+  await recoverExpiredJobs(db, 'fixture-pool');
+  const stopped = (await pg.query<{ status: string; error: string }>('SELECT status,error FROM agent_jobs WHERE id=$1', [jobId])).rows[0]!;
+  assert.equal(stopped.status, 'failed');
+  assert.match(stopped.error, /podcast save receipt exists/);
+});
+
+test('a saved recording teaser retains its receipt and does not replace a later campaign', async t => {
+  const { pg, db, fault } = await fixture(t);
+  const jobId = randomUUID(), episodeId = randomUUID(), owner = randomUUID();
+  await pg.exec(`CREATE TABLE notes(id uuid PRIMARY KEY,content text,revision integer,status text);
+    CREATE TABLE podcast_episodes(note_id uuid PRIMARY KEY,revision integer,transcript_uploaded_at timestamptz);
+    CREATE TABLE podcast_campaigns(note_id uuid PRIMARY KEY,revision integer,links jsonb,plan jsonb,source_revision integer,
+      state text,approved_at timestamptz,error text);
+    CREATE TABLE publishing_deliveries(id uuid,identity text,destination text,topic_id uuid,draft_id uuid,version integer,
+      account text,status text,attempted_at timestamptz,published_at timestamptz,next_attempt_at timestamptz,attempts integer,receipt jsonb,error text)`);
+  await pg.query('INSERT INTO notes VALUES($1,$2,1,$3)', [episodeId, JSON.stringify({ title: 'Episode', contentType: 'podcast-episode' }), 'active']);
+  await pg.query('INSERT INTO podcast_episodes(note_id,revision) VALUES($1,1)', [episodeId]);
+  await pg.query(`INSERT INTO agent_jobs(id,specialist,subject_type,subject_id,status,attempts,lease_owner,lease_until,worker_pool)
+    VALUES($1,'podcast-recording-teaser-writer','podcast-episode',$2,'running',1,$3,clock_timestamp()+interval '1 hour','fixture-pool')`,
+  [jobId, episodeId, owner]);
+  const signal = new AbortController().signal;
+  const attempt = { jobId, attempt: 1, owner, assignmentId: null, signal };
+  const save = () => workforceTransaction(db, async client => {
+    await lockAgentAttempt(client);
+    await client.query(`INSERT INTO podcast_campaigns(note_id,revision,links,plan,state)
+      VALUES($1,2,'{}','{"recordingTease":true,"posts":[]}','draft')`, [episodeId]);
+    await saveTeaserReceipt(client, attempt, { episodeId, revision: 2 });
+  });
+  await assert.rejects(withAgentAttempt(attempt, () => workforceTransaction(db, async client => {
+    await lockAgentAttempt(client);
+    await client.query(`INSERT INTO podcast_campaigns(note_id,revision,links,plan,state)
+      VALUES($1,2,'{}','{"recordingTease":true,"posts":[]}','draft')`, [episodeId]);
+    await saveTeaserReceipt(client, attempt, { episodeId, revision: 2 });
+    throw new Error('receipt transaction failed');
+  })), /receipt transaction failed/);
+  assert.equal((await pg.query('SELECT note_id FROM podcast_campaigns')).rows.length, 0);
+  assert.equal((await pg.query<{ result: unknown }>('SELECT result FROM agent_jobs WHERE id=$1', [jobId])).rows[0]!.result, null);
+  await withAgentAttempt(attempt, save);
+  await pg.query(`UPDATE podcast_campaigns SET plan='{"recordingTease":true,"posts":[],"reviewRequired":true,
+    "review":{"status":"pending","fingerprint":"","reviewer":null,"checkedAt":null,"findings":[]}}'::jsonb WHERE note_id=$1`, [episodeId]);
+  fault.failReviewerQueue = true;
+  const failedReview = await withAgentAttempt(attempt, () => prepareRecordingTeaser({ db, jobId, attempt: 1, subjectId: episodeId,
+    input: { revision: 1 }, signal, progress: () => {} }));
+  assert.equal(failedReview.review, 'fail');
+  const review = (await pg.query<{ plan: { review: { status: string; findings: { message: string }[] } } }>('SELECT plan FROM podcast_campaigns')).rows[0]!.plan.review;
+  assert.equal(review.status, 'fail');
+  assert.match(review.findings[0]!.message, /Fixture reviewer queue failure/);
+  await pg.query("UPDATE podcast_campaigns SET revision=3,plan='{\"recordingTease\":true,\"posts\":[],\"title\":\"Later edit\"}'::jsonb WHERE note_id=$1", [episodeId]);
+  const result = await withAgentAttempt(attempt, () => prepareRecordingTeaser({ db, jobId, attempt: 1, subjectId: episodeId,
+    input: { revision: 1 }, signal, progress: () => {} }));
+  assert.equal(result.changed, true);
+  assert.equal((await pg.query<{ plan: { title: string } }>('SELECT plan FROM podcast_campaigns')).rows[0]!.plan.title, 'Later edit');
+});
+
+test('a chat retry respects confirmation and leaves automatic work paused until success', async t => {
+  const { pg, db } = await fixture(t);
+  const id = 'loop-retry-fixture';
+  registerSpecialist({
+    id, name: 'Retry fixture', description: 'Fixture task', subjectType: 'note',
+    resolveSubject: async (_db, subject) => ({ id: subject, title: 'Draft', url: '/think' }),
+    overwrites: async () => true,
+    run: async () => ({ summary: 'Finished', data: {} }),
+  });
+  const pause: LoopPause = {
+    key: agentPauseKey(id, 'note', 'draft'), kind: 'agent', specialist: id, specialistName: 'Retry fixture',
+    subjectType: 'note', subjectId: 'draft', subjectTitle: 'Draft', failures: 5, lastError: 'Fixture failure',
+    question: 'Retry?', at: '2026-01-01T00:00:00.000Z', status: 'open', resolvedAt: null,
+  };
+  await pg.query('INSERT INTO sync_state(source,last_cursor) VALUES($1,$2)', ['agent-loop-breaker', JSON.stringify({ pauses: [pause] })]);
+  const automatic = { specialist: id, subjectId: 'draft', requestedBy: 'app' as const };
+  await assert.rejects(handOff(db, automatic), { code: 'AGENT_LOOP_PAUSED' });
+  const request = { specialist: id, subjectId: 'draft', requestedBy: 'chat' as const, conversationId: randomUUID() };
+  assert.equal((await handOff(db, request)).status, 'needs_confirmation');
+  assert.equal((await pg.query('SELECT id FROM agent_jobs')).rows.length, 0);
+  const queued = await handOff(db, { ...request, confirmed: true });
+  assert.equal(queued.status, 'queued');
+  assert.equal(JSON.parse((await pg.query<{ last_cursor: string }>('SELECT last_cursor FROM sync_state')).rows[0]!.last_cursor).pauses[0].status, 'open');
+  await assert.rejects(handOff(db, automatic), { code: 'AGENT_LOOP_PAUSED' });
+  const job = await pg.query<{ loop_retry_pause: LoopPause }>('SELECT loop_retry_pause FROM agent_jobs');
+  assert.deepEqual(job.rows[0]?.loop_retry_pause, pause);
+  await pg.query("UPDATE agent_jobs SET status='done',finished_at=clock_timestamp() WHERE id=$1", [queued.status === 'queued' ? queued.job.id : null]);
+  const pool = (await pg.query<{ worker_pool: string }>('SELECT worker_pool FROM agent_jobs')).rows[0]!.worker_pool;
+  await resolveCompletedAgentRetries(db, pool);
+  await resolveCompletedAgentRetries(db, pool);
+  assert.equal(JSON.parse((await pg.query<{ last_cursor: string }>('SELECT last_cursor FROM sync_state')).rows[0]!.last_cursor).pauses[0].status, 'resumed');
+  assert.equal((await pg.query<{ loop_retry_pause: unknown }>('SELECT loop_retry_pause FROM agent_jobs')).rows[0]?.loop_retry_pause, null);
+});
+
+test('a changed pause is neither bypassed nor cleared by a stale retry', async t => {
+  const { pg, db } = await fixture(t);
+  const pause: LoopPause = { key: 'agent:fixture:note:draft', kind: 'agent', subjectTitle: 'Draft',
+    failures: 5, lastError: 'Old failure', question: 'Retry?', at: '2026-01-01T00:00:00.000Z',
+    status: 'open', resolvedAt: null };
+  const changed: LoopPause = { ...pause, status: 'stopped', resolvedAt: '2026-01-02T00:00:00.000Z' };
+  await pg.query('INSERT INTO sync_state(source,last_cursor) VALUES($1,$2)', ['agent-loop-breaker', JSON.stringify({ pauses: [changed] })]);
+  await assert.rejects(workforceTransaction(db, client => assertAgentRetryPause(client, pause)), /pause changed/);
+  await workforceTransaction(db, client => resolveAgentRetryPause(client, pause));
+  assert.equal(JSON.parse((await pg.query<{ last_cursor: string }>('SELECT last_cursor FROM sync_state')).rows[0]!.last_cursor).pauses[0].status, 'stopped');
+});
+
+test('specialist outcome notices retry atomically and never duplicate or cross worker pools', async t => {
+  const { pg, db, fault } = await fixture(t);
+  const conversationId = randomUUID();
+  const id = randomUUID();
+  await pg.query('INSERT INTO ai_chat_sessions(id) VALUES($1)', [conversationId]);
+  await pg.query(`INSERT INTO agent_jobs(id,specialist,subject_type,subject_id,subject_title,subject_url,conversation_id,
+    requested_by,status,worker_pool,chat_notice_status,result,finished_at)
+    VALUES($1,'fixture-specialist','note','note-1','Draft','/think',$2,'chat','done','fixture-pool','pending',
+      '{"summary":"Saved.","data":{}}',clock_timestamp())`, [id, conversationId]);
+  await deliverAgentJobNotices(db, 'other-pool');
+  fault.failNoticeTimestamp = true;
+  await assert.rejects(deliverAgentJobNotices(db, 'fixture-pool'), /Fixture chat timestamp failure/);
+  assert.equal((await pg.query('SELECT id FROM ai_chat_messages')).rows.length, 0);
+  assert.equal((await pg.query<{ chat_notice_status: string }>('SELECT chat_notice_status FROM agent_jobs WHERE id=$1', [id])).rows[0]?.chat_notice_status, 'pending');
+  fault.failNoticeTimestamp = false;
+  await deliverAgentJobNotices(db, 'fixture-pool');
+  await deliverAgentJobNotices(db, 'fixture-pool');
+  const messages = await pg.query<{ session_id: string; content: string }>('SELECT session_id,content FROM ai_chat_messages');
+  assert.deepEqual(messages.rows, [{ session_id: conversationId, content: 'fixture-specialist has finished on [Draft](/think). Saved.' }]);
+  assert.equal((await pg.query<{ chat_notice_status: string }>('SELECT chat_notice_status FROM agent_jobs WHERE id=$1', [id])).rows[0]?.chat_notice_status, 'delivered');
+});
+
+test('a permanently failing notice does not starve later conversations', async t => {
+  const { pg, db, fault } = await fixture(t);
+  const blocked = randomUUID();
+  const healthy = randomUUID();
+  await pg.query('INSERT INTO ai_chat_sessions(id) VALUES($1),($2)', [blocked, healthy]);
+  for (let index = 0; index < 11; index++) {
+    await pg.query(`INSERT INTO agent_jobs(id,specialist,subject_type,subject_id,conversation_id,requested_by,status,worker_pool,chat_notice_status,finished_at)
+      VALUES($1,'fixture-specialist','note',$2,$3,'chat','done','fixture-pool','pending',clock_timestamp()-interval '2 minutes')`,
+    [randomUUID(), `blocked-${index}`, blocked]);
+  }
+  await pg.query(`INSERT INTO agent_jobs(id,specialist,subject_type,subject_id,conversation_id,requested_by,status,worker_pool,chat_notice_status,finished_at)
+    VALUES($1,'fixture-specialist','note','healthy',$2,'chat','done','fixture-pool','pending',clock_timestamp()-interval '1 minute')`,
+  [randomUUID(), healthy]);
+  fault.failNoticeSession = blocked;
+  await assert.rejects(deliverAgentJobNotices(db, 'fixture-pool'), /Fixture chat timestamp failure/);
+  await assert.rejects(deliverAgentJobNotices(db, 'fixture-pool'), /Fixture chat timestamp failure/);
+  assert.deepEqual((await pg.query<{ session_id: string }>('SELECT session_id FROM ai_chat_messages')).rows, [{ session_id: healthy }]);
+  fault.failNoticeSession = null;
+  await deliverAgentJobNotices(db, 'fixture-pool');
+  await deliverAgentJobNotices(db, 'fixture-pool');
+  assert.equal((await pg.query('SELECT id FROM ai_chat_messages')).rows.length, 12);
+});
+
+test('specialist notices do not replay legacy jobs and record a deleted conversation', async t => {
+  const { pg, db } = await fixture(t);
+  const conversationId = randomUUID();
+  const legacy = randomUUID();
+  const unavailable = randomUUID();
+  const invalid = randomUUID();
+  await pg.query(`INSERT INTO agent_jobs(id,specialist,subject_type,subject_id,conversation_id,requested_by,status,worker_pool,chat_notice_status,finished_at)
+    VALUES($1,'fixture-specialist','note','note-1',$3,'chat','done','fixture-pool',NULL,clock_timestamp()),
+      ($2,'fixture-specialist','note','note-2',$3,'chat','failed','fixture-pool','pending',clock_timestamp()),
+      ($4,'fixture-specialist','note','note-3','invalid-chat-id','chat','failed','fixture-pool','pending',clock_timestamp())`,
+  [legacy, unavailable, conversationId, invalid]);
+  await deliverAgentJobNotices(db, 'fixture-pool');
+  const { rows } = await pg.query<{ id: string; chat_notice_status: string | null }>(
+    'SELECT id,chat_notice_status FROM agent_jobs WHERE id=ANY($1::uuid[])', [[legacy, unavailable, invalid]]);
+  const states = new Map(rows.map(row => [row.id, row.chat_notice_status]));
+  assert.equal(states.get(legacy), null);
+  assert.equal(states.get(unavailable), 'conversation-unavailable');
+  assert.equal(states.get(invalid), 'conversation-unavailable');
+  assert.equal((await pg.query('SELECT id FROM ai_chat_messages')).rows.length, 0);
+});
 
 test('chat job origin backfill only links an exact, unambiguous handoff in its conversation', async t => {
   const { pg } = await fixture(t);
@@ -1351,6 +1650,42 @@ test('a shared-slot stale-source failure supersedes the assignment without accep
   assert.equal((await getAssignment(db, created.id, 'fixture-owner')).status, 'superseded');
   assert.equal((await pg.query('SELECT id FROM agent_artifacts')).rows.length, 0);
   assert.equal((await pg.query('SELECT id FROM agent_jobs')).rows.length, 1);
+});
+
+test('generation timeouts retry within the original attempt limit without accepting partial output', async t => {
+  const { pg, db, claim, created } = await queuedFixture(t);
+  let accepted = 0;
+  for (const attempt of [1, 2, 3]) {
+    const claimed = await claim();
+    assert.ok(claimed);
+    await runManualBlogStep(db, claimed, {
+      execute: async () => { throw new AiTimeoutError('Fixture model timeout'); },
+      acceptance: {
+        checkCurrent: async () => {},
+        accept: async () => { accepted++; throw new Error('Timed-out output must not be accepted.'); },
+      },
+    }, () => { throw new Error('A timed-out step cannot broadcast completion.'); });
+    assert.equal((await getAssignment(db, created.id, 'fixture-owner')).status, attempt < 3 ? 'running' : 'failed');
+  }
+  assert.equal(accepted, 0);
+  assert.equal((await pg.query('SELECT id FROM agent_artifacts')).rows.length, 0);
+  assert.equal(await claim(), null);
+});
+
+test('a timeout during acceptance does not retry an uncertain save', async t => {
+  const { pg, db, claim, created } = await queuedFixture(t);
+  const claimed = await claim();
+  assert.ok(claimed);
+  await runManualBlogStep(db, claimed, {
+    execute: async () => ({ evidence: 'Candidate' }),
+    acceptance: {
+      checkCurrent: async () => {},
+      accept: async () => { throw new AiTimeoutError('Fixture acceptance timeout'); },
+    },
+  }, () => { throw new Error('A failed acceptance cannot broadcast completion.'); });
+  assert.equal((await getAssignment(db, created.id, 'fixture-owner')).status, 'failed');
+  assert.equal((await pg.query("SELECT id FROM agent_assignment_events WHERE kind='step-retry'")).rows.length, 0);
+  assert.equal((await pg.query('SELECT id FROM agent_artifacts')).rows.length, 0);
 });
 
 test('the dispatcher enforces its original deadline before starting the executor', async t => {

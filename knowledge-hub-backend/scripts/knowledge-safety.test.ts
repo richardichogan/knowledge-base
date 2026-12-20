@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
+import { mockChatQuery } from './fixtures/chatCoreGuidance.js';
 import { Pool } from 'pg';
 import { handleConversationTurn } from '../src/ai/conversationService.js';
 import { executeToolCall } from '../src/ai/chatTools.js';
@@ -193,7 +194,7 @@ test('SAFE-09 reading a record with an untrusted URL never fetches it and return
 test('CTX-06 when exclusions cannot be loaded, retrieval fails closed with a visible unavailable status', async () => {
   const db = new Pool();
   const sqls: string[] = [];
-  const query = mock.method(db, 'query', async (sql: string) => {
+  const query = mockChatQuery(mock, db, async (sql: string) => {
     sqls.push(sql);
     if (sql.includes('excluded_sources')) throw new Error('db down');
     return { rows: [] };
@@ -216,7 +217,7 @@ test('CTX-01/02 ordinary and acknowledgement turns add no retrieval or extra mod
   for (const message of ['Summarise this note', 'thanks']) {
     const db = new Pool();
     const sqls: string[] = [];
-    const query = mock.method(db, 'query', async (sql: string) => { sqls.push(sql); return { rows: [] }; });
+    const query = mockChatQuery(mock, db, async (sql: string) => { sqls.push(sql); return { rows: [] }; });
     const completion = mock.method(FoundryClient.prototype, 'chatWithTools', async () => ({ content: 'ok', toolCalls: [], finishReason: 'stop' }));
     try {
       await handleConversationTurn(db, [], message, 'standard', 'general', SESSION,

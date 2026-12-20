@@ -11,6 +11,8 @@ import { contentGuidance } from '../../ai/contentGuidance.js';
 import { promptGuidance, type OperationalGuidanceId } from '../../ai/operationalGuidance.js';
 
 const DRAFT_BUDGET = { retryMultiplier: 2, reviewTokens: 900 };
+const HEADLINE_REPAIR_ATTEMPTS = 2;
+const HEADLINE_MAX_LENGTH = 60;
 
 type Format = 'quick-blog' | 'article' | 'linkedin' | 'bluesky' | 'newsletter' | 'weekly' | 'podcast' | 'slack';
 export type DraftTransport =
@@ -110,14 +112,14 @@ export async function distinctHeadline(title: string, content: string, compariso
   const requirements = [await contentGuidance('blog-headline-repair', db), await contentGuidance('blog-headline-variety', db)].join('\n').trim();
   if (!requirements) throw new AiError('Headline correction guidance is unavailable.');
   const rejected = [title];
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < HEADLINE_REPAIR_ATTEMPTS; attempt++) {
     const result = await createStructuredDraft({ db, operation: 'edit', formats: ['article'], requirements,
       evidence: { content, recentHeadlines: comparisons, fragments, rejected }, tokens: 900,
       schema: { name: 'blog_headline', schema: { type: 'object', additionalProperties: false, required: ['title'],
-        properties: { title: { type: 'string', maxLength: 60 } } } } }, transport);
+        properties: { title: { type: 'string', maxLength: HEADLINE_MAX_LENGTH } } } } }, transport);
     if (typeof result.title !== 'string') throw new AiError('The author returned no replacement headline.');
     const candidate = result.title.trim();
-    if (candidate.length <= 60 && normal(candidate).trim() && !/[\r\n<>]/.test(candidate) && !repeats(candidate)) return candidate;
+    if (candidate.length <= HEADLINE_MAX_LENGTH && normal(candidate).trim() && !/[\r\n<>]/.test(candidate) && !repeats(candidate)) return candidate;
     rejected.push(candidate);
   }
   throw new AiError('The author repeated a headline pattern after two corrections. No new version was accepted.');

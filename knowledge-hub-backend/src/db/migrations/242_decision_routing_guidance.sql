@@ -1,0 +1,48 @@
+INSERT INTO athena_memories (id, kind, content, scope_type, scope_value, status, origin)
+SELECT gen_random_uuid(), 'instruction', entry.content, 'feature', entry.id, 'active', 'manual'
+FROM (VALUES
+  ('routing-family-knowledge', $prompt$To answer or act on the latest user message, does the assistant need this capability: Search or read saved notes, records, tags and their relationships?$prompt$),
+  ('routing-family-library', $prompt$To answer or act on the latest user message, does the assistant need this capability: Search uploaded library documents such as PDFs, decks and specs?$prompt$),
+  ('routing-family-past-chats', $prompt$To answer or act on the latest user message, does the assistant need this capability: Search or read earlier Athena conversations?$prompt$),
+  ('routing-family-diagrams', $prompt$To answer or act on the latest user message, does the assistant need this capability: Find, read, create or change diagrams?$prompt$),
+  ('routing-family-tasks', $prompt$To answer or act on the latest user message, does the assistant need this capability: Read or change Plan tasks, work items, progress reviews or deliverables?$prompt$),
+  ('routing-family-calendar', $prompt$To answer or act on the latest user message, does the assistant need this capability: Read today's schedule, meetings or email?$prompt$),
+  ('routing-family-discover', $prompt$To answer or act on the latest user message, does the assistant need this capability: Discover feeds, sources, watchlists, articles and digests?$prompt$),
+  ('routing-family-web', $prompt$To answer or act on the latest user message, does the assistant need this capability: Fetch a web page or search the internet?$prompt$),
+  ('routing-family-note-edit', $prompt$To answer or act on the latest user message, does the assistant need this capability: Change the open note or canvas, or create a new note draft or spark?$prompt$),
+  ('routing-family-design', $prompt$To answer or act on the latest user message, does the assistant need this capability: Design packages, use cases, specifications, build specs or readiness?$prompt$),
+  ('routing-family-podcast', $prompt$To answer or act on the latest user message, does the assistant need this capability: Podcast scripts, campaigns or episode material?$prompt$),
+  ('routing-family-publishing', $prompt$To answer or act on the latest user message, does the assistant need this capability: Publishing feeds, scheduled jobs or automation?$prompt$),
+  ('routing-family-memory', $prompt$To answer or act on the latest user message, does the assistant need this capability: Save or forget a standing instruction or preference?$prompt$),
+  ('routing-family-handoff', $prompt$To answer or act on the latest user message, does the assistant need this capability: Hand the job to a background specialist agent instead of doing it inside this chat answer: combining, consolidating or reviewing many documents, deep multi-source research, or long writing that cannot be finished within one answer; not needed for a quick lookup or a single short document?$prompt$),
+  ('routing-family-decisions', $prompt$To answer or act on the latest user message, does the assistant need this capability: Look up the decisions and assumptions recorded in the Decisions area; not needed when a decision is merely discussed or being drafted in the open note?$prompt$),
+  ('routing-authorises-edit', $prompt$Does the latest user message, read with the recent conversation, authorise creating or changing saved content?$prompt$),
+  ('routing-authorises-edit-true', $prompt$Explicitly asks for, or approves, a save, edit, creation or deletion$prompt$),
+  ('routing-authorises-edit-false', $prompt$Discussion, a question, opinion or review only$prompt$),
+  ('routing-replaces-whole-note', $prompt$Read with the recent conversation, does the latest user message ask for or approve replacing the whole text of the open item, for example rewriting it from start to finish or putting a draft from this chat in place of its content?$prompt$),
+  ('routing-replaces-whole-note-true', $prompt$The whole open item is to be rewritten, replaced or swapped for a new draft$prompt$),
+  ('routing-replaces-whole-note-false', $prompt$Only part of it changes, nothing changes, or the draft is wanted in the chat only$prompt$),
+  ('routing-long-task', $prompt$Will doing what the latest user message asks take the assistant more than about 20 seconds, so it is better done as a background task while the chat carries on?$prompt$),
+  ('routing-long-task-true', $prompt$Several edits across a long note or document, reading or comparing several documents, research, restructuring, or long writing$prompt$),
+  ('routing-long-task-false', $prompt$A greeting, a quick question, a short answer, a single small edit or a lookup$prompt$),
+  ('routing-turn-mode', $prompt$What kind of turn is the latest user message?$prompt$),
+  ('routing-mode-answer', $prompt$Asks a question to be answered$prompt$),
+  ('routing-mode-explore', $prompt$Thinking aloud or asking for an opinion$prompt$),
+  ('routing-mode-deliver', $prompt$Asks for a result to be produced or changed$prompt$),
+  ('routing-mode-correction', $prompt$Corrects the assistant$prompt$),
+  ('routing-mode-follow-up', $prompt$Answers the assistant's previous question$prompt$),
+  ('routing-topic-shift', $prompt$Does the latest user message start a different subject or task from the recent conversation, rather than continuing, correcting, or returning to it?$prompt$),
+  ('routing-topic-shift-true', $prompt$The current request clearly introduces a different subject or task; prior material is not its default scope$prompt$),
+  ('routing-topic-shift-false', $prompt$A follow-up, correction, clarification, explicit reference back, or an uncertain change of subject$prompt$),
+  ('routing-topic-shift-context', $prompt$Decision-1.1 identified a new topic. Earlier conversation is outside the active context for this turn. Answer the latest request on its own terms; do not inherit an earlier task, deliverable, source selection or framing. Retrieve earlier exchanges with the past-chat tools only when the user explicitly refers back to them. The saved conversation has not been deleted.$prompt$),
+  ('routing-editorial-exchange', $prompt$Is the user developing, challenging or revisiting an argument for a public audience, including an implicit editorial follow-up? Judge the exchange, not the persona. Exclude ordinary lookups, operations and formatting.$prompt$),
+  ('routing-page-unrelated', $prompt$Is the open item clearly unrelated to the latest request and its recent conversation, so its contents are not needed for this turn?$prompt$),
+  ('routing-page-unrelated-true', $prompt$The current request clearly concerns something else, and neither the request nor its follow-up refers to the open item.$prompt$),
+  ('routing-page-unrelated-false', $prompt$The open item is relevant, might be a referent such as "this" or "it", or relevance is uncertain.$prompt$),
+  ('routing-workstream-unrelated', $prompt$Is the assigned workstream clearly unrelated to the latest request and its recent conversation, so its background is not needed for this turn?$prompt$),
+  ('routing-workstream-unrelated-true', $prompt$The current request clearly concerns something else, and neither the request nor its follow-up refers to the workstream.$prompt$),
+  ('routing-workstream-unrelated-false', $prompt$The workstream is relevant, might be a referent such as "this" or "it", or relevance is uncertain.$prompt$)
+) AS entry(id, content)
+WHERE NOT EXISTS (
+  SELECT 1 FROM athena_memories WHERE kind='instruction' AND scope_type='feature' AND scope_value=entry.id
+);

@@ -2,9 +2,15 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
+import { ROUTING_PROMPTS } from '../src/ai/promptGuidance/routing.js';
+import { DIALOGUE_PROMPTS } from '../src/ai/promptGuidance/dialogue.js';
 
 const migration = await readFile(new URL('../src/db/migrations/213_chat_reading_background_guidance.sql', import.meta.url), 'utf8');
 const scriptGuidance = await readFile(new URL('../src/db/migrations/216_script_edit_guidance.sql', import.meta.url), 'utf8');
+const routingGuidance = await readFile(new URL('../src/db/migrations/242_decision_routing_guidance.sql', import.meta.url), 'utf8');
+const designGuidance = await readFile(new URL('../src/db/migrations/245_design_recovery_guidance.sql', import.meta.url), 'utf8');
+const podcastGuidance = await readFile(new URL('../src/db/migrations/246_podcast_script_guidance.sql', import.meta.url), 'utf8');
+const dialogueGuidance = await readFile(new URL('../src/db/migrations/248_dialogue_prompt_guidance.sql', import.meta.url), 'utf8');
 
 async function createDatabase(): Promise<PGlite> {
   const db = new PGlite();
@@ -19,6 +25,66 @@ async function createDatabase(): Promise<PGlite> {
   )`);
   return db;
 }
+
+test('podcast script guidance seeds missing entries without overriding owner settings', async t => {
+  const db = await createDatabase();
+  t.after(() => db.close());
+  await db.exec(`INSERT INTO athena_memories (id,kind,content,scope_type,scope_value,status,origin)
+    VALUES ('f7abf851-bbca-47dc-a1e6-32800c9d2a9c','instruction','Owner wording','feature','podcast-topic-opening','paused','manual')`);
+  await db.exec(podcastGuidance);
+  await db.exec(podcastGuidance);
+  const { rows } = await db.query<{ scope_value: string; status: string; content: string }>(
+    'SELECT scope_value,status,content FROM athena_memories ORDER BY scope_value');
+  assert.equal(rows.length, 9);
+  assert.deepEqual(rows.find(row => row.scope_value === 'podcast-topic-opening'),
+    { scope_value: 'podcast-topic-opening', status: 'paused', content: 'Owner wording' });
+  assert.ok(rows.every(row => row.content.trim().length > 0));
+});
+
+test('Design recovery guidance preserves existing settings and does not duplicate seeds', async t => {
+  const db = await createDatabase();
+  t.after(() => db.close());
+  await db.exec(`INSERT INTO athena_memories (id,kind,content,scope_type,scope_value,status,origin)
+    VALUES ('f7abf851-bbca-47dc-a1e6-32800c9d2a9c','instruction','Owner wording','feature','design-spec-safety','paused','manual')`);
+  await db.exec(designGuidance);
+  await db.exec(designGuidance);
+  const { rows } = await db.query<{ scope_value: string; status: string; content: string }>(
+    'SELECT scope_value,status,content FROM athena_memories ORDER BY scope_value');
+  assert.equal(rows.length, 14);
+  assert.deepEqual(rows.find(row => row.scope_value === 'design-spec-safety'),
+    { scope_value: 'design-spec-safety', status: 'paused', content: 'Owner wording' });
+  assert.ok(rows.every(row => row.content.trim().length > 0));
+});
+
+test('routing guidance seeds all settings without changing existing or paused settings', async t => {
+  const db = await createDatabase();
+  t.after(() => db.close());
+  await db.exec(`INSERT INTO athena_memories (id, kind, content, scope_type, scope_value, status, origin)
+    VALUES ('f7abf851-bbca-47dc-a1e6-32800c9d2a9c','instruction','Owner wording','feature','routing-authorises-edit','paused','manual')`);
+  await db.exec(routingGuidance);
+  await db.exec(routingGuidance);
+  const { rows } = await db.query<{ scope_value: string; status: string; content: string }>(
+    `SELECT scope_value, status, content FROM athena_memories ORDER BY scope_value`);
+  assert.deepEqual(rows.map(row => row.scope_value), ROUTING_PROMPTS.map(item => item.id).sort());
+  assert.deepEqual(rows.find(row => row.scope_value === 'routing-authorises-edit'),
+    { scope_value: 'routing-authorises-edit', status: 'paused', content: 'Owner wording' });
+  assert.ok(rows.every(row => row.content.trim().length > 0));
+});
+
+test('dialogue guidance seeds every runtime prompt without overriding custom or paused settings', async t => {
+  const db = await createDatabase();
+  t.after(() => db.close());
+  await db.exec(`INSERT INTO athena_memories (id,kind,content,scope_type,scope_value,status,origin)
+    VALUES ('f7abf851-bbca-47dc-a1e6-32800c9d2a9c','instruction','Owner wording','feature','dialogue-mode-deliver','paused','manual')`);
+  await db.exec(dialogueGuidance);
+  await db.exec(dialogueGuidance);
+  const { rows } = await db.query<{ scope_value: string; status: string; content: string }>(
+    'SELECT scope_value,status,content FROM athena_memories ORDER BY scope_value');
+  assert.deepEqual(rows.map(row => row.scope_value), DIALOGUE_PROMPTS.map(item => item.id).sort());
+  assert.deepEqual(rows.find(row => row.scope_value === 'dialogue-mode-deliver'),
+    { scope_value: 'dialogue-mode-deliver', status: 'paused', content: 'Owner wording' });
+  assert.ok(rows.every(row => row.content.trim().length > 0));
+});
 
 test('Script edit guidance seeds only missing settings and never reactivates a paused reviewer', async t => {
   const db = await createDatabase();

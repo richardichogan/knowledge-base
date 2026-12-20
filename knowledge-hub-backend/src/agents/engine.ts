@@ -15,17 +15,18 @@ import { hostname } from 'node:os';
 import type { Pool, PoolClient } from 'pg';
 import { env } from '../config/env.js';
 import { ConflictError, KnowledgeHubError, NotFoundError, ValidationError } from '../types/errors.js';
-import { appendAssistantMessage } from '../ai/chatSessionStore.js';
 import { currentTurnTraceId } from '../ai/turnTrace.js';
-import { getSpecialist, type Prerequisite } from './registry.js';
+import { getSpecialist, listSpecialists, type Prerequisite } from './registry.js';
 import { withAiWorkflow } from '../ai/aiWorkflow.js';
 import { withAgentAttempt } from './attempt.js';
 import { AGENT_HEARTBEAT_MS, AGENT_LEASE_MS, AGENT_MAX_ATTEMPTS, AGENT_PROTOCOL_VERSION, contentSignature } from './workforce/contracts.js';
 import { claimConfiguredAssignment, recoverConfiguredAssignments, runConfiguredAssignment } from './workforce/dispatcher.js';
 import { deliverAssignmentNotices } from './workforce/notices.js';
+import { deliverAgentJobNotices } from './jobNotices.js';
+import { transaction } from '../db/transaction.js';
 import { assignTaskAgent, recordTaskAgentActivity } from '../work/taskAgentActivity.js';
 import { syncTaskToTimeline, type Task } from '../services/taskRecords.js';
-import { checkAgentLoop } from '../goals/loopBreaker.js';
+import { assertAgentRetryPause, checkAgentLoop, resolveCompletedAgentRetries, type LoopPause } from '../goals/loopBreaker.js';
 import { failureReason } from '../utils/failureReason.js';
 
 export type AgentJobStatus = 'queued' | 'running' | 'done' | 'failed';
@@ -71,6 +72,7 @@ interface JobRow {
   started_at: Date | null; finished_at: Date | null;
   lease_owner: string | null; lease_until: Date | null; assignment_id: string | null;
   origin_message_id: string | null;
+  loop_retry_pause?: LoopPause | null;
 }
 
 const CONCURRENCY = 4;
@@ -225,7 +227,8 @@ export async function handOff(db: Pool, request: HandOffRequest): Promise<HandOf
   const loop = await checkAgentLoop(db, {
     specialist: specialist.id, specialistName: specialist.name, subjectType: specialist.subjectType, subjectId: subject.id, subjectTitle: subject.title,
   });
-  if (loop) {
+  const explicitRetry = loop && request.requestedBy === 'chat' && !request.once ? loop : null;
+  if (loop && !explicitRetry) {
     throw new ConflictError(loop.status === 'stopped'
       ? `${specialist.name} is stopped on ${subject.title || 'this'} after repeated failures. Resume it from Today first.`
       : `Paused after repeated failures. ${loop.question}`, 'AGENT_LOOP_PAUSED', { pause: loop.key });
@@ -290,6 +293,7 @@ export async function handOff(db: Pool, request: HandOffRequest): Promise<HandOf
       return { status: 'needs_confirmation', plan, message: `This replaces existing work. ${replaced.join(' ')}` };
     }
 
+    if (explicitRetry) await assertAgentRetryPause(client, explicitRetry);
     const pool = workerPool();
     let previous: string | null = null;
     for (const step of prerequisites) {
@@ -305,6 +309,8 @@ export async function handOff(db: Pool, request: HandOffRequest): Promise<HandOf
     created.push(await insertJob(client, {
       specialist: specialist.id, subjectType: specialist.subjectType, subject, input, dependsOn: previous, isStep: false, request, pool,
     }));
+    if (explicitRetry) await client.query('UPDATE agent_jobs SET loop_retry_pause=$2::jsonb WHERE id=$1',
+      [created[created.length - 1]!.id, JSON.stringify(explicitRetry)]);
     assignedTask = await assignTaskAgent(client, created[created.length - 1]!, specialist.name, input['proposalId']);
     await client.query('COMMIT');
   } catch (error) {
@@ -355,13 +361,21 @@ async function fill(): Promise<void> {
   const db = workerDb;
   if (!db || draining) return;
   try {
-    await recoverExpiredJobs(db);
+    await recoverExpiredJobs(db, workerPool());
     await recoverConfiguredAssignments(db, workerPool());
     try { await deliverAssignmentNotices(db, workerPool()); }
     catch (error) {
       console.error('[workforce] Chat notice delivery failed; pending events will be retried without stopping job execution:', error);
     }
-    await failBlockedJobs(db);
+    try { await deliverAgentJobNotices(db, workerPool()); }
+    catch (error) {
+      console.error('[agents] Chat notice delivery failed; pending notices will be retried:', error);
+    }
+    try { await resolveCompletedAgentRetries(db, workerPool()); }
+    catch (error) {
+      console.error('[agents] Successful retry pause could not be cleared; it will be retried:', error);
+    }
+    await failBlockedJobs(db, workerPool());
     while (running < CONCURRENCY && !shutdown.signal.aborted) {
       const row = await claim(db);
       const assignment = row ? null : await claimConfiguredAssignment(db, workerPool(), workerOwner, shutdown.signal);
@@ -404,51 +418,94 @@ async function claim(db: Pool): Promise<JobRow | null> {
   return rows[0];
 }
 
-async function recoverExpiredJobs(db: Pool): Promise<void> {
-  const failed = await db.query<JobRow>(
-    `UPDATE agent_jobs SET status='failed',finished_at=clock_timestamp(),updated_at=clock_timestamp(),
-      lease_owner=NULL,lease_until=NULL,error='It was interrupted too many times and stopped.'
-      WHERE worker_pool=$1 AND assignment_id IS NULL AND protocol_version<=$3 AND status='running'
-        AND (lease_until IS NULL OR lease_until<=clock_timestamp()) AND attempts>=$2
-        AND NOT (specialist='task-researcher' AND input ? 'researchFormattingCheckpoint')
-        AND NOT (specialist='chat-researcher' AND input ? 'researchCheckpoint')
-        AND NOT (specialist='document-compiler' AND input ? 'compileCheckpoint') RETURNING *`,
-    [workerPool(), AGENT_MAX_ATTEMPTS, AGENT_PROTOCOL_VERSION],
-  );
-  for (const row of failed.rows) {
-    await saveTaskJobOutcome(db, row);
-    await finish(db, row);
-  }
-  const recovered = await db.query<JobRow>(
-    `UPDATE agent_jobs SET status='queued',lease_owner=NULL,lease_until=NULL,updated_at=clock_timestamp()
-      WHERE worker_pool=$1 AND assignment_id IS NULL AND protocol_version<=$2 AND status='running'
-        AND (lease_until IS NULL OR lease_until<=clock_timestamp()) RETURNING *`,
-    [workerPool(), AGENT_PROTOCOL_VERSION],
-  );
-  for (const row of recovered.rows) {
-    await saveTaskJobOutcome(db, row);
-    emit(row);
+const RECOVERABLE_DESIGN_RECEIPT = `COALESCE((specialist='spec-writer' AND result->'designSaveReceipt'->>'kind'='spec')
+  OR (specialist='blueprint-designer' AND result->'designSaveReceipt'->>'kind'='blueprint'),false)`;
+const RECOVERABLE_PODCAST_RECEIPT = `COALESCE((specialist='podcast-script-writer' AND result ? 'podcastScriptReceipt')
+  OR (specialist='podcast-recording-teaser-writer' AND result ? 'podcastTeaserReceipt'),false)`;
+const RECOVERABLE_SAVED_RECEIPT = `(${RECOVERABLE_DESIGN_RECEIPT} OR ${RECOVERABLE_PODCAST_RECEIPT})`;
+
+async function recoverJobs(db: Pool, candidates: string[], sql: string, params: unknown[], terminal: boolean): Promise<void> {
+  for (const id of candidates) {
+    let row: JobRow | undefined;
+    try {
+      row = await transaction(db, async client => {
+        const result = await client.query<JobRow>(sql, [...params, id]);
+        const updated = result.rows[0];
+        if (updated) await taskJobOutcome(client, updated);
+        return updated;
+      });
+    } catch (error) {
+      console.error('[agents] Could not confirm job and task activity recovery; the worker will check again:', id, error);
+      continue;
+    }
+    if (row && terminal) await finish(db, row);
+    else if (row) emit(row);
   }
 }
 
+export async function recoverExpiredJobs(db: Pool, pool: string): Promise<void> {
+  const failed = await db.query<{ id: string }>(
+    `SELECT id FROM agent_jobs WHERE worker_pool=$1 AND assignment_id IS NULL AND protocol_version<=$3 AND status='running'
+      AND (lease_until IS NULL OR lease_until<=clock_timestamp()) AND attempts>=$2
+      AND NOT (specialist='task-researcher' AND input ? 'researchFormattingCheckpoint')
+      AND NOT (specialist='chat-researcher' AND input ? 'researchCheckpoint')
+      AND NOT (specialist='document-compiler' AND input ? 'compileCheckpoint')
+      AND NOT (attempts=$2 AND ${RECOVERABLE_SAVED_RECEIPT})
+      ORDER BY created_at,id`, [pool, AGENT_MAX_ATTEMPTS, AGENT_PROTOCOL_VERSION]);
+  await recoverJobs(db, failed.rows.map(row => row.id),
+    `UPDATE agent_jobs SET status='failed',finished_at=clock_timestamp(),updated_at=clock_timestamp(),
+      chat_notice_status=CASE WHEN requested_by='chat' AND conversation_id IS NOT NULL THEN 'pending' ELSE NULL END,
+      lease_owner=NULL,lease_until=NULL,error=CASE WHEN ${RECOVERABLE_DESIGN_RECEIPT}
+        THEN 'The Design work was saved, but follow-up was interrupted too many times. Review the saved work.'
+        WHEN ${RECOVERABLE_PODCAST_RECEIPT}
+        THEN 'A podcast save receipt exists, but follow-up was interrupted too many times. Review the saved work.'
+        ELSE 'It was interrupted too many times and stopped.' END
+      WHERE worker_pool=$1 AND assignment_id IS NULL AND protocol_version<=$3 AND status='running'
+        AND id=$4
+        AND (lease_until IS NULL OR lease_until<=clock_timestamp()) AND attempts>=$2
+        AND NOT (specialist='task-researcher' AND input ? 'researchFormattingCheckpoint')
+        AND NOT (specialist='chat-researcher' AND input ? 'researchCheckpoint')
+        AND NOT (specialist='document-compiler' AND input ? 'compileCheckpoint')
+        AND NOT (attempts=$2 AND ${RECOVERABLE_SAVED_RECEIPT}) RETURNING *`,
+    [pool, AGENT_MAX_ATTEMPTS, AGENT_PROTOCOL_VERSION], true);
+  const recovered = await db.query<{ id: string }>(
+    `SELECT id FROM agent_jobs WHERE worker_pool=$1 AND assignment_id IS NULL AND protocol_version<=$2 AND status='running'
+      AND (lease_until IS NULL OR lease_until<=clock_timestamp())
+      AND (attempts<$3 OR (specialist='task-researcher' AND input ? 'researchFormattingCheckpoint')
+        OR (specialist='chat-researcher' AND input ? 'researchCheckpoint')
+        OR (specialist='document-compiler' AND input ? 'compileCheckpoint')
+        OR (attempts=$3 AND ${RECOVERABLE_SAVED_RECEIPT}))
+      ORDER BY created_at,id`, [pool, AGENT_PROTOCOL_VERSION, AGENT_MAX_ATTEMPTS]);
+  await recoverJobs(db, recovered.rows.map(row => row.id),
+    `UPDATE agent_jobs SET status='queued',lease_owner=NULL,lease_until=NULL,updated_at=clock_timestamp()
+      WHERE worker_pool=$1 AND assignment_id IS NULL AND protocol_version<=$2 AND status='running'
+        AND id=$4
+        AND (attempts<$3 OR (specialist='task-researcher' AND input ? 'researchFormattingCheckpoint')
+          OR (specialist='chat-researcher' AND input ? 'researchCheckpoint')
+          OR (specialist='document-compiler' AND input ? 'compileCheckpoint')
+          OR (attempts=$3 AND ${RECOVERABLE_SAVED_RECEIPT}))
+        AND (lease_until IS NULL OR lease_until<=clock_timestamp()) RETURNING *`,
+    [pool, AGENT_PROTOCOL_VERSION, AGENT_MAX_ATTEMPTS], false);
+}
+
 /** Fails jobs whose prerequisite failed, so a handoff never waits forever. */
-async function failBlockedJobs(db: Pool): Promise<void> {
-  const { rows } = await db.query<JobRow & { blocker: string; blocker_error: string | null }>(
-    `UPDATE agent_jobs j SET status = 'failed', finished_at = NOW(), updated_at = NOW(), error = 'An earlier step did not finish.'
+export async function failBlockedJobs(db: Pool, pool: string): Promise<void> {
+  const names = Object.fromEntries(listSpecialists().map(specialist => [specialist.id, specialist.name]));
+  const { rows } = await db.query<{ id: string }>(
+    `SELECT j.id FROM agent_jobs j JOIN agent_jobs d ON d.id=j.depends_on
+      WHERE j.status='queued' AND d.status='failed' AND j.worker_pool=$1
+        AND j.assignment_id IS NULL AND d.assignment_id IS NULL AND j.protocol_version<=$2
+      ORDER BY j.created_at,j.id`, [pool, AGENT_PROTOCOL_VERSION]);
+  await recoverJobs(db, rows.map(row => row.id),
+    `UPDATE agent_jobs j SET status = 'failed', finished_at = NOW(), updated_at = NOW(),
+      error = TRIM('It could not start because ' || COALESCE($3::jsonb->>d.specialist, 'An earlier step')
+        || ' did not finish. ' || COALESCE(d.error, '')),
+       chat_notice_status=CASE WHEN j.requested_by='chat' AND j.conversation_id IS NOT NULL THEN 'pending' ELSE NULL END
        FROM agent_jobs d
       WHERE d.id = j.depends_on AND j.status = 'queued' AND d.status = 'failed' AND j.worker_pool = $1
-        AND j.assignment_id IS NULL AND d.assignment_id IS NULL AND j.protocol_version <= $2
-      RETURNING j.*, d.specialist AS blocker, d.error AS blocker_error`,
-    [workerPool(), AGENT_PROTOCOL_VERSION],
-  );
-  for (const row of rows) {
-    const name = getSpecialist(row.blocker)?.name ?? 'An earlier step';
-    const message = `It could not start because ${name} did not finish. ${row.blocker_error ?? ''}`.trim();
-    const { rows: updated } = await db.query<JobRow>(`UPDATE agent_jobs SET error = $2 WHERE id = $1 RETURNING *`, [row.id, message]);
-    const outcome = updated[0] ?? row;
-    await saveTaskJobOutcome(db, outcome);
-    await finish(db, outcome);
-  }
+        AND j.assignment_id IS NULL AND d.assignment_id IS NULL AND j.protocol_version <= $2 AND j.id=$4
+      RETURNING j.*`,
+    [pool, AGENT_PROTOCOL_VERSION, JSON.stringify(names)], true);
 }
 
 const RECORD_ATTEMPTS = 4;
@@ -463,15 +520,8 @@ async function taskJobOutcome(client: PoolClient, row: JobRow): Promise<void> {
         : summary || 'Work is queued to resume. No task status was changed.');
 }
 
-async function saveTaskJobOutcome(db: Pool, row: JobRow): Promise<void> {
-  if (row.subject_type !== 'task' || row.specialist === 'task-assistance-assessor') return;
-  const client = await db.connect();
-  try { await taskJobOutcome(client, row); }
-  finally { client.release(); }
-}
-
 /** Writes a job's outcome, retrying briefly so a database blip doesn't lose finished work. */
-async function record(db: Pool, sql: string, params: unknown[], beforeCommit?: (client: PoolClient) => Promise<void>): Promise<JobRow | undefined> {
+export async function record(db: Pool, sql: string, params: unknown[], beforeCommit?: (client: PoolClient) => Promise<void>): Promise<JobRow | undefined> {
   for (let attempt = 1; ; attempt += 1) {
     let client: PoolClient | undefined;
     let guardFailed = false;
@@ -482,7 +532,11 @@ async function record(db: Pool, sql: string, params: unknown[], beforeCommit?: (
       catch (error) { guardFailed = true; throw error; }
       const { rows } = await client.query<JobRow>(sql, params);
       const row = rows[0];
-      if (row) await taskJobOutcome(client, row);
+      if (!row) {
+        await client.query('ROLLBACK');
+        return undefined;
+      }
+      await taskJobOutcome(client, row);
       await client.query('COMMIT');
       return rows[0];
     } catch (error) {
@@ -503,7 +557,8 @@ export async function restartSavedJob(db: Pool, row: JobRow, owner: string, inpu
     await client.query('BEGIN');
     await guard?.(client);
     const updated = await client.query<JobRow>(
-      `UPDATE agent_jobs SET status='failed', error=$4, finished_at=NOW(), updated_at=NOW(), lease_until=NULL, lease_owner=NULL
+      `UPDATE agent_jobs SET status='failed', error=$4, finished_at=NOW(), updated_at=NOW(), lease_until=NULL, lease_owner=NULL,
+         chat_notice_status=CASE WHEN requested_by='chat' AND conversation_id IS NOT NULL THEN 'pending' ELSE NULL END
        WHERE id=$1 AND status='running' AND attempts=$2 AND lease_owner=$3 AND lease_until>clock_timestamp() RETURNING *`,
       [row.id, row.attempts, owner, 'The saved draft is retained in this job. A clean restart was queued separately under the current source exclusions.'],
     );
@@ -515,7 +570,10 @@ export async function restartSavedJob(db: Pool, row: JobRow, owner: string, inpu
       request: { specialist: row.specialist, subjectId: row.subject_id, requestedBy: row.requested_by, conversationId: row.conversation_id },
       pool: workerPool(),
     });
-    const linked = await client.query<JobRow>('UPDATE agent_jobs SET origin_message_id=$2 WHERE id=$1 RETURNING *', [restarted.id, row.origin_message_id]);
+    const linked = await client.query<JobRow>(
+      'UPDATE agent_jobs SET origin_message_id=$2,loop_retry_pause=$3::jsonb WHERE id=$1 RETURNING *',
+      [restarted.id, row.origin_message_id, updated.rows[0].loop_retry_pause == null ? null : JSON.stringify(updated.rows[0].loop_retry_pause)],
+    );
     await client.query('COMMIT');
     return { original: updated.rows[0], restarted: linked.rows[0]! };
   } catch (error) {
@@ -593,6 +651,8 @@ async function runJob(db: Pool, row: JobRow, owner: string): Promise<void> {
         const saved = await record(db,
           `UPDATE agent_jobs SET status = $5, result = $2, error = NULL,
               finished_at = CASE WHEN $5='done' THEN NOW() ELSE NULL END,
+              chat_notice_status = CASE WHEN $5='done' AND NOT is_step AND requested_by='chat' AND conversation_id IS NOT NULL
+                THEN 'pending' ELSE NULL END,
               updated_at = NOW(),lease_until=NULL,lease_owner=NULL
             WHERE id = $1 AND status = 'running' AND attempts = $3 AND lease_owner=$4 AND lease_until>clock_timestamp() RETURNING *`,
           [row.id, JSON.stringify({ data: outcome.data, summary: outcome.summary,
@@ -615,7 +675,12 @@ async function runJob(db: Pool, row: JobRow, owner: string): Promise<void> {
     const message = failureReason(error, 'The specialist hit an unexpected error');
     if (!(error instanceof KnowledgeHubError)) console.error(`[agents] ${row.specialist} job ${row.id} failed:`, error);
     const failed = await record(db,
-      `UPDATE agent_jobs SET status = 'failed', error = $2, finished_at = NOW(), updated_at = NOW(),lease_owner=NULL,lease_until=NULL
+      `UPDATE agent_jobs SET status = 'failed',
+        error = CASE WHEN ${RECOVERABLE_DESIGN_RECEIPT}
+          THEN 'The Design work was saved, but follow-up did not complete. ' || $2
+          WHEN ${RECOVERABLE_PODCAST_RECEIPT} THEN 'A podcast save receipt exists, but follow-up did not complete. ' || $2 ELSE $2 END,
+        finished_at = NOW(), updated_at = NOW(),lease_owner=NULL,lease_until=NULL,
+        chat_notice_status=CASE WHEN requested_by='chat' AND conversation_id IS NOT NULL THEN 'pending' ELSE NULL END
         WHERE id = $1 AND status = 'running' AND attempts = $3 AND lease_owner=$4 AND lease_until>clock_timestamp() RETURNING *`,
       [row.id, message, row.attempts, owner],
     );
@@ -626,19 +691,13 @@ async function runJob(db: Pool, row: JobRow, owner: string): Promise<void> {
 /** Publishes the outcome and, for the last job of a chat handoff, has Athena report back in that chat. */
 async function finish(db: Pool, row: JobRow): Promise<void> {
   const job = toJob(row);
-  if (row.conversation_id && row.requested_by === 'chat' && (!row.is_step || row.status === 'failed')) {
-    const data = row.result?.['data'];
-    const resultUrl = data && typeof data === 'object' && 'url' in data && typeof data.url === 'string' ? data.url : row.subject_url;
-    const title = job.subjectTitle.replaceAll('[', '').replaceAll(']', '');
-    const link = resultUrl ? `[${title || 'Open it'}](${resultUrl})` : title;
-    const text = row.status === 'done'
-      ? `${job.specialistName} has finished${link ? ` on ${link}` : ''}. ${job.summary ?? ''}`.trim()
-      : `${job.specialistName} could not finish${link ? ` on ${link}` : ''}. ${row.error ?? ''}`.trim();
-    try {
-      await appendAssistantMessage(db, row.conversation_id, text);
-    } catch (error) {
-      console.error('[agents] Could not post the job outcome to the chat:', error);
-    }
+  try { await resolveCompletedAgentRetries(db, workerPool()); }
+  catch (error) {
+    console.error('[agents] Successful retry pause could not be cleared; it will be retried:', error);
+  }
+  try { await deliverAgentJobNotices(db, workerPool()); }
+  catch (error) {
+    console.error('[agents] Could not post the job outcome to the chat; delivery will be retried:', error);
   }
   if (row.status === 'failed') wakeWorker();
   agentJobEvents.emit('job', job);

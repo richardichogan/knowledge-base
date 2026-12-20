@@ -74,12 +74,13 @@ test('tool dispatch exposes current sources even in project-scoped chat', async 
   assert.ok(!calls[0]?.includes('project'));
   assert.deepEqual(await executeToolCall(db, 'inspect_discover_feed', '{}'), { error: 'Provide a public RSS/Atom feed, blog listing or YouTube channel URL.' });
   const { assembleMessages } = await import('../src/ai/contextBuilder.js');
+  const { chatCoreGuidance } = await import('./fixtures/chatCoreGuidance.js');
   const messages = await assembleMessages({
     staticContext: 'Alex works on IMAGINE',
     projectContext: 'Current Discover subscriptions: https://example.com/feed',
     projectReferences: [], activeProjectName: null, ragItems: [], ragQuery: '', memoryItems: [],
   }, [{ role: 'assistant', content: 'Discover is an IMAGINE onboarding collection' }],
-  'Suggest additional Discover feed URLs');
+  'Suggest additional Discover feed URLs', 'general', undefined, '', chatCoreGuidance());
   assert.ok(messages[0]?.content.includes(DISCOVER_APP_GUIDANCE), 'App definition and correction rules are system instructions, above bad previous replies');
   assert.ok(messages[0]?.content.includes('https://example.com/feed'), 'Live configured URLs are visible in the assembled prompt');
 });

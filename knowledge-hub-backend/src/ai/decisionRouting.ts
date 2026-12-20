@@ -1,13 +1,15 @@
 import { env } from '../config/env.js';
+import { getDb } from '../db/db.js';
+import type { Pool } from 'pg';
 import type { ChatPageContext, ConversationMessage } from '../types/aiContext.js';
 import { deferredTurnTraceRecorder } from './turnTrace.js';
 import { continuesConversation } from './dialoguePolicy.js';
+import { ROUTING_PROMPTS, type RoutingPromptId } from './promptGuidance/routing.js';
 
 const ROUTING_METRICS = { historyMessages: 4, percentScale: 100 };
 
 /**
- * Microsoft Decision-1.1 routes each turn: it decides whether the user has authorised an edit,
- * whether that edit replaces the whole open note, long work and topic changes.
+ * Microsoft Decision-1.1 predicts edit intent, long work and topic changes.
  * Capability family scores are recorded for review only.
  */
 const ROUTING_VERSION = 'decision-1.1-v6';
@@ -22,22 +24,22 @@ const MESSAGE_CHARS = 1_500;
 const HISTORY_CHARS = 500;
 
 export const ROUTING_FAMILIES = {
-  knowledge: 'Search or read saved notes, records, tags and their relationships',
-  library: 'Search uploaded library documents such as PDFs, decks and specs',
-  past_chats: 'Search or read earlier Athena conversations',
-  diagrams: 'Find, read, create or change diagrams',
-  tasks: 'Read or change Plan tasks, work items, progress reviews or deliverables',
-  calendar: 'Read today\'s schedule, meetings or email',
-  discover: 'Discover feeds, sources, watchlists, articles and digests',
-  web: 'Fetch a web page or search the internet',
-  note_edit: 'Change the open note or canvas, or create a new note draft or spark',
-  design: 'Design packages, use cases, specifications, build specs or readiness',
-  podcast: 'Podcast scripts, campaigns or episode material',
-  publishing: 'Publishing feeds, scheduled jobs or automation',
-  memory: 'Save or forget a standing instruction or preference',
-  handoff: 'Hand the job to a background specialist agent instead of doing it inside this chat answer: combining, consolidating or reviewing many documents, deep multi-source research, or long writing that cannot be finished within one answer; not needed for a quick lookup or a single short document',
-  decisions: 'Look up the decisions and assumptions recorded in the Decisions area; not needed when a decision is merely discussed or being drafted in the open note',
-} as const;
+  knowledge: 'routing-family-knowledge',
+  library: 'routing-family-library',
+  past_chats: 'routing-family-past-chats',
+  diagrams: 'routing-family-diagrams',
+  tasks: 'routing-family-tasks',
+  calendar: 'routing-family-calendar',
+  discover: 'routing-family-discover',
+  web: 'routing-family-web',
+  note_edit: 'routing-family-note-edit',
+  design: 'routing-family-design',
+  podcast: 'routing-family-podcast',
+  publishing: 'routing-family-publishing',
+  memory: 'routing-family-memory',
+  handoff: 'routing-family-handoff',
+  decisions: 'routing-family-decisions',
+} as const satisfies Record<string, RoutingPromptId>;
 export type RoutingFamily = keyof typeof ROUTING_FAMILIES;
 
 const FAMILY_RULES: Array<[RoutingFamily, RegExp]> = [
@@ -65,6 +67,7 @@ export function toolFamily(name: string): RoutingFamily | undefined {
 }
 
 interface RoutingInput {
+  db?: Pool;
   userMessage: string;
   history: ConversationMessage[];
   pageContext?: ChatPageContext | undefined;
@@ -83,7 +86,7 @@ export interface RoutingPrediction {
   workstreamId?: string | undefined;
   workstreamName?: string | undefined;
   editorialExchange?: boolean;
-  /** True only when Decision-1.1 answered; edit permissions then come from it rather than wording rules. */
+  /** True only when Decision-1.1 returned all valid edit-intent scores. */
   decided: boolean;
   /** The latest message, read with the conversation, explicitly asks for or approves a change to saved content. */
   authorisesEdit: boolean;
@@ -143,69 +146,83 @@ function routingState(input: RoutingInput): string {
   });
 }
 
-function routingQuestions(): Record<string, unknown> {
+type RoutingGuidance = Record<RoutingPromptId, string>;
+
+async function loadRoutingGuidance(db: Pool): Promise<RoutingGuidance | undefined> {
+  const ids = ROUTING_PROMPTS.map(item => item.id);
+  const { rows } = await db.query<{ scope_value: RoutingPromptId; content: string }>(
+    `SELECT scope_value, content FROM athena_memories
+     WHERE kind='instruction' AND status='active' AND scope_type='feature' AND scope_value=ANY($1::text[])
+     ORDER BY created_at, id`, [ids]);
+  const guidance = new Map<RoutingPromptId, string>();
+  for (const row of rows) guidance.set(row.scope_value, [guidance.get(row.scope_value), row.content].filter(Boolean).join('\n'));
+  if (ids.some(id => !guidance.get(id)?.trim())) return undefined;
+  return Object.fromEntries(ids.map(id => [id, guidance.get(id)!.trim()])) as RoutingGuidance;
+}
+
+function routingQuestions(guidance: RoutingGuidance): Record<string, unknown> {
   const questions: Record<string, unknown> = {};
-  for (const [family, description] of Object.entries(ROUTING_FAMILIES)) {
+  for (const [family, id] of Object.entries(ROUTING_FAMILIES)) {
     questions[`needs_${family}`] = {
       type: 'noul',
-      instructions: `To answer or act on the latest user message, does the assistant need this capability: ${description}?`,
+      instructions: guidance[id],
     };
   }
   questions['authorises_edit'] = {
     type: 'noul',
-    instructions: 'Does the latest user message, read with the recent conversation, authorise creating or changing saved content?',
-    criteria: { true: 'Explicitly asks for, or approves, a save, edit, creation or deletion', false: 'Discussion, a question, opinion or review only' },
+    instructions: guidance['routing-authorises-edit'],
+    criteria: { true: guidance['routing-authorises-edit-true'], false: guidance['routing-authorises-edit-false'] },
   };
   questions['replaces_whole_note'] = {
     type: 'noul',
-    instructions: 'Read with the recent conversation, does the latest user message ask for or approve replacing the whole text of the open item, for example rewriting it from start to finish or putting a draft from this chat in place of its content?',
-    criteria: { true: 'The whole open item is to be rewritten, replaced or swapped for a new draft', false: 'Only part of it changes, nothing changes, or the draft is wanted in the chat only' },
+    instructions: guidance['routing-replaces-whole-note'],
+    criteria: { true: guidance['routing-replaces-whole-note-true'], false: guidance['routing-replaces-whole-note-false'] },
   };
   questions['long_task'] = {
     type: 'noul',
-    instructions: 'Will doing what the latest user message asks take the assistant more than about 20 seconds, so it is better done as a background task while the chat carries on?',
+    instructions: guidance['routing-long-task'],
     criteria: {
-      true: 'Several edits across a long note or document, reading or comparing several documents, research, restructuring, or long writing',
-      false: 'A greeting, a quick question, a short answer, a single small edit or a lookup',
+      true: guidance['routing-long-task-true'],
+      false: guidance['routing-long-task-false'],
     },
   };
   questions['turn_mode'] = {
     type: 'choice',
-    instructions: 'What kind of turn is the latest user message?',
+    instructions: guidance['routing-turn-mode'],
     criteria: {
-      answer: 'Asks a question to be answered',
-      explore: 'Thinking aloud or asking for an opinion',
-      deliver: 'Asks for a result to be produced or changed',
-      correction: 'Corrects the assistant',
-      follow_up: 'Answers the assistant\'s previous question',
+      answer: guidance['routing-mode-answer'],
+      explore: guidance['routing-mode-explore'],
+      deliver: guidance['routing-mode-deliver'],
+      correction: guidance['routing-mode-correction'],
+      follow_up: guidance['routing-mode-follow-up'],
     },
   };
   questions['topic_shift'] = {
     type: 'noul',
-    instructions: 'Does the latest user message start a different subject or task from the recent conversation, rather than continuing, correcting, or returning to it?',
+    instructions: guidance['routing-topic-shift'],
     criteria: {
-      true: 'The current request clearly introduces a different subject or task; prior material is not its default scope',
-      false: 'A follow-up, correction, clarification, explicit reference back, or an uncertain change of subject',
+      true: guidance['routing-topic-shift-true'],
+      false: guidance['routing-topic-shift-false'],
     },
   };
   questions['editorial_exchange'] = {
     type: 'noul',
-    instructions: 'Is the user developing, challenging or revisiting an argument for a public audience, including an implicit editorial follow-up? Judge the exchange, not the persona. Exclude ordinary lookups, operations and formatting.',
+    instructions: guidance['routing-editorial-exchange'],
   };
   questions['page_unrelated'] = {
     type: 'noul',
-    instructions: 'Is the open item clearly unrelated to the latest request and its recent conversation, so its contents are not needed for this turn?',
+    instructions: guidance['routing-page-unrelated'],
     criteria: {
-      true: 'The current request clearly concerns something else, and neither the request nor its follow-up refers to the open item.',
-      false: 'The open item is relevant, might be a referent such as "this" or "it", or relevance is uncertain.',
+      true: guidance['routing-page-unrelated-true'],
+      false: guidance['routing-page-unrelated-false'],
     },
   };
   questions['workstream_unrelated'] = {
     type: 'noul',
-    instructions: 'Is the assigned workstream clearly unrelated to the latest request and its recent conversation, so its background is not needed for this turn?',
+    instructions: guidance['routing-workstream-unrelated'],
     criteria: {
-      true: 'The current request clearly concerns something else, and neither the request nor its follow-up refers to the workstream.',
-      false: 'The workstream is relevant, might be a referent such as "this" or "it", or relevance is uncertain.',
+      true: guidance['routing-workstream-unrelated-true'],
+      false: guidance['routing-workstream-unrelated-false'],
     },
   };
   return questions;
@@ -213,11 +230,11 @@ function routingQuestions(): Record<string, unknown> {
 
 interface DecisionAnswer { noul?: number; choice?: string; confidence?: number }
 
-export function topicShiftInstruction(score: unknown, message = ''): string {
+export function topicShiftInstruction(score: unknown, message: string, instruction: string): string {
   // A status check or a return to the brief is not a new topic just because the task changed.
   if (typeof score === 'number' && score < HIGH_CONFIDENCE_THRESHOLD && continuesConversation(message)) return '';
   return typeof score === 'number' && Number.isFinite(score) && score >= TOPIC_SHIFT_THRESHOLD && score <= 1
-    ? 'Decision-1.1 identified a new topic. Earlier conversation is outside the active context for this turn. Answer the latest request on its own terms; do not inherit an earlier task, deliverable, source selection or framing. Retrieve earlier exchanges with the past-chat tools only when the user explicitly refers back to them. The saved conversation has not been deleted.'
+    ? instruction
     : '';
 }
 
@@ -226,8 +243,8 @@ export function activeTopicHistory(history: ConversationMessage[], topicShift: s
 }
 
 /**
- * Starts routing alongside context preparation. The result is recorded in the turn trace and decides
- * edit permission; a topic-change decision starts a fresh active context without deleting saved messages.
+ * Starts routing alongside context preparation. The result is recorded in the turn trace;
+ * a topic-change decision starts a fresh active context without deleting saved messages.
  */
 export async function startDecisionRouting(input: RoutingInput): Promise<RoutingPrediction> {
   const endpoint = env.DECISION1_ENDPOINT;
@@ -236,10 +253,17 @@ export async function startDecisionRouting(input: RoutingInput): Promise<Routing
   const record = deferredTurnTraceRecorder();
   const startedAt = Date.now();
   try {
+    const guidance = await loadRoutingGuidance(input.db ?? getDb());
+    if (!guidance) {
+      console.warn('[routing] Decision-1.1 guidance is incomplete; routing is undecided.');
+      await record?.('routing.decision', { version: ROUTING_VERSION, status: 'error', latencyMs: Date.now() - startedAt,
+        reason: 'Routing guidance is incomplete.' });
+      return UNDECIDED;
+    }
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'api-key': apiKey },
-      body: JSON.stringify({ model: env.DECISION1_DEPLOYMENT, state: routingState(input), questions: routingQuestions() }),
+      body: JSON.stringify({ model: env.DECISION1_DEPLOYMENT, state: routingState(input), questions: routingQuestions(guidance) }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     const body = await response.json().catch(() => null) as { model?: string; answers?: Record<string, DecisionAnswer>; usage?: unknown; error?: { message?: string } } | null;
@@ -256,19 +280,22 @@ export async function startDecisionRouting(input: RoutingInput): Promise<Routing
     const mode = body.answers['turn_mode'];
     const editorial = body.answers['editorial_exchange']?.noul;
     const topicShift = body.answers['topic_shift']?.noul;
-    const boundary = input.history.length ? topicShiftInstruction(topicShift, input.userMessage) : '';
+    const boundary = input.history.length ? topicShiftInstruction(topicShift, input.userMessage, guidance['routing-topic-shift-context']) : '';
     const pageScore = body.answers['page_unrelated']?.noul;
     const pageUnrelated = input.pageContext !== undefined && typeof pageScore === 'number'
       && Number.isFinite(pageScore) && pageScore >= HIGH_CONFIDENCE_THRESHOLD && pageScore <= 1;
     const workstreamScore = body.answers['workstream_unrelated']?.noul;
     const workstreamUnrelated = input.workstream !== undefined && typeof workstreamScore === 'number'
       && Number.isFinite(workstreamScore) && workstreamScore >= HIGH_CONFIDENCE_THRESHOLD && workstreamScore <= 1;
-    const score = (key: string): number => {
+    const score = (key: string): number | undefined => {
       const value = body.answers?.[key]?.noul;
-      return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+      return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1 ? value : undefined;
     };
     const authorisesEdit = score('authorises_edit');
     const replacesWholeNote = score('replaces_whole_note');
+    const noteEdit = score('needs_note_edit');
+    const decided = authorisesEdit !== undefined && replacesWholeNote !== undefined && noteEdit !== undefined;
+    if (!decided) console.warn('[routing] Decision-1.1 returned incomplete or invalid edit scores; edit routing is undecided.');
     await record?.('routing.decision', {
       version: ROUTING_VERSION, model: body.model ?? env.DECISION1_DEPLOYMENT, status: 'ok', latencyMs: Date.now() - startedAt, threshold: PREDICT_THRESHOLD,
       topicShiftThreshold: TOPIC_SHIFT_THRESHOLD, topicChanged: !!boundary,
@@ -280,10 +307,10 @@ export async function startDecisionRouting(input: RoutingInput): Promise<Routing
         && topicShift >= HIGH_CONFIDENCE_THRESHOLD && topicShift <= 1,
       confidentTopicContinuity: input.history.length > 0 && typeof topicShift === 'number' && Number.isFinite(topicShift)
         && topicShift >= 0 && topicShift <= 1 && 1 - topicShift >= HIGH_CONFIDENCE_THRESHOLD,
-      pageUnrelated, workstreamUnrelated, decided: true,
-      authorisesEdit: authorisesEdit >= PREDICT_THRESHOLD,
-      noteEdit: (families['note_edit'] ?? 0) >= PREDICT_THRESHOLD,
-      replacesWholeNote: authorisesEdit >= PREDICT_THRESHOLD && replacesWholeNote >= PREDICT_THRESHOLD,
+      pageUnrelated, workstreamUnrelated, decided,
+      authorisesEdit: decided && authorisesEdit >= PREDICT_THRESHOLD,
+      noteEdit: decided && noteEdit >= PREDICT_THRESHOLD,
+      replacesWholeNote: decided && authorisesEdit >= PREDICT_THRESHOLD && replacesWholeNote >= PREDICT_THRESHOLD,
       ...(typeof editorial === 'number' && Number.isFinite(editorial) && { editorialExchange: editorial >= PREDICT_THRESHOLD }),
       ...(input.workstream ? { workstreamId: input.workstream.id, workstreamName: input.workstream.name } : {}) };
   } catch (error) {

@@ -8,6 +8,8 @@ import { DESIGNS_PROMPTS } from './promptGuidance/designs.js';
 import { WORK_PROMPTS } from './promptGuidance/work.js';
 import { OPERATIONS_PROMPTS } from './promptGuidance/operations.js';
 import { WEB_PROMPTS } from './promptGuidance/web.js';
+import { ROUTING_PROMPTS } from './promptGuidance/routing.js';
+import { DIALOGUE_PROMPTS } from './promptGuidance/dialogue.js';
 
 // Every entry's wording lives only in its feature guidance, seeded by migration (173-182, 201 and later); there is no built-in copy.
 export const OPERATIONAL_GUIDANCE = [
@@ -92,6 +94,8 @@ export const OPERATIONAL_GUIDANCE = [
   ...WORK_PROMPTS,
   ...OPERATIONS_PROMPTS,
   ...WEB_PROMPTS,
+  ...ROUTING_PROMPTS,
+  ...DIALOGUE_PROMPTS,
 ] as const;
 
 export type OperationalGuidanceId = (typeof OPERATIONAL_GUIDANCE)[number]['id'];

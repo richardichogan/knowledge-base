@@ -523,6 +523,10 @@ test('specialist polling cannot overlap a pending claim, and shutdown waits for 
   let started!: () => void;
   const waiting = new Promise<void>(resolve => { started = resolve; });
   let claims = 0;
+  t.mock.method(db, 'connect', async () => ({
+    query: async () => ({ rows: [], rowCount: 0, command: '' }),
+    release: () => {},
+  }));
   t.mock.method(db, 'query', async (sql: string) => {
     if (sql.includes("SET status = 'running', started_at")) { claims++; started(); await gate; }
     return { rows: [], rowCount: 0 };

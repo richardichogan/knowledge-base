@@ -46,9 +46,12 @@ registerSpecialist({
     return { revision: input.revision };
   },
   run: async context => {
-    await prepareRecordingTeaser(context);
+    const result = await prepareRecordingTeaser(context);
     return { data: { noteId: context.subjectId, url: `/think?episode=${encodeURIComponent(context.subjectId)}&tab=campaign` },
-      summary: 'The recording teaser is saved in Campaign. Independent image/post review is queued; approve it once when ready to schedule.' };
+      summary: result.changed ? 'This job saved a recording teaser, but the campaign changed afterwards. The current version was preserved; review it in Campaign.'
+        : result.review === 'pending' ? 'The recording teaser is saved in Campaign. Independent image/post review is queued; approve it once when ready to schedule.'
+          : result.review === 'pass' ? 'The recording teaser is saved in Campaign and passed independent review; approve it when ready to schedule.'
+            : 'The recording teaser is saved in Campaign, but independent review is not confirmed. Check its review status before scheduling.' };
   },
 });
 
@@ -120,11 +123,13 @@ registerSpecialist({
     return !!episode.scriptIntro || episode.scriptCards.length > 0;
   },
   run: async ({ db, subjectId, input, progress, signal, jobId, attempt }) => {
-    const episode = await draftScript(db, subjectId, input, { progress, signal, jobId, attempt });
-    progress('Script saved to the episode');
+    const { episode, recoveredChanged } = await draftScript(db, subjectId, input, { progress, signal, jobId, attempt });
+    progress(recoveredChanged ? 'The saved episode changed later; preserving its current version' : 'Script saved to the episode');
     return {
       data: { noteId: episode.noteId, url: `/think?episode=${encodeURIComponent(episode.noteId)}&tab=script`, revision: episode.revision },
-      summary: 'The intro and topic cards are saved, including the light synopsis style pass.',
+      summary: recoveredChanged
+        ? 'This job saved the script, but the episode changed afterwards. The current version was preserved; review it in Script.'
+        : 'The intro and topic cards are saved, including the light synopsis style pass.',
     };
   },
 });

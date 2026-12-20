@@ -99,7 +99,7 @@ export async function getStagedDailyInsightsImport(db: Pool, id: string): Promis
   } : null;
 }
 
-export async function deleteStagedDailyInsightsImport(db: Pool, id: string): Promise<void> {
+export async function deleteStagedDailyInsightsImport(db: Pick<Pool, 'query'>, id: string): Promise<void> {
   await db.query('DELETE FROM daily_insights_import_staging WHERE id=$1', [id]);
 }
 

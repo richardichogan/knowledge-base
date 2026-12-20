@@ -1,11 +1,17 @@
 import { readFileSync } from 'node:fs';
+import type { TestContext } from 'node:test';
+import type { Pool } from 'pg';
 import type { ChatGuidance } from '../../src/ai/contextBuilder.js';
 
 // Read the shipped seeds as fixture data, without executing migration SQL.
-const seeds = ['221_chat_core_prompt_guidance.sql', '223_editorial_rewrites_and_headlines.sql', '224_chat_delivery.sql']
+const seeds = ['212_chat_recovery_guidance.sql', '221_chat_core_prompt_guidance.sql', '223_editorial_rewrites_and_headlines.sql', '224_chat_delivery.sql']
   .map(file => readFileSync(new URL(`../../src/db/migrations/${file}`, import.meta.url), 'utf8')).join('\n');
+const dialogueSeeds = readFileSync(new URL('../../src/db/migrations/248_dialogue_prompt_guidance.sql', import.meta.url), 'utf8');
 export const chatCoreSeeds = new Map([...seeds.matchAll(/\$prompt\$([\s\S]*?)\$prompt\$, 'feature', '([^']+)', 'active'/g)]
   .map(match => [match[2]!, match[1]!]));
+for (const match of dialogueSeeds.matchAll(/\('([^']+)', \$prompt\$([\s\S]*?)\$prompt\$\)/g)) {
+  chatCoreSeeds.set(match[1]!, match[2]!);
+}
 
 /** Shipped chat guidance for assembleMessages/buildAiContext. */
 export function chatCoreGuidance(): ChatGuidance {
@@ -17,7 +23,32 @@ export function chatCoreGuidance(): ChatGuidance {
  * so the caller's own query mock handles everything else.
  */
 export function chatCoreGuidanceRows(sql: string, values?: readonly unknown[]): { rows: Array<{ scope_value: string; content: string }> } | undefined {
-  if (!sql.includes('FROM athena_memories') || !sql.includes("scope_type='feature'")) return undefined;
+  if (!sql.includes('FROM athena_memories') || !/\bscope_type\s*=\s*'feature'/.test(sql)) return undefined;
   const ids = Array.isArray(values?.[0]) ? values[0] as string[] : [String(values?.[0])];
-  return { rows: [...new Set(ids)].filter(id => chatCoreSeeds.has(id)).map(id => ({ scope_value: id, content: chatCoreSeeds.get(id)! })) };
+  const rows = [...new Set(ids)].filter(id => chatCoreSeeds.has(id)).map(id => ({ scope_value: id, content: chatCoreSeeds.get(id)! }));
+  return rows.length > 0 ? { rows } : undefined;
+}
+
+/** Combines shipped guidance with test rows; explicit test guidance overrides its seed. */
+export function mockChatQuery(
+  tracker: TestContext['mock'],
+  db: Pool,
+  handler: (sql: string, values?: unknown[]) => Promise<{ rows: unknown[] }>,
+) {
+  return tracker.method(db, 'query', async (sql: string, values?: unknown[]) => {
+    const seeded = chatCoreGuidanceRows(sql, values);
+    const result = await handler(sql, values);
+    if (!seeded) return result;
+    const guidance = new Map(seeded.rows.map(row => [row.scope_value, row]));
+    const otherRows: unknown[] = [];
+    for (const row of result.rows) {
+      if (row !== null && typeof row === 'object' && 'scope_value' in row && typeof row.scope_value === 'string'
+        && 'content' in row && typeof row.content === 'string') {
+        guidance.set(row.scope_value, { scope_value: row.scope_value, content: row.content });
+      } else {
+        otherRows.push(row);
+      }
+    }
+    return { ...result, rows: [...guidance.values(), ...otherRows] };
+  });
 }

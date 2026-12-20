@@ -4,6 +4,7 @@ import { Pool } from 'pg';
 import { handleConversationTurn } from '../src/ai/conversationService.js';
 import type { LlmToolDefinition } from '../src/ai/foundryClient.js';
 import { mockFoundry } from './fixtures/mockFoundry.js';
+import { mockChatQuery } from './fixtures/chatCoreGuidance.js';
 import { emptyContextUsed } from '../src/ai/contextUsage.js';
 import { readKnowledgeRecord, type ReadArgs, type ReadContext } from '../src/services/knowledge/reader.js';
 import { KNOWLEDGE_FAMILIES } from '../src/ai/knowledge/manifest.js';
@@ -236,7 +237,7 @@ test('READ-10 outputs return the latest version by default and history only when
 
 test('CTX-05 read-only mode withholds write tools but keeps read_knowledge_record', async () => {
   const db = new Pool();
-  const query = mock.method(db, 'query', async () => ({ rows: [] }));
+  const query = mockChatQuery(mock, db, async () => ({ rows: [] }));
   let available: LlmToolDefinition[] = [];
   const completion = mockFoundry(mock, 'chatWithTools', async (_model, _messages, tools) => {
     available = tools;

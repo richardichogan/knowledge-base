@@ -1,6 +1,7 @@
 import { ownerName } from '../config/ownerProfile.js';
 import { coHostList } from '../podcasts/podcastHosts.js';
 import { buildDialogueTurnPrompt } from './dialoguePolicy.js';
+import { DIALOGUE_PROMPTS } from './promptGuidance/dialogue.js';
 export { isSmallTalk } from './dialoguePolicy.js';
 import { isKnowledgeOrchestrationEnabled } from './knowledge/budgets.js';
 import { CONFLICT_AUTHORITY_PROMPT } from './knowledge/evidenceAuthority.js';
@@ -60,15 +61,18 @@ const assistantIdentity = (guidance: ChatGuidance): string => [
 ].join('\n');
 
 /** The user's editable chat direction (feature guidance), keyed by prompt id; a missing entry is simply absent. */
-export type ChatGuidance = Partial<Record<ChatPromptId, string>>;
+export type ChatGuidanceId = ChatPromptId | (typeof DIALOGUE_PROMPTS)[number]['id'];
+export type ChatGuidance = Partial<Record<ChatGuidanceId, string>>;
 
 /**
  * Reads the active chat guidance in one query. A read failure never blocks a reply: the prompt is then built from
  * its code-owned parts only.
  */
-export async function loadChatGuidance(db?: Pool, ids: readonly ChatPromptId[] = CHAT_PROMPTS.map((p) => p.id)): Promise<ChatGuidance> {
+export async function loadChatGuidance(
+  db?: Pool, ids: readonly ChatGuidanceId[] = [...CHAT_PROMPTS.map((p) => p.id), ...DIALOGUE_PROMPTS.map((p) => p.id)],
+): Promise<ChatGuidance> {
   try {
-    const { rows } = await (db ?? getDb()).query<{ scope_value: ChatPromptId; content: string }>(
+    const { rows } = await (db ?? getDb()).query<{ scope_value: ChatGuidanceId; content: string }>(
       `SELECT scope_value, content FROM athena_memories
         WHERE kind='instruction' AND status='active' AND scope_type='feature' AND scope_value = ANY($1::text[])
         ORDER BY created_at, id`, [[...new Set(ids)]]);
@@ -1016,7 +1020,7 @@ export async function assembleMessages(
   return [
     { role: 'system', content: systemPrompt },
     ...shortenOldLongReplies(history),
-    { role: 'system', content: buildDialogueTurnPrompt(history, userMessage, undefined, persona) },
+    { role: 'system', content: buildDialogueTurnPrompt(history, userMessage, undefined, persona, guidance) },
     { role: 'user', content: userMessageWithContext },
   ];
 }

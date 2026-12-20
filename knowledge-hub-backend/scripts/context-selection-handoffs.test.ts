@@ -38,12 +38,13 @@ test('a clean restart atomically retains the saved draft and creates a separate 
       input jsonb, status text DEFAULT 'queued', progress jsonb DEFAULT '[]', result jsonb, error text,
       depends_on uuid, is_step boolean, conversation_id text, requested_by text, worker_pool text,
       protocol_version integer, origin_trace_id uuid, origin_message_id bigint, attempts integer DEFAULT 0,
-      lease_owner uuid, lease_until timestamptz, finished_at timestamptz, updated_at timestamptz DEFAULT now()
+      lease_owner uuid, lease_until timestamptz, finished_at timestamptz, updated_at timestamptz DEFAULT now(),
+      chat_notice_status text, loop_retry_pause jsonb
     );
-    INSERT INTO agent_jobs (id,specialist,subject_type,subject_id,subject_title,subject_url,input,status,result,is_step,conversation_id,requested_by,attempts,lease_owner,lease_until,origin_message_id)
+    INSERT INTO agent_jobs (id,specialist,subject_type,subject_id,subject_title,subject_url,input,status,result,is_step,conversation_id,requested_by,attempts,lease_owner,lease_until,origin_message_id,loop_retry_pause)
     VALUES ('00000000-0000-0000-0000-000000000001','blog-writer','blog-source','discover:source','Title','/discover',
       '{"length":"short","blogCheckpoint":{"draft":"saved"}}','running','{"data":{"draft":"saved"}}',false,'chat','chat',1,
-      '00000000-0000-0000-0000-000000000002',now()+interval '1 hour',42);`);
+      '00000000-0000-0000-0000-000000000002',now()+interval '1 hour',42,'{"key":"agent:blog-writer:blog-source:discover:source"}');`);
     const row = (await db.query('SELECT * FROM agent_jobs')).rows[0]!;
     const pool = { connect: async () => ({ query: db.query.bind(db), release: () => {} }) } as unknown as Pool;
     const owner = '00000000-0000-0000-0000-000000000002';
@@ -52,8 +53,10 @@ test('a clean restart atomically retains the saved draft and creates a separate 
     const result = await restartSavedJob(pool, row as never, owner, { length: 'short' });
     assert.notEqual(result.original.id, result.restarted.id);
     assert.deepEqual(result.original.result, { data: { draft: 'saved' } });
+    assert.equal((await db.query<{ chat_notice_status: string }>('SELECT chat_notice_status FROM agent_jobs WHERE id=$1', [result.original.id])).rows[0]?.chat_notice_status, 'pending');
     assert.deepEqual(result.restarted.input, { length: 'short' });
     assert.equal(String(result.restarted.origin_message_id), '42');
+    assert.deepEqual(result.restarted.loop_retry_pause, { key: 'agent:blog-writer:blog-source:discover:source' });
     assert.equal(result.restarted.status, 'queued');
   } finally { await db.close(); }
 });

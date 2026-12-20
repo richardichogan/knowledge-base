@@ -193,7 +193,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   })).rows[0];
   const routingWorkstream = sessionScope?.id && sessionScope.name ? { id: sessionScope.id, name: sessionScope.name } : undefined;
   const routingPrediction = startDecisionRouting({
-    userMessage: message, history: modelHistory, pageContext: routingPageExcluded ? undefined : pageContext, persona, workstream: routingWorkstream, onLongTask: hooks.promoteToBackground,
+    db, userMessage: message, history: modelHistory, pageContext: routingPageExcluded ? undefined : pageContext, persona, workstream: routingWorkstream, onLongTask: hooks.promoteToBackground,
   });
 
   // The spreadsheet calculator requires the Responses API only when files were actually loaded.

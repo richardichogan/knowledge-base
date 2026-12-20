@@ -274,9 +274,10 @@ test('TASK-ASSIST-10: queue, recovery and live task activity share the same inte
   const engine = await readFile(new URL('../src/agents/engine.ts', import.meta.url), 'utf8');
   const store = await readFile(new URL('../../knowledge-hub-web/src/services/agentJobStore.ts', import.meta.url), 'utf8');
   assert.match(engine, /assignedTask = await assignTaskAgent[\s\S]*?await client\.query\('COMMIT'\)/);
-  assert.match(engine, /for \(const row of recovered\.rows\) \{\s*await saveTaskJobOutcome/);
-  assert.match(engine, /for \(const row of failed\.rows\) \{\s*await saveTaskJobOutcome/);
-  assert.match(engine, /await saveTaskJobOutcome\(db, outcome\);\s*await finish\(db, outcome\)/);
+  assert.match(engine, /await recoverJobs\(db, failed\.rows\.map\(row => row\.id\),/);
+  assert.match(engine, /await recoverJobs\(db, recovered\.rows\.map\(row => row\.id\),/);
+  assert.match(engine, /if \(updated\) await taskJobOutcome\(client, updated\)/);
+  assert.match(engine, /async function recoverJobs[\s\S]*?if \(updated\) await taskJobOutcome\(client, updated\)[\s\S]*?if \(row && terminal\) await finish\(db, row\)/);
   assert.match(store, /athena-task-job-updated/);
   assert.match(store, /'task-assistance', 'task-notes'/);
 });

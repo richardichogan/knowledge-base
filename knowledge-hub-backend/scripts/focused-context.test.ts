@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { mockFoundry } from './fixtures/mockFoundry.js';
-import { chatCoreGuidance, chatCoreGuidanceRows } from './fixtures/chatCoreGuidance.js';
+import { chatCoreGuidance, chatCoreGuidanceRows, mockChatQuery } from './fixtures/chatCoreGuidance.js';
 import { Pool } from 'pg';
 import { PGlite } from '@electric-sql/pglite';
 import { buildAiContext, assembleMessages } from '../src/ai/contextBuilder.js';
@@ -58,7 +58,7 @@ for (const outcome of ['reviewed', 'author failed', 'critic rejected', 'unrelate
   const db = new Pool();
   t.after(() => db.end());
   const queries: string[] = [];
-  t.mock.method(db, 'query', async (sql: string) => { queries.push(sql); return { rows: [] }; });
+  mockChatQuery(t.mock, db, async (sql: string) => { queries.push(sql); return { rows: [] }; });
   const idea = 'Teams should name an owner for every recurring task.';
   const copy = 'Give recurring work a named owner.';
   const writer = t.mock.method(getFoundryClient('content-draft-author'), 'chatBulk', async () => {
@@ -113,7 +113,7 @@ const chatRouting = { topicShift: '', confidentTopicShift: false, confidentTopic
 test('a status question about a rejected note edit reports the failed attempt without retrying it', async t => {
   const db = new Pool();
   t.after(() => db.end());
-  t.mock.method(db, 'query', async () => ({ rows: [] }));
+  mockChatQuery(t.mock, db, async () => ({ rows: [] }));
   const model = mockFoundry(t.mock, 'chatWithToolsStream', async () => assert.fail('Status check must not start another edit'));
   const history = [
     { role: 'user' as const, content: 'Rewrite my newsletter.' },
@@ -136,11 +136,11 @@ for (const format of ['blog post', 'newsletter'] as const) test(`a new ${format}
   const db = new Pool();
   t.after(() => db.end());
   const queries: string[] = [];
-  t.mock.method(db, 'query', async (sql: string, args: unknown[] = []) => {
+  mockChatQuery(t.mock, db, async (sql: string, args: unknown[] = []) => {
     queries.push(sql);
     return chatCoreGuidanceRows(sql, args) ?? { rows: [] };
   });
-  t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+  mockChatQuery(t.mock, getDb(), async () => ({ rows: [] }));
   let rounds = 0;
   const results: unknown[] = [];
   mockFoundry(t.mock, 'chatWithToolsStream', async (_model, _messages, tools) => {
@@ -168,8 +168,8 @@ for (const format of ['blog post', 'newsletter'] as const) test(`a new ${format}
 test('a newsletter idea stays in chat without commissioning a writer or reviewing the conversation as copy', async t => {
   const db = new Pool();
   t.after(() => db.end());
-  t.mock.method(db, 'query', async () => ({ rows: [] }));
-  t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+  mockChatQuery(t.mock, db, async () => ({ rows: [] }));
+  mockChatQuery(t.mock, getDb(), async () => ({ rows: [] }));
   const writer = t.mock.method(getFoundryClient('content-draft-author'), 'chatBulk', async () => assert.fail('unexpected draft'));
   const critic = t.mock.method(getFoundryClient('discover-editorial'), 'chat', async () => assert.fail('unexpected review'));
   const answer = 'Your examples challenge the idea that everyone needs a whole suite, not the existence of large apps.';
@@ -191,8 +191,8 @@ test('a newsletter idea stays in chat without commissioning a writer or reviewin
 test('a read-only Iris comparison goes to research readiness, not the chat copy repair loop', async t => {
   const db = new Pool();
   t.after(() => db.end());
-  t.mock.method(db, 'query', async () => ({ rows: [] }));
-  t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+  mockChatQuery(t.mock, db, async () => ({ rows: [] }));
+  mockChatQuery(t.mock, getDb(), async () => ({ rows: [] }));
   const report = '# Research\n\n## Findings\n\nA single-purpose tool can save editing time.';
   const author = mockFoundry(t.mock, 'chatWithTools', async (_model, _messages, tools) => {
     assert.ok(tools.some(tool => tool.function.name === 'search_library'));
@@ -214,8 +214,8 @@ for (const scope of ['discussion', 'explicit source'] as const) test(`a provisio
   const db = new Pool();
   t.after(() => db.end());
   const queries: string[] = [];
-  t.mock.method(db, 'query', async (sql: string) => { queries.push(sql); return { rows: [] }; });
-  t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+  mockChatQuery(t.mock, db, async (sql: string) => { queries.push(sql); return { rows: [] }; });
+  mockChatQuery(t.mock, getDb(), async () => ({ rows: [] }));
   const idea = 'I built a tool to replace a larger editor.';
   const correction = 'The point is time saved, not cost. I have no figures yet.';
   const history = [
@@ -281,7 +281,7 @@ for (const scope of ['discussion', 'explicit source'] as const) test(`a provisio
 for (const outcome of ['answer', 'corrected', 'repeated'] as const) test(`a question about a video is not a commission, even if the model tries to draft (${outcome})`, async t => {
   const db = new Pool();
   t.after(() => db.end());
-  t.mock.method(db, 'query', async (sql: string) => ({
+  mockChatQuery(t.mock, db, async (sql: string) => ({
     rows: sql.includes('SELECT scope_value, content FROM athena_memories') ? [{ scope_value: 'chat-tool-recovery', content: 'Recovery fixture' }] : [],
   }));
   const writer = t.mock.method(getFoundryClient('content-draft-author'), 'chatBulk', async () => assert.fail('not commissioned'));
@@ -318,7 +318,7 @@ for (const outcome of ['answer', 'corrected', 'repeated'] as const) test(`a ques
 test('a descriptive question keeps publication status readable but cannot load or invoke publication', async t => {
   const db = new Pool();
   t.after(() => db.end());
-  t.mock.method(db, 'query', async () => ({ rows: [] }));
+  mockChatQuery(t.mock, db, async () => ({ rows: [] }));
   const dispatched: string[] = [];
   const answer = 'The button sends the open blog post to the blog service.';
   let round = 0;
@@ -343,7 +343,7 @@ test('blog delivery rejects another note or a missing destination status before 
   const db = new Pool();
   t.after(() => db.end());
   const beforeNoteEdit = t.mock.fn(async () => true);
-  const query = t.mock.method(db, 'query', async () => ({ rows: [] }));
+  const query = mockChatQuery(t.mock, db, async () => ({ rows: [] }));
   for (const args of [{ noteId: otherSession, status: 'published' }, { noteId: outputId }]) {
     const result = await executeToolCall(db, 'publish_blog_note', JSON.stringify(args), undefined, { noteId: outputId, beforeNoteEdit });
     assert.equal(failedToolResult(result), true);
@@ -357,7 +357,7 @@ for (const changed of [false, true]) test(`chat continues an actual paged Output
   t.after(() => db.end());
   const offsets: number[] = [];
   const first = 'a'.repeat(12_000);
-  t.mock.method(db, 'query', async (sql: string, args: unknown[]) => {
+  mockChatQuery(t.mock, db, async (sql: string, args: unknown[] = []) => {
     if (!sql.includes('substring(v.content')) return { rows: [] };
     const offset = Number(args[2]);
     offsets.push(offset);
@@ -395,7 +395,7 @@ for (const changed of [false, true]) test(`chat continues an actual paged Output
 test('an Output version without a receipt rolls back the new title and does not record attribution', async t => {
   const db = new Pool();
   t.after(() => db.end());
-  const ledger = t.mock.method(db, 'query', async () => ({ rows: [] }));
+  const ledger = mockChatQuery(t.mock, db, async () => ({ rows: [] }));
   const statements: string[] = [];
   const release = t.mock.fn();
   t.mock.method(db, 'connect', async () => ({
@@ -418,7 +418,7 @@ test('Output creation and version conflicts require a committed receipt before a
   t.after(() => db.end());
   const events: string[] = [];
   let create = false;
-  t.mock.method(db, 'query', async (sql: string) => {
+  mockChatQuery(t.mock, db, async (sql: string) => {
     events.push(sql.includes('INSERT INTO ai_authored_content') ? 'attributed' : 'unexpected');
     return { rows: [] };
   });
@@ -457,8 +457,8 @@ test('Output creation and version conflicts require a committed receipt before a
 test('a dropped save receipt ends the entire tool batch without retrying or reporting success', async t => {
   const db = new Pool();
   t.after(() => db.end());
-  t.mock.method(db, 'query', async () => ({ rows: [] }));
-  t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+  mockChatQuery(t.mock, db, async () => ({ rows: [] }));
+  mockChatQuery(t.mock, getDb(), async () => ({ rows: [] }));
   t.mock.method(getFoundryClient('discover-editorial'), 'chat', async () => JSON.stringify({ pass: true, findings: [] }));
   const connect = t.mock.method(db, 'connect', async () => { throw new Error('driver diagnostic after dispatch'); });
   const call = { name: 'save_output', arguments: JSON.stringify({ title: 'Example', content: 'Short example.' }) };
@@ -480,8 +480,8 @@ const missingTextRequest = 'please re-write for BSky/Twitter supporting the tele
 test('a reply asking for input the piece needs is delivered instead of being forced into invented copy', async t => {
   const db = new Pool();
   t.after(() => db.end());
-  t.mock.method(db, 'query', async () => ({ rows: [] }));
-  t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+  mockChatQuery(t.mock, db, async () => ({ rows: [] }));
+  mockChatQuery(t.mock, getDb(), async () => ({ rows: [] }));
   const review = t.mock.method(getFoundryClient('discover-editorial'), 'chat', async () => JSON.stringify({
     pass: false, findings: ['It asks a clarifying question instead of delivering the rewrite.'], requestsMissingInput: true,
   }));
@@ -498,7 +498,7 @@ test('a reply asking for input the piece needs is delivered instead of being for
 test('a truthful report that a requested capability is unavailable is delivered, and one padded with substitutes is repaired', async t => {
   const db = new Pool();
   t.after(() => db.end());
-  t.mock.method(db, 'query', async () => ({ rows: [] }));
+  mockChatQuery(t.mock, db, async () => ({ rows: [] }));
   t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
   const honest = 'I can’t create images in this chat, so I haven’t made the title or end image.';
   const padded = `${honest} Here is a prompt you could use instead: a sunrise over a runway.`;
@@ -537,8 +537,8 @@ test('a truthful report that a requested capability is unavailable is delivered,
 test('a reply that misses the exact word count the user set is rewritten to that length', async t => {
   const db = new Pool();
   t.after(() => db.end());
-  t.mock.method(db, 'query', async (sql: unknown) => ({
-    rows: typeof sql === 'string' && sql.includes('scope_value = ANY') ? [{ scope_value: 'chat-repair-writing', content: 'REPAIR' }] : [],
+  mockChatQuery(t.mock, db, async (sql: string) => ({
+    rows: sql.includes('scope_value = ANY') ? [{ scope_value: 'chat-repair-writing', content: 'REPAIR' }] : [],
   }));
   t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
   t.mock.method(getFoundryClient('discover-editorial'), 'chat', async () => JSON.stringify({ pass: true, findings: [], requestsMissingInput: false, reportsLimitation: false }));
@@ -658,10 +658,13 @@ test('a reply still being corrected at the last round is rewritten, not turned i
   const db = new Pool();
   t.after(() => db.end());
   const wrapUp = 'WRAP-UP: say what you completed and what is left.';
-  t.mock.method(db, 'query', async (sql: unknown) => ({
-    rows: typeof sql === 'string' && sql.includes('scope_value = ANY') ? [{ scope_value: 'chat-wrap-up', content: wrapUp }] : [],
+  mockChatQuery(t.mock, db, async (sql: string, values?: unknown[]) => ({
+    rows: [
+      ...(chatCoreGuidanceRows(sql, values)?.rows ?? []),
+      ...(sql.includes('scope_value = ANY') ? [{ scope_value: 'chat-wrap-up', content: wrapUp }] : []),
+    ],
   }));
-  t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+  mockChatQuery(t.mock, getDb(), async () => ({ rows: [] }));
   t.mock.method(getFoundryClient('discover-editorial'), 'chat', async () => JSON.stringify({
     pass: false, findings: ['The post needs a clearer call to action.'], requestsMissingInput: false,
   }));
@@ -906,7 +909,7 @@ test('ordinary text streams, but a split claim or internal diagnostic cannot fin
 test('an unsupported live claim gets a single tools-disabled correction without streaming a false success', async t => {
   const db = new Pool();
   t.after(() => db.end());
-  t.mock.method(db, 'query', async (sql: string) => ({
+  mockChatQuery(t.mock, db, async (sql: string) => ({
     rows: sql.includes('SELECT scope_value, content FROM athena_memories') ? [{ scope_value: 'chat-tool-recovery', content: 'Recovery fixture' }] : [],
   }));
   const live: string[] = [];
@@ -932,7 +935,7 @@ test('an unsupported live claim gets a single tools-disabled correction without 
 test('an episode turn whose permitted tools exclude the podcast readers still answers', async t => {
   const db = new Pool();
   t.after(() => db.end());
-  t.mock.method(db, 'query', async () => ({ rows: [] }));
+  mockChatQuery(t.mock, db, async () => ({ rows: [] }));
   const answer = 'Start with the pilot results, then the open questions.';
   mockFoundry(t.mock, 'chatWithTools', async (_model, _messages, tools) => {
     assert.doesNotMatch(JSON.stringify(tools), /read_podcast_script|read_podcast_campaign|update_podcast_script/);
@@ -946,7 +949,7 @@ test('an episode turn whose permitted tools exclude the podcast readers still an
 test('small talk cannot announce an unsupported action through speech or the saved answer', async t => {
   const db = new Pool();
   t.after(() => db.end());
-  t.mock.method(db, 'query', async () => ({ rows: [] }));
+  mockChatQuery(t.mock, db, async () => ({ rows: [] }));
   const live: string[] = [];
   const used = emptyContextUsed();
   mockFoundry(t.mock, 'chatWithToolsStream', async (_model, _messages, tools, _max, _choice, _ms, onDelta) => {
@@ -964,7 +967,7 @@ test('small talk cannot announce an unsupported action through speech or the sav
 test('a reviewed draft she commissioned unprompted is reported as saved, not as undelivered', async t => {
   const db = new Pool();
   t.after(() => db.end());
-  t.mock.method(db, 'query', async () => ({ rows: [] }));
+  mockChatQuery(t.mock, db, async () => ({ rows: [] }));
   t.mock.method(db, 'connect', async () => ({ release() {}, query: async (sql: string) => ({
     rows: sql.includes('INSERT INTO chat_outputs') ? [{ id: outputId }] : sql.includes('INSERT INTO chat_output_versions') ? [{ version: 1 }] : [],
   }) }));
@@ -1001,7 +1004,7 @@ for (const access of ['available', 'missing', 'excluded'] as const) test(`a name
   const original = 'In the pilot we measured waiting time, not cost savings.';
   const copy = 'Our pilot measured waiting time. It tells us nothing about cost savings.';
   let lookups = 0;
-  t.mock.method(db, 'query', async (sql: string, values: unknown[] = []) => {
+  mockChatQuery(t.mock, db, async (sql: string, values: unknown[] = []) => {
     if (access === 'excluded' && sql.includes('SELECT excluded_sources')) {
       return { rows: [{ excluded_sources: [{ id: `chat-scope:${otherSession}`, kind: 'chat', title: 'Pilot' }] }] };
     }
@@ -1015,7 +1018,7 @@ for (const access of ['available', 'missing', 'excluded'] as const) test(`a name
     if (sql.includes("kind = 'profile'")) return { rows: [{ content: 'Pilot', status: 'active' }] };
     return chatCoreGuidanceRows(sql, values) ?? { rows: [] };
   });
-  t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+  mockChatQuery(t.mock, getDb(), async () => ({ rows: [] }));
   const writer = mockFoundry(t.mock, 'chatBulk', async messages => {
     assert.ok(messages.at(-1)?.content.includes(original));
     return copy;
@@ -1067,9 +1070,9 @@ for (const next of ['social', 'duplicate', 'identical', 'lost', 'research', 'amb
       }
       return chatCoreGuidanceRows(sql, args) ?? { rows: [], rowCount: 0 };
     };
-    t.mock.method(db, 'query', query);
+    mockChatQuery(t.mock, db, query);
     t.mock.method(db, 'connect', async () => ({ query, release() {} }));
-    t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+    mockChatQuery(t.mock, getDb(), async () => ({ rows: [] }));
     const fact = 'The pilot reduced waiting time by 15 percent over two weeks.';
     let writes = 0;
     mockFoundry(t.mock, 'chatBulk', async () => ++writes === 1 || next === 'identical' ? 'Our two-week pilot cut waiting by 15 percent.' : 'Waiting fell by 15 percent.',
@@ -1145,7 +1148,7 @@ for (const orchestration of ['true', 'false']) {
   for (const size of [13_000, 200_000]) test(`the model interprets an ambiguous in-view review without a forced action (${orchestration}, ${size})`, async () => {
     const db = new Pool();
     const reads: string[] = [];
-    const query = mock.method(db, 'query', async (sql: string) => { reads.push(sql); return { rows: [] }; });
+    const query = mockChatQuery(mock, db, async (sql: string) => { reads.push(sql); return { rows: [] }; });
     const original = process.env['KNOWLEDGE_ORCHESTRATION'];
     process.env['KNOWLEDGE_ORCHESTRATION'] = orchestration;
     let calls = 0;
@@ -1181,7 +1184,7 @@ for (const orchestration of ['true', 'false']) {
 
   for (const full of [false, true]) test(`a chosen ${full ? 'full review stays detailed' : 'concept reaction stays conversational'} (${orchestration})`, async () => {
     const db = new Pool();
-    const query = mock.method(db, 'query', async () => ({ rows: [] }));
+    const query = mockChatQuery(mock, db, async () => ({ rows: [] }));
     const original = process.env['KNOWLEDGE_ORCHESTRATION'];
     process.env['KNOWLEDGE_ORCHESTRATION'] = orchestration;
     const history = [{ role: 'assistant' as const, content: 'Do you want a quick reaction to the concept or a full review of the specification?' }];
@@ -1213,7 +1216,7 @@ for (const orchestration of ['true', 'false']) {
 for (const orchestration of ['true', 'false']) {
   test(`an explicit ordinary-note review respects audience instead of asking a stock depth question (${orchestration})`, async () => {
     const db = new Pool();
-    const query = mock.method(db, 'query', async () => ({ rows: [] }));
+    const query = mockChatQuery(mock, db, async () => ({ rows: [] }));
     const original = process.env['KNOWLEDGE_ORCHESTRATION'];
     process.env['KNOWLEDGE_ORCHESTRATION'] = orchestration;
     const completion = mockFoundry(mock, 'chatWithToolsStream', async (_model, messages, tools, _tokens, choice) => {
@@ -1240,7 +1243,7 @@ for (const orchestration of ['true', 'false']) {
 
   test(`exploratory chat is model-led without a keyword-triggered second generation (${orchestration})`, async () => {
     const db = new Pool();
-    const query = mock.method(db, 'query', async () => ({ rows: [] }));
+    const query = mockChatQuery(mock, db, async () => ({ rows: [] }));
     const original = process.env['KNOWLEDGE_ORCHESTRATION'];
     process.env['KNOWLEDGE_ORCHESTRATION'] = orchestration;
     let calls = 0;
@@ -1282,7 +1285,7 @@ for (const inView of [false, true]) test(`the actual chat reads a ${inView ? 'ch
   const content = JSON.stringify({ title: 'Full newsletter', contentJson: JSON.stringify([
     { type: 'paragraph', content: [{ type: 'text', text: body }] },
   ]) });
-  const query = mock.method(db, 'query', async (sql: string, values: unknown[] = []) => {
+  const query = mockChatQuery(mock, db, async (sql: string, values: unknown[] = []) => {
     if (sql.includes('document_reading_')) return pg.query(sql, values);
     if (sql.includes('SELECT id::text AS id FROM notes')) return { rows: [{ id }] };
     if (sql.includes('SELECT content, project_id')) return { rows: [{
@@ -1350,7 +1353,7 @@ for (const checkpointSources of [false, true]) test(`staged research checkpoint 
   const body = 'The saved source requires 90 days of retention.\n'.repeat(500).trimEnd();
   const content = JSON.stringify({ title: 'Retention specification',
     contentJson: JSON.stringify([{ type: 'paragraph', content: [{ type: 'text', text: body }] }]) });
-  const query = mock.method(db, 'query', async (sql: string, values: unknown[] = []) => {
+  const query = mockChatQuery(mock, db, async (sql: string, values: unknown[] = []) => {
     if (sql.includes('document_reading_')) return pg.query(sql, values);
     if (sql.includes('SELECT id::text AS id FROM notes')) return { rows: [{ id }] };
     if (sql.includes('SELECT content, project_id')) return { rows: [{
@@ -1407,7 +1410,7 @@ for (const missing of [false, true]) test(`actual diagram chat ${missing ? 'repo
     x: 0, y: 0, width: 100, height: 60, parentId: null, fill: '#fff', stroke: '#000',
     textColor: '#000', fontSize: 14, assetId: null,
   }] };
-  const query = mock.method(db, 'query', async (sql: string, values: unknown[] = []) => {
+  const query = mockChatQuery(mock, db, async (sql: string, values: unknown[] = []) => {
     if (sql.includes('document_reading_')) return pg.query(sql, values);
     if (sql.includes('FROM canvases c JOIN canvas_diagrams')) return { rows: missing ? [] : [{
       id, title: 'Release flow', project: null, description: null, revision: 7,
@@ -1479,7 +1482,7 @@ test('a failed whole-document read cannot restart its model attempts in the same
   const content = JSON.stringify({ title: 'Interrupted review', contentJson: JSON.stringify([
     { type: 'paragraph', content: [{ type: 'text', text: 'Requirement: retain source identity.\n'.repeat(8_000) }] },
   ]) });
-  const query = mock.method(db, 'query', async (sql: string, values: unknown[] = []) => {
+  const query = mockChatQuery(mock, db, async (sql: string, values: unknown[] = []) => {
     if (sql.includes('document_reading_')) return pg.query(sql, values);
     if (sql.includes('SELECT id::text AS id, source, source_id')) return { rows: [{ id: mirrorId, source: 'note', source_id: noteId }] };
     if (sql.includes('SELECT id::text AS id FROM notes')) return { rows: [{ id: noteId }] };
@@ -1539,7 +1542,7 @@ for (const scenario of [
     { type: 'heading', content: [{ type: 'entityMention', props: { entityType: 'project', entityId: 'imagine' } }] },
     { type: 'paragraph', content: [{ type: 'text', text: body }] },
   ]) });
-  const query = mock.method(db, 'query', async (sql: string) => {
+  const query = mockChatQuery(mock, db, async (sql: string) => {
     if (sql.includes('SELECT id::text AS id FROM notes')) return { rows: [{ id: noteId }] };
     if (sql.includes('SELECT content, project_id')) return { rows: [{
       content, project_id: null, created_at: new Date('2026-10-23'), updated_at: new Date('2026-10-23'), status: 'active',
@@ -1633,7 +1636,7 @@ test('self-identity is runtime context, not a forced knowledge search or open-no
 
 test('live chat explains first-party identity and filtered runtime capabilities without requiring retrieval', async () => {
   const db = new Pool();
-  const query = mock.method(db, 'query', async (sql: string, values?: unknown[]) => chatCoreGuidanceRows(sql, values) ?? { rows: [] });
+  const query = mockChatQuery(mock, db, async (sql: string, values?: unknown[]) => chatCoreGuidanceRows(sql, values) ?? { rows: [] });
   const flag = process.env['KNOWLEDGE_ORCHESTRATION'];
   process.env['KNOWLEDGE_ORCHESTRATION'] = 'true';
   let calls = 0;
@@ -1671,7 +1674,7 @@ test('live chat explains first-party identity and filtered runtime capabilities 
 test('Discover retries keep the actual user collection through prompt assembly, tool selection, dispatch and audit', async () => {
     const db = new Pool();
     const reads: string[] = [];
-    const query = mock.method(db, 'query', async (sql: string) => { reads.push(sql); return { rows: [] }; });
+    const query = mockChatQuery(mock, db, async (sql: string) => { reads.push(sql); return { rows: [] }; });
     const flag = process.env['KNOWLEDGE_ORCHESTRATION'];
     process.env['KNOWLEDGE_ORCHESTRATION'] = 'true';
     let calls = 0;
@@ -1741,7 +1744,7 @@ test('a mixed valid and invalid note-edit batch is rejected without leaving a pa
 
 test('ordinary requested note edits are delivered automatically and previews remain explicit', async () => {
   const db = new Pool();
-  const query = mock.method(db, 'query', async () => ({ rows: [{ revision: 0, content: { contentJson: JSON.stringify([
+  const query = mockChatQuery(mock, db, async () => ({ rows: [{ revision: 0, content: { contentJson: JSON.stringify([
     { type: 'heading', content: [{ text: 'Title' }] },
     { type: 'paragraph', content: [{ text: 'Existing wording.' }] },
   ]) } }] }));
@@ -1762,7 +1765,7 @@ test('ordinary requested note edits are delivered automatically and previews rem
 
 test('Script retries use the current reviewer setting and prior findings, never a default pass', async t => {
   let guidance = 'First custom review';
-  t.mock.method(getDb(), 'query', async (_sql: string, args: unknown[]) => ({
+  mockChatQuery(t.mock, getDb(), async (_sql: string, args: unknown[] = []) => ({
     rows: args[0] === 'script-edit-quality-reviewer' && guidance ? [{ content: guidance }] : [],
   }));
   const input: QualityReviewInput = { kind: 'spoken script', content: 'Revised opening.', request: 'Fix the opening.', history: [],
@@ -1795,9 +1798,9 @@ for (const outcome of ['corrected', 'unchanged', 'retargeted', 'rejected', 'unav
       if (sql.includes('SELECT id FROM projects WHERE id')) return { rows: [{ id: 'personal' }] };
       return chatCoreGuidanceRows(sql, args) ?? { rows: [] };
     };
-    t.mock.method(db, 'query', query);
+    mockChatQuery(t.mock, db, query);
     t.mock.method(db, 'connect', async () => ({ query, release() {} }));
-    t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+    mockChatQuery(t.mock, getDb(), async () => ({ rows: [] }));
     let reviews = 0;
     mockFoundry(t.mock, 'chat', async () => {
       reviews++;
@@ -1837,8 +1840,8 @@ for (const outcome of ['corrected', 'unchanged', 'retargeted', 'rejected', 'unav
 test('a briefing summary gets one follow-through opportunity only when the user actually asked to create tasks', async t => {
   const db = new Pool();
   t.after(() => db.end());
-  t.mock.method(db, 'query', async (sql: string, values?: unknown[]) => chatCoreGuidanceRows(sql, values) ?? { rows: [] });
-  t.mock.method(getDb(), 'query', async () => ({ rows: [] }));
+  mockChatQuery(t.mock, db, async (sql: string, values?: unknown[]) => chatCoreGuidanceRows(sql, values) ?? { rows: [] });
+  mockChatQuery(t.mock, getDb(), async () => ({ rows: [] }));
   let rounds = 0;
   mockFoundry(t.mock, 'chatWithTools', async () => {
     rounds++;
@@ -1866,13 +1869,13 @@ for (const repeat of [false, true]) test(`a rejected Script replacement is disca
     { id: 'opening', type: 'heading', props: { level: 2, scriptSection: true }, content: [{ type: 'text', text: 'Opening' }],
       children: [{ id: 'body', type: 'paragraph', content: [{ type: 'text', text: 'Original example.' }] }] },
   ]) };
-  t.mock.method(db, 'query', async (sql: string, args?: unknown[]) => {
+  mockChatQuery(t.mock, db, async (sql: string, args?: unknown[]) => {
     if (sql.includes('SELECT content, revision FROM notes')) return { rows: [{ revision: 7, content: note }] };
     if (args?.[0] === 'note-edit-consistency') return { rows: [{ content: 'Fixture consistency' }] };
     if (args?.[0] === 'content-quality-review-repair') return { rows: [{ content: 'Fixture repair {{findings}}' }] };
     return { rows: [] };
   });
-  t.mock.method(getDb(), 'query', async (_sql: string, args?: unknown[]) => ({
+  mockChatQuery(t.mock, getDb(), async (_sql: string, args?: unknown[]) => ({
     rows: args?.[0] === 'script-edit-quality-reviewer' ? [{ content: 'Fixture reviewer' }] : [],
   }));
   t.mock.method(getFoundryClient('note-edit-consistency'), 'chat', async () => JSON.stringify({ ready: true, reason: '' }));
@@ -1911,7 +1914,7 @@ test('Script calls share the measured length and stop retrying rejected rewrites
     { id: 'card', type: 'heading', props: { level: 2, scriptSection: true }, content: [{ type: 'text', text: 'Opening' }],
       children: [{ id: 'words', type: 'paragraph', content: [{ type: 'text', text: 'Original words.' }] }] },
   ]) };
-  t.mock.method(db, 'query', async (_sql: string, args?: unknown[]) => ({ rows: args?.[0] === 'note-edit-consistency'
+  mockChatQuery(t.mock, db, async (_sql: string, args?: unknown[]) => ({ rows: args?.[0] === 'note-edit-consistency'
     ? [{ content: 'Owner consistency setting' }] : [{ revision: 1, content }] }));
   const consistency = t.mock.method(getFoundryClient('note-edit-consistency'), 'chat', async () =>
     JSON.stringify({ ready: false, reason: 'Unresolved contradiction.' }));
@@ -1955,7 +1958,7 @@ test('an explicit editorial rewrite stays on its original note and never outrank
   assert.equal(retryNoteRequest([original, { ...failed, incompleteDraft: 'other' }], 'Try again.', outputId), undefined);
   const db = new Pool();
   t.after(() => db.end());
-  t.mock.method(db, 'query', async () => ({ rows: [{ content: { contentType: 'newsletter', contentJson: [] }, revision: 3 }] }));
+  mockChatQuery(t.mock, db, async () => ({ rows: [{ content: { contentType: 'newsletter', contentJson: [] }, revision: 3 }] }));
   const edits: NoteEditProposal[] = [];
   const result = await executeToolCall(db, 'propose_note_edit', JSON.stringify({
     edits: [{ action: 'replace_all', markdown: 'Revised text.', summary: 'Rewrite' }],
@@ -1998,7 +2001,7 @@ test('a complaint or accepted offer stands on the earlier whole-note request, an
   assert.equal(replacementSourceOf('A different article, written fresh without reference to anything shown earlier in this conversation.', [pasted, draft], request.content), undefined);
 });
 
-test('ordinary review and repair requests cannot be widened into whole-note rewrites', async () => {
+test('ordinary review and repair requests cannot be widened into whole-note rewrites', async t => {
   assert.equal(allowsFullNoteRewrite('Rewrite this note with the agreed synthetic data'), true);
   for (const request of ['Do not rewrite the script.', 'Rewrite the script opening.', 'Rewrite this section from scratch.', 'Turn the second paragraph into bullets.',
     'Rewrite this script conclusion.', 'Do not turn this script into an article.', 'No full script rewrite.', 'Rewrite this script but preserve its structure.']) {
@@ -2016,21 +2019,84 @@ test('ordinary review and repair requests cannot be widened into whole-note rewr
   }
   assert.equal(allowsStructuralNoteEdits('Rewrite this note from scratch.'), true);
   const db = new Pool();
+  t.after(() => db.end());
   const edits: NoteEditProposal[] = [];
-  try {
-    const result = await executeToolCall(db, 'propose_note_edit', JSON.stringify({ edits: [
-      { action: 'replace_all', markdown: '# Wi-Fi\nA whole new body', summary: 'Clean up' },
-    ] }), undefined, { noteId: outputId, noteEdits: edits, allowStructuralNoteEdits: false });
-    assert.match(JSON.stringify(result), /not permission to rewrite or reformat/);
-    assert.deepEqual(edits, []);
-  } finally { await db.end(); }
+  const result = await executeToolCall(db, 'propose_note_edit', JSON.stringify({ edits: [
+    { action: 'replace_all', markdown: '# Wi-Fi\nA whole new body', summary: 'Clean up' },
+  ] }), undefined, { noteId: outputId, noteEdits: edits, allowStructuralNoteEdits: false, allowFullNoteRewrite: false });
+  assert.equal((result as { code?: string }).code, 'NOTE_REWRITE_SCOPE');
+  assert.deepEqual(edits, []);
   assert.ok(checkEditsAgainstNote([{ action: 'replace_text', find: 'same', markdown: 'new', summary: 'Ambiguous' }],
     [{ type: 'paragraph', content: [{ text: 'same same' }] }]).length > 0);
 });
 
+test('an authorized whole-note proposal is validated without stale section constraints', async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  mockChatQuery(t.mock, db, async (_sql: string, args?: unknown[]) => ({ rows: args?.[0] === 'note-edit-consistency'
+    ? [{ content: 'Owner consistency setting' }]
+    : [{ revision: 1, content: { contentJson: JSON.stringify([{ type: 'paragraph', content: [{ text: 'Original text.' }] }]) } }] }));
+  t.mock.method(getFoundryClient('note-edit-consistency'), 'chat', async () => JSON.stringify({ ready: true, reason: '' }));
+  const edits: NoteEditProposal[] = [];
+  const result = await executeToolCall(db, 'propose_note_edit', JSON.stringify({ edits: [
+    { action: 'replace_all', markdown: '# Wi-Fi\nA whole new body', summary: 'Clean up' },
+  ] }), undefined, { noteId: outputId, noteEdits: edits, allowStructuralNoteEdits: true, allowFullNoteRewrite: true });
+  assert.equal((result as { proposed?: number }).proposed, 1);
+  assert.equal(edits[0]?.expectedRevision, 1);
+});
+
+test('the open-note edit tool remains available when the router misses an approved rewrite', async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  mockChatQuery(t.mock, db, async (sql: string, args?: unknown[]) => {
+    if (args?.[0] === 'note-edit-consistency') return { rows: [{ content: 'Owner consistency setting' }] };
+    if (sql.includes('SELECT content, revision FROM notes')) return { rows: [{ revision: 12, content: {
+      contentJson: JSON.stringify([{ type: 'paragraph', content: [{ text: 'Original text.' }] }]),
+    } }] };
+    return chatCoreGuidanceRows(sql, args) ?? { rows: [] };
+  });
+  t.mock.method(getFoundryClient('note-edit-consistency'), 'chat', async () => JSON.stringify({ ready: true, reason: '' }));
+  t.mock.method(getFoundryClient('discover-editorial'), 'chat', async () => JSON.stringify({ pass: true, findings: [] }));
+  mockFoundry(t.mock, 'chatWithToolsStream', async (_model, _messages, tools) => {
+    assert.ok(tools.some(tool => tool.function.name === 'propose_note_edit'));
+    return { content: null, finishReason: 'tool_calls', toolCalls: [{ id: 'edit', type: 'function' as const,
+      function: { name: 'propose_note_edit', arguments: JSON.stringify({ edits: [
+        { action: 'replace_all', markdown: 'Revised draft.', summary: 'Replace the note' },
+      ] }) } }] };
+  });
+  const noteEdits: NoteEditProposal[] = [];
+  await handleConversationTurn(db, [{ role: 'assistant', content: 'Here is the revised draft.' }],
+    'could you repalce my note with the above?', 'standard', 'general', sessionId,
+    { type: 'note', title: 'Draft', detail: 'Original text.' }, undefined, { noteId: outputId, noteEdits },
+    { routing: { ...chatRouting, decided: true }, allowedTools: ['propose_note_edit', 'read_note_layout'], onDelta() {}, onAudit() {} });
+  assert.equal(noteEdits[0]?.action, 'replace_all');
+  assert.equal(noteEdits[0]?.expectedRevision, 12);
+});
+
+test('discussion of an open note does not force an edit', async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  mockChatQuery(t.mock, db, async (sql: string, args?: unknown[]) => {
+    if (sql.includes('SELECT content, revision FROM notes')) return { rows: [{ revision: 12, content: {
+      contentJson: JSON.stringify([{ type: 'paragraph', content: [{ text: 'Original text.' }] }]),
+    } }] };
+    return chatCoreGuidanceRows(sql, args) ?? { rows: [] };
+  });
+  mockFoundry(t.mock, 'chatWithToolsStream', async (_model, _messages, tools, _tokens, choice) => {
+    assert.ok(tools.some(tool => tool.function.name === 'propose_note_edit'));
+    assert.notDeepEqual(choice, { type: 'function', function: { name: 'propose_note_edit' } });
+    return { content: 'The opening is clear.', finishReason: 'stop', toolCalls: [] };
+  });
+  const noteEdits: NoteEditProposal[] = [];
+  await handleConversationTurn(db, [], 'What do you think about the opening?', 'standard', 'general', sessionId,
+    { type: 'note', title: 'Draft', detail: 'Original text.' }, undefined, { noteId: outputId, noteEdits },
+    { routing: { ...chatRouting, decided: true }, allowedTools: ['propose_note_edit', 'read_note_layout'], onDelta() {}, onAudit() {} });
+  assert.deepEqual(noteEdits, []);
+});
+
 test('a repair after a formatting complaint uses exact edits instead of conversational mode or another rewrite', async () => {
   const db = new Pool();
-  const query = mock.method(db, 'query', async (sql: string) => ({ rows: sql.includes('SELECT content, revision FROM notes')
+  const query = mockChatQuery(mock, db, async (sql: string) => ({ rows: sql.includes('SELECT content, revision FROM notes')
     ? [{ revision: 12, content: { contentJson: JSON.stringify([
       { type: 'heading', content: [{ text: 'Guest guide' }] },
       { type: 'paragraph', content: [{ text: 'Tunr the lights on.' }] },
@@ -2079,7 +2145,7 @@ const typoEdit = (id: string, find: string, markdown: string) => ({ id, type: 'f
 
 test('a correctable rejection after a queued edit gets a forced corrected batch instead of ending the job unfinished', async () => {
   const db = new Pool();
-  const query = mock.method(db, 'query', async (sql: string) => ({ rows: sql.includes('SELECT content, revision FROM notes') ? [typoNote(12)] : [] }));
+  const query = mockChatQuery(mock, db, async (sql: string) => ({ rows: sql.includes('SELECT content, revision FROM notes') ? [typoNote(12)] : [] }));
   const review = mock.method(getFoundryClient('discover-editorial'), 'chat', async () => JSON.stringify({ pass: true, findings: [] }));
   let calls = 0;
   const completion = mockFoundry(mock, 'chatWithToolsStream', async (_model, _messages, _tools, _tokens, choice) => {
@@ -2106,7 +2172,7 @@ test('a rejection she cannot correct in the turn stops with the blocker instead 
   const db = new Pool();
   const noteEdits: NoteEditProposal[] = [];
   // Once an edit is queued, the saved note moves on, which only the user can resolve.
-  const query = mock.method(db, 'query', async (sql: string) => ({ rows: sql.includes('SELECT content, revision FROM notes')
+  const query = mockChatQuery(mock, db, async (sql: string) => ({ rows: sql.includes('SELECT content, revision FROM notes')
     ? [typoNote(noteEdits.length > 0 ? 13 : 12)] : [] }));
   let calls = 0;
   const completion = mockFoundry(mock, 'chatWithToolsStream', async () => {
@@ -2128,7 +2194,7 @@ test('a rejection she cannot correct in the turn stops with the blocker instead 
 
 test('time limit after RTR-style edit production preserves the preview without claiming completion or requesting a retry', async () => {
   const db = new Pool();
-  const query = mock.method(db, 'query', async (sql: string, args?: unknown[]) => ({ rows: args?.[0] === 'note-edit-consistency'
+  const query = mockChatQuery(mock, db, async (sql: string, args?: unknown[]) => ({ rows: args?.[0] === 'note-edit-consistency'
     ? [{ content: 'Fixture consistency setting' }] : sql.includes('SELECT content, revision FROM notes') ? [{
     revision: 0,
     content: { contentJson: JSON.stringify([{ type: 'paragraph', content: [{ text: 'Existing requirements' }] }]) },
@@ -2277,7 +2343,7 @@ test('a mismatched assessment stem and answer batch is rejected before the edito
     { type: 'paragraph', content: [{ text: '16. Which description explains the lifecycle?' }] },
     { type: 'paragraph', content: [{ text: 'A. Discover, operate and improve.' }] },
   ];
-  const query = mock.method(db, 'query', async (_sql: string, args?: unknown[]) => ({ rows: args?.[0] === 'note-edit-consistency'
+  const query = mockChatQuery(mock, db, async (_sql: string, args?: unknown[]) => ({ rows: args?.[0] === 'note-edit-consistency'
     ? [{ content: 'Fixture consistency setting' }] : [{ revision: 0, content: { contentJson: JSON.stringify(blocks) } }] }));
   const consistency = mock.method(getFoundryClient('note-edit-consistency'), 'chat', async (_model: unknown, messages: LlmMessage[]) => {
     assert.match(JSON.stringify(messages), /Which description explains the lifecycle/);
@@ -2298,7 +2364,7 @@ test('a mismatched assessment stem and answer batch is rejected before the edito
 test('ordinary and source-bound requests do not perform automatic knowledge, graph or past-chat searches', async () => {
   const db = new Pool();
   const reads: string[] = [];
-  const query = mock.method(db, 'query', async (sql: string) => {
+  const query = mockChatQuery(mock, db, async (sql: string) => {
     reads.push(sql);
     if (sql.includes("kind = 'profile'")) return { rows: [{
       content: 'Essential preferences: produce output first', status: 'active',
@@ -2347,7 +2413,7 @@ test('ordinary and source-bound requests do not perform automatic knowledge, gra
 test('the actual conversation sends an Outputs index, not bodies or the diary, while keeping read tools', async () => {
   const db = new Pool();
   const reads: string[] = [];
-  const query = mock.method(db, 'query', async (sql: string) => {
+  const query = mockChatQuery(mock, db, async (sql: string) => {
     reads.push(sql);
     if (sql.includes("kind = 'profile'")) return { rows: [{ content: 'Essential preferences', status: 'active' }] };
     if (sql.includes('FROM chat_outputs o')) {
@@ -2394,7 +2460,7 @@ test('the actual conversation sends an Outputs index, not bodies or the diary, w
 test('output bodies are read on demand in bounded pages, using the current version and chat ownership', async () => {
   const pg = new PGlite();
   const db = new Pool();
-  const query = mock.method(db, 'query', (sql: string, values?: unknown[]) => pg.query(sql, values));
+  const query = mockChatQuery(mock, db, (sql: string, values?: unknown[]) => pg.query(sql, values));
   try {
     await pg.exec(`CREATE TABLE chat_outputs (
       id uuid PRIMARY KEY, session_id uuid, title text, kind text, format text, updated_at timestamptz
@@ -2443,7 +2509,7 @@ test('output bodies are read on demand in bounded pages, using the current versi
 
 test('calendar access remains available on demand and read failures propagate', async () => {
   const db = new Pool();
-  const query = mock.method(db, 'query', async () => ({
+  const query = mockChatQuery(mock, db, async () => ({
     rows: [{ title: 'Design review', summary: 'Review the claims workflow', source_id: 'ibm-paste-fixture', published_at: new Date() }],
   }));
   try {
@@ -2451,7 +2517,7 @@ test('calendar access remains available on demand and read failures propagate', 
     assert.ok(typeof result === 'object' && result !== null && 'schedule' in result);
     assert.match(String(result.schedule), /Design review/);
     query.mock.restore();
-    const failed = mock.method(db, 'query', async () => { throw new Error('Diary unavailable'); });
+    const failed = mockChatQuery(mock, db, async () => { throw new Error('Diary unavailable'); });
     try { await assert.rejects(executeToolCall(db, 'get_today_schedule', '{}'), /Diary unavailable/); }
     finally { failed.mock.restore(); }
   } finally { query.mock.restore(); await db.end(); }
@@ -2524,7 +2590,7 @@ test('a project-scoped knowledge search still returns real matches from other pr
     id, source: 'note', source_id: id, title, summary: '', body: '', published_at: new Date('2026-10-19'),
     indexed_at: new Date('2026-10-19'), url: null, project_context: project, metadata: {}, tags: [],
   });
-  const query = mock.method(db, 'query', async (sql: string) => {
+  const query = mockChatQuery(mock, db, async (sql: string) => {
     if (!sql.includes('FROM content_items')) return { rows: [] };
     if (sql.includes('websearch_to_tsquery')) {
       return { rows: [note('lena-2', 'imagine', 'IMAGINE: Meeting with Lena Part 2'), note('fabrikam-1', 'fabrikam', 'Fabrikam: Microsoft Deep Dive')] };

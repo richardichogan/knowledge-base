@@ -62,6 +62,20 @@ ORDER BY e.created_at DESC;
 
 Signals that the user did not get what they asked for, even without negative feedback, include repeating the same request, a complaint followed by the same command, "start again", and a later chat asking for a fix to the same outcome. Turn each recurring pattern into a family that paraphrases the request shape; never copy private conversation text into fixtures.
 
+## Recovery proof coverage
+
+The `agent-workforce` regressions cover delivery of pending specialist notices, including rollback, fair retries after a conversation-specific failure, and no duplicate messages. Jobs completed by older workers retain their prior delivery behavior; historical outcomes are not replayed. A deleted conversation is recorded as unavailable rather than redirected.
+
+The same regressions cover bounded retries of confirmed model timeouts during manual-blog generation. They do not retry an uncertain acceptance or save.
+
+Recovery regressions also cover atomic specialist job transitions and task-activity receipts, including retry after a receipt write fails. A chat retry of a paused specialist retains the pause until successful completion, including across a clean job restart.
+
+For Daily Insights, the staged import is removed with the job outcome, not before it; a failed or stale outcome leaves it available for recovery.
+
+Design save recovery proofs cover a Spec or Blueprint saved before a worker interruption: the job retains a transactional receipt and does not regenerate over later work. The bounded recovery path reports when a newer revision or changed sources require review.
+
+Podcast script and recording-teaser proofs cover transactional save receipts, bounded interruption recovery and preserving later edits. They do not establish end-to-end recovery for every podcast or specialist workflow.
+
 ## Agent coverage
 
 The registry has twelve workforce roles. This matrix separates deterministic coverage from model-backed outcome coverage; a deterministic test that stubs model responses is not a live model-quality evaluation.

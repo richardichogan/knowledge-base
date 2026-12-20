@@ -17,6 +17,7 @@ import { ValidationError } from '../../types/errors.js';
 import { checkDesignReadiness, prepareReadinessRepair } from '../../designs/designReadiness.js';
 import { requireImagineSpecApproval, writeImagineWorkforce } from '../../designs/imagineHarness.js';
 import { validateConfirmedDecisions } from '../../designs/workforceSpecification.js';
+import { requiredDesignGuidance } from '../../designs/designGuidance.js';
 
 const DESIGN_ID_CHARS = 100;
 
@@ -42,12 +43,13 @@ registerSpecialist({
   resolveSubject: resolveDesign,
   parseInput: input => ({
     assessmentId: requiredText(input.assessmentId, 'Assessment', DESIGN_ID_CHARS), findingId: requiredText(input.findingId, 'Finding', DESIGN_ID_CHARS),
-    instruction: requiredText(input.instruction ?? 'Suggest the concrete correction from the existing roles, evidence and authority boundaries. For handoffs identify sender, receiver, trigger, shared payload, human wait and return path. Use consistent field names on both sides. Do not ask the user to design the handoff or change business policy.', 'Repair direction', MAX_INSTRUCTION),
+    ...(input.instruction !== undefined && { instruction: requiredText(input.instruction, 'Repair direction', MAX_INSTRUCTION) }),
     allowSyntheticFixtures: input.allowSyntheticFixtures === true,
   }),
   run: async ({ db, subjectId, input, signal, progress }) => {
     progress('Preparing a proposed correction from the saved finding and specification');
-    const view = await prepareReadinessRepair(db, subjectId, input, signal);
+    const instruction = input.instruction ?? await requiredDesignGuidance('design-finding-repair-default', db);
+    const view = await prepareReadinessRepair(db, subjectId, { ...input, instruction }, signal);
     return { data: { proposalId: view.proposal?.id }, summary: 'Athena’s proposed fix is ready for review in the Spec. Nothing has been applied.' };
   },
 });
@@ -93,6 +95,10 @@ registerSpecialist({
     const result = await writeDesignSpec(db, subjectId, true, signal, progress, jobId, input['checkpointOnly'] === true, confirmedDecisions);
     for (const note of result.notes) scheduleNoteIndexing(getDb(), note);
     for (const noteId of result.publish) scheduleGitHubPublish(getDb(), noteId);
+    if (result.recoveredChanged) {
+      return { data: { noteId: result.noteId, architectureNoteId: result.architectureNoteId, title: result.title, created: result.created },
+        summary: 'This job saved the Spec, but the Design or documents have since changed. The current versions were preserved; validation was not repeated.' };
+    }
     progress(definitionOnly ? 'New Workforce Specification and recommended Architecture saved together; prior documents remain separate'
       : result.architectureNoteId ? 'Spec and recommended Architecture saved together; earlier versions remain in note history'
       : result.created ? 'Spec saved and linked to the Design' : 'Spec saved; the previous version is in note history');
@@ -170,7 +176,9 @@ registerSpecialist({
     const artifact = await generateArtifact(db, subjectId, input['instruction'], progress, signal);
     return {
       data: { artifactId: artifact.id, revision: artifact.revision },
-      summary: `Blueprint revision ${String(artifact.revision)} is ready.`,
+      summary: artifact.recoveredSuperseded || artifact.recoveredStale
+        ? `This job saved Blueprint revision ${String(artifact.revision)}, but the current Blueprint or linked sources have changed. Later work was preserved; review before using it.`
+        : `Blueprint revision ${String(artifact.revision)} is ready.`,
     };
   },
 });

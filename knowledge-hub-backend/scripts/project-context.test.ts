@@ -44,7 +44,7 @@ test('actual per-turn context contains all saved project metadata and reflects e
   assert.match(first.projectContext, /focus, not a knowledge boundary/);
   assert.match(first.projectContext, /ANY workstream without asking permission/);
   assert.ok(!first.projectContext.includes('hard restriction'));
-  const prompt = await assembleMessages(first, [], 'What are the expected outputs?', 'general');
+  const prompt = await assembleMessages(first, [], 'What are the expected outputs?', 'general', undefined, '', chatCoreGuidance());
   assert.equal(prompt[0]?.role, 'system');
   assert.ok(prompt[0]?.content.includes(output));
   assert.ok(prompt[0]?.content.includes(project.goal));

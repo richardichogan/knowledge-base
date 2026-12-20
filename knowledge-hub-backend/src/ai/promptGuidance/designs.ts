@@ -2,6 +2,20 @@ import type { PromptGuidanceDefinition } from './types.js';
 
 // Editable writing, task and design direction only. Output contracts, required headings, limits, scope and safety rules stay in code.
 export const DESIGNS_PROMPTS = [
+  { id: 'design-spec-safety', name: 'Spec evidence and scope', agent: 'daedalus', defaultGuidance: '' },
+  { id: 'design-spec-rewrite-heading', name: 'Spec rewrite heading', agent: 'daedalus', defaultGuidance: '' },
+  { id: 'imagine-spec-section-contract', name: 'IMAGINE spec section contract', agent: 'daedalus', defaultGuidance: '' },
+  { id: 'imagine-spec-scope-safety', name: 'IMAGINE spec scope and evidence', agent: 'daedalus', defaultGuidance: '' },
+  { id: 'imagine-spec-section-continuity', name: 'IMAGINE spec section continuity', agent: 'daedalus', defaultGuidance: '' },
+  { id: 'blueprint-brief-boundary', name: 'Blueprint brief boundary', agent: 'athena', defaultGuidance: '' },
+  { id: 'design-feedback-source-boundary', name: 'Design feedback source boundary', agent: 'daedalus', defaultGuidance: '' },
+  { id: 'design-feedback-authored-visual', name: 'Design feedback authored visual', agent: 'daedalus', defaultGuidance: '' },
+  { id: 'design-feedback-legacy-visual', name: 'Design feedback legacy visual', agent: 'daedalus', defaultGuidance: '' },
+  { id: 'design-feedback-apply-behaviour', name: 'Design feedback immediate application', agent: 'daedalus', defaultGuidance: '' },
+  { id: 'design-feedback-proposal-behaviour', name: 'Design feedback proposal', agent: 'daedalus', defaultGuidance: '' },
+  { id: 'design-feedback-output-boundary', name: 'Design feedback output boundary', agent: 'daedalus', defaultGuidance: '' },
+  { id: 'design-feedback-contract-label', name: 'Design feedback visual contract label', agent: 'daedalus', defaultGuidance: '' },
+  { id: 'design-finding-repair-default', name: 'Design finding repair direction', agent: 'daedalus', defaultGuidance: '' },
   { id: 'workforce-specification-writing', name: 'Workforce specification writing', agent: 'daedalus', defaultGuidance: '' },
   { id: 'imagine-workforce-architecture-writing', name: 'Workforce architecture writing', agent: 'daedalus', defaultGuidance: '' },
   { id: 'imagine-demo-architecture-writing', name: 'IMAGINE demo architecture writing', agent: 'daedalus', defaultGuidance: '' },

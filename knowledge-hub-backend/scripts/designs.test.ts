@@ -34,6 +34,8 @@ import { applyConsistencyReview } from '../src/designs/workforceConsistency.js';
 import { persistBlueprintJournal, withBlueprintLock } from '../src/designs/imagineBlueprintCreation.js';
 import { insertLinkedDesign } from '../src/designs/designStore.js';
 import { transactionOnClient, transactionWithEffects } from '../src/db/transaction.js';
+import { withAgentAttempt } from '../src/agents/attempt.js';
+import { requiredDesignGuidance } from '../src/designs/designGuidance.js';
 
 // The Blueprint authoring wording is seeded guidance; compose the contract from the shipped seed as fixture data.
 const guidanceSeeds = new Map([...(await readFile(new URL('../src/db/migrations/219_work_design_prompt_guidance.sql', import.meta.url), 'utf8'))
@@ -85,6 +87,25 @@ test('IMAGINE only reuses a session with a confirmed lock outcome and a clean tr
   await assert.rejects(withBlueprintLock(db, id, async () => { throw new Error('Rejected'); }), /Rejected/);
   assert.deepEqual(released, [true, false, true, true, false]);
   assert.equal(queries.filter(sql => sql.includes('pg_advisory_unlock')).length, 2);
+});
+
+test('required Design guidance reads current settings and fails when unavailable', async t => {
+  const local = new PGlite();
+  t.after(() => local.close());
+  await local.exec(`CREATE TABLE athena_memories(id uuid PRIMARY KEY,kind text,content text,scope_type text,
+    scope_value text,status text,created_at timestamptz DEFAULT now())`);
+  await local.query(`INSERT INTO athena_memories(id,kind,content,scope_type,scope_value,status)
+    VALUES($1,'instruction','First direction','feature','design-finding-repair-default','active')`, [randomUUID()]);
+  const db = getDb();
+  t.mock.method(db, 'query', async (sql: string, values?: unknown[]) => {
+    const result = await local.query(sql, values);
+    return { rows: result.rows, rowCount: result.rows.length };
+  });
+  assert.equal(await requiredDesignGuidance('design-finding-repair-default', db), 'First direction');
+  await local.query("UPDATE athena_memories SET content='Revised direction'");
+  assert.equal(await requiredDesignGuidance('design-finding-repair-default', db), 'Revised direction');
+  await local.query("UPDATE athena_memories SET status='paused'");
+  await assert.rejects(requiredDesignGuidance('design-finding-repair-default', db), /unavailable/);
 });
 
 test('an IMAGINE intent must identify the retained operation before dispatch', async t => {
@@ -792,6 +813,7 @@ test('real parent conversion, source identity, persisted feedback, atomic accept
     CREATE TABLE notes(id UUID PRIMARY KEY DEFAULT gen_random_uuid(),content TEXT NOT NULL,status TEXT DEFAULT 'active',
       project_id TEXT,created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW(),
       tags TEXT[] DEFAULT '{}',linked_items UUID[] DEFAULT '{}');
+    CREATE TABLE note_tags(note_id UUID,tag_id UUID);
     CREATE TABLE use_cases(id UUID PRIMARY KEY,title TEXT,summary TEXT,project_id TEXT,stage TEXT,spec_note_id UUID,updated_at TIMESTAMPTZ);
     CREATE TABLE use_case_sources(use_case_id UUID,source_type TEXT,source_id TEXT);
     CREATE TABLE canvases(id UUID PRIMARY KEY,title TEXT,project TEXT,canvas_type TEXT,deleted_at TIMESTAMPTZ,updated_at TIMESTAMPTZ DEFAULT NOW());
@@ -803,11 +825,15 @@ test('real parent conversion, source identity, persisted feedback, atomic accept
     CREATE UNIQUE INDEX session_note ON ai_chat_sessions(note_id) WHERE note_id IS NOT NULL;
     CREATE TABLE ai_chat_messages(id BIGSERIAL,session_id UUID,role TEXT,content TEXT);
   `);
-  await local.exec('CREATE TABLE agent_jobs(id UUID PRIMARY KEY)');
+  await local.exec(`CREATE TABLE agent_jobs(id UUID PRIMARY KEY, specialist text, subject_type text, subject_id text,
+    result jsonb, assignment_id uuid, status text, attempts integer, lease_owner uuid, lease_until timestamptz, updated_at timestamptz DEFAULT now())`);
+  await local.exec(`CREATE TABLE athena_memories(id uuid PRIMARY KEY,kind text,content text,scope_type text,
+    scope_value text,status text,origin text,created_at timestamptz DEFAULT now())`);
+  await local.exec(await readFile(new URL('../src/db/migrations/245_design_recovery_guidance.sql', import.meta.url), 'utf8'));
   for (const file of ['054_ai_usage_log.sql', '067_ai_usage_measured.sql', '117_ai_workflow_attribution.sql']) {
     await local.exec(await readFile(new URL(`../src/db/migrations/${file}`, import.meta.url), 'utf8'));
   }
-  for (const file of ['056_build_pipeline.sql', '057_build_integration_branch.sql', '060_note_history.sql', '061_note_github_publications.sql', '064_note_list_metadata.sql', '082_note_links.sql', '102_designs.sql', '103_design_note_origins.sql', '158_note_version_task_audit.sql']) {
+  for (const file of ['056_build_pipeline.sql', '057_build_integration_branch.sql', '060_note_history.sql', '061_note_github_publications.sql', '064_note_list_metadata.sql', '082_note_links.sql', '102_designs.sql', '103_design_note_origins.sql', '158_note_version_task_audit.sql', '200_note_demo_manifest.sql']) {
     await local.exec(await readFile(new URL(`../src/db/migrations/${file}`, import.meta.url), 'utf8'));
   }
   const original = writing('Claims', 'use-case', 'Original requirement');
@@ -815,11 +841,13 @@ test('real parent conversion, source identity, persisted feedback, atomic accept
   for (const file of ['104_design_note_artifacts.sql', '105_design_note_parent_trigger.sql', '111_design_specification_type.sql', '133_design_specification_readiness.sql', '160_imagine_design_harness.sql', '162_imagine_design_scope.sql']) await local.exec(await readFile(new URL(`../src/db/migrations/${file}`, import.meta.url), 'utf8'));
   let failSecondWrite = false;
   let failArchitectureWrite: string | null = null;
+  let failDesignReceipt = false;
   const query = async (sql: string, values?: unknown[]) => {
     if (failSecondWrite && sql.includes('UPDATE notes SET content') && values?.[0] === ROOT) throw new Error('Injected second-source failure');
     if (failArchitectureWrite && sql.includes('UPDATE notes SET content') && values?.[0] === failArchitectureWrite) throw new Error('Injected Architecture save failure');
+    if (failDesignReceipt && sql.includes('UPDATE agent_jobs SET result=jsonb_set') && sql.includes('designSaveReceipt')) throw new Error('Injected Design receipt failure');
     const result = await local.query(sql, values);
-    return { rows: result.rows, rowCount: result.affectedRows ?? result.rows.length };
+    return { rows: result.rows, rowCount: result.rows.length || result.affectedRows || 0 };
   };
   const queryMock = mock.method(getDb(), 'query', query);
   const connectionMock = mock.method(getDb(), 'connect', async () => ({ query, release() {} }));
@@ -1214,7 +1242,9 @@ test('real parent conversion, source identity, persisted feedback, atomic accept
     let timeoutOnce = true;
     let changeTypeDuringGeneration = false;
     let changeContextDuringGeneration = false;
+    let writerCalls = 0;
     const writerMock = mock.method(getFoundryClient('use-case-spec'), 'chatBulk', async (...args: unknown[]) => {
+      writerCalls++;
       lastCall = args;
       const messages = args[0] as { content: string }[];
       // The task wording is seeded guidance (absent here); route on the scope boundary held in code.
@@ -1288,6 +1318,26 @@ test('real parent conversion, source identity, persisted feedback, atomic accept
       assert.equal((await writeDesignSpec(getDb(), design.id, true)).architectureNoteId, null);
       assert.equal(architectureCalls, beforeStandard, 'Standard generation never generates Architecture');
       assert.equal(lastCall[4], undefined, 'Standard retains the product-spec writer');
+      const jobId = randomUUID();
+      const owner = randomUUID();
+      await local.query(`INSERT INTO agent_jobs(id,specialist,subject_type,subject_id,status,attempts,lease_owner,lease_until)
+        VALUES($1,'spec-writer','design',$2,'running',1,$3,clock_timestamp()+interval '1 hour')`, [jobId, design.id, owner]);
+      const attempt = { jobId, attempt: 1, owner, assignmentId: null, signal: new AbortController().signal };
+      const beforeReceiptFailure = (await local.query('SELECT content,revision FROM notes WHERE id=$1', [SPEC])).rows;
+      failDesignReceipt = true;
+      await assert.rejects(withAgentAttempt(attempt, () => writeDesignSpec(getDb(), design.id, true, attempt.signal, () => {}, jobId)),
+        /Injected Design receipt failure/);
+      failDesignReceipt = false;
+      assert.deepEqual((await local.query('SELECT content,revision FROM notes WHERE id=$1', [SPEC])).rows, beforeReceiptFailure);
+      assert.equal((await local.query<{ result: unknown }>('SELECT result FROM agent_jobs WHERE id=$1', [jobId])).rows[0]!.result, null);
+      await withAgentAttempt(attempt, () => writeDesignSpec(getDb(), design.id, true, attempt.signal, () => {}, jobId));
+      const laterContent = writing('Claims spec', 'spec', 'A later user change.');
+      await local.query('UPDATE notes SET content=$2,revision=revision+1 WHERE id=$1', [SPEC, laterContent]);
+      const callsBeforeRecovery = writerCalls;
+      const recovered = await withAgentAttempt(attempt, () => writeDesignSpec(getDb(), design.id, true, attempt.signal, () => {}, jobId));
+      assert.equal(recovered.recoveredChanged, true);
+      assert.equal(writerCalls, callsBeforeRecovery, 'recovering a committed save does not regenerate');
+      assert.equal((await local.query<{ content: string }>('SELECT content FROM notes WHERE id=$1', [SPEC])).rows[0]!.content, laterContent);
       const beforeConflict = (await local.query('SELECT content,revision FROM notes WHERE id=$1', [SPEC])).rows;
       changeContextDuringGeneration = true;
       await assert.rejects(writeDesignSpec(getDb(), design.id, true), /workstream context changed/);

@@ -26,7 +26,6 @@ registerSpecialist({
         extractDailyInsights(filename, report, context.signal, existingTasks, context.progress,
           dailyInsightsStageStore(context.db, staged.id)));
     context.signal.throwIfAborted();
-    await deleteStagedDailyInsightsImport(context.db, staged.id);
     // A fresh briefing refreshes Today's meeting preparation, promises and cadence nudges in the background.
     void import('../../goals/meetingPrep.js').then(m => m.refreshMeetingPrep(context.db, 'briefing'))
       .catch((error: unknown) => console.error('[MeetingPrep] Briefing refresh failed:', error instanceof Error ? error.message : error));
@@ -34,6 +33,7 @@ registerSpecialist({
     return {
       data: { ...result, sourcePath: staged.sourcePath, url: '/library' },
       summary: `Daily Insights ${result.date} is processed: ${taskCount} task${taskCount === 1 ? '' : 's'} created or updated, ${result.tasksPreserved} preserved, and ${result.warnings.length} warning${result.warnings.length === 1 ? '' : 's'}.`,
+      beforeCommit: (client): Promise<void> => deleteStagedDailyInsightsImport(client, staged.id),
     };
   },
 });

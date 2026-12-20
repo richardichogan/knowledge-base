@@ -4,6 +4,7 @@ import { Pool } from 'pg';
 import { ToolCatalog } from '../src/ai/toolCatalog.js';
 import type { LlmToolDefinition } from '../src/ai/foundryClient.js';
 import { mockFoundry } from './fixtures/mockFoundry.js';
+import { mockChatQuery } from './fixtures/chatCoreGuidance.js';
 import { declaredRetrievalScope, isOutsideCollectionTool, resolveSearchFilter } from '../src/ai/knowledge/retrievalScope.js';
 import { TurnBudget } from '../src/ai/knowledge/budgets.js';
 import { handleConversationTurn } from '../src/ai/conversationService.js';
@@ -62,7 +63,7 @@ for (const boundary of [
   { projectId: 'platform' },
 ]) test(`declared boundaries reject same-round bypasses and later widening: ${JSON.stringify(boundary)}`, async () => {
   const db = new Pool();
-  const query = mock.method(db, 'query', async (sql: string) => ({
+  const query = mockChatQuery(mock, db, async (sql: string) => ({
     rows: sql === 'SELECT id FROM projects WHERE id=$1' ? [{ id: 'platform' }] : [],
   }));
   let calls = 0;
@@ -90,7 +91,7 @@ for (const boundary of [
 
 test('meeting imports reject invented input and note edits default to preserving formatting', async () => {
   const db = new Pool();
-  const query = mock.method(db, 'query', async () => { throw new Error('Invalid input must not reach storage'); });
+  const query = mockChatQuery(mock, db, async () => { throw new Error('Invalid input must not reach storage'); });
   try {
     const imported = await executeToolCall(db, 'import_meeting_list', '{"text":"Invented meeting"}',
       undefined, { userMessage: 'Discuss the meeting import format.' });
@@ -122,7 +123,7 @@ for (const request of [
 ]) test(`active chat leaves interpretation to the model: ${request}`, async () => {
   const db = new Pool();
   const statements: string[] = [];
-  const query = mock.method(db, 'query', async (sql: string) => { statements.push(sql); return { rows: [] }; });
+  const query = mockChatQuery(mock, db, async (sql: string) => { statements.push(sql); return { rows: [] }; });
   const completion = mockFoundry(mock, 'chatWithTools', async (_model, messages, tools, _tokens, choice) => {
     assert.equal(choice, 'auto');
     assert.match(JSON.stringify(messages), /Interpret intent from the whole exchange/);
@@ -144,7 +145,13 @@ for (const request of [
 
 test('read-only turns cannot load a write capability even if the model requests it', async () => {
   const db = new Pool();
-  const query = mock.method(db, 'query', async () => ({ rows: [] }));
+  const query = mockChatQuery(mock, db, async (sql: string) => {
+    if (sql.includes('SELECT content, revision FROM notes')) return { rows: [{
+      content: { contentJson: [{ type: 'paragraph', content: [{ type: 'text', text: 'Saved text.' }] }] }, revision: 1,
+    }] };
+    if (sql.includes('FROM projects') || sql.includes('FROM athena_memories')) return { rows: [] };
+    throw new Error('Invalid input must not reach storage.');
+  });
   let calls = 0;
   const completion = mockFoundry(mock, 'chatWithTools', async (_model, messages, tools) => {
     calls++;

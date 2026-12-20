@@ -413,7 +413,23 @@ async function researchTopic(context: SpecialistContext, input: ResearchInput, c
   await saveCheckpoint(context, checkpoint);
 }
 
-function reportEvidence(checkpoint: ResearchCheckpoint, compareInternally: boolean) {
+type ReportEvidenceSource = Omit<ResearchCheckpoint['findings'][number]['sources'][number], 'summary' | 'excerpts'> & {
+  sourceSynthesis?: ReturnType<typeof readingExcerpt>;
+  exactExcerpts?: string[];
+};
+type ReportEvidence = Array<{
+  title: string;
+  findings: string;
+  sources: ReportEvidenceSource[];
+  unavailableSources: ResearchCheckpoint['findings'][number]['failures'];
+}>;
+interface ResearchReportAssembly {
+  draft: string;
+  audit: TurnAuditRow | undefined;
+  newEvidenceCount: number;
+}
+
+function reportEvidence(checkpoint: ResearchCheckpoint, compareInternally: boolean): ReportEvidence {
   const sources = checkpoint.findings.flatMap(finding => finding.sources);
   // The topic roll-up alone can lose bylines and publication dates. Keep per-source syntheses bounded.
   const allowance = sources.reduce((sum, source) => sum + source.summary.length, 0) <= AI_DRAFT_SOURCE_MAX_CHARS
@@ -455,7 +471,7 @@ function reportWithCoverage(draft: string, checkpoint: ResearchCheckpoint): stri
 }
 
 async function assembleReport(context: SpecialistContext, input: ResearchInput, checkpoint: ResearchCheckpoint,
-  signal: AbortSignal, evidence: ReturnType<typeof reportEvidence>) {
+  signal: AbortSignal, evidence: ReportEvidence): Promise<ResearchReportAssembly> {
   context.progress(checkpoint.internalDraft
     ? 'Athena: continuing the internal comparison from saved evidence and search checkpoints.'
     : input.compareInternally ? 'Athena: comparing Iris’s completed external findings with relevant saved content.'

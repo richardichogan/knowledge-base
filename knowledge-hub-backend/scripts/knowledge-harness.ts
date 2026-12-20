@@ -3,6 +3,7 @@ import { mock } from 'node:test';
 import type { Pool } from 'pg';
 import { FoundryClient, type LlmMessage, type LlmToolChoice, type LlmToolDefinition } from '../src/ai/foundryClient.js';
 import { phase2Db } from './knowledge-phase2-fixture.js';
+import { chatCoreGuidanceRows } from './fixtures/chatCoreGuidance.js';
 import { SESSION } from './knowledge-fixtures.js';
 
 const WRITE_STATEMENT = /^\s*(?:insert|update|delete|create|alter|drop|truncate|merge|copy|grant|revoke|call|do|vacuum|lock)\b|^\s*with\b[\s\S]*\b(?:insert\s+into|update\s+\w+\s+set|delete\s+from)\b/i;
@@ -26,6 +27,8 @@ export function recordingPool(db: PGlite): RecordingPool {
     const text = typeof arg === 'string' ? arg : arg.text;
     const values = typeof arg === 'string' ? params : arg.values;
     statements.push(text);
+    const guidance = chatCoreGuidanceRows(text, values);
+    if (guidance) return { rows: guidance.rows, rowCount: guidance.rows.length };
     if (WRITE_STATEMENT.test(text)) {
       writes.push(text);
       return { rows: [], rowCount: 0 };

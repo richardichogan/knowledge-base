@@ -106,7 +106,8 @@ async function main(): Promise<void> {
             ? await handleConversationTurn(db, history, turn.user, model, scenario.persona, undefined, scenario.page,
               undefined, {}, { onDelta: () => {}, onAudit: () => {} })
             : await generate(messages);
-          const instruction = dialogueRepairInstruction(history, turn.user, initialReply, scope);
+          const repairId = dialogueRepairInstruction(history, turn.user, initialReply, scope);
+          const instruction = repairId ? chatCoreGuidance()[repairId] ?? null : null;
           const repair = !runtime && args.includes('--repair') && instruction !== null;
           const repaired = runtime ? calls - beforeCalls > 1 : repair;
           const reply = repair ? await generate([

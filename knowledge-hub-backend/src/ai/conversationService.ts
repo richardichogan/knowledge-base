@@ -434,7 +434,7 @@ async function conversationTurn(
   await recordTurnTrace('context.resolved', { pageContext: explicitlyExcludedPage ? undefined : pageContext,
     target: explicitlyExcludedPage ? undefined : { noteId: toolContext.noteId, designOwner: toolContext.designOwner, podcastOwner: toolContext.podcastOwner },
     model, persona, readOnly: hooks.readOnlyTools === true });
-  const routing = hooks.routing ?? await startDecisionRouting({ userMessage, history,
+  const routing = hooks.routing ?? await startDecisionRouting({ db, userMessage, history,
     pageContext: explicitlyExcludedPage ? undefined : pageContext, persona, onLongTask: hooks.promoteToBackground });
   const topicShift = routing.topicShift;
   const pageWouldExclude = excludeUnrelatedPage(true, routing, pageContext, userMessage, persona,
@@ -734,15 +734,15 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   const researchReport = hooks.researchReport === true && hooks.readOnlyTools === true;
   const editorialRewrite = !!editorialType && toolContext.allowFullNoteRewrite === true;
   const discussionOnly = !researchReport && !promotion && !(routing.decided && routing.authorisesEdit)
-    && toolContext.allowFullNoteRewrite !== true && draftDiscussion(editRequest, safeHistory);
+    && toolContext.allowFullNoteRewrite !== true && !requestsOpenNoteEdit(safeHistory, editRequest) && draftDiscussion(editRequest, safeHistory);
   const chatWriting = !researchReport && !discussionOnly;
   const requestedWriting = chatWriting && !inChat && (!!promotion || editorialRewrite || requestsWrittenContent(editRequest));
   const reviewReply = chatWriting && requestsWrittenContent(editRequest, 'reply');
   const requestedNoteEdit = chatWriting && !inChat && !promotion && (editorialRewrite
-    || (routing.decided ? routing.authorisesEdit && routing.noteEdit : requestsOpenNoteEdit(safeHistory, editRequest)));
+    || routing.decided && routing.authorisesEdit && routing.noteEdit || requestsOpenNoteEdit(safeHistory, editRequest));
   const spokenScript = chatWriting && !promotion && !toolContext.podcastOwner && !design && commissionsSpokenScript(editRequest, safeHistory);
   const withheldWriting = (name: string): boolean => !chatWriting
-    && [CHAT_DRAFT_TOOL, 'propose_note_edit', 'create_note_draft', 'update_note', 'save_output', 'publish_blog_note',
+    && [CHAT_DRAFT_TOOL, 'create_note_draft', 'update_note', 'save_output', 'publish_blog_note',
       'create_email_draft', 'update_email_draft', 'draft_status_update', 'update_podcast_script', 'update_podcast_recording_teaser'].includes(name);
   const permittedTools = (hooks.readOnlyTools === true ? allTools.filter((t) => !WRITE_TOOLS.has(t.function.name)) : allTools)
     .filter(t => !withheldWriting(t.function.name))
@@ -821,7 +821,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   let researchHandedOff = false;
   let continuedAfterSave = false;
   let remindedToDraft = false;
-  const remainingDraftWork = () => savedDrafts.size > 0
+  const remainingDraftWork = (): boolean => savedDrafts.size > 0
     && (chatDraft?.tool === 'create_note_draft' && savedDrafts.size < followUp.notes || followUp.research && !researchHandedOff);
   if (chatDraft && followUp.research) catalog.loadPermitted(['hand_off_to_specialist']);
   // A script drafted with no note open follows the same rules as one written in an open Script note.
@@ -909,10 +909,10 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         destination: inChat ? 'chat' : 'create_note_draft' })].filter(Boolean).join('\n')
       : [chatGuidance['chat-writing-destination'],
         !discussionOnly && !inChat && toolContext.allowFullNoteRewrite && chatGuidance['chat-note-rewrite'],
-        JSON.stringify({ writingDestination: discussionOnly || inChat ? 'chat' : chatDraft
+        JSON.stringify({ writingDestination: inChat || discussionOnly && (!noteOpen || pageExcluded) ? 'chat' : discussionOnly ? undefined : chatDraft
           ?? (catalog.state('propose_note_edit') !== 'prohibited' ? { tool: 'propose_note_edit', noteId: toolContext.noteId } : undefined),
-        discussionOnly, spokenScript, ...(chatDraft && { requestedDeliverables: followUp }),
-        ...(editorialType && { editorialType, allowFullNoteRewrite: editorialRewrite, retry }) })].filter(Boolean).join('\n'),
+        ...((!noteOpen || pageExcluded) && { discussionOnly }), spokenScript, ...(chatDraft && { requestedDeliverables: followUp }),
+        ...(editorialType && { editorialType, ...(editorialRewrite && { allowFullNoteRewrite: true }), retry }) })].filter(Boolean).join('\n'),
     ...(openScript ? [openScript]
       : scriptDraft || spokenScript ? [await scriptWritingRules(db)]
       : !promotion && requestsScript(userMessage) ? [await effectiveOperationalGuidance(db, 'script-advice')] : []),

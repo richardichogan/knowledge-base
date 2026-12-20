@@ -1,7 +1,7 @@
 import type { Pool } from 'pg';
 import { withAgentAttempt } from '../attempt.js';
 import { withAiWorkflow } from '../../ai/aiWorkflow.js';
-import { ConflictError, KnowledgeHubError, ValidationError } from '../../types/errors.js';
+import { AiTimeoutError, ConflictError, KnowledgeHubError, ValidationError } from '../../types/errors.js';
 import { failureReason } from '../../utils/failureReason.js';
 import { AGENT_HEARTBEAT_MS, type Assignment, type StepDefinition } from './contracts.js';
 import { completeManualBlogStep, type StepAcceptanceAdapter, type StepCompletion } from './controller.js';
@@ -48,11 +48,12 @@ export async function claimConfiguredAssignment(
 
 const MAX_TIMER_MS = 2_147_483_647;
 
-export function classifyFailure(error: unknown, signal: AbortSignal): StepFailure {
+export function classifyFailure(error: unknown, signal: AbortSignal, phase: 'generation' | 'other' = 'other'): StepFailure {
   if (error instanceof ConflictError && error.code === 'ASSIGNMENT_SOURCE_CHANGED') return { kind: 'stale', reason: error.message };
   if (error instanceof KnowledgeHubError && (error.code.startsWith('ASSIGNMENT_BUDGET')
     || error.code === 'ASSIGNMENT_DEADLINE_EXCEEDED' || error.code === 'ASSIGNMENT_STOPPED')) return { kind: 'wait', reason: error.message };
   if (signal.aborted) return { kind: 'shutdown', reason: 'The worker stopped. Saved work remains within the original allowance.' };
+  if (phase === 'generation' && error instanceof AiTimeoutError) return { kind: 'transient', reason: error.message };
   // The user is always told what actually went wrong, not only that something did.
   return { kind: 'failed', reason: error instanceof KnowledgeHubError ? error.message
     : `${failureReason(error, 'The specialist stopped on an unexpected error')} No unchecked output was accepted.` };
@@ -86,6 +87,7 @@ export async function runManualBlogStep(
   };
   deadline();
   let renewal: Promise<void> | undefined;
+  let phase: 'generation' | 'other' = 'other';
   const heartbeat = setInterval(() => {
     if (renewal || signal.aborted) return;
     renewal = renewAssignmentLease(db, identity).then(owned => {
@@ -104,7 +106,9 @@ export async function runManualBlogStep(
       feature: claimed.definition.profile, jobId: identity.jobId, attempt: identity.attempt, signal,
     }, async () => {
       signal.throwIfAborted();
+      phase = 'generation';
       const proposal = await executor.execute({ assignment: claimed.assignment, definition: claimed.definition, signal });
+      phase = 'other';
       signal.throwIfAborted();
       return completeManualBlogStep(db, identity, proposal, executor.acceptance);
     }));
@@ -114,7 +118,7 @@ export async function runManualBlogStep(
     }
   } catch (error) {
     if (lease.signal.aborted) return;
-    const failure = classifyFailure(budgetStop.signal.aborted ? budgetStop.signal.reason : error, claimed.identity.signal);
+    const failure = classifyFailure(budgetStop.signal.aborted ? budgetStop.signal.reason : error, claimed.identity.signal, phase);
     if (!(error instanceof KnowledgeHubError) && !signal.aborted) {
       console.error('[workforce] Assignment execution failed:', identity.assignmentId, identity.jobId, error);
     }

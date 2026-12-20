@@ -11,12 +11,64 @@ const { getSpecialist } = await import('../src/agents/index.js');
 const { getFoundryClient } = await import('../src/ai/foundryClient.js');
 const { mockFoundry } = await import('./fixtures/mockFoundry.js');
 const { createPodcastShowNotes } = await import('../src/ai/podcastShowNotes.js');
-const { ensureEpisodeForPrep } = await import('../src/podcasts/podcastEpisodeStore.js');
+const { ensureEpisodeForPrep, saveScript, draftScript } = await import('../src/podcasts/podcastEpisodeStore.js');
+const { withAgentAttempt } = await import('../src/agents/attempt.js');
+const guidance = new Map([...(await readFile(new URL('../src/db/migrations/246_podcast_script_guidance.sql', import.meta.url), 'utf8'))
+  .matchAll(/\(\s*'([^']+)'\s*,\s*\$prompt\$([\s\S]*?)\$prompt\$\)/g)].map(match => [match[1]!, match[2]!]));
 const specialist = getSpecialist('podcast-script-writer')!;
 const noteId = '00000000-0000-0000-0000-000000000001';
 const jobId = '00000000-0000-0000-0000-000000000002';
 const synopsis = 'Azure introduces a new deployment option. We can examine the documented limits before trying it with a workload.';
 const candidate = { intro: 'Welcome to the episode.', cards: [{ title: 'Azure deployment', synopsis, bullets: ['Check region availability.'] }] };
+
+test('script save and job receipt commit together and recover without overwriting later edits', async t => {
+  const local = new PGlite();
+  const db = new Pool({ connectionString: 'postgresql://isolated.invalid/podcast-script-recovery' });
+  t.after(async () => { await db.end(); await local.close(); });
+  await local.exec(`CREATE TABLE notes(id UUID PRIMARY KEY,content TEXT,project_id TEXT,status TEXT DEFAULT 'active',
+    created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW(),linked_items TEXT[] DEFAULT '{}');
+    CREATE TABLE agent_jobs(id UUID PRIMARY KEY,specialist TEXT,subject_type TEXT,subject_id TEXT,
+      assignment_id UUID,status TEXT,attempts INTEGER,lease_owner UUID,lease_until TIMESTAMPTZ,result JSONB,updated_at TIMESTAMPTZ DEFAULT NOW())`);
+  for (const name of ['064_note_list_metadata', '119_podcast_episodes', '120_podcast_script_intro', '127_podcast_prep_document']) {
+    await local.exec(await readFile(new URL(`../src/db/migrations/${name}.sql`, import.meta.url), 'utf8'));
+  }
+  await local.query('INSERT INTO notes(id,content) VALUES($1,$2)', [noteId,
+    JSON.stringify({ title: 'Episode', contentType: 'podcast-episode', contentJson: '[]' })]);
+  const owner = '00000000-0000-0000-0000-000000000003';
+  await local.query(`INSERT INTO agent_jobs(id,specialist,subject_type,subject_id,status,attempts,lease_owner,lease_until)
+    VALUES($1,'podcast-script-writer','podcast-episode',$2,'running',1,$3,clock_timestamp()+interval '1 hour')`, [jobId, noteId, owner]);
+  let failReceipt = true;
+  const query = async (sql: string, values?: unknown[]) => {
+    if (failReceipt && sql.includes("'{podcastScriptReceipt}'")) throw new Error('receipt unavailable');
+    const result = await local.query(sql, values);
+    return { rows: result.rows, rowCount: result.rows.length || result.affectedRows || 0 };
+  };
+  t.mock.method(db, 'query', query);
+  t.mock.method(db, 'connect', async () => ({ query, release() {} }));
+  const signal = new AbortController().signal;
+  const worker = { jobId, attempt: 1, signal, progress: () => {} };
+  const attempt = { ...worker, owner, assignmentId: null };
+  const input = { revision: 1, intro: candidate.intro, cards: candidate.cards };
+  await assert.rejects(withAgentAttempt(attempt, () => saveScript(db, noteId, input, worker)), /receipt unavailable/);
+  assert.deepEqual((await local.query('SELECT revision,script_intro FROM podcast_episodes')).rows, [{ revision: 1, script_intro: '' }]);
+  assert.equal((await local.query<{ result: unknown }>('SELECT result FROM agent_jobs')).rows[0]!.result, null);
+  failReceipt = false;
+  await withAgentAttempt(attempt, () => saveScript(db, noteId, input, worker));
+  await local.query('UPDATE agent_jobs SET attempts=2 WHERE id=$1', [jobId]);
+  const recoveryWorker = { ...worker, attempt: 2 };
+  const recoveryAttempt = { ...attempt, attempt: 2 };
+  const original = await withAgentAttempt(recoveryAttempt, () => draftScript(db, noteId, { revision: 1 }, recoveryWorker));
+  assert.equal(original.recoveredChanged, false);
+  assert.equal(original.episode.scriptIntro, candidate.intro);
+  await local.query("UPDATE podcast_episodes SET script_intro='Later user edit',revision=revision+1 WHERE note_id=$1", [noteId]);
+  const recovered = await withAgentAttempt(recoveryAttempt, () => draftScript(db, noteId, { revision: 1 }, recoveryWorker));
+  assert.equal(recovered.recoveredChanged, true);
+  assert.equal(recovered.episode.scriptIntro, 'Later user edit');
+  assert.equal(recovered.episode.revision, 3);
+  await local.query(`UPDATE agent_jobs SET result='{"podcastScriptReceipt":null}'::jsonb WHERE id=$1`, [jobId]);
+  await assert.rejects(withAgentAttempt(recoveryAttempt, () => draftScript(db, noteId, { revision: 1 }, recoveryWorker)), /receipt is invalid/);
+  assert.equal((await local.query<{ script_intro: string }>('SELECT script_intro FROM podcast_episodes')).rows[0]!.script_intro, 'Later user edit');
+});
 
 test('failed episode binding leaves no note, and retrying a date keeps the original session and edited prep', async t => {
   const local = new PGlite();
@@ -163,6 +215,12 @@ for (const mode of ['save', 'changed-before-run', 'changed-during-run', 'changed
     t.mock.method(db, 'connect', async () => ({ query: (sql: string, values?: unknown[]) => db.query(sql, values), release() {} }));
     t.mock.method(db, 'query', async (sql: string, values: unknown[] = []) => {
       if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rows: [], rowCount: 0 };
+      if (sql.includes('FROM athena_memories')) {
+        const content = guidance.get(String(values[0]));
+        return { rows: content ? [{ content }] : [], rowCount: content ? 1 : 0 };
+      }
+      if (sql.includes("AS has_receipt")) return { rows: [{ has_receipt: false, receipt: null }], rowCount: 1 };
+      if (sql.includes("'{podcastScriptReceipt}'")) return { rows: [], rowCount: 1 };
       if (sql.includes('FROM podcast_episodes e JOIN notes')) return { rows: [{
         note_id: noteId, content: JSON.stringify({ title: 'Episode', contentType: 'podcast-episode',
           contentJson: JSON.stringify([{ type: 'paragraph', content: [{ type: 'text', text: 'Current edited Prep: focus on Azure deployment.', styles: {} }] }]) }), project_id: null,

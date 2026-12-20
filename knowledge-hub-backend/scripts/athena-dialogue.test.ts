@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { assembleMessages, assembleSmallTalkMessages } from '../src/ai/contextBuilder.js';
-import { activeTopicHistory, excludeUnrelatedPage, excludeUnrelatedWorkstream, startDecisionRouting, topicShiftInstruction } from '../src/ai/decisionRouting.js';
+import { activeTopicHistory, excludeUnrelatedPage, excludeUnrelatedWorkstream, startDecisionRouting, topicShiftInstruction as routingTopicShiftInstruction } from '../src/ai/decisionRouting.js';
+import { ROUTING_PROMPTS } from '../src/ai/promptGuidance/routing.js';
+import pg from 'pg';
 import { env } from '../src/config/env.js';
-import { DIALOGUE_POLICY_PROMPT, buildDialogueTurnPrompt, chatDraftNoteAction, commissionsSpokenScript, continuesChatDraft, dialogueRepairInstruction, dialogueTurnMode, draftRequestedInChat, episodeStageSaved, executionFollowThroughRepair, inViewReviewScope, isDialogueOnlyTurn, requestsOpenNoteEdit, requestsWrittenContent, unconfirmedNoteEditClaim } from '../src/ai/dialoguePolicy.js';
+import { buildDialogueTurnPrompt, chatDraftNoteAction, commissionsSpokenScript, continuesChatDraft, dialogueRepairInstruction, dialogueTurnMode, draftRequestedInChat, episodeStageSaved, executionFollowThroughRepair, inViewReviewScope, isDialogueOnlyTurn, requestsOpenNoteEdit, requestsWrittenContent, unconfirmedNoteEditClaim } from '../src/ai/dialoguePolicy.js';
 import { DIALOGUE_SCENARIOS, SYNTHETIC_DIALOGUE_CONTEXT, dialogueFindings } from './athena-dialogue-fixtures.js';
 import { chatCoreGuidance } from './fixtures/chatCoreGuidance.js';
 import { additionalDraftWork, exactWordRequest, excludesNewResearch, excludesTaskCreation, meetsExactWordCount, requestsTaskCreation, wordCount } from '../src/ai/dialoguePolicy.js';
@@ -12,6 +14,11 @@ import { skillInstructions } from '../src/ai/skillConfig.js';
 import type { AthenaPersona, ConversationMessage } from '../src/types/aiContext.js';
 
 const mutableEnv: { -readonly [K in keyof typeof env]: (typeof env)[K] } = env;
+const routingDb = new pg.Pool();
+let routingRows = ROUTING_PROMPTS.map(({ id }) => ({ scope_value: id, content: `fixture ${id}` }));
+mock.method(routingDb, 'query', async () => ({ rows: routingRows }));
+const topicShiftInstruction = (score: unknown, message = ''): string =>
+  routingTopicShiftInstruction(score, message, 'fixture topic boundary');
 const personas: AthenaPersona[] = [
   'general', 'brainstorming', 'copilot_coach', 'blog_post', 'demo_designer',
   'web_designer', 'podcast_prep', 'podcast_show_notes',
@@ -28,7 +35,7 @@ test('Decision-1 removes the old topic and summary from active context without c
     { role: 'assistant', content: 'What should the newsletter cover?' },
   ];
   const active = activeTopicHistory(history, guidance);
-  const messages = await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, active, 'What have we learned over the last few days/week?', 'general', undefined, guidance);
+  const messages = await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, active, 'What have we learned over the last few days/week?', 'general', undefined, guidance, chatCoreGuidance());
   assert.ok(messages[0]?.content.includes(guidance));
   assert.deepEqual(messages.slice(1, -2), []);
   assert.equal(messages.at(-1)?.content, 'What have we learned over the last few days/week?');
@@ -75,11 +82,12 @@ test('Decision-1 topic prediction uses the latest turn and preserves long-task p
   });
   try {
     const result = await startDecisionRouting({
+      db: routingDb,
       userMessage: 'A different topic',
       history: [{ role: 'user', content: 'Earlier design work' }],
       onLongTask: () => { promoted = true; },
     });
-    assert.match(result.topicShift, /Decision-1\.1 identified a new topic/);
+    assert.equal(result.topicShift, 'fixture routing-topic-shift-context');
     assert.equal(promoted, true);
   } finally {
     fetch.mock.restore();
@@ -141,7 +149,7 @@ test('Decision-1 page selection requires a valid score of at least 0.9', async (
     for (const [value, expected] of [[undefined, false], [null, false], [-1, false], [0.899, false],
       [0.9, true], [1, true], [1.01, false], ['0.9', false]] as const) {
       score = value;
-      const prediction = await startDecisionRouting({ userMessage: 'What is the weather?', history: [], pageContext: page, workstream });
+      const prediction = await startDecisionRouting({ db: routingDb, userMessage: 'What is the weather?', history: [], pageContext: page, workstream });
       assert.equal(prediction.pageUnrelated, expected, `score ${String(value)}`);
       assert.equal(prediction.workstreamUnrelated, expected, `workstream score ${String(value)}`);
     }
@@ -159,7 +167,7 @@ test('a failed relevance prediction preserves the page and workstream', async ()
   mutableEnv.DECISION1_API_KEY = 'test-key';
   const fetch = mock.method(globalThis, 'fetch', async () => { throw new Error('Decision-1 unavailable'); });
   try {
-    const prediction = await startDecisionRouting({ userMessage: 'What is the weather?', history: [],
+    const prediction = await startDecisionRouting({ db: routingDb, userMessage: 'What is the weather?', history: [],
       pageContext: { type: 'canvas', title: 'Current canvas' }, workstream: { id: 'work', name: 'Work' } });
     assert.equal(prediction.pageUnrelated, false);
     assert.equal(prediction.workstreamUnrelated, false);
@@ -181,7 +189,7 @@ test('Decision-1.1 decides whole-note replacement regardless of wording', async 
   let answers: Record<string, { noul: number }> = {};
   const fetch = mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ answers }), { status: 200 }));
   try {
-    const route = () => startDecisionRouting({ userMessage: 'now repalce the note text with the above!!', history: [],
+    const route = () => startDecisionRouting({ db: routingDb, userMessage: 'now repalce the note text with the above!!', history: [],
       pageContext: { type: 'note', id: 'note-1', title: 'Software that fits the way I work' } });
     answers = { authorises_edit: { noul: 0.99 }, replaces_whole_note: { noul: 0.97 }, needs_note_edit: { noul: 0.95 } };
     let prediction = await route();
@@ -192,6 +200,74 @@ test('Decision-1.1 decides whole-note replacement regardless of wording', async 
     assert.equal(prediction.replacesWholeNote, false, 'whole-note replacement still needs edit authorisation');
   } finally {
     fetch.mock.restore();
+    mutableEnv.DECISION1_ENDPOINT = previousEndpoint;
+    mutableEnv.DECISION1_API_KEY = previousKey;
+  }
+});
+
+test('incomplete or invalid Decision-1.1 edit scores are not treated as a decision', async () => {
+  const previousEndpoint = env.DECISION1_ENDPOINT;
+  const previousKey = env.DECISION1_API_KEY;
+  mutableEnv.DECISION1_ENDPOINT = 'https://decision.example.invalid';
+  mutableEnv.DECISION1_API_KEY = 'test-key';
+  let answers: Record<string, { noul: unknown }> = {};
+  const fetch = mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ answers }), { status: 200 }));
+  try {
+    for (const value of [undefined, null, -1, 1.01, '0.9']) {
+      answers = { authorises_edit: { noul: 0.9 }, needs_note_edit: { noul: 0.9 }, replaces_whole_note: { noul: value } };
+      const prediction = await startDecisionRouting({ db: routingDb, userMessage: 'Replace the note', history: [] });
+      assert.equal(prediction.decided, false, `score ${String(value)}`);
+      assert.equal(prediction.replacesWholeNote, false);
+    }
+  } finally {
+    fetch.mock.restore();
+    mutableEnv.DECISION1_ENDPOINT = previousEndpoint;
+    mutableEnv.DECISION1_API_KEY = previousKey;
+  }
+});
+
+test('routing reads current guidance on each turn and remains undecided when a setting is missing', async () => {
+  const previousEndpoint = env.DECISION1_ENDPOINT;
+  const previousKey = env.DECISION1_API_KEY;
+  const previousRows = routingRows;
+  mutableEnv.DECISION1_ENDPOINT = 'https://decision.example.invalid';
+  mutableEnv.DECISION1_API_KEY = 'test-key';
+  const instructions: string[] = [];
+  const fetch = mock.method(globalThis, 'fetch', async (_url: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1]) => {
+    const body = JSON.parse(String(init?.body));
+    instructions.push(body.questions.authorises_edit.instructions);
+    return new Response(JSON.stringify({ answers: {} }), { status: 200 });
+  });
+  try {
+    await startDecisionRouting({ db: routingDb, userMessage: 'Edit', history: [] });
+    routingRows = routingRows.map(row => row.scope_value === 'routing-authorises-edit' ? { ...row, content: 'updated fixture' } : row);
+    await startDecisionRouting({ db: routingDb, userMessage: 'Edit', history: [] });
+    routingRows = routingRows.filter(row => row.scope_value !== 'routing-authorises-edit');
+    const prediction = await startDecisionRouting({ db: routingDb, userMessage: 'Edit', history: [] });
+    assert.deepEqual(instructions, ['fixture routing-authorises-edit', 'updated fixture']);
+    assert.equal(prediction.decided, false);
+  } finally {
+    fetch.mock.restore();
+    routingRows = previousRows;
+    mutableEnv.DECISION1_ENDPOINT = previousEndpoint;
+    mutableEnv.DECISION1_API_KEY = previousKey;
+  }
+});
+
+test('an unreadable routing settings store leaves routing undecided without calling the model', async t => {
+  const db = new pg.Pool();
+  t.after(() => db.end());
+  t.mock.method(db, 'query', async () => { throw new Error('Settings unavailable'); });
+  const previousEndpoint = env.DECISION1_ENDPOINT;
+  const previousKey = env.DECISION1_API_KEY;
+  mutableEnv.DECISION1_ENDPOINT = 'https://decision.example.invalid';
+  mutableEnv.DECISION1_API_KEY = 'test-key';
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected model request'); });
+  try {
+    const prediction = await startDecisionRouting({ db, userMessage: 'Edit the note', history: [] });
+    assert.equal(prediction.decided, false);
+    assert.equal(fetch.mock.callCount(), 0);
+  } finally {
     mutableEnv.DECISION1_ENDPOINT = previousEndpoint;
     mutableEnv.DECISION1_API_KEY = previousKey;
   }
@@ -371,7 +447,7 @@ test('review-scope compatibility helpers and model-led prompts preserve the chos
   const history: ConversationMessage[] = [{ role: 'assistant', content: question }];
   for (const user of ['The latter.', 'Full review please.', 'The second.', 'review']) {
     assert.equal(inViewReviewScope(user, page, history), 'specification');
-    const messages = await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, history, user, 'general', page);
+    const messages = await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, history, user, 'general', page, '', chatCoreGuidance());
     assert.match(messages.at(-2)!.content, /Interpret intent from the whole exchange/);
     assert.doesNotMatch(messages.at(-2)!.content, /Current turn:/);
     assert.ok(messages.some(message => message.role === 'assistant' && message.content === question));
@@ -449,7 +525,7 @@ for (const persona of personas) {
     const messages = await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, history, latest, persona, undefined, [standing, skillContext].filter(Boolean).join('\n\n'), guidance);
     assert.ok(messages[0]?.content.includes(standing));
     assert.deepEqual(messages.slice(1, -2), history, 'retain the actual prior question and user context');
-    assert.deepEqual(messages.at(-2), { role: 'system', content: buildDialogueTurnPrompt(history, latest, undefined, persona) });
+    assert.deepEqual(messages.at(-2), { role: 'system', content: buildDialogueTurnPrompt(history, latest, undefined, persona, guidance) });
     assert.deepEqual(messages.at(-1), { role: 'user', content: latest });
     assert.equal(messages.filter(message => message.content.includes('## Dialogue turn contract')).length, 1);
     assert.ok(!messages[0]?.content.includes('it is fine to run longer'));
@@ -467,20 +543,22 @@ for (const persona of personas) {
 }
 
 test('policy encourages a natural, varied conversation without imposing a fixed reply length', () => {
-  assert.match(DIALOGUE_POLICY_PROMPT, /ask when the user's answer would change what you recommend/i);
-  assert.match(DIALOGUE_POLICY_PROMPT, /vary your turns instead of repeating an observation-plus-question template/i);
-  assert.match(DIALOGUE_POLICY_PROMPT, /never impose a fixed length or force a question/i);
-  assert.doesNotMatch(DIALOGUE_POLICY_PROMPT, /At most four sentences and 100 words/);
-  assert.match(DIALOGUE_POLICY_PROMPT, /use the user's answer explicitly to narrow or change the reasoning/);
-  assert.match(DIALOGUE_POLICY_PROMPT, /Do not manufacture an endless interview/);
-  assert.match(DIALOGUE_POLICY_PROMPT, /never ask a question merely to prove you are conversational/);
-  assert.match(DIALOGUE_POLICY_PROMPT, /material ambiguity or risk/);
-  assert.match(DIALOGUE_POLICY_PROMPT, /does not override safety, evidence requirements, tool permissions/);
+  const policy = buildDialogueTurnPrompt([], '', undefined, 'general', chatCoreGuidance());
+  assert.match(policy, /ask when the user's answer would change what you recommend/i);
+  assert.match(policy, /vary your turns instead of repeating an observation-plus-question template/i);
+  assert.match(policy, /never impose a fixed length or force a question/i);
+  assert.doesNotMatch(policy, /At most four sentences and 100 words/);
+  assert.match(policy, /use the user's answer explicitly to narrow or change the reasoning/);
+  assert.match(policy, /Do not manufacture an endless interview/);
+  assert.match(policy, /never ask a question merely to prove you are conversational/);
+  assert.match(policy, /material ambiguity or risk/);
+  assert.match(policy, /does not override safety, evidence requirements, tool permissions/);
 });
 
 test('brainstorming replaces interview pacing with a two-way session that holds the thread', () => {
-  const brainstorm = buildDialogueTurnPrompt([], 'I want to explore token economics', undefined, 'brainstorming');
-  const general = buildDialogueTurnPrompt([], 'I want to explore token economics', undefined, 'general');
+  const guidance = chatCoreGuidance();
+  const brainstorm = buildDialogueTurnPrompt([], 'I want to explore token economics', undefined, 'brainstorming', guidance);
+  const general = buildDialogueTurnPrompt([], 'I want to explore token economics', undefined, 'general', guidance);
   assert.doesNotMatch(brainstorm, /At most four sentences and 100 words/);
   assert.doesNotMatch(brainstorm, /approval demo/);
   assert.match(brainstorm, /BRAINSTORM TOGETHER/);
@@ -494,23 +572,31 @@ test('brainstorming replaces interview pacing with a two-way session that holds 
 });
 
 test('policy preserves correction, humour and direct-delivery exceptions', () => {
-  assert.match(DIALOGUE_POLICY_PROMPT, /If the user corrects you, update the premise/);
-  assert.match(DIALOGUE_POLICY_PROMPT, /brief dry wit/);
-  assert.match(DIALOGUE_POLICY_PROMPT, /no defensive joke/);
-  assert.match(DIALOGUE_POLICY_PROMPT, /No more questions, draft it/);
-  assert.match(DIALOGUE_POLICY_PROMPT, /clear factual question, comparison, rewrite, summary, edit/);
-  assert.match(DIALOGUE_POLICY_PROMPT, /Once enough is settled/);
+  const policy = buildDialogueTurnPrompt([], '', undefined, 'general', chatCoreGuidance());
+  assert.match(policy, /If the user corrects you, update the premise/);
+  assert.match(policy, /brief dry wit/);
+  assert.match(policy, /no defensive joke/);
+  assert.match(policy, /No more questions, draft it/);
+  assert.match(policy, /clear factual question, comparison, rewrite, summary, edit/);
+  assert.match(policy, /Once enough is settled/);
+});
+
+test('dialogue policy reads editable guidance and refuses to generate from missing settings', () => {
+  const guidance = chatCoreGuidance();
+  const customized = { ...guidance, 'dialogue-mode-deliver': 'Use the configured delivery mode.' };
+  assert.match(buildDialogueTurnPrompt([], '', 'deliver', 'general', customized), /Use the configured delivery mode\./);
+  assert.throws(() => buildDialogueTurnPrompt([], '', 'deliver', 'general', {}), /Required dialogue guidance/);
 });
 
 test('latest explicit delivery intent stays unchanged, including attached reference context', async () => {
   const request = 'Generate the specification from what we agreed. No more questions.';
   const messages = await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, [], request, 'general',
-    { type: 'document', title: 'Synthetic reference', detail: 'Screen IDs must remain stable.' });
+    { type: 'document', title: 'Synthetic reference', detail: 'Screen IDs must remain stable.' }, '', chatCoreGuidance());
   const latest = messages.at(-1)!;
   assert.equal(latest.role, 'user');
   assert.ok(latest.content.endsWith(request));
   assert.ok(latest.content.includes('Screen IDs must remain stable.'));
-  assert.equal(messages.at(-2)?.content, buildDialogueTurnPrompt([], request));
+  assert.equal(messages.at(-2)?.content, buildDialogueTurnPrompt([], request, undefined, 'general', chatCoreGuidance()));
 });
 
 test('high-confidence turn hints distinguish exploration, answered questions, delivery and correction', () => {
@@ -552,7 +638,7 @@ test('exploration and follow-ups are not mechanically rewritten into short inter
   assert.equal(dialogueTurnMode([{ role: 'assistant', content: 'The useful question is whether readers want news or useful experiments.' }],
     'Hands-on Azure architects need experiments.'), 'follow-up');
   assert.equal(dialogueRepairInstruction([], 'Write the complete design now.', 'Detail '.repeat(200)), null);
-  assert.match(dialogueRepairInstruction([], 'No, stop writing essays.', 'Detail '.repeat(100))!, /corrected meaning/);
+  assert.equal(dialogueRepairInstruction([], 'No, stop writing essays.', 'Detail '.repeat(100)), 'dialogue-repair-correction');
 });
 
 test('fixture checks reject essays, interrogation and repeated known facts without requiring a question', () => {

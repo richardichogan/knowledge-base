@@ -315,11 +315,11 @@ test('draft failure context survives a status check but never crosses exclusions
   const idea = 'Maintenance time matters more than licence fees.';
   await appendTurn(pool, session, idea, 'Noted.', { topicChanged: true });
   const status = 'Is Iris finished yet?';
-  await appendTurn(pool, session, status, 'Still working.', { topicChanged: !!topicShiftInstruction(0.566822, status) });
+  await appendTurn(pool, session, status, 'Still working.', { topicChanged: !!topicShiftInstruction(0.566822, status, 'fixture boundary') });
   const request = 'Draft the newsletter from our discussion.';
   const sources = ['draft_public_content'];
   await appendTurn(pool, session, request, 'Could not verify the quotations.', {
-    sources, topicChanged: !!topicShiftInstruction(0.694340, request), contextUsed: { turnIncomplete: true, draftFailure: 'quote' },
+    sources, topicChanged: !!topicShiftInstruction(0.694340, request, 'fixture boundary'), contextUsed: { turnIncomplete: true, draftFailure: 'quote' },
   });
   const active = await getModelHistory(pool, session);
   assert.equal(active[0]?.content, idea);
