@@ -491,7 +491,7 @@ export async function draftScript(db: Pool, noteId: string, input: Record<string
   const refined = await refineSynopses(db, cards, worker?.signal);
   worker?.signal.throwIfAborted();
   worker?.progress('Saving the script if the episode is unchanged');
-  const intro = String(output['intro'] ?? '').slice(0, MAX_INTRO);
+  const intro = (typeof output['intro'] === 'string' ? output['intro'] : '').slice(0, MAX_INTRO);
   return { episode: current.script_document_initialized
     ? await saveScriptDocumentDraft(db, current, intro, refined, worker)
     : await saveScript(db, noteId, { revision: current.revision, intro, cards: refined }, worker),

@@ -281,10 +281,10 @@ test('linked labels participate in exact text matching without changing the link
 
 test('a current canonical link label takes precedence over the mention’s saved alias', async () => {
   const { resolveMentionText, setLinkLabel } = await import('../src/notes/linkLabels');
-  const mention = { type: 'entityMention', props: { entityType: 'person', entityId: 'person-1', originalText: 'Stale label' } };
-  setLinkLabel('person', 'person-1', 'Canonical label');
+  const mention = { type: 'entityMention', props: { entityType: 'company', entityId: 'person-1', originalText: 'Stale label' } };
+  setLinkLabel('company', 'person-1', 'Canonical label');
   assert.equal(resolveMentionText(mention), 'Canonical label');
-  setLinkLabel('person', 'person-1', undefined);
+  setLinkLabel('company', 'person-1', undefined);
   assert.equal(resolveMentionText(mention), 'Stale label');
 });
 
@@ -297,18 +297,18 @@ test('Athena shares chip lookups across context refreshes but not invalidations,
   t.after(() => client.clear());
   let owner = 'first';
   t.mock.method(noteDraftIdentity, 'get', () => owner);
-  const mention = { type: 'entityMention', props: { entityType: 'person', entityId: 'p', originalText: 'Alias' } };
+  const mention = { type: 'entityMention', props: { entityType: 'company', entityId: 'p', originalText: 'Alias' } };
   let title = 'First title';
   const lookup = t.mock.method(api, 'getLinkTargets', async () => ({
-    success: true, data: title ? [{ type: 'person', id: 'p', title, href: '/people' }] : [],
+    success: true, data: title ? [{ type: 'company', id: 'p', title, href: '/companies' }] : [],
   }));
   const context = () => prepareEntityLinkExport([mention, mention], client);
-  await Promise.all([client.fetchQuery(entityLinkQuery('person', 'p')), context(), context()]);
+  await Promise.all([client.fetchQuery(entityLinkQuery('company', 'p')), context(), context()]);
   await context();
   assert.equal(lookup.mock.callCount(), 1);
   assert.equal(resolveMentionText(mention), 'First title');
   title = 'Renamed';
-  await client.invalidateQueries({ queryKey: ['entity-link', 'person', 'p'] });
+  await client.invalidateQueries({ queryKey: ['entity-link', 'company', 'p'] });
   await context();
   assert.equal(resolveMentionText(mention), 'Renamed');
   title = 'Export title';

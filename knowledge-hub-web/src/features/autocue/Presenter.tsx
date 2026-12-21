@@ -130,14 +130,15 @@ export function Presenter(): React.JSX.Element {
   }, [desktop]);
   useEffect(() => {
     if (!expired || !desktop) return;
-    setError('Sign in again before presenting. The output has been closed.');
     void desktop.close().catch(err => { setError(desktopErrorMessage(err)); });
   }, [desktop, expired]);
   const command = (value: DesktopCommand): void => {
     if (desktop) void action(() => desktop.command({ id: crypto.randomUUID(), command: value, issuedAt: Date.now() }));
   };
   const playback = state?.presentation;
-  useEffect(() => { setOpacity(playback?.opacity ?? 100); }, [playback?.opacity]);
+  const [syncedOpacity, setSyncedOpacity] = useState(playback?.opacity);
+  if (syncedOpacity !== playback?.opacity) { setSyncedOpacity(playback?.opacity); setOpacity(playback?.opacity ?? 100); }
+  const expiredMessage = expired && desktop ? 'Sign in again before presenting. The output has been closed.' : null;
   const connected = playback?.displayId !== null && !!playback?.sessionId && playback?.status !== 'disconnected';
   const rows = notes.data?.pages.flatMap(page => page.items) ?? [];
   const selected = note.data;
@@ -171,7 +172,7 @@ export function Presenter(): React.JSX.Element {
       <div><h1>Presentation</h1><p>Keep your controls here. Put your words on the Prompter.</p></div>
       <span className="kh-presenter__status" role="status">{playback?.status ?? 'Connecting'}</span>
     </header>
-    {(error || state?.error || playback?.error) && <p className="kh-presenter__error" role="alert">{error ?? state?.error ?? playback?.error}</p>}
+    {(expiredMessage || error || state?.error || playback?.error) && <p className="kh-presenter__error" role="alert">{expiredMessage ?? error ?? state?.error ?? playback?.error}</p>}
     {notice && <p className="kh-presenter__notice" role="status">{notice}</p>}
     <div className="kh-presenter__layout">
       <section className="kh-presenter__script" aria-labelledby="script-title">

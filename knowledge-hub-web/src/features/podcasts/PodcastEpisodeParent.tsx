@@ -83,6 +83,7 @@ export const PodcastEpisodeParent: React.FC<{
   }, [id, qc, showNotesJobId, showNotesJobStatus]);
   const scriptJobId = latestScriptJob?.id;
   const scriptJobStatus = latestScriptJob?.status;
+  const [scriptReload, setScriptReload] = useState(0);
   useEffect(() => {
     if (!scriptJobId || (scriptJobStatus !== 'done' && scriptJobStatus !== 'failed')) return;
     void qc.invalidateQueries({ queryKey: ['podcast-episode', id] });
@@ -97,7 +98,6 @@ export const PodcastEpisodeParent: React.FC<{
   const scriptNoteId = episode?.scriptNoteId ?? null;
   const documentId = (tab === 'show_notes' || tab === 'campaign') && showNotesId ? showNotesId
     : tab === 'script' ? scriptNoteId ?? `script:${id}` : id;
-  const [scriptReload, setScriptReload] = useState(0);
   const document = useQuery({
     queryKey: ['podcast-episode-document', documentId],
     queryFn: async () => {
