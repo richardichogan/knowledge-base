@@ -506,7 +506,7 @@ async function conversationTurn(
   const guidanceFamilies = routing.families && new Set<string>(routing.families);
   const chatGuidance = selectChatGuidance(await loadChatGuidance(db), env.ATHENA_CONTEXT_SELECTION ? {
     page: pageExcluded ? undefined : pageContext?.type, persona,
-    families: guidanceFamilies, tools: (name: string) => routedTool(name, guidanceFamilies),
+    families: guidanceFamilies, tools: (name: string): boolean => routedTool(name, guidanceFamilies),
   } : undefined);
   const context = await withTurnSpan('context.build', 'context', () => buildAiContext(db, userMessage, history, sessionId, persona, routing, chatGuidance));
   hooks.signal?.throwIfAborted();
@@ -559,7 +559,7 @@ async function conversationTurn(
       budget: memoryBudget,
       query: [userMessage, previousUserMessage, pageExcluded ? '' : `${pageContext?.type ?? ''} ${pageContext?.title ?? ''}`,
         ...(guidanceFamilies ?? [])].join('\n'),
-      onSelected: counts => { memoryCounts = counts; },
+      onSelected: (counts): void => { memoryCounts = counts; },
     } : undefined,
   });
   if (memoryCounts !== undefined) await recordTurnTrace('context.memory', { ...memoryCounts, budget: memoryBudget });
@@ -1110,7 +1110,7 @@ async function conversationTurn(
         scriptReadable: !linkedScript && (podcastEpisode.scriptNoteId !== null || podcastEpisode.scriptCards.length > 0 || podcastEpisode.scriptIntro.trim() !== ''),
         scriptNoteId: podcastEpisode.scriptNoteId, showNotesNoteId: podcastEpisode.showNotesNoteId,
       } : undefined,
-      design: design ? { latestArtifact: () => latestArtifactIdentity(db, design.id) } : undefined,
+      design: design ? { latestArtifact: (): ReturnType<typeof latestArtifactIdentity> => latestArtifactIdentity(db, design.id) } : undefined,
       company: openCompanyId !== undefined && retrievalScope === undefined ? { id: openCompanyId, name: pageContext?.title } : undefined,
       excluded,
     })).filter(item => catalog.state(item.reader) !== 'prohibited' && supportsScope(item.reader));

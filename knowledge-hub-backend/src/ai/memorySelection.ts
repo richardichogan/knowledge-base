@@ -13,19 +13,25 @@ const STOP_WORDS = new Set([
   'was', 'were', 'what', 'when', 'where', 'which', 'who', 'whom', 'why', 'will', 'with', 'would', 'yes', 'you', 'your',
 ]);
 
+/** Suffixes removed when matching words, each only from a word longer than `longerThan`; the first that applies wins. */
+const PLURAL_SUFFIXES = [{ suffix: 'ies', longerThan: 4, replacement: 'y' }, { suffix: 's', longerThan: 3, replacement: '', except: 'ss' }];
+const VERB_SUFFIXES = [{ suffix: 'ing', longerThan: 5, replacement: '' }, { suffix: 'ed', longerThan: 4, replacement: '' }];
+const MIN_TERM_CHARS = 3;
+const HALF = 0.5;
+
+function stripSuffix(word: string, rules: ReadonlyArray<{ suffix: string; longerThan: number; replacement: string; except?: string }>): string {
+  const rule = rules.find(r => word.length > r.longerThan && word.endsWith(r.suffix) && !(r.except !== undefined && word.endsWith(r.except)));
+  return rule === undefined ? word : `${word.slice(0, -rule.suffix.length)}${rule.replacement}`;
+}
+
 function stem(word: string): string {
-  let out = word;
-  if (out.length > 4 && out.endsWith('ies')) out = `${out.slice(0, -3)}y`;
-  else if (out.length > 3 && out.endsWith('s') && !out.endsWith('ss')) out = out.slice(0, -1);
-  if (out.length > 5 && out.endsWith('ing')) out = out.slice(0, -3);
-  else if (out.length > 4 && out.endsWith('ed')) out = out.slice(0, -2);
-  return out;
+  return stripSuffix(stripSuffix(word, PLURAL_SUFFIXES), VERB_SUFFIXES);
 }
 
 export function relevanceTerms(text: string): Set<string> {
   const terms = new Set<string>();
   for (const word of text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []) {
-    if (word.length >= 3 && !STOP_WORDS.has(word)) terms.add(stem(word));
+    if (word.length >= MIN_TERM_CHARS && !STOP_WORDS.has(word)) terms.add(stem(word));
   }
   return terms;
 }
@@ -52,5 +58,5 @@ export function orderByRelevance<T>(items: readonly T[], text: (item: T) => stri
  * but never less than half the budget, so a long profile or workstream list cannot squeeze out the user's preferences.
  */
 export function standingBudget(fixedTokens: number): number {
-  return Math.max(Math.floor(CONTEXT_LAYER_BUDGETS.memory / 2), CONTEXT_LAYER_BUDGETS.memory - fixedTokens);
+  return Math.max(Math.floor(CONTEXT_LAYER_BUDGETS.memory * HALF), CONTEXT_LAYER_BUDGETS.memory - fixedTokens);
 }

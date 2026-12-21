@@ -343,7 +343,7 @@ export async function buildStandingInstructionsBlock(
     type Section = keyof typeof headings;
     const scoped = (m: MemoryRow): boolean => m.scope_type === 'persona' || m.scope_type === 'project';
     const ranked = orderByRelevance([...rows, ...facts].filter(m => !scoped(m)), m => `${m.content} ${m.scope_value ?? ''}`, selection.query);
-    const candidate = (section: Section, always: boolean) => (m: MemoryRow, i = 0) =>
+    const candidate = (section: Section, always: boolean) => (m: MemoryRow, i = 0): { m: MemoryRow; section: Section; always: boolean; cost: number } =>
       ({ m, section, always, cost: textTokens(section === 'examples' ? example(m, i) : line(m)) });
     const candidates = [
       ...rules.map(m => candidate('rules', true)(m)),

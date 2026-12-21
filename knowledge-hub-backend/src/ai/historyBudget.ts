@@ -13,10 +13,12 @@ import { CONTEXT_LAYER_BUDGETS } from './contextManifest.js';
 import { textTokens } from './knowledge/reviewContext.js';
 
 export const HISTORY_BUDGET = CONTEXT_LAYER_BUDGETS.history;
+const ROLLUP_TRIGGER_SHARE = 0.75;
+const HALF = 0.5;
 /** Unsummarised messages over this many tokens are folded into the rolling summary, leaving room for the summary … */
-export const ROLLUP_TRIGGER_TOKENS = (HISTORY_BUDGET * 3) / 4;
+export const ROLLUP_TRIGGER_TOKENS = HISTORY_BUDGET * ROLLUP_TRIGGER_SHARE;
 /** … down to the newest messages that fit in this many. */
-export const ROLLUP_TAIL_TOKENS = HISTORY_BUDGET / 2;
+export const ROLLUP_TAIL_TOKENS = HISTORY_BUDGET * HALF;
 /** Without a budget, the latest messages are always sent in full. */
 const KEEP_RECENT_IN_FULL = 6;
 /** A message longer than this can be sent as its opening … */

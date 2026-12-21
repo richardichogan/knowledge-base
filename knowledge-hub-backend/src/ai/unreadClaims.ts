@@ -55,11 +55,12 @@ const CAMPAIGN = /\bcampaigns?\b/i;
 const TEASER = /\bteasers?\b/i;
 const BLUEPRINT = /\bblueprints?\b/i;
 const COMPANY = /\bcompan(?:y|ies)\b/i;
+const MIN_NAME_CHARS = 3;
 
 /** A name as a whole phrase, matched without regard to case or spacing; names may begin or end with punctuation. */
 function namePattern(name: string): RegExp | undefined {
   const phrase = name.trim().replace(/\s+/g, ' ');
-  if (phrase.length < 3) return undefined;
+  if (phrase.length < MIN_NAME_CHARS) return undefined;
   const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+');
   return new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'iu');
 }

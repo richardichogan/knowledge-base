@@ -41,7 +41,7 @@ export function catalogueListsTool(system: string, name: string): boolean {
     if (entry === name || entry.startsWith(`${name}:`) || entry.startsWith(`${name} [loaded]`)) return true;
     const separator = entry.indexOf(': ');
     return separator > 0 && CATALOGUE_GROUPS.includes(entry.slice(0, separator))
-      && entry.slice(separator + 2).split(', ').some(item => item.replace(/ \[loaded\]$/, '') === name);
+      && entry.slice(separator + ': '.length).split(', ').some(item => item.replace(/ \[loaded\]$/, '') === name);
   });
 }
 

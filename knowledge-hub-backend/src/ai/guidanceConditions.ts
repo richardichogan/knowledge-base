@@ -37,9 +37,10 @@ function parseHeader(line: string): Condition[] | undefined {
   for (const part of body.split(';')) {
     const condition = CONDITION.exec(part.trim());
     if (condition === null) return undefined;
-    const values = condition[2]!.split(',').map(value => value.trim().toLowerCase()).filter(value => value !== '');
+    const [, kind, list] = condition;
+    const values = list!.split(',').map(value => value.trim().toLowerCase()).filter(value => value !== '');
     if (values.length === 0) return undefined;
-    conditions.push({ kind: condition[1]!.toLowerCase() as ConditionKind, values });
+    conditions.push({ kind: kind!.toLowerCase() as ConditionKind, values });
   }
   return conditions;
 }

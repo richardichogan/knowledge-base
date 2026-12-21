@@ -143,6 +143,8 @@ export function currentReadCollector(): ReadCollector | undefined {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const TITLE_CHARS = 300;
+const BINDING_VERSION_CHARS = 200;
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 const text = (value: unknown): string | undefined => typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined;
@@ -212,7 +214,7 @@ function read(tool: string, entry: Read): ReadObservation[] {
   return [{
     kind: entry.kind,
     id,
-    title: text(entry.title)?.slice(0, 300) ?? null,
+    title: text(entry.title)?.slice(0, TITLE_CHARS) ?? null,
     projectId: identity(entry.projectId) ?? null,
     tool,
     completeness: entry.completeness,
@@ -398,7 +400,7 @@ function observe(tool: string, args: Record<string, unknown>, result: Record<str
       const length = size(result['content']);
       return read(tool, {
         kind: 'imagine-mapping', id: context.designOwner, completeness: 'partial',
-        version: record(binding) ? JSON.stringify(binding).slice(0, 200) : binding,
+        version: record(binding) ? JSON.stringify(binding).slice(0, BINDING_VERSION_CHARS) : binding,
         ranges: span(args['offset'], length), total: finalTotal(args['offset'], length, result['nextOffset']),
       });
     }
@@ -650,6 +652,7 @@ const withheldIds = (sources: ReadonlyArray<{ id: string }>): string[] => [...ne
 }))];
 
 export const READ_RECORD_PAGE = 50;
+const READ_RECORD_MAX_PAGE = 500;
 
 /**
  * The chat's read record, most recent first. Items the user has excluded from the chat are withheld; if the
@@ -657,7 +660,7 @@ export const READ_RECORD_PAGE = 50;
  */
 export async function loadReadRecord(db: Pool, sessionId: string, page: { limit?: number; offset?: number } = {}): Promise<{ rows: ReadRecordEntry[]; total: number }> {
   const withheld = withheldIds(await getExcludedSources(db, sessionId));
-  const limit = Math.min(Math.max(Math.floor(page.limit ?? READ_RECORD_PAGE), 1), 500);
+  const limit = Math.min(Math.max(Math.floor(page.limit ?? READ_RECORD_PAGE), 1), READ_RECORD_MAX_PAGE);
   const offset = Math.max(Math.floor(page.offset ?? 0), 0);
   const visible = `session_id = $1 AND NOT (lower(item_id) = ANY($2::text[]) OR lower(COALESCE(stamp_key, '')) = ANY($2::text[]))`;
   const { rows: found } = await db.query<RecordRow>(

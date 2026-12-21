@@ -27,6 +27,12 @@ export const DOCUMENT_REVIEW_PAGE_BUDGET = 30_000;
 
 /** Text is tokenised in slices with a yield between them, so a large request never holds the event loop. */
 const COUNT_SLICE_CHARS = 16_000;
+/** A slice is cut at whitespace, but no earlier than this. */
+const COUNT_SLICE_MIN_CHARS = 8_000;
+const SPACE = 0x20;
+const NEWLINE = 0x0a;
+const LOW_SURROGATE_FIRST = 0xdc00;
+const LOW_SURROGATE_LAST = 0xdfff;
 
 interface ContextItem {
   layer: ContextItemLayer; source: string; placement: ContextPlacement; round: number;
@@ -87,12 +93,12 @@ function sliceEnd(text: string, start: number): number {
   const limit = start + COUNT_SLICE_CHARS;
   if (limit >= text.length) return text.length;
   // The tokeniser splits before whitespace anyway, so cutting there keeps the count of the whole.
-  for (let at = limit; at > start + COUNT_SLICE_CHARS / 2; at--) {
+  for (let at = limit; at > start + COUNT_SLICE_MIN_CHARS; at--) {
     const code = text.charCodeAt(at);
-    if (code === 32 || code === 10) return at;
+    if (code === SPACE || code === NEWLINE) return at;
   }
   const code = text.charCodeAt(limit);
-  return code >= 0xdc00 && code <= 0xdfff ? limit - 1 : limit;
+  return code >= LOW_SURROGATE_FIRST && code <= LOW_SURROGATE_LAST ? limit - 1 : limit;
 }
 
 async function countTokens(text: string): Promise<number> {

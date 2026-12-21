@@ -5,6 +5,7 @@ import { captionText, playerFromPage, retrieveCaptions } from '../src/integratio
 import { collectYouTubeEvidence, relatedYouTubeArticles, enrichPendingYouTubeVideos } from '../src/integrations/discovery/youtubeEvidence.js';
 import { runDeepDive } from '../src/ai/contentPick.js';
 import { mockFoundry } from './fixtures/mockFoundry.js';
+import { chatCoreSeeds } from './fixtures/chatCoreGuidance.js';
 import { Pool } from 'pg';
 
 test('YouTube URLs resolve canonical channels and video formats without accepting lookalike hosts', async () => {
@@ -108,9 +109,12 @@ test('Existing videos are enriched sequentially without changing workflow or rep
 
 test('Video deep dives use stored evidence, not watch-page navigation mistaken for full content', async () => {
   const db = new Pool();
-  const writes = mock.method(db, 'query', async (sql: unknown) => ({
-    rows: typeof sql === 'string' && sql.includes("scope_type='feature'") ? [{ content: 'Prefer a distinctive angle.' }] : [],
-  }));
+  const shipped = new Set(['content-deep-dive-evidence', 'content-pick-podcast-scope']);
+  const writes = mock.method(db, 'query', async (sql: unknown, values?: unknown[]) => {
+    const id = String(values?.[0] ?? '');
+    const content = shipped.has(id) ? chatCoreSeeds.get(id) : 'Prefer a distinctive angle.';
+    return { rows: typeof sql === 'string' && sql.includes("scope_type='feature'") && content ? [{ content }] : [] };
+  });
   const chat = mockFoundry(mock, 'chatBulk', async (messages) => {
     const prompt = JSON.stringify(messages);
     assert.match(prompt, /no video transcript was retrieved/);
