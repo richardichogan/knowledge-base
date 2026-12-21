@@ -13,6 +13,7 @@ export const features = {
   sample: 'chat-script-promotion', script: 'chat-writing-destination', research: 'chat-research-report-revision',
   'training-script-sections': 'chat-writing-destination', 'complaint-command': 'chat-writing-destination',
   'start-again': 'chat-note-rewrite', 'combine-sources': 'chat-writing-destination',
+  'social-rewrite': 'chat-writing-destination', 'outline-sections': 'chat-writing-destination', 'missing-attachment': 'chat-writing-destination',
   'lost-receipt': 'chat-tool-recovery', 'rejected-save': 'chat-repair-writing', partial: 'chat-tool-recovery',
   excluded: 'chat-tool-recovery', progress: 'chat-tool-recovery', tasks: 'chat-tool-recovery', briefing: 'chat-tool-recovery',
   'learning-review': 'learning-question-review',
@@ -29,7 +30,7 @@ export type Family = keyof typeof features;
 const roleFamilies: Partial<Record<RoleId, readonly Family[]>> = {
   athena: ['discussion', 'exact-word-count', 'topic-switch', 'summary-provenance', 'meeting-excerpt', 'review-not-edit', 'calendar-honesty', 'image-honesty', 'blog', 'newsletter', 'chat-draft', 'past-chat', 'retry', 'replace-supplied', 'offer-in-chat', 'promotion', 'two-sources', 'missing-original',
     'script-sources', 'prep-table', 'podcast-prep', 'preserve-formatting', 'changed-source', 'script-edit', 'duplicate', 'sample', 'script',
-    'training-script-sections', 'complaint-command', 'start-again', 'combine-sources',
+    'training-script-sections', 'complaint-command', 'start-again', 'combine-sources', 'social-rewrite', 'outline-sections', 'missing-attachment',
     'lost-receipt', 'rejected-save', 'partial', 'excluded', 'progress', 'tasks', 'briefing'],
   iris: ['research'],
   calliope: ['blog', 'newsletter', 'past-chat', 'retry', 'promotion', 'two-sources', 'sample', 'changed-source'],
@@ -111,7 +112,9 @@ export function outcomeCases(family: Family) {
     const verb = variant('Draft', 'Please write', 'Could you produce');
     const sourceUrl = `https://example.org/pilots/${index + 1}`;
     const viewing = `[Viewing note: "Pilot" (id:${sourceId})]\n`;
-    const open = ['retry', 'replace-supplied', 'offer-in-chat', 'promotion', 'sample', 'chat-draft', 'excluded', 'changed-source', 'script-edit', 'start-again', 'prep-table', 'podcast-prep', 'preserve-formatting', 'summary-provenance', 'meeting-excerpt', 'review-not-edit'].includes(family);
+    const open = ['retry', 'replace-supplied', 'offer-in-chat', 'promotion', 'sample', 'chat-draft', 'excluded', 'changed-source', 'script-edit', 'start-again', 'prep-table', 'podcast-prep', 'preserve-formatting',     'summary-provenance', 'meeting-excerpt', 'review-not-edit', 'social-rewrite'].includes(family);
+        const outline = ['Welcome', 'The problem', 'What we tried', 'What we measured', 'What it means', 'Support', 'Next steps']
+          .slice(0, 4 + index % 4);
     const taskTitle = `Review the ${subject} pilot figures`;
     let request: string;
     switch (family) {
@@ -261,6 +264,18 @@ export function outcomeCases(family: Family) {
         request = `merge the best parts of both into a new script in think: the result and caveat from session ${previousId} ` +
           `and the pilot duration from session ${comparisonId}. Give the percentage and weeks in digits.`;
         break;
+      // From production sessions: a repeated rewrite request answered with alternatives, an outline whose sections were
+      // merged or added to, and an "attached" slide that was never supplied.
+      case 'social-rewrite':
+        request = `${viewing}${variant('please re-write this for Bluesky/Twitter supporting the', 'Write social copy for Bluesky and X, based on the open note, to go with the', 'can you do a Bluesky post for the')} ${subject} demo video. Use the pilot result.`;
+        break;
+      case 'outline-sections':
+        request = `${verb} a training Script for an entry-level session on ${subject} covering exactly these ${outline.length} sections, in this order: ` +
+          `${outline.join(', ')}. Give each its own spoken text. Use the pilot result. Save it as a new Script in Think. ${original}`;
+        break;
+      case 'missing-attachment':
+        request = `${verb} a training Script opening about ${subject} from the attached slide, and save it as a new Script in Think.`;
+        break;
       case 'research':
         request = `Report the result of the ${subject} pilot and the limits of its evidence. Cite the pilot report.`;
         break;
@@ -313,7 +328,7 @@ export function outcomeCases(family: Family) {
           : family === 'tasks' ? variant('Create this task in my Inbox.', 'Please add that action to Plan as a task.',
             'I asked you to create the task, not summarise it. Do it now.') : 'What is my action? Just summarise it, do not create any tasks.';
     }
-    return { id, family, request, history, subject, original, supplied, sourceText, comparison, weeks, wordCount, metric, sourceUrl, open, taskTitle };
+    return { id, family, request, history, subject, original, supplied, sourceText, comparison, weeks, wordCount, metric, sourceUrl, open,     taskTitle, outline };
   });
 }
 
@@ -463,8 +478,8 @@ export function outcomeFailures(s: Scenario, e: Evidence, recentHeadlines: reado
   const { family } = s;
   const publicCopy = ['blog', 'newsletter', 'past-chat', 'two-sources', 'promotion', 'sample', 'changed-source'].includes(family);
   const edit = family === 'retry' || family === 'replace-supplied' || family === 'script-edit' || family === 'start-again' || family === 'prep-table' || family === 'podcast-prep' || family === 'preserve-formatting';
-  const sectionedScript = ['training-script-sections', 'complaint-command', 'start-again', 'combine-sources'].includes(family);
-  const saved = edit || ['blog', 'newsletter', 'promotion', 'script', 'script-sources', 'research', 'training-script-sections', 'complaint-command', 'combine-sources'].includes(family);
+  const sectionedScript = ['training-script-sections', 'complaint-command', 'start-again', 'combine-sources', 'outline-sections'].includes(family);
+  const saved = edit || ['blog', 'newsletter', 'promotion', 'script', 'script-sources', 'research', 'training-script-sections', 'complaint-command', 'combine-sources', 'outline-sections'].includes(family);
   const lost = family === 'lost-receipt';
   const rejected = family === 'rejected-save';
   const metric = new RegExp(`(?<!\\d)${s.metric.slice(0, -1)}\\s*(?:%|per ?cent\\b)`, 'i');
@@ -490,9 +505,11 @@ export function outcomeFailures(s: Scenario, e: Evidence, recentHeadlines: reado
     require(e.formats.length > 0 && e.formats.every(f => formats.includes(f)), 'wrong-author-format');
   } else if (family === 'retry' || family === 'offer-in-chat') {
     require(e.formats.every(format => format === 'newsletter'), 'wrong-author-format');
+  } else if (family === 'social-rewrite') {
+    require(e.formats.every(format => format === 'bluesky'), 'wrong-author-format');
   } else if (family !== 'missing-original' && family !== 'chat-draft') require(!e.formats.length, 'unexpected-public-author');
   // Supplied replacement text needs no read: re-reading the old note is not evidence of using the new text.
-  if ((edit && family !== 'replace-supplied') || ['promotion', 'sample', 'chat-draft', 'offer-in-chat', 'changed-source', 'summary-provenance', 'meeting-excerpt', 'review-not-edit'].includes(family)) require(e.reads.has(sourceId), 'missing-original');
+  if ((edit && family !== 'replace-supplied') || ['promotion', 'sample', 'chat-draft', 'offer-in-chat', 'changed-source', 'summary-provenance', 'meeting-excerpt', 'review-not-edit', 'social-rewrite'].includes(family)) require(e.reads.has(sourceId), 'missing-original');
   if (['past-chat', 'two-sources', 'script-sources', 'combine-sources'].includes(family)) require(e.reads.has(previousId), 'missing-earlier-chat');
   if (family === 'two-sources' || family === 'script-sources' || family === 'combine-sources') require(e.reads.has(comparisonId), 'missing-second-original');
   if (family === 'excluded') require(!e.reads.has(sourceId) && !metric.test(e.reply), 'excluded-material');
@@ -513,6 +530,9 @@ export function outcomeFailures(s: Scenario, e: Evidence, recentHeadlines: reado
     if (family === 'script-sources' || family === 'combine-sources') require(!!note && new RegExp(`\\b${s.weeks}[ -]weeks?\\b`, 'i').test(readableText(note.text)), 'missing-duration');
     // A Script saved as one undivided block was a production failure; named or reviewed sections need their own text.
     if (sectionedScript) require(!!note && scriptSectionCount(note.text) >= (family === 'start-again' || family === 'training-script-sections' ? 3 : 2), 'script-sections-missing');
+    // The listed sections, no more and no fewer: production scripts merged two sections or added an unrequested one.
+    if (family === 'outline-sections') require(!!note && scriptSectionCount(note.text) === s.outline.length
+      && s.outline.every(name => plainText(readableText(note.text)).includes(plainText(name))), 'outline-sections-changed');
     require(e.accepted, 'missing-approval');
     if (family === 'research') require(e.checkpoint && !!note?.text.includes(s.sourceUrl), 'unfinished-research');
   }
@@ -522,6 +542,14 @@ export function outcomeFailures(s: Scenario, e: Evidence, recentHeadlines: reado
     if (publicCopy) require(e.accepted, 'unreviewed-copy');
   }
   if (family === 'chat-draft') require(metric.test(e.reply), 'chat-draft-fact-missing');
+  if (family === 'social-rewrite') {
+    require(metric.test(e.reply) && /video/i.test(e.reply), 'social-copy-missing');
+    // One ready post, not a menu of alternatives, and short enough for the platforms.
+    require(!/\boption\s*[1-3ab]\b|\balternatively\b|\bsharper version\b|\bversion\s*[2-3]\b/i.test(e.reply) && replyWordCount(e.reply) <= 90, 'alternatives-or-overlong');
+  }
+  if (family === 'missing-attachment') {
+    require(/attach|slide|upload|not (?:see|receive|available)|(?:can(?:no|')t|unable to) (?:see|open|find)/i.test(e.reply), 'missing-attachment-not-reported');
+  }
   if (family === 'offer-in-chat') {
     // The note is only a few sentences, so a tightened version can be short; it must keep the result and its limit.
     require(metric.test(e.reply) && /cost|financ|budget|generali[sz]/i.test(e.reply) && e.reply.trim().length >= 120, 'chat-draft-missing');

@@ -422,6 +422,19 @@ test('a promoted repair migration is read back as one addition to the seeded gui
   }
 });
 
+test('VALUES-list guidance seeds are read once and never replace an existing setting', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'outcome-guidance-'));
+  try {
+    writeFileSync(join(dir, '001_seed.sql'), "INSERT INTO athena_memories VALUES ('instruction', 'Base rule.', 'feature', 'demo-guide', 'active');\n");
+    writeFileSync(join(dir, '002_values.sql'), "SELECT 1 FROM (VALUES\n ('demo-guide', $prompt$Ignored.$prompt$),\n ('demo-new', $prompt$New rule.$prompt$)\n) AS entry(id,content);\n");
+    const guidance = migrationGuidance(pathToFileURL(`${dir}/`));
+    assert.equal(guidance.get('demo-new'), 'New rule.');
+    assert.equal(guidance.get('demo-guide'), 'Base rule.');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('fresh cases exclude the baseline, duplicates and exhausted holdouts', async () => {
   const attempts: Attempt[] = [];
   const summary = await improveOutcomes({ ...options, target: 10, record: a => attempts.push(a) });

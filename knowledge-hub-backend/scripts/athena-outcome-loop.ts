@@ -81,6 +81,12 @@ export function migrationGuidance(dir: URL = new URL('../src/db/migrations/', im
     const sql = readFileSync(new URL(file, dir), 'utf8');
     const pattern = /'instruction',\s*(?:\$prompt\$([\s\S]*?)\$prompt\$|'((?:''|[^'])*)'),\s*'feature',\s*'([^']+)',\s*'active'/g;
     for (const match of sql.matchAll(pattern)) settings.set(match[3]!, match[1] ?? match[2]!.replaceAll("''", "'"));
+    // VALUES-list seeds that insert only when the setting is missing.
+    if (/AS entry\(id,\s*content\)/.test(sql)) {
+      for (const match of sql.matchAll(/\(\s*'([a-z0-9-]+)',\s*\$prompt\$([\s\S]*?)\$prompt\$\s*\)/g)) {
+        if (!settings.has(match[1]!)) settings.set(match[1]!, match[2]!);
+      }
+    }
     for (const match of sql.matchAll(/SET content = content \|\| E'\\n' \|\| \$add\$([\s\S]*?)\$add\$,[\s\S]*?scope_value = '([^']+)'/g)) {
       const current = settings.get(match[2]!);
       if (current !== undefined && !current.includes(match[1]!)) settings.set(match[2]!, `${current}\n${match[1]!}`);
