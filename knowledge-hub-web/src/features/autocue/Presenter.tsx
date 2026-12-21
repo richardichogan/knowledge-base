@@ -4,7 +4,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import { fetchNote, fetchNotesPage } from '../../notes/noteStorage';
 import { nextNotesPage } from '../../notes/noteListState';
 import { desktopErrorMessage, getDesktop, type DesktopCommand, type DesktopCommandState, type PresentationDisplay } from '../../types/desktop';
-import { isWorkforceDemo } from './presentationScript';
+import { appDemoNeedsControls, isWorkforceDemo } from './presentationScript';
 import { preparePresentationScript } from './preparePresentationScript';
 import { openPresentationVisuals, desktopVisualIssue } from './presentedVisuals';
 import { authSession } from '../../services/authSession';
@@ -79,7 +79,8 @@ export function Presenter(): React.JSX.Element {
   const demoIssue = script && 'demoIssue' in script ? script.demoIssue : null;
   const workforceDemo = isWorkforceDemo(demo);
   const workforceUnsupported = workforceDemo && !desktop?.scriptDemoWorkforce;
-  const appDemoUnsupported = !!appDemo && !desktop?.scriptAppDemo;
+  const appDemoControls = !!appDemo && appDemoNeedsControls(appDemo);
+  const appDemoUnsupported = !!appDemo && (!desktop?.scriptAppDemo || (appDemoControls && !desktop?.appDemoControls));
   const appName = presentationNote?.demoManifest?.app.name;
   const demoLabel = appName ? `${appName} demo` : workforceDemo ? 'Workforce Intelligence demo' : 'Turnaround demo';
   const outputDemo = workforceUnsupported ? [] : demo;
@@ -210,10 +211,14 @@ export function Presenter(): React.JSX.Element {
         }}>Open browser visuals</button>
         <section>
           <h2>{demoLabel}</h2>
-          <p>Open the read-only demo separately, then sign in if prompted. Its actions follow the saved script cues.</p>
+          <p>{appDemoControls
+            ? `Open the demo separately, then sign in if prompted. ${appDemo?.setup?.length ? 'Its setup runs before the audience sees it, then Athena' : 'Athena'} makes every click and choice at the saved script cues.`
+            : 'Open the read-only demo separately, then sign in if prompted. Its actions follow the saved script cues.'}</p>
           {demoIssue && <p className="kh-presenter__error" role="alert">{demoIssue}</p>}
           {workforceUnsupported && <p className="kh-presenter__error" role="alert">Update Athena Desktop to open the Workforce Intelligence walkthrough. Plain presenting remains available.</p>}
-          {appDemoUnsupported && <p className="kh-presenter__error" role="alert">Update Athena Desktop to open the {demoLabel}. Plain presenting remains available.</p>}
+          {appDemoUnsupported && <p className="kh-presenter__error" role="alert">{desktop.scriptAppDemo
+            ? `Update Athena Desktop to run the ${demoLabel}'s clicks and setup. Plain presenting remains available.`
+            : `Update Athena Desktop to open the ${demoLabel}. Plain presenting remains available.`}</p>}
           {!desktop.openDemo && <p>Update Athena Desktop to use the {demoLabel}.</p>}
           <label>Demo display<select value={demoDisplayId} disabled={busy} onChange={event => {
             const previous = demoDisplayId, next = event.target.value;
@@ -243,7 +248,7 @@ export function Presenter(): React.JSX.Element {
               : 'Demo loaded and ready. Press Play on the paired Stream Deck to begin.'); }}>
             {demoOpening ? 'Waiting for demo…' : `Open ${demoLabel}`}
           </button>
-          {demoOpening && <p className="kh-presenter__notice" role="status">{appDemo ? `Waiting for ${appName ?? 'the application'} to show its start screen. Approve its address if Athena asks.`
+          {demoOpening && <p className="kh-presenter__notice" role="status">{appDemo ? `${appDemo.setup?.length ? `Running the ${appName ?? 'application'} demo setup, then waiting` : 'Waiting'} for ${appName ?? 'the application'} to show its start screen. Approve its address if Athena asks.`
             : workforceDemo ? 'Waiting for the Turnaround workforce to finish loading.' : 'Waiting for the NPT2 Overview and scope data to finish loading.'} Playback stays paused.</p>}
           {desktop.demoOrigins && <div className="kh-presenter__origins">
             <h3>Approved demo addresses</h3>

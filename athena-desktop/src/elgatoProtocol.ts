@@ -141,19 +141,36 @@ export function parsePresentationBrand(value: unknown): PresentationBrand | unde
 }
 
 /** Imported application demo (docs/athena-demo-package.md): the manifest plus timed actions, re-validated here. */
-export const APP_DEMO_TARGET_KINDS = ['point', 'hover', 'link', 'tab', 'disclosure', 'dismiss', 'search'] as const;
+export const APP_DEMO_TARGET_KINDS = ['point', 'hover', 'link', 'tab', 'disclosure', 'dismiss', 'search', 'button', 'choose'] as const;
 export type AppDemoTargetKind = typeof APP_DEMO_TARGET_KINDS[number];
+/** A button's `after` value when its click removes or hides the button itself. */
+export const APP_DEMO_BUTTON_GONE = 'gone';
 export interface AppDemoRoute { id: string; path: string; ready: string }
-export interface AppDemoTarget { id: string; kind: AppDemoTargetKind; route?: string; to?: string; values?: string[] }
+/** Finds a target by its visible text or accessible name instead of data-demo-id, optionally inside one scope. */
+export interface AppDemoLocator { text?: string; within?: string; withinLabel?: string; inDialog?: true; first?: true }
+export interface AppDemoTarget extends AppDemoLocator {
+  id: string; kind: AppDemoTargetKind; route?: string;
+  /** link or button: the route the click opens. */
+  to?: string;
+  /** button: the target the click reveals, or "gone" when the click removes the button. */
+  after?: string;
+  values?: string[];
+}
+export type AppDemoSetupAction =
+  | { action: 'navigate'; route: string }
+  | { action: 'inspect'; target: string }
+  | { action: 'type'; target: string; value: string };
 export type AppDemoTimedAction =
-  | { action: 'navigate'; route: string; at: number }
-  | { action: 'inspect'; target: string; at: number }
-  | { action: 'type'; target: string; value: string; at: number };
+  | { action: 'navigate'; route: string; at: number; note?: string }
+  | { action: 'inspect'; target: string; at: number; note?: string }
+  | { action: 'type'; target: string; value: string; at: number; note?: string };
 export interface PresentationAppDemo {
   app: { id: string; name: string; origin: string };
   start: string;
   routes: AppDemoRoute[];
   targets: AppDemoTarget[];
+  /** Runs from the start route each time the demo window opens, before the audience sees it. */
+  setup?: AppDemoSetupAction[];
   actions: AppDemoTimedAction[];
 }
 const APP_DEMO_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -206,55 +223,96 @@ export function parsePresentationAppDemo(value: unknown, length: number): Presen
     const kind = target.kind as AppDemoTargetKind;
     const route = target.route === undefined ? undefined : id(target.route, 'target route');
     if (route !== undefined && !routeIds.has(route)) throw new Error('Application demo target refers to an unknown route.');
-    if ((kind === 'link') !== (target.to !== undefined)) throw new Error('Only link targets have a destination route.');
+    if (kind === 'link' ? target.to === undefined : kind !== 'button' && target.to !== undefined) throw new Error('Only link and button targets have a destination route.');
+    if (kind === 'button' ? (target.to === undefined) === (target.after === undefined) : target.after !== undefined) {
+      throw new Error('An application demo button needs either a destination route or the target its click reveals.');
+    }
     const to = target.to === undefined ? undefined : id(target.to, 'link destination');
     if (to !== undefined && !routeIds.has(to)) throw new Error('Application demo link opens an unknown route.');
-    if ((kind === 'search') !== (target.values !== undefined)) throw new Error('Only search targets have typed values.');
+    const after = target.after === undefined ? undefined : target.after === APP_DEMO_BUTTON_GONE ? APP_DEMO_BUTTON_GONE : id(target.after, 'revealed target');
+    const valued = kind === 'search' || kind === 'choose';
+    if (valued !== (target.values !== undefined)) throw new Error('Only search and choose targets have declared values.');
     let values: string[] | undefined;
     if (target.values !== undefined) {
       if (!Array.isArray(target.values) || target.values.length < 1 || target.values.length > 20
-        || target.values.some(entry => typeof entry !== 'string' || entry.length > 100)) throw new Error('Invalid application demo search values.');
+        || target.values.some(entry => typeof entry !== 'string' || entry.length > 100)) throw new Error('Invalid application demo values.');
       values = target.values as string[];
     }
-    return { id: id(target.id, 'target'), kind, ...(route !== undefined ? { route } : {}), ...(to !== undefined ? { to } : {}), ...(values ? { values } : {}) };
+    const scopes = (['within', 'withinLabel', 'inDialog'] as const).filter(key => target[key] !== undefined).length;
+    if (scopes > 1 || ((scopes || target.first !== undefined) && target.text === undefined)
+      || (target.inDialog !== undefined && target.inDialog !== true) || (target.first !== undefined && target.first !== true)) {
+      throw new Error('Invalid application demo target locator.');
+    }
+    const words = (entry: unknown, limit: number): string => {
+      if (typeof entry !== 'string' || !entry.trim() || entry.length > limit) throw new Error('Invalid application demo target locator.');
+      return entry;
+    };
+    return {
+      id: id(target.id, 'target'), kind, ...(route !== undefined ? { route } : {}), ...(to !== undefined ? { to } : {}),
+      ...(after !== undefined ? { after } : {}), ...(values ? { values } : {}),
+      ...(target.text !== undefined ? { text: words(target.text, 200) } : {}),
+      ...(target.within !== undefined ? { within: id(target.within, 'target scope') } : {}),
+      ...(target.withinLabel !== undefined ? { withinLabel: words(target.withinLabel, 120) } : {}),
+      ...(target.inDialog === true ? { inDialog: true as const } : {}),
+      ...(target.first === true ? { first: true as const } : {}),
+    };
   });
   const byId = new Map(targets.map(target => [target.id, target]));
   if (byId.size !== targets.length) throw new Error('Application demo target ids must be unique.');
+  if (byId.has(APP_DEMO_BUTTON_GONE)) throw new Error(`Application demo target id "${APP_DEMO_BUTTON_GONE}" is reserved.`);
+  for (const target of targets) {
+    if (target.after !== undefined && target.after !== APP_DEMO_BUTTON_GONE && (!byId.has(target.after) || target.after === target.id)) {
+      throw new Error('Application demo button reveals an unknown target.');
+    }
+  }
   for (const route of routes) {
     const ready = byId.get(route.ready);
     if (!ready || (ready.route !== undefined && ready.route !== route.id)) throw new Error('Application demo route ready target is not on that route.');
   }
   const start = id(data.start, 'start route');
   if (!routeIds.has(start)) throw new Error('Application demo start route is unknown.');
-  if (!Array.isArray(data.actions) || data.actions.length < 1 || data.actions.length > 96) throw new Error('Invalid application demo cues.');
-  let previous = -1;
   let current = start;
-  const actions = data.actions.map((item): AppDemoTimedAction => {
-    const entry = object(item, 'action');
-    if (typeof entry.at !== 'number' || !Number.isSafeInteger(entry.at) || entry.at < 0 || entry.at < previous || entry.at > length) {
-      throw new Error('Invalid application demo action order or position.');
-    }
-    previous = entry.at;
+  const step = (entry: Record<string, unknown>): AppDemoSetupAction => {
     if (entry.action === 'navigate') {
       const route = id(entry.route, 'navigation route');
       if (!routeIds.has(route)) throw new Error('Application demo navigation opens an unknown route.');
       current = route;
-      return { action: 'navigate', route, at: entry.at };
+      return { action: 'navigate', route };
     }
     if (entry.action !== 'inspect' && entry.action !== 'type') throw new Error('Invalid application demo action.');
     const target = byId.get(id(entry.target, 'action target'));
     if (!target) throw new Error('Application demo action uses an unknown target.');
     if (target.route !== undefined && target.route !== current) throw new Error('Application demo action uses a target that is not on the current route.');
     if (entry.action === 'type') {
-      if (target.kind !== 'search' || typeof entry.value !== 'string' || !target.values?.includes(entry.value)) {
-        throw new Error('Application demo typing must use a declared search value.');
+      if ((target.kind !== 'search' && target.kind !== 'choose') || typeof entry.value !== 'string' || !target.values?.includes(entry.value)) {
+        throw new Error('Application demo typing and choosing must use a declared value.');
       }
-      return { action: 'type', target: target.id, value: entry.value, at: entry.at };
+      return { action: 'type', target: target.id, value: entry.value };
     }
-    if (target.kind === 'link') current = target.to!;
-    return { action: 'inspect', target: target.id, at: entry.at };
+    if (target.to !== undefined) current = target.to;
+    const revealed = target.after === undefined || target.after === APP_DEMO_BUTTON_GONE ? undefined : byId.get(target.after);
+    if (revealed?.route !== undefined && revealed.route !== current) throw new Error('Application demo button reveals a target that is not on the current route.');
+    return { action: 'inspect', target: target.id };
+  };
+  let setup: AppDemoSetupAction[] | undefined;
+  if (data.setup !== undefined) {
+    if (!Array.isArray(data.setup) || data.setup.length < 1 || data.setup.length > 24) throw new Error('Invalid application demo setup.');
+    setup = data.setup.map(item => step(object(item, 'setup action')));
+    current = start;
+  }
+  if (!Array.isArray(data.actions) || data.actions.length < 1 || data.actions.length > 96) throw new Error('Invalid application demo cues.');
+  let previous = -1;
+  const actions = data.actions.map((item): AppDemoTimedAction => {
+    const entry = object(item, 'action');
+    if (typeof entry.at !== 'number' || !Number.isSafeInteger(entry.at) || entry.at < 0 || entry.at < previous || entry.at > length) {
+      throw new Error('Invalid application demo action order or position.');
+    }
+    previous = entry.at;
+    if (entry.note !== undefined && (typeof entry.note !== 'string' || !entry.note.trim() || entry.note.length > 200)) throw new Error('Invalid application demo note.');
+    const note = typeof entry.note === 'string' ? { note: entry.note } : {};
+    return { ...step(entry), at: entry.at, ...note };
   });
-  return { app: { id: id(app.id, 'application id'), name: app.name, origin }, start, routes, targets, actions };
+  return { app: { id: id(app.id, 'application id'), name: app.name, origin }, start, routes, targets, ...(setup ? { setup } : {}), actions };
 }
 
 export function parsePresentationDemo(value: unknown, length: number): PresentationDemoAction[] | undefined {

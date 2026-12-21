@@ -2,9 +2,14 @@ import { parsePresentationAppDemo, parsePresentationDemo, parsePresentationVisua
 import { parseScriptVisuals, visualCueResolver, visualSourceBlocks, visualSpokenText, type VisualCue, type VisualScriptBlock } from '../../../../knowledge-hub-backend/src/utils/scriptVisuals';
 import { scriptTextColour } from '../../../../knowledge-hub-backend/src/podcasts/scriptAnnotations';
 import { parseScriptDemo, type AppDemoAction, type ScriptAppDemo, type ScriptDemo } from '../../../../knowledge-hub-backend/src/utils/scriptDemo';
-import type { DemoManifest } from '../../../../knowledge-hub-backend/src/utils/scriptDemoPackage';
+import { sequenceAction, type DemoManifest } from '../../../../knowledge-hub-backend/src/utils/scriptDemoPackage';
 
 export { isWorkforceDemo, parsePresentationBrand, type PresentationBrand } from '../../../../athena-desktop/src/elgatoProtocol';
+
+/** True when an application demo needs Desktop's setup, click, choice and text-locator support (absent from 0.1.40 and earlier). On-screen notes are omitted harmlessly by older Desktop. */
+export function appDemoNeedsControls(demo: PresentationAppDemo): boolean {
+  return !!demo.setup?.length || demo.targets.some(target => target.kind === 'button' || target.kind === 'choose' || target.text !== undefined);
+}
 
 const PRESENTATION_STYLES = ['bold', 'italic', 'underline', 'strike', 'code'] satisfies PresentationStyle[];
 
@@ -262,9 +267,10 @@ export function presentationScript(contentJson: string, options: PresentationOpt
         previousDemoPosition = at;
         if (plan.version === 4) {
           const action = entry as AppDemoAction;
-          appActions.push(action.action === 'navigate' ? { action: 'navigate', route: action.route, at }
-            : action.action === 'type' ? { action: 'type', target: action.target, value: action.value, at }
-            : { action: 'inspect', target: action.target, at });
+          const note = action.note !== undefined ? { note: action.note } : {};
+          appActions.push(action.action === 'navigate' ? { action: 'navigate', route: action.route, at, ...note }
+            : action.action === 'type' ? { action: 'type', target: action.target, value: action.value, at, ...note }
+            : { action: 'inspect', target: action.target, at, ...note });
           continue;
         }
         const turnaround = entry as Exclude<ScriptDemo, ScriptAppDemo>['actions'][number];
@@ -291,7 +297,11 @@ export function presentationScript(contentJson: string, options: PresentationOpt
       appDemo = parsePresentationAppDemo({ app: manifest.app, start: manifest.start.route,
         routes: manifest.routes.map(route => ({ id: route.id, path: route.path, ready: route.ready })),
         targets: manifest.targets.map(target => ({ id: target.id, kind: target.kind, ...(target.route !== undefined ? { route: target.route } : {}),
-          ...(target.to !== undefined ? { to: target.to } : {}), ...(target.values ? { values: target.values } : {}) })),
+          ...(target.to !== undefined ? { to: target.to } : {}), ...(target.after !== undefined ? { after: target.after } : {}),
+          ...(target.values ? { values: target.values } : {}), ...(target.text !== undefined ? { text: target.text } : {}),
+          ...(target.within !== undefined ? { within: target.within } : {}), ...(target.withinLabel !== undefined ? { withinLabel: target.withinLabel } : {}),
+          ...(target.inDialog ? { inDialog: true } : {}), ...(target.first ? { first: true } : {}) })),
+        ...(manifest.setup?.length ? { setup: manifest.setup.map(sequenceAction) } : {}),
         actions: appActions }, text.length) ?? null;
     } catch (error) { demoIssue = `${manifest.app.name} demo unavailable: ${reason(error)}`; }
   }

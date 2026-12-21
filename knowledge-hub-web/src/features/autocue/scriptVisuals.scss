@@ -27,6 +27,7 @@
   &__header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; strong { color: var(--cds-text-primary, #f4f4f4); margin-right: auto; } }
   p { margin: 8px 0; font-size: var(--kh-text-meta, 0.75rem); }
   label { display: grid; gap: 4px; margin: 12px 0; color: var(--cds-text-primary, #f4f4f4); font-size: var(--kh-text-meta, 0.75rem); }
+  &__note { color: var(--cds-text-secondary, #c6c6c6); font-size: var(--kh-text-meta, 0.75rem); }
   input, select { width: 100%; min-height: 36px; padding: 8px; border: 1px solid var(--cds-border-strong-01, #6f6f6f); border-radius: 2px; background: var(--cds-field-01, #262626); color: var(--cds-text-primary, #f4f4f4); font: inherit; }
   button { border: 1px solid #525252; border-radius: 2px; padding: 8px 12px; background: #262626; color: #c6c6c6; font: 0.75rem/1.3 "IBM Plex Mono", monospace; cursor: pointer;
     &:hover:not(:disabled) { background: #393939; color: #f4f4f4; }

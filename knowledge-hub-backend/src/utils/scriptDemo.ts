@@ -72,10 +72,12 @@ export interface ScriptWalkthroughDemo {
 /** Identifier rule shared by imported demo apps, routes and targets (the target id is the element's data-demo-id). */
 export const APP_DEMO_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const APP_DEMO_VALUE_LIMIT = 100;
+/** Longest on-screen note the demo window shows beside an action's element. */
+export const APP_DEMO_NOTE_LIMIT = 200;
 export type AppDemoAction =
-  | { action: 'navigate'; route: string; cue: VisualCue }
-  | { action: 'inspect'; target: string; cue: VisualCue }
-  | { action: 'type'; target: string; value: string; cue: VisualCue };
+  | { action: 'navigate'; route: string; cue: VisualCue; note?: string }
+  | { action: 'inspect'; target: string; cue: VisualCue; note?: string }
+  | { action: 'type'; target: string; value: string; cue: VisualCue; note?: string };
 /** A section's walkthrough for an imported application; ids refer to the note's stored demo manifest. */
 export interface ScriptAppDemo {
   version: typeof APP_DEMO_VERSION;
@@ -85,7 +87,7 @@ export interface ScriptAppDemo {
 }
 export type ScriptDemo = PilotScriptDemo | ScriptNavigationDemo | ScriptWalkthroughDemo | ScriptAppDemo;
 
-export interface AppDemoPhraseAction { action: unknown; route?: unknown; target?: unknown; value?: unknown; phrase: unknown }
+export interface AppDemoPhraseAction { action: unknown; route?: unknown; target?: unknown; value?: unknown; note?: unknown; phrase: unknown }
 
 /** Anchors each action to its exact phrase in this section; membership in the manifest is checked by the caller. */
 export function scriptAppDemoFromPhrases(section: VisualScriptBlock, app: string, actions: unknown): ScriptAppDemo {
@@ -97,6 +99,7 @@ export function scriptAppDemoFromPhrases(section: VisualScriptBlock, app: string
       return { action: entry.action,
         ...(entry.action === 'navigate' ? { route: entry.route } : { target: entry.target }),
         ...(entry.action === 'type' ? { value: entry.value } : {}),
+        ...(entry.note !== undefined ? { note: entry.note } : {}),
         cue: spokenCue(section, entry.phrase) };
     }) }, section) as ScriptAppDemo;
 }
@@ -186,17 +189,21 @@ export function parseScriptDemo(value: unknown, section?: VisualScriptBlock): Sc
   if (data.version === APP_DEMO_VERSION) {
     if (typeof data.app !== 'string' || !APP_DEMO_ID.test(data.app)) throw new Error('Invalid demo application id.');
     const actions = walkthroughActions(data.actions, section, (entry, anchored): AppDemoAction => {
+      if (entry.note !== undefined && (typeof entry.note !== 'string' || !entry.note.trim() || entry.note.length > APP_DEMO_NOTE_LIMIT)) {
+        throw new Error(`An on-screen note must be 1–${APP_DEMO_NOTE_LIMIT} characters.`);
+      }
+      const note = typeof entry.note === 'string' ? { note: entry.note } : {};
       if (entry.action === 'navigate' && typeof entry.route === 'string' && APP_DEMO_ID.test(entry.route)) {
-        return { action: 'navigate', route: entry.route, cue: anchored };
+        return { action: 'navigate', route: entry.route, cue: anchored, ...note };
       }
       if (entry.action === 'inspect' && typeof entry.target === 'string' && APP_DEMO_ID.test(entry.target)) {
-        return { action: 'inspect', target: entry.target, cue: anchored };
+        return { action: 'inspect', target: entry.target, cue: anchored, ...note };
       }
       if (entry.action === 'type' && typeof entry.target === 'string' && APP_DEMO_ID.test(entry.target)
         && typeof entry.value === 'string' && entry.value.length <= APP_DEMO_VALUE_LIMIT) {
-        return { action: 'type', target: entry.target, value: entry.value, cue: anchored };
+        return { action: 'type', target: entry.target, value: entry.value, cue: anchored, ...note };
       }
-      throw new Error('Each action must navigate to a route, inspect a target, or type an approved value into a search target.');
+      throw new Error('Each action must navigate to a route, inspect a target, or type or choose an approved value in a search or choose target.');
     });
     if (section && !visualSourceCurrent(data.source, section)) throw new Error('The script changed. Review the walkthrough cues before presenting.');
     return { version: APP_DEMO_VERSION, source: data.source, app: data.app, actions };

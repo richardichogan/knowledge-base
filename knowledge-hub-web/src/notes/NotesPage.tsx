@@ -17,6 +17,7 @@ import { expandTagIds, useTaxonomy } from '../hooks/useTaxonomy';
 import { QuickSparkModal } from '../components/sparks/QuickSparkModal';
 import { fetchNotesPage, fetchNote, createNote, deleteNote, extractNoteBlockText, buildPreview } from './noteStorage';
 import { preparePresentationScript } from '../features/autocue/preparePresentationScript';
+import { appDemoNeedsControls } from '../features/autocue/presentationScript';
 import { SCRIPT_KIND_LABELS, SCRIPT_THEME_LABELS, scriptKind, scriptKindShows, type ScriptSectionBlock } from '../../../knowledge-hub-backend/src/utils/scriptSections';
 import { scriptThemeOf } from '../../../knowledge-hub-backend/src/utils/scriptVisuals';
 import { openPresentationVisuals, presentedVisualIssue, recordPresentedVisuals, desktopVisualIssue } from '../features/autocue/presentedVisuals';
@@ -471,7 +472,8 @@ export const NotesPage: React.FC = () => {
         && (presentation.scriptDemoInspection || !script.demo.some(action => action.action === 'inspect'))
         && (presentation.scriptDemoWorkforce || !script.demo.some(action => action.action === 'navigate' && action.route === 'workforce'
           || action.action === 'inspect' && action.target.startsWith('workforce-'))) ? { demo: script.demo } : {}),
-      ...(presentation.scriptAppDemo && !script.demoIssue && script.appDemo ? { appDemo: script.appDemo } : {}) });
+      ...(presentation.scriptAppDemo && !script.demoIssue && script.appDemo
+        && (presentation.appDemoControls || !appDemoNeedsControls(script.appDemo)) ? { appDemo: script.appDemo } : {}) });
     recordPresentedVisuals(outputNoteId, script.visualIssue ?? desktopIssue);
   }
   useDesktopCommand('present-note', presentNote);
@@ -500,6 +502,9 @@ export const NotesPage: React.FC = () => {
     if (saved.demoManifest) {
       if (!script.appDemo) throw new Error(`Set up ${saved.demoManifest.app.name} walkthrough actions in the script first.`);
       if (!presentation.scriptAppDemo) throw new Error(`Update Athena Desktop to open the ${saved.demoManifest.app.name} demo. Plain presenting remains available.`);
+      if (appDemoNeedsControls(script.appDemo) && !presentation.appDemoControls) {
+        throw new Error(`Update Athena Desktop to run the ${saved.demoManifest.app.name} demo's clicks and setup. Plain presenting remains available.`);
+      }
     } else {
       if (!script.demo.length) throw new Error('Set up Turnaround demo cues in the script first.');
       if (script.demo.some(action => action.action === 'inspect') && !presentation.scriptDemoInspection) {

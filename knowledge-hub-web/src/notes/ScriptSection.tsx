@@ -31,9 +31,12 @@ function AppWalkthroughCues({ plan, manifest, disabled, save, ask }: {
   return <section className="kh-script-demo" contentEditable={false} aria-label={`${manifest.app.name} walkthrough actions`}>
     <div className="kh-script-demo__header"><strong>{manifest.app.name} walkthrough</strong>
       <button type="button" disabled={disabled} onClick={ask}>Ask Athena to adjust</button></div>
-    <p>Each action runs in the {manifest.app.name} demo window when the prompter reaches its phrase. It only points, hovers, opens links, tabs and panels, closes notices and types declared search terms. It never submits anything.</p>
+    <p>Each action runs in the {manifest.app.name} demo window when the prompter reaches its phrase. {manifest.targets.some(target => target.kind === 'button')
+      ? 'It points, hovers, opens links, tabs and panels, closes notices, types and chooses declared values, and clicks the buttons the manifest declares, which can change the application\'s data. It never submits a form.'
+      : 'It only points, hovers, opens links, tabs and panels, closes notices, and types or chooses declared values. It never submits anything.'}</p>
     {plan.actions.map((action, index) => <label key={index}>
       {index + 1}. {appDemoActionLabel(manifest, action)}
+      {action.note && <span className="kh-script-demo__note">On screen: {action.note}</span>}
       <input value={phrases[index] ?? ''} maxLength={300} disabled={disabled} onChange={event => {
         const next = [...phrases]; next[index] = event.target.value; setPhrases(next);
       }} />
@@ -195,7 +198,8 @@ const sectionHeading = createReactBlockSpec(config, {
       {shows.demo && manifest && (demo?.version === 4 ? <AppWalkthroughCues key={block.props.scriptDemo} plan={demo} manifest={manifest} disabled={!editor.isEditable} save={phrases => perform(() => {
         const current = editor.getBlock(block.id);
         if (!current || current.props.scriptDemo !== block.props.scriptDemo) throw new Error('Walkthrough actions changed. Review them before saving.');
-        const updated = scriptAppDemoFromPhrases(current, manifest.app.id, demo.actions.map((action, index) => ({ ...sequenceAction(action), phrase: phrases[index] })));
+        const updated = scriptAppDemoFromPhrases(current, manifest.app.id, demo.actions.map((action, index) => ({ ...sequenceAction(action),
+          ...(action.note !== undefined ? { note: action.note } : {}), phrase: phrases[index] })));
         const sections = editor.document.filter(item => item.type === 'heading' && item.props.scriptSection) as VisualScriptBlock[];
         validateScriptAppDemo(manifest, sections, { sectionId: current.id, actions: updated.actions });
         editor.updateBlock(current, { props: { ...current.props, scriptDemo: JSON.stringify(updated) } });

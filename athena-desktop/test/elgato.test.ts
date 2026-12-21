@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createContext, runInContext } from 'node:vm';
 import { ElgatoBridge } from '../src/elgatoBridge';
-import { initialPresentation, parseCommand, parsePresentationRuns, parsePresentationVisuals, parseVisualVideoMode, playbackCommand, type PresentationDemoAction } from '../src/elgatoProtocol';
+import { initialPresentation, parseCommand, parsePresentationAppDemo, parsePresentationRuns, parsePresentationVisuals, parseVisualVideoMode, playbackCommand, type PresentationDemoAction } from '../src/elgatoProtocol';
 import type { VisualVideoState } from '../assets/visualComposition';
 import { createServer } from 'node:net';
 import { EventEmitter } from 'node:events';
@@ -65,6 +65,143 @@ test('manifest demo controls cannot submit or reset forms, including externally 
   assert.equal(locate('control', 'dismiss', false)?.problem, undefined);
   target.child = new Button();
   assert.match(locate('control', 'tab', false)?.problem ?? '', /different interactive control/);
+});
+
+test('manifest demo text locators find visible controls by text, within their scope and in page order', () => {
+  type Rect = { left: number; top: number; width: number; height: number };
+  class Text { nodeType = 3; constructor(public textContent: string) {} }
+  const all = (root: El): El[] => [root, ...root.children.flatMap(all)];
+  const matches = (el: El, selector: string): boolean => selector.split(',').some(part => {
+    const [, tag = '', rest = ''] = /^\s*([a-z0-9*]*)(.*?)\s*$/i.exec(part)!;
+    if (tag && tag !== '*' && el.localName !== tag) return false;
+    return (rest.match(/\[[^\]]+\]/g) ?? []).every(attribute => {
+      const [, name = '', operator, value = ''] = /^\[([\w-]+)(?:(\^?=)"([^"]*)")?\]$/.exec(attribute)!;
+      const actual = el.getAttribute(name);
+      return actual !== null && (operator === undefined || (operator === '=' ? actual === value : actual.startsWith(value)));
+    });
+  });
+  class El {
+    nodeType = 1;
+    index = 0;
+    parentElement: El | null = null;
+    childNodes: (El | Text)[] = [];
+    constructor(public tagName: string, public attributes: Record<string, string>, public rect: Rect | null) {}
+    get localName(): string { return this.tagName.toLowerCase(); }
+    get id(): string { return this.attributes.id ?? ''; }
+    get children(): El[] { return this.childNodes.filter((node): node is El => node instanceof El); }
+    getAttribute(name: string): string | null { return this.attributes[name] ?? null; }
+    hasAttribute(name: string): boolean { return name in this.attributes; }
+    getBoundingClientRect(): Rect { return this.rect ?? this.parentElement!.getBoundingClientRect(); }
+    contains(node: El | null): boolean { for (let at = node; at; at = at.parentElement) if (at === this) return true; return false; }
+    closest(selector: string): El | null { for (let at: El | null = this; at; at = at.parentElement) if (matches(at, selector)) return at; return null; }
+    querySelectorAll(selector: string): El[] { return all(this).filter(el => el !== this && matches(el, selector)); }
+    compareDocumentPosition(other: El): number { return other.index > this.index ? 4 : 2; }
+  }
+  class Button extends El { disabled = false; type = 'button'; form = null; }
+  const make = (tag: string, attributes: Record<string, string>, children: (El | string)[], rect: Rect | null = null, Type: typeof El = El): El => {
+    const node = new Type(tag.toUpperCase(), attributes, rect);
+    for (const child of children) {
+      if (typeof child === 'string') node.childNodes.push(new Text(child));
+      else { child.parentElement = node; node.childNodes.push(child); }
+    }
+    return node;
+  };
+  const box = (left: number, top: number, width: number, height: number): Rect => ({ left, top, width, height });
+  const approveA = make('button', {}, ['Approve'], box(0, 130, 100, 20), Button) as Button;
+  const approveB = make('button', {}, ['Approve'], box(120, 130, 100, 20), Button) as Button;
+  const body = make('body', {}, [
+    make('nav', { 'aria-label': 'Retail supply chain demo stages' }, [
+      make('button', {}, [make('span', {}, ['1']), ' ', make('span', {}, ['Command'])], box(0, 0, 100, 40), Button),
+      make('button', {}, [make('span', {}, ['2']), ' ', make('span', {}, ['Product & BOM'])], box(120, 0, 100, 40), Button),
+    ], box(0, 0, 1000, 40)),
+    make('section', { 'data-demo-id': 'approvals' }, [
+      make('h4', {}, ['Approve the plan'], box(0, 100, 300, 20)),
+      approveA, approveB,
+      make('span', { 'aria-hidden': 'true', role: 'tooltip' }, ['Approve'], box(600, 130, 100, 20)),
+    ], box(0, 100, 1000, 60)),
+    make('p', {}, ['Approve'], box(0, 200, 100, 20)),
+    make('div', { role: 'dialog', 'aria-modal': 'true' }, [
+      make('button', { 'aria-label': 'Close' }, [], box(660, 300, 40, 40), Button),
+      make('button', {}, ['Close'], box(500, 460, 100, 40), Button),
+    ], box(300, 300, 400, 200)),
+    make('button', {}, ['Close panel'], box(0, 700, 100, 40), Button),
+  ], box(0, 0, 1000, 800));
+  all(body).forEach((el, index) => { el.index = index; });
+  const depth = (el: El): number => (el.parentElement ? depth(el.parentElement) + 1 : 0);
+  let cover: El | null = null;
+  const context = createContext({
+    document: {
+      body, activeElement: null,
+      querySelectorAll: (selector: string) => all(body).filter(el => matches(el, selector)),
+      getElementById: (id: string) => all(body).find(el => el.id === id) ?? null,
+      elementFromPoint: (x: number, y: number) => cover ?? all(body).reduce<El | null>((hit, el) => {
+        const r = el.getBoundingClientRect();
+        const inside = x >= r.left && x < r.left + r.width && y >= r.top && y < r.top + r.height;
+        return inside && (!hit || depth(el) > depth(hit)) ? el : hit;
+      }, null),
+    },
+    HTMLButtonElement: Button, HTMLInputElement: class {}, HTMLAnchorElement: class {},
+    getComputedStyle: () => ({ visibility: 'visible', display: 'block', opacity: '1' }),
+    innerWidth: 1000, innerHeight: 800,
+  });
+  const locate = runInContext(`(${locateAppDemoElement.toString()})`, context) as typeof locateAppDemoElement;
+
+  const command = locate('nav-command', 'button', false, { text: 'Command', withinLabel: 'Retail supply chain demo stages' });
+  assert.deepEqual([command?.x, command?.y, command?.count, command?.problem], [50, 20, 1, undefined]);
+  assert.equal(locate('nav-command', 'button', false, { text: 'Command', withinLabel: 'Missing navigation' }), null);
+
+  const approvals = { text: 'Approve', within: 'approvals' };
+  assert.equal(locate('approve', 'button', false, approvals)?.ambiguous, 2, 'Hidden tooltip text and text outside the scope do not count');
+  const first = locate('approve', 'button', false, { ...approvals, first: true });
+  assert.deepEqual([first?.x, first?.y, first?.count], [50, 140, 2]);
+  approveA.disabled = true;
+  assert.equal(locate('approve', 'button', false, { ...approvals, first: true })?.x, 170, 'A button prefers an enabled match');
+  approveB.disabled = true;
+  assert.equal(locate('approve', 'button', false, { ...approvals, first: true })?.blocked, true);
+  approveA.disabled = false;
+  approveB.disabled = false;
+  cover = make('div', { role: 'tooltip' }, ['Approve the plan first'], box(0, 0, 1000, 800));
+  const covered = locate('approve', 'button', false, { ...approvals, first: true });
+  assert.deepEqual([covered?.covered, covered?.problem], [true, undefined]);
+  cover = null;
+
+  const anywhere = locate('approve-text', 'point', false, { text: 'Approve', first: true });
+  assert.deepEqual([anywhere?.count, anywhere?.x, anywhere?.y], [3, 50, 140], 'Pointing also finds plain text, merged in page order');
+  assert.equal(locate('close', 'dismiss', false, { text: 'Close' })?.ambiguous, 3);
+  const close = locate('close', 'dismiss', false, { text: 'Close', inDialog: true, first: true });
+  assert.deepEqual([close?.x, close?.y, close?.count, close?.problem], [680, 320, 2, undefined]);
+});
+
+test('imported application demos parse setup, buttons, dropdowns, text locators and notes', () => {
+  const demo = {
+    app: { id: 'imagine', name: 'Imagine', origin: 'http://localhost:5173' }, start: 'command',
+    routes: [{ id: 'command', path: '/supply-chain/command', ready: 'summary' }, { id: 'scenarios', path: '/supply-chain/scenarios', ready: 'levers' }],
+    targets: [
+      { id: 'summary', kind: 'point', route: 'command' },
+      { id: 'levers', kind: 'point', route: 'scenarios' },
+      { id: 'reset-open', kind: 'button', route: 'command', text: 'Reset data', within: 'summary', after: 'reset-confirm' },
+      { id: 'reset-confirm', kind: 'button', text: 'Confirm reset', inDialog: true, after: 'gone' },
+      { id: 'nav-scenarios', kind: 'button', text: 'What-If Workspace', withinLabel: 'Retail supply chain demo stages', to: 'scenarios' },
+      { id: 'ram', kind: 'choose', route: 'scenarios', text: 'RAM configuration', within: 'levers', values: ['8GB RAM build'] },
+    ],
+    setup: [{ action: 'inspect', target: 'reset-open' }, { action: 'inspect', target: 'reset-confirm' }, { action: 'navigate', route: 'scenarios' }],
+    actions: [
+      { action: 'inspect', target: 'summary', at: 0 },
+      { action: 'inspect', target: 'nav-scenarios', at: 1, note: 'Planners test a response before committing to it.' },
+      { action: 'type', target: 'ram', value: '8GB RAM build', at: 5 },
+    ],
+  };
+  const parsed = parsePresentationAppDemo(demo, 10)!;
+  assert.equal(parsed.setup?.length, 3);
+  assert.deepEqual(parsed.actions[1], { action: 'inspect', target: 'nav-scenarios', at: 1, note: 'Planners test a response before committing to it.' });
+  assert.deepEqual(parsed.targets.find(target => target.id === 'reset-confirm'), { id: 'reset-confirm', kind: 'button', after: 'gone', text: 'Confirm reset', inDialog: true });
+  const targets = (change: Record<string, unknown>): unknown => ({ ...demo, targets: demo.targets.map(target => (target.id === 'reset-open' ? { ...target, ...change } : target)) });
+  assert.throws(() => parsePresentationAppDemo(targets({ after: undefined }), 10), /destination route or the target its click reveals/);
+  assert.throws(() => parsePresentationAppDemo(targets({ withinLabel: 'Summary' }), 10), /target locator/);
+  assert.throws(() => parsePresentationAppDemo(targets({ text: undefined, within: undefined, first: true }), 10), /target locator/);
+  assert.throws(() => parsePresentationAppDemo(targets({ after: 'reset-open' }), 10), /reveals an unknown target/);
+  assert.throws(() => parsePresentationAppDemo({ ...demo, actions: [{ ...demo.actions[1], note: 'x'.repeat(201) }] }, 10), /note/);
+  assert.throws(() => parsePresentationAppDemo({ ...demo, actions: [demo.actions[1], { action: 'type', target: 'ram', value: '4GB RAM build', at: 5 }] }, 10), /declared value/);
 });
 
 test('configuration cues find the real panel id and protect an unfinished request', () => {
@@ -889,5 +1026,14 @@ test('presentation IPC confirms scaled negative-coordinate displays, protects ow
   assert.equal(appDemo.opened.length, 3);
   await assert.rejects(invoke('presentation:start', { ...application, demo: [{ action: 'inspect', target: 'workforce-summary', at: 1 }] }), /not both/);
   await assert.rejects(invoke('presentation:start', { ...application, appDemo: { ...application.appDemo,
-    actions: [{ action: 'type', target: 'summary', value: 'x', at: 1 }] } }), /declared search value/);
+    actions: [{ action: 'type', target: 'summary', value: 'x', at: 1 }] } }), /must use a declared value/);
+
+  // Think opens an imported demo itself: it can list displays and start the prompter without the Presentation page.
+  assert.equal(new URL(workspace.webContents.mainFrame.url).pathname, '/think');
+  const thinkDisplays = await invoke('presentation:displays', undefined, workspace) as { id: number }[];
+  assert.ok(thinkDisplays.some(display => display.id === 45));
+  await invoke('presentation:demo', { ...local, noteId: 'app-3', demoDisplayId: 45 }, workspace);
+  assert.equal(appDemo.opened.length, 4);
+  workspace.webContents.mainFrame.url = 'https://athena.example/present';
+  await assert.rejects(invoke('presentation:demo', { ...local, noteId: 'app-4', demoDisplayId: 45 }, workspace), /from the script or Presentation/);
 });

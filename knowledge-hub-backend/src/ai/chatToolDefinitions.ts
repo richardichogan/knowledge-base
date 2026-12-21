@@ -907,7 +907,7 @@ export async function getToolDefinitions({ script, guidance, external = true }: 
       type: 'function',
       function: {
         name: 'read_script_demo',
-        description: 'Read saved demo walkthrough actions (scrolling, pointing, expansion, record navigation, approved search typing), pilot actions, exact cue phrases and spoken blocks. For a Script imported from a demo package, also returns its read-only application manifest (origin, routes and data-demo-id targets with their kinds). This is saved content, not a live playback receipt.',
+        description: 'Read saved demo walkthrough actions (scrolling, pointing, expansion, record navigation, approved search typing), pilot actions, exact cue phrases and spoken blocks. For a Script imported from a demo package, also returns its read-only application manifest (origin, routes, targets with their kinds and locators, and any setup steps run when the demo window opens); its actions may click buttons, choose declared options and carry an on-screen note. This is saved content, not a live playback receipt.',
         parameters: { type: 'object', properties: { sectionId: { type: 'string' } } },
       },
     },
@@ -915,21 +915,22 @@ export async function getToolDefinitions({ script, guidance, external = true }: 
       type: 'function',
       function: {
         name: 'set_script_demo',
-        description: 'On explicit request, update the ordered read-only walkthrough actions, three pilot phrases, or a screen cue. Walkthrough actions follow the supplied presenter instructions; never run agents, record decisions, change roles or invent scenario inputs. For an imported application demo, use only the route and target ids from read_script_demo, type only a search target\'s declared values, and never edit the manifest (it changes only by importing a new package). Keep narration/visuals unchanged. Read current cues first. Protected editor delivery; accepted is not a save receipt.',
+        description: 'On explicit request, update the ordered read-only walkthrough actions, three pilot phrases, or a screen cue. Walkthrough actions follow the supplied presenter instructions; never run agents, record decisions, change roles or invent scenario inputs. For an imported application demo, use only the route and target ids from read_script_demo (inspect clicks a button target), type only a search or choose target\'s declared values, and never edit the manifest or its setup (they change only by importing a new package). Keep narration/visuals unchanged. Read current cues first. Protected editor delivery; accepted is not a save receipt.',
         parameters: { type: 'object', properties: {
           sectionId: { type: 'string' },
           phrases: { type: 'array', items: { type: 'string' }, description: 'Turnaround pilot only: exactly three exact spoken phrases in action order: Scope list, Jobs, first job.' },
           route: { type: 'string', enum: Object.keys(TURNAROUND_ROUTES), description: 'Turnaround full script only: the allowlisted screen to open at the cue.' },
           phrase: { type: 'string', description: 'Turnaround full script only: an exact phrase appearing once in a spoken block of this section.' },
           actions: { type: 'array', maxItems: 24, items: { type: 'object', properties: {
-            action: { type: 'string', enum: ['navigate', 'inspect', 'type'], description: 'type is only for search targets of an imported application demo.' },
+            action: { type: 'string', enum: ['navigate', 'inspect', 'type'], description: 'type is only for search or choose targets of an imported application demo; for choose it picks that option.' },
             route: { type: 'string', description: 'For navigate: a Turnaround route from read_script_demo routes, or a route id from the imported application manifest.' },
             target: { type: 'string', description: 'For inspect/type: a Turnaround inspection target from read_script_demo inspectionTargets, or a target id from the imported application manifest.' },
-            value: { type: 'string', maxLength: 100, description: 'For type only: one of the search target\'s declared values exactly.' },
+            value: { type: 'string', maxLength: 100, description: 'For type only: one of the search or choose target\'s declared values exactly.' },
             selection: { type: 'object', properties: {
               jobId: { type: 'string' }, workOrderId: { type: 'string' },
             }, required: ['jobId', 'workOrderId'], description: 'Turnaround only, for plan-job-expand: the existing NPT2 job record id and linked work-order id chosen during rehearsal. Preserve this pair across later steps; never invent or silently substitute records.' },
             phrase: { type: 'string', maxLength: 300 },
+            note: { type: 'string', maxLength: 200, description: 'Imported application demo only: optional short on-screen caption shown beside the highlighted element while this action runs; not spoken.' },
           }, required: ['action', 'phrase'] }, description: 'Ordered read-only walkthrough steps. Use route for navigate, target for inspect/type. Several steps may share a phrase. Replaces this section’s full plan.' },
         }, required: ['sectionId'] },
       },

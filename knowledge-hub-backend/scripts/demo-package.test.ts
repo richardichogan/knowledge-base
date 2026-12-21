@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { getDb } from '../src/db/db.js';
 import { importDemoPackage } from '../src/services/noteRecords.js';
-import { buildDemoPackageNote, validateScriptAppDemo } from '../src/utils/scriptDemoPackage.js';
+import { appDemoActionLabel, buildDemoPackageNote, validateScriptAppDemo } from '../src/utils/scriptDemoPackage.js';
 import { parseScriptDemo, readScriptDemo, type ScriptDemo, type ScriptNavigationDemo } from '../src/utils/scriptDemo.js';
 import type { VisualScriptBlock } from '../src/utils/scriptVisuals.js';
 
@@ -93,7 +93,8 @@ test('a demo package that breaks the contract is rejected with the rule it broke
   assert.throws(() => build({ manifest: { ...manifest, schema: 'athena-demo-manifest/2' } }), /schema/);
   assert.throws(() => build({ manifest: { ...manifest, app: { ...manifest.app, origin: 'http://example.com' } } }), /origin/);
   assert.throws(() => build({ manifest: { ...manifest, app: { ...manifest.app, origin: 'http://localhost:5173/app' } } }), /exact origin/);
-  assert.throws(() => build({ manifest: { ...manifest, targets: [...manifest.targets, { id: 'save', label: 'Save', kind: 'button', description: 'Save' }] } }), /kind/);
+  assert.throws(() => build({ manifest: { ...manifest, targets: [...manifest.targets, { id: 'save', label: 'Save', kind: 'drag', description: 'Save' }] } }), /kind/);
+  assert.throws(() => build({ manifest: { ...manifest, targets: [...manifest.targets, { id: 'save', label: 'Save', kind: 'button', description: 'Save' }] } }), /either "to"/);
   assert.throws(() => build({ manifest: { ...manifest, targets: manifest.targets.map(target => target.id === 'nav-orders' ? { ...target, to: undefined } : target) } }), /missing to/);
   assert.throws(() => build({ script: '# Title\n\n## Opening\n\nWords.' }), /#/);
   assert.throws(() => build({ plan: { ...plan, app: 'other-app' } }), /app\.id/);
@@ -107,11 +108,52 @@ test('a demo package that breaks the contract is rejected with the rule it broke
   assert.throws(() => build({ plan: withActions([
     { action: 'inspect', target: 'nav-orders', phrase: 'open the orders list' },
     { action: 'type', target: 'orders-tab-late', value: 'Contoso', phrase: 'under the late tab' },
-  ]) }), /only search targets accept typing/);
+  ]) }), /only search and choose targets accept a value/);
   assert.throws(() => build({ plan: withActions([
     { action: 'inspect', target: 'orders-tab-late', phrase: 'under the late tab' },
     { action: 'inspect', target: 'nav-orders', phrase: 'open the orders list' },
   ]) }), /narration order/);
+});
+
+test('buttons, choices, text locators, setup and on-screen notes follow the same route rules', () => {
+  const driven = { ...manifest,
+    targets: [...manifest.targets,
+      { id: 'nav-open-orders', label: 'Open orders button', kind: 'button', text: 'Orders', withinLabel: 'Main navigation', to: 'orders', description: 'Navigation button' },
+      { id: 'orders-approve', label: 'Approve', kind: 'button', route: 'orders', text: 'Approve', within: 'orders-table', first: true, after: 'gone', description: 'First approval' },
+      { id: 'orders-reset', label: 'Reset', kind: 'button', route: 'home', text: 'Reset data', after: 'reset-confirm', description: 'Opens the reset dialog' },
+      { id: 'reset-confirm', label: 'Confirm reset', kind: 'point', route: 'home', text: 'Confirm reset', inDialog: true, description: 'Dialog button' },
+      { id: 'orders-status', label: 'Status', kind: 'choose', route: 'orders', text: 'Status', values: ['Late'], description: 'Status dropdown' },
+    ],
+    setup: [{ action: 'inspect', target: 'orders-reset' }] };
+  const built = build({ manifest: driven, plan: withActions([
+    { action: 'inspect', target: 'nav-open-orders', phrase: 'open the orders list', note: 'Every open order' },
+    { action: 'type', target: 'orders-status', value: 'Late', phrase: 'under the late tab' },
+    { action: 'inspect', target: 'orders-approve', phrase: 'under the late tab' },
+  ]) });
+  assert.deepEqual(built.manifest.setup, [{ action: 'inspect', target: 'orders-reset' }]);
+  assert.deepEqual(built.manifest.targets.find(target => target.id === 'orders-approve'),
+    { id: 'orders-approve', label: 'Approve', kind: 'button', description: 'First approval', route: 'orders', after: 'gone', text: 'Approve', within: 'orders-table', first: true });
+  const demo = readScriptDemo(built.blocks[2]!);
+  assert.ok(demo?.version === 4);
+  assert.equal(demo.actions[0]?.note, 'Every open order');
+  assert.equal(demo.actions[1]?.note, undefined);
+  assert.equal(appDemoActionLabel(built.manifest, { action: 'inspect', target: 'orders-approve' }), 'Click Approve');
+  assert.equal(appDemoActionLabel(built.manifest, { action: 'type', target: 'orders-status', value: 'Late' }), 'Choose "Late" in Status');
+
+  const target = (extra: object): unknown => ({ ...driven, targets: [...driven.targets, { id: 'extra', label: 'Extra', kind: 'point', description: 'Extra', ...extra }] });
+  assert.throws(() => build({ manifest: target({ within: 'orders-table' }) }), /needs "text"/);
+  assert.throws(() => build({ manifest: target({ text: 'A', within: 'orders-table', inDialog: true }) }), /only one of/);
+  assert.throws(() => build({ manifest: target({ text: 'A', first: false }) }), /first must be true/);
+  assert.throws(() => build({ manifest: target({ kind: 'button', to: 'orders', after: 'gone' }) }), /either "to"/);
+  assert.throws(() => build({ manifest: target({ kind: 'button', after: 'missing' }) }), /unknown target "missing"/);
+  assert.throws(() => build({ manifest: target({ kind: 'button', after: 'extra' }) }), /cannot reveal itself/);
+  assert.throws(() => build({ manifest: target({ kind: 'button', route: 'home', after: 'orders-table' }) }), /another route/);
+  assert.throws(() => build({ manifest: { ...driven, targets: [...driven.targets, { id: 'gone', label: 'Gone', kind: 'point', description: 'Gone' }] } }), /reserved/);
+  assert.throws(() => build({ manifest: { ...driven, setup: [{ action: 'inspect', target: 'orders-approve' }] } }), /setup\[0\]: target "orders-approve" is on route "orders"/);
+  assert.throws(() => build({ manifest: { ...driven, setup: [{ action: 'inspect', target: 'orders-reset', phrase: 'x' }] } }), /unsupported field/);
+  assert.throws(() => build({ manifest: driven, plan: withActions([
+    { action: 'inspect', target: 'nav-open-orders', phrase: 'open the orders list', note: '' },
+  ]) }), /note must not be empty/);
 });
 
 test('saved application walkthroughs go stale with the narration and stay inside the imported manifest', () => {

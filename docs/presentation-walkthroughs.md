@@ -27,7 +27,8 @@ The Workforce Intelligence note and Turnaround business note are separate:
 
 Demos of **other applications** use an imported demo package instead of these
 Turnaround-specific actions. See [athena-demo-package.md](athena-demo-package.md)
-for the package contract, import, read-only interaction rules and HTTPS-origin
+for the package contract, import, interaction rules (including declared button
+clicks, dropdown choices, automatic setup and on-screen notes) and HTTPS-origin
 approval. Display setup, Play, Pause and Stop & reset work as described below.
 
 Business and workforce actions cannot be mixed in one script. Updating a local

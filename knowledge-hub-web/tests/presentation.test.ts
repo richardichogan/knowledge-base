@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
-import { parsePresentationBrand, presentationScript, requiresVisualAssets, requiresVisualCraft, requiresVisualMotion } from '../src/features/autocue/presentationScript';
+import { appDemoNeedsControls, parsePresentationBrand, presentationScript, requiresVisualAssets, requiresVisualCraft, requiresVisualMotion } from '../src/features/autocue/presentationScript';
 import { canSendVoiceInterruption, isVoiceExitRequest, submitVoiceTranscript, spokenReply } from '../src/services/voiceTranscript';
 import { parseScriptBullets, scriptSentenceLines } from '../src/features/podcasts/scriptFormatting';
 import { episodeScriptText } from '../src/types/podcastEpisodes';
@@ -669,7 +669,7 @@ test('an imported application walkthrough presents as a Desktop app demo only wi
     routes: result.appDemo!.routes.map(route => ({ ...route, path: '/\\other.example/' })) }, result.text.length), /application origin/);
   assert.throws(() => parsePresentationAppDemo({ ...result.appDemo, actions: [{ action: 'inspect', target: 'grid', at: 0 }] }, result.text.length), /not on the current route/);
   assert.throws(() => parsePresentationAppDemo({ ...result.appDemo, actions: [{ action: 'navigate', route: 'orders', at: 0 },
-    { action: 'type', target: 'search', value: 'Fabrikam', at: 1 }] }, result.text.length), /declared search value/);
+    { action: 'type', target: 'search', value: 'Fabrikam', at: 1 }] }, result.text.length), /declared value/);
   assert.throws(() => parsePresentationAppDemo({ ...result.appDemo, app: { ...result.appDemo!.app, origin: 'http://acme.example' } }, result.text.length), /origin/);
   const missing = presentationScript(document, { script: true });
   assert.match(missing.demoIssue ?? '', /demo manifest imported with the Script/);
@@ -680,6 +680,49 @@ test('an imported application walkthrough presents as a Desktop app demo only wi
   assert.match(mixed.demoIssue ?? '', /mixes Turnaround cues with an imported application demo/);
   assert.equal(mixed.appDemo, null);
   assert.deepEqual(mixed.demo, []);
+});
+
+test('an automated application demo keeps its setup, clicks, choices, text locators and on-screen notes for Desktop', () => {
+  const built = buildDemoPackageNote({
+    manifest: JSON.stringify({ schema: 'athena-demo-manifest/1', app: { id: 'acme', name: 'Acme', origin: 'https://acme.example' },
+      start: { route: 'home' },
+      routes: [{ id: 'home', label: 'Home', path: '/', ready: 'summary' }, { id: 'orders', label: 'Orders', path: '/orders', ready: 'grid' }],
+      targets: [
+        { id: 'summary', label: 'Summary', kind: 'point', route: 'home', description: 'Tiles' },
+        { id: 'reset', label: 'Reset data', kind: 'button', route: 'home', after: 'reset-done', text: 'Reset data', within: 'summary', description: 'Resets the demo data' },
+        { id: 'reset-done', label: 'Reset complete', kind: 'point', text: 'New run started', inDialog: true, description: 'Reset confirmation' },
+        { id: 'nav-orders', label: 'Orders stage', kind: 'button', to: 'orders', text: 'Orders', withinLabel: 'Demo stages', description: 'Stage navigation' },
+        { id: 'grid', label: 'Grid', kind: 'point', route: 'orders', description: 'Orders grid' },
+        { id: 'region', label: 'Region', kind: 'choose', route: 'orders', values: ['North'], text: 'Region', first: true, description: 'Region filter' },
+      ],
+      setup: [{ action: 'inspect', target: 'reset' }] }),
+    script: '## Orders\n\nStart on the summary.\n\nOpen the orders and pick the North region.\n',
+    plan: JSON.stringify({ schema: 'athena-demo-plan/1', app: 'acme', title: 'Acme', sections: [{ title: 'Orders', actions: [
+      { action: 'inspect', target: 'summary', phrase: 'summary', note: 'Live order health' },
+      { action: 'inspect', target: 'nav-orders', phrase: 'Open the orders' },
+      { action: 'type', target: 'region', value: 'North', phrase: 'pick the North region', note: 'Only North stock' },
+    ] }] }),
+  });
+  const result = presentationScript(JSON.stringify(built.blocks), { script: true, demoManifest: built.manifest });
+  assert.equal(result.demoIssue, null);
+  const demo = result.appDemo!;
+  assert.deepEqual(demo.setup, [{ action: 'inspect', target: 'reset' }]);
+  assert.deepEqual(demo.actions, [
+    { action: 'inspect', target: 'summary', at: result.text.indexOf('summary'), note: 'Live order health' },
+    { action: 'inspect', target: 'nav-orders', at: result.text.indexOf('Open the orders') },
+    { action: 'type', target: 'region', value: 'North', at: result.text.indexOf('pick the North region'), note: 'Only North stock' },
+  ]);
+  assert.deepEqual(demo.targets.filter(target => target.id !== 'summary' && target.id !== 'grid'), [
+    { id: 'reset', kind: 'button', route: 'home', after: 'reset-done', text: 'Reset data', within: 'summary' },
+    { id: 'reset-done', kind: 'point', text: 'New run started', inDialog: true },
+    { id: 'nav-orders', kind: 'button', to: 'orders', text: 'Orders', withinLabel: 'Demo stages' },
+    { id: 'region', kind: 'choose', route: 'orders', values: ['North'], text: 'Region', first: true },
+  ]);
+  assert.deepEqual(parsePresentationAppDemo(demo, result.text.length), demo);
+  assert.equal(appDemoNeedsControls(demo), true);
+  const plain = { ...demo, targets: demo.targets.filter(target => target.kind === 'point' && target.text === undefined) };
+  delete plain.setup;
+  assert.equal(appDemoNeedsControls(plain), false, 'on-screen notes alone run on older Desktop without their captions');
 });
 
 test('a demo package zip must hold exactly its three root files within 1 MB', () => {

@@ -30,6 +30,7 @@ if (process.isMainFrame && athenaOrigin !== '' && window.location.origin === ath
       scriptDemoInspection: true,
       scriptDemoWorkforce: true,
       scriptAppDemo: true,
+      appDemoControls: true,
       demoOrigins: () => ipcRenderer.invoke('presentation:demo-origins'),
       removeDemoOrigin: (origin: string) => ipcRenderer.invoke('presentation:demo-origin-remove', origin),
       openDemo: (value: PresentationScript & { displayId: number; demoDisplayId: number }) => ipcRenderer.invoke('presentation:demo', value),

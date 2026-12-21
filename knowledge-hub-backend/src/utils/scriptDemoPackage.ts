@@ -1,4 +1,4 @@
-import { APP_DEMO_ID, APP_DEMO_VALUE_LIMIT, APP_DEMO_VERSION, DEMO_CUE_LIMITS, compareCuePositions,
+import { APP_DEMO_ID, APP_DEMO_NOTE_LIMIT, APP_DEMO_VALUE_LIMIT, APP_DEMO_VERSION, DEMO_CUE_LIMITS, compareCuePositions,
   readScriptDemo, scriptAppDemoFromPhrases, type AppDemoAction, type CuePosition } from './scriptDemo.js';
 import { SCRIPT_DIRECTION_LIMIT } from './scriptDirections.js';
 import type { VisualScriptBlock } from './scriptVisuals.js';
@@ -6,20 +6,38 @@ import type { VisualScriptBlock } from './scriptVisuals.js';
 /** Structural contract: docs/athena-demo-package.md. Runtime targets and narration quality require rehearsal/review. */
 export const DEMO_MANIFEST_SCHEMA = 'athena-demo-manifest/1';
 export const DEMO_PLAN_SCHEMA = 'athena-demo-plan/1';
-export const DEMO_TARGET_KINDS = ['point', 'hover', 'link', 'tab', 'disclosure', 'dismiss', 'search'] as const;
+export const DEMO_TARGET_KINDS = ['point', 'hover', 'link', 'tab', 'disclosure', 'dismiss', 'search', 'button', 'choose'] as const;
 export type DemoTargetKind = typeof DEMO_TARGET_KINDS[number];
+/** A button's `after` value when its click removes or hides the button itself. Not usable as a target id. */
+export const DEMO_BUTTON_GONE = 'gone';
 export const DEMO_PACKAGE_FILES = ['manifest.json', 'script.md', 'plan.json'] as const;
 export const DEMO_PACKAGE_LIMITS = {
   totalBytes: 1_000_000, manifestChars: 200_000, planChars: 200_000, scriptChars: 300_000,
   routes: 50, targets: 300, sections: 60, paragraph: 4000, heading: 200, title: 200, label: 120,
   description: 500, path: 500, values: 20, appName: 80, origin: 200,
   sectionActions: DEMO_CUE_LIMITS.sectionActions, totalActions: 96, phrase: DEMO_CUE_LIMITS.phrase,
+  setup: 24, locatorText: 200,
 } as const;
 
 export interface DemoRoute { id: string; label: string; path: string; ready: string }
 export interface DemoTarget {
   id: string; label: string; kind: DemoTargetKind; description: string;
-  route?: string; to?: string; values?: string[];
+  route?: string;
+  /** link: the route it opens. button: the route its click opens. */
+  to?: string;
+  /** button: the target its click reveals, or "gone" when the click removes the button. */
+  after?: string;
+  values?: string[];
+  /** Finds the element by its visible text or accessible name instead of data-demo-id="<id>". */
+  text?: string;
+  /** Limits a text match to the element marked data-demo-id="<within>". */
+  within?: string;
+  /** Limits a text match to the element whose aria-label is this text. */
+  withinLabel?: string;
+  /** Limits a text match to the open dialog. */
+  inDialog?: true;
+  /** Uses the first match in page order when the text appears more than once. */
+  first?: true;
 }
 export interface DemoManifest {
   schema: typeof DEMO_MANIFEST_SCHEMA;
@@ -27,12 +45,14 @@ export interface DemoManifest {
   start: { route: string };
   routes: DemoRoute[];
   targets: DemoTarget[];
+  /** Runs from the start route each time the demo window opens, before the audience sees it (for example a data reset). */
+  setup?: DemoSequenceAction[];
 }
 export interface DemoScriptSection { title: string; paragraphs: string[] }
 export type DemoPlanAction =
-  | { action: 'navigate'; route: string; phrase: string }
-  | { action: 'inspect'; target: string; phrase: string }
-  | { action: 'type'; target: string; value: string; phrase: string };
+  | { action: 'navigate'; route: string; phrase: string; note?: string }
+  | { action: 'inspect'; target: string; phrase: string; note?: string }
+  | { action: 'type'; target: string; value: string; phrase: string; note?: string };
 export interface DemoPlan {
   title: string;
   sections: Array<{ title: string; directions: string; actions: DemoPlanAction[] }>;
@@ -92,9 +112,45 @@ function routePath(value: unknown, where: string): string {
   return path;
 }
 
+/** One navigate, inspect or type action; `required` and `optional` name the extra fields its file allows. */
+function sequenceEntry(entry: Record<string, unknown>, at: string, required: string[] = [], optional: string[] = []): DemoSequenceAction {
+  if (entry.action === 'navigate') {
+    keys(entry, at, ['action', 'route', ...required], optional);
+    return { action: 'navigate', route: identifier(entry.route, `${at}.route`) };
+  }
+  if (entry.action === 'inspect') {
+    keys(entry, at, ['action', 'target', ...required], optional);
+    return { action: 'inspect', target: identifier(entry.target, `${at}.target`) };
+  }
+  if (entry.action === 'type') {
+    keys(entry, at, ['action', 'target', 'value', ...required], optional);
+    return { action: 'type', target: identifier(entry.target, `${at}.target`), value: text(entry.value, `${at}.value`, APP_DEMO_VALUE_LIMIT, true) };
+  }
+  throw new Error(`${at}.action must be navigate, inspect or type.`);
+}
+
+/** Text-based location: `text` with at most one scope, and `first` for repeated text. */
+function targetLocator(target: Record<string, unknown>, where: string): Pick<DemoTarget, 'text' | 'within' | 'withinLabel' | 'inDialog' | 'first'> {
+  const scopes = (['within', 'withinLabel', 'inDialog'] as const).filter(key => target[key] !== undefined);
+  if (scopes.length > 1) throw new Error(`${where} may use only one of within, withinLabel or inDialog.`);
+  if (target.text === undefined) {
+    if (scopes.length || target.first !== undefined) throw new Error(`${where} needs "text" to use within, withinLabel, inDialog or first.`);
+    return {};
+  }
+  if (target.inDialog !== undefined && target.inDialog !== true) throw new Error(`${where}.inDialog must be true when present.`);
+  if (target.first !== undefined && target.first !== true) throw new Error(`${where}.first must be true when present.`);
+  return {
+    text: text(target.text, `${where}.text`, DEMO_PACKAGE_LIMITS.locatorText),
+    ...(target.within !== undefined ? { within: identifier(target.within, `${where}.within`) } : {}),
+    ...(target.withinLabel !== undefined ? { withinLabel: text(target.withinLabel, `${where}.withinLabel`, DEMO_PACKAGE_LIMITS.label) } : {}),
+    ...(target.inDialog === true ? { inDialog: true as const } : {}),
+    ...(target.first === true ? { first: true as const } : {}),
+  };
+}
+
 export function parseDemoManifest(value: unknown): DemoManifest {
   const data = object(value, 'manifest.json');
-  keys(data, 'manifest.json', ['schema', 'app', 'start', 'routes', 'targets']);
+  keys(data, 'manifest.json', ['schema', 'app', 'start', 'routes', 'targets'], ['setup']);
   if (data.schema !== DEMO_MANIFEST_SCHEMA) throw new Error(`manifest.json schema must be "${DEMO_MANIFEST_SCHEMA}".`);
   const app = object(data.app, 'manifest.json app');
   keys(app, 'manifest.json app', ['id', 'name', 'origin']);
@@ -131,21 +187,30 @@ export function parseDemoManifest(value: unknown): DemoManifest {
       throw new Error(`${where}.kind must be one of ${DEMO_TARGET_KINDS.join(', ')}.`);
     }
     const kind = target.kind as DemoTargetKind;
-    keys(target, where, ['id', 'label', 'kind', 'description', ...(kind === 'link' ? ['to'] : []), ...(kind === 'search' ? ['values'] : [])], ['route']);
+    const valued = kind === 'search' || kind === 'choose';
+    keys(target, where, ['id', 'label', 'kind', 'description', ...(kind === 'link' ? ['to'] : []), ...(valued ? ['values'] : [])],
+      ['route', 'text', 'within', 'withinLabel', 'inDialog', 'first', ...(kind === 'button' ? ['to', 'after'] : [])]);
+    if (kind === 'button' && (target.to === undefined) === (target.after === undefined)) {
+      throw new Error(`${where} is a button: give either "to" (the route its click opens) or "after" (the target its click reveals, or "${DEMO_BUTTON_GONE}" when the click removes it).`);
+    }
     let values: string[] | undefined;
-    if (kind === 'search') {
+    if (valued) {
       if (!Array.isArray(target.values) || !target.values.length || target.values.length > DEMO_PACKAGE_LIMITS.values) {
         throw new Error(`${where}.values must list 1–${DEMO_PACKAGE_LIMITS.values} exact strings.`);
       }
       values = target.values.map((entry, position) => text(entry, `${where}.values[${position}]`, APP_DEMO_VALUE_LIMIT, true));
       if (new Set(values).size !== values.length) throw new Error(`${where}.values must not repeat a value.`);
     }
+    const id = identifier(target.id, `${where}.id`);
+    if (id === DEMO_BUTTON_GONE) throw new Error(`${where}.id "${DEMO_BUTTON_GONE}" is reserved for buttons that remove themselves.`);
     return {
-      id: identifier(target.id, `${where}.id`), label: text(target.label, `${where}.label`, DEMO_PACKAGE_LIMITS.label), kind,
+      id, label: text(target.label, `${where}.label`, DEMO_PACKAGE_LIMITS.label), kind,
       description: text(target.description, `${where}.description`, DEMO_PACKAGE_LIMITS.description),
       ...(target.route !== undefined ? { route: knownRoute(identifier(target.route, `${where}.route`), `${where}.route`) } : {}),
-      ...(kind === 'link' ? { to: knownRoute(identifier(target.to, `${where}.to`), `${where}.to`) } : {}),
+      ...(target.to !== undefined ? { to: knownRoute(identifier(target.to, `${where}.to`), `${where}.to`) } : {}),
+      ...(target.after !== undefined ? { after: target.after === DEMO_BUTTON_GONE ? DEMO_BUTTON_GONE : identifier(target.after, `${where}.after`) } : {}),
       ...(values ? { values } : {}),
+      ...targetLocator(target, where),
     };
   });
   const targetIds = new Map<string, DemoTarget>();
@@ -153,17 +218,36 @@ export function parseDemoManifest(value: unknown): DemoManifest {
     if (targetIds.has(target.id)) throw new Error(`Target id "${target.id}" is used more than once.`);
     targetIds.set(target.id, target);
   }
+  for (const target of targets) {
+    if (target.after === undefined || target.after === DEMO_BUTTON_GONE) continue;
+    const revealed = targetIds.get(target.after);
+    if (!revealed) throw new Error(`Target "${target.id}" after refers to unknown target "${target.after}".`);
+    if (revealed.id === target.id) throw new Error(`Target "${target.id}" cannot reveal itself; use "${DEMO_BUTTON_GONE}" when its click removes it.`);
+    if (revealed.route !== undefined && target.route !== undefined && revealed.route !== target.route) {
+      throw new Error(`Target "${target.id}" reveals "${revealed.id}" on another route; a button that changes page uses "to".`);
+    }
+  }
   for (const route of routes) {
     const ready = targetIds.get(route.ready);
     if (!ready) throw new Error(`Route "${route.id}" ready target "${route.ready}" is not a declared target.`);
     if (ready.route !== undefined && ready.route !== route.id) throw new Error(`Route "${route.id}" ready target "${route.ready}" belongs to route "${ready.route}".`);
   }
-  return {
+  let setup: DemoSequenceAction[] | undefined;
+  if (data.setup !== undefined) {
+    if (!Array.isArray(data.setup) || !data.setup.length || data.setup.length > DEMO_PACKAGE_LIMITS.setup) {
+      throw new Error(`manifest.json setup must list 1–${DEMO_PACKAGE_LIMITS.setup} actions.`);
+    }
+    setup = data.setup.map((item, index) => sequenceEntry(object(item, `setup[${index}]`), `setup[${index}]`));
+  }
+  const manifest: DemoManifest = {
     schema: DEMO_MANIFEST_SCHEMA,
     app: { id: identifier(app.id, 'app.id'), name: text(app.name, 'app.name', DEMO_PACKAGE_LIMITS.appName), origin },
     start: { route: knownRoute(identifier(start.route, 'start.route'), 'start.route') },
     routes, targets,
+    ...(setup ? { setup } : {}),
   };
+  if (setup) validateAppDemoSequence(manifest, setup, index => `setup[${index}]`);
+  return manifest;
 }
 
 const SECTION_PREFIX = '## ';
@@ -232,11 +316,19 @@ export function validateAppDemoSequence(manifest: DemoManifest, actions: DemoSeq
       throw new Error(`${where}: target "${target.id}" is on route "${target.route}", but the demo is on "${current}" at that point.`);
     }
     if (action.action === 'type') {
-      if (target.kind !== 'search') throw new Error(`${where}: only search targets accept typing; "${target.id}" is a ${target.kind} target.`);
+      if (target.kind !== 'search' && target.kind !== 'choose') {
+        throw new Error(`${where}: only search and choose targets accept a value; "${target.id}" is a ${target.kind} target.`);
+      }
       if (!target.values?.includes(action.value)) throw new Error(`${where}: "${action.value}" is not one of the declared values for "${target.id}".`);
       continue;
     }
-    if (target.kind === 'link') current = target.to!;
+    if (target.kind === 'link' || (target.kind === 'button' && target.to !== undefined)) current = target.to!;
+    if (target.kind === 'button' && target.after !== undefined && target.after !== DEMO_BUTTON_GONE) {
+      const revealed = targets.get(target.after);
+      if (revealed?.route !== undefined && revealed.route !== current) {
+        throw new Error(`${where}: "${target.id}" reveals "${revealed.id}", which is on route "${revealed.route}", but the demo is on "${current}".`);
+      }
+    }
   }
 }
 
@@ -244,13 +336,14 @@ export function appDemoActionLabel(manifest: DemoManifest | null | undefined, ac
   if (action.action === 'navigate') return `Open ${manifest?.routes.find(route => route.id === action.route)?.label ?? action.route}`;
   const target = manifest?.targets.find(item => item.id === action.target);
   const label = target?.label ?? action.target;
-  if (action.action === 'type') return `Type "${action.value}" in ${label}`;
+  if (action.action === 'type') return target?.kind === 'choose' ? `Choose "${action.value}" in ${label}` : `Type "${action.value}" in ${label}`;
   switch (target?.kind) {
     case 'hover': return `Hover over ${label}`;
     case 'link': return `Open ${label}`;
     case 'tab': return `Select ${label}`;
     case 'disclosure': return `Expand ${label}`;
     case 'dismiss': return `Close ${label}`;
+    case 'button': return `Click ${label}`;
     default: return `Point at ${label}`;
   }
 }
@@ -300,17 +393,8 @@ export function parseDemoPlan(value: unknown, manifest: DemoManifest, script: De
       if (!position) throw new Error(`${at}.phrase "${phrase}" must appear exactly once, in one paragraph of section "${spoken.title}".`);
       if (previous && compareCuePositions(position, previous) < 0) throw new Error(`${at}.phrase "${phrase}" comes before the previous action's phrase; list actions in narration order.`);
       previous = position;
-      let action: DemoPlanAction;
-      if (entry.action === 'navigate') {
-        keys(entry, at, ['action', 'route', 'phrase']);
-        action = { action: 'navigate', route: identifier(entry.route, `${at}.route`), phrase };
-      } else if (entry.action === 'inspect') {
-        keys(entry, at, ['action', 'target', 'phrase']);
-        action = { action: 'inspect', target: identifier(entry.target, `${at}.target`), phrase };
-      } else if (entry.action === 'type') {
-        keys(entry, at, ['action', 'target', 'value', 'phrase']);
-        action = { action: 'type', target: identifier(entry.target, `${at}.target`), value: text(entry.value, `${at}.value`, APP_DEMO_VALUE_LIMIT, true), phrase };
-      } else throw new Error(`${at}.action must be navigate, inspect or type.`);
+      const note = entry.note === undefined ? undefined : text(entry.note, `${at}.note`, APP_DEMO_NOTE_LIMIT);
+      const action = { ...sequenceEntry(entry, at, ['phrase'], ['note']), phrase, ...(note !== undefined ? { note } : {}) } as DemoPlanAction;
       sequence.push(sequenceAction(action));
       labels.push(at);
       return action;

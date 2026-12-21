@@ -970,6 +970,8 @@ export async function executeToolCall(
             const application = { id: manifest.app.id, name: manifest.app.name, origin: manifest.app.origin,
               originApproval: demoOriginKind(manifest.app.origin) === 'https' ? 'Athena Desktop asks the presenter to approve this HTTPS origin the first time' : 'local origin; no approval needed',
               start: manifest.start, routes: manifest.routes, targets: manifest.targets,
+              ...(manifest.setup ? { setup: manifest.setup.map(action => ({ ...action, label: appDemoActionLabel(manifest, action) })),
+                setupNote: 'Athena Desktop runs these steps automatically each time the demo window opens, before the audience sees it.' } : {}),
               note: 'Imported read-only manifest. It can change only by importing a new demo package; never claim to have edited it.' };
             if (!args['sectionId'] && name === 'read_script_demo') return { application, sections: sections.map(section => {
               try {

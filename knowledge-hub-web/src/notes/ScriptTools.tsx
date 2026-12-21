@@ -315,12 +315,13 @@ export function ScriptTools({ editor, disabled, ready, noteId, save, onPresent, 
           setSectionError(error instanceof Error ? error.message : 'Could not control playback.');
         }).finally(() => { setPlaybackBusy(false); });
       }}>{playing ? <Pause size={18} aria-hidden="true" /> : <PlayFilled size={18} aria-hidden="true" />}</ScriptToolButton>}
-    {shows.demo && onOpenDemo && <ScriptToolButton type="button" className="kh-btn-ghost" title={hasDemo ? `Open ${demoName} demo` : 'Set up demo cues in a script section first'}
-      aria-label={`Open ${demoName} demo`} disabled={disabled || openingDemo || !hasDemo} onClick={() => {
+    {shows.demo && onOpenDemo && <ScriptToolButton type="button" className="kh-btn-ghost"
+      title={openingDemo ? `Opening ${demoName} demo…` : hasDemo ? `Open ${demoName} demo` : 'Set up demo cues in a script section first'}
+      aria-label={`Open ${demoName} demo`} aria-busy={openingDemo} disabled={disabled || openingDemo || !hasDemo} onClick={() => {
         setOpeningDemo(true); setSectionError(null);
         void onOpenDemo().catch(error => { setSectionError(error instanceof Error ? error.message : 'Could not open the demo.'); })
           .finally(() => { setOpeningDemo(false); });
-      }}><ApplicationWeb size={18} aria-hidden="true" /></ScriptToolButton>}
+      }}>{openingDemo ? <Renew size={18} aria-hidden="true" /> : <ApplicationWeb size={18} aria-hidden="true" />}</ScriptToolButton>}
     {onImportDemoPackage && <>
       <ScriptToolButton type="button" className="kh-btn-ghost" title={importingDemo ? 'Importing demo package…' : 'Import demo package (.zip) as a new Script'}
         aria-label="Import demo package" aria-busy={importingDemo} disabled={importingDemo} onClick={() => { demoPackageInput.current?.click(); }}>

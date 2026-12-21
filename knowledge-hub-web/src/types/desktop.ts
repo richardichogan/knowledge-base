@@ -30,6 +30,8 @@ export interface DesktopPresentation {
   scriptDemoWorkforce?: boolean;
   /** Plays imported application demos (docs/athena-demo-package.md). */
   scriptAppDemo?: boolean;
+  /** Runs application demo setup, button clicks, dropdown choices, text-located targets and on-screen notes. */
+  appDemoControls?: boolean;
   /** HTTPS demo origins the presenter approved on this PC. */
   demoOrigins?(): Promise<string[]>;
   removeDemoOrigin?(origin: string): Promise<string[]>;

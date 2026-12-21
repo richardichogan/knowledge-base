@@ -301,14 +301,15 @@ export function installElgato(
     if (value !== undefined && (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(value))) throw new Error('Invalid note ID.');
     openPresenter(typeof value === 'string' ? value : undefined);
   }, false);
-  handle('presentation:displays', () => {
+  handle('presentation:displays', event => {
+    if (event.sender !== controller?.webContents && new URL(event.senderFrame!.url).pathname !== '/think') throw new Error('This window cannot control presentation.');
     const output = savedDisplay('output')?.id, demoDisplay = savedDisplay('demo')?.id;
     return screen.getAllDisplays().map(d => ({
       id: d.id, label: d.label || `Display ${d.id}`, width: d.size.width, height: d.size.height,
       scale: d.scaleFactor, primary: d.id === screen.getPrimaryDisplay().id,
       preferred: d.id === output, preferredDemo: d.id === demoDisplay,
     }));
-  });
+  }, false);
   handle('presentation:set-display', async (_event, value) => {
     const previous = { display: config.display, displayId: config.displayId };
     if (value === null) { delete config.display; delete config.displayId; }
@@ -418,7 +419,8 @@ export function installElgato(
     if (outputReady) await sendOutput();
     else publish();
   });
-  async function startOutput(event: IpcMainInvokeEvent, value: unknown, direct = false): Promise<void> {
+  /** controllerOnly is false only for callers that have already confirmed the sender is the controller or Think. */
+  async function startOutput(event: IpcMainInvokeEvent, value: unknown, direct = false, controllerOnly = !direct): Promise<void> {
     if (starting) throw new Error('A presentation is already opening. Try again when it is ready.');
     starting = true;
     let created: BrowserWindow | null = null;
@@ -461,7 +463,7 @@ export function installElgato(
       rememberDisplay('output', display);
       config.noteId = v.noteId;
       await persist();
-      trusted(event, !direct);
+      trusted(event, controllerOnly);
       state.error = null;
       output?.close();
       demo.close();
@@ -533,7 +535,7 @@ export function installElgato(
       await persist();
       const activeOutput = outputReady && output && !output.isDestroyed() && outputOwner === event.sender.id
         && script?.noteId === request.noteId && hasScriptDemo(script) && state.presentation.displayId === request.displayId;
-      if (!activeOutput) await startOutput(event, request);
+      if (!activeOutput) await startOutput(event, request, false, false);
       if (!outputReady || !script || !hasScriptDemo(script) || script.noteId !== request.noteId) {
         throw new Error('The saved script could not be opened for its demo.');
       }

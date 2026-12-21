@@ -4,8 +4,10 @@ This is the contract for building a narrated, synchronized application demo for
 **any web application** and importing it into Athena. A coding agent working in
 the application's own repository reads the application's source code and produces
 a **demo package**. Athena imports that package as a new Think **Script** note,
-and Athena Desktop plays the read-only walkthrough on a separate demo display,
-in step with the teleprompter.
+and Athena Desktop plays the walkthrough on a separate demo display, in step
+with the teleprompter. Desktop moves a visible cursor; points and hovers; opens
+pages, tabs and panels; types and chooses declared values; and clicks only the
+buttons the manifest declares. The presenter makes no clicks.
 
 The contract is versioned: `athena-demo-manifest/1` and `athena-demo-plan/1`.
 Athena rejects structurally invalid packages before creating a note. Source-code
@@ -20,9 +22,10 @@ unchanged. They do not use this package format.
 
 ## What the agent produces
 
-1. **`data-demo-id` markers in the application.** Each element the demo points at
-   or interacts with gets a stable `data-demo-id` attribute. This is the only
-   change made to the application. Do not change behaviour, styling, data or
+1. **A way to find every element the demo uses.** Either give the element a
+   stable `data-demo-id` attribute or, when the application must not be changed,
+   locate it by its visible text (see *Text locators*). Markers are the only
+   change allowed in the application. Do not change behaviour, styling, data or
    routing.
 2. **A zip file**, `<app-id>.athena-demo.zip`, containing exactly three files at
    its root:
@@ -48,8 +51,10 @@ UTF-8 JSON or Markdown. `manifest.json` and `plan.json` each have a separate
   stable records already available for the demonstration. Keep credentials and
   access tokens out of all three package files.
 - The actual routes, components, event handlers and search/filter behaviour.
-  Trace every proposed click or typed value to confirm it does not persist data
-  or trigger a job, message, submission or other business action.
+  Trace every proposed click, choice or typed value. Anything that persists data
+  or triggers a job, approval or other business action must be a `button` target
+  or a `setup` step that the presenter has agreed to (see *Buttons, choices and
+  setup*).
 - Access to an approved running instance for checking markers, if available.
   If not, report the unverified routes and targets rather than claiming success.
 
@@ -65,6 +70,11 @@ demo display, plus the paired Stream Deck for Play in the installed app.
 Sign-in is manual. The runner permits same-origin pages and Athena's existing
 Microsoft sign-in hosts; other external identity-provider flows are not
 implemented by this contract. Report such a flow as a compatibility blocker.
+
+`button` and `choose` targets, text locators and `setup` need a Desktop release
+that advertises `appDemoControls`. With an older release, Athena presents the
+script without the demo and asks the presenter to update Desktop. Notes need the
+same release; an older release plays the demo without them.
 
 The Athena-side implementation is prepared in source, not a claim of deployed
 availability. Import/storage require the matching backend and frontend, and
@@ -85,17 +95,20 @@ actions, and this document grants no permission to perform them.
    generate and import a new package.
 3. Narration, presenter directions and cue phrases are normal Script content.
    Edit them in the editor or ask Athena. Athena can read the manifest and read
-   or replace each section's walkthrough actions. Actions may use only the
-   imported routes and targets.
+   or replace each section's walkthrough actions and notes. Actions may use only
+   the imported routes and targets.
 4. In Athena Desktop, choose the output and demo displays in **Presentation**.
    Then use **Open <app name> demo** from the Script toolbar or the presenter. The
-   demo window opens the manifest's start route, waits for its ready target and
-   stays paused. Start playback the same way as the existing walkthroughs. In the
-   installed Desktop, that means Play on the paired Stream Deck.
+   demo window opens the manifest's start route and waits for its ready target.
+   If the manifest has `setup`, it runs next, behind a cover (see *Setup*). The
+   demo then stays paused. Start playback the same way as the existing
+   walkthroughs. In the installed Desktop, that means Play on the paired Stream
+   Deck.
 5. Each action runs when the teleprompter's reading position reaches its cue
-   phrase. A missing or changed target pauses playback and shows the actual
-   error. Athena never substitutes a different element. **Stop & reset** reopens
-   the start route.
+   phrase. An action's `note` appears as a caption on the demo display. A missing
+   or changed target pauses playback and shows the actual error. Athena never
+   substitutes a different element. **Stop & reset** reopens the demo, which runs
+   its setup again.
 
 ## manifest.json
 
@@ -134,9 +147,12 @@ actions, and this document grants no permission to perform them.
 | `app.origin` | Exact origin, with no path or trailing slash: `http://localhost:<port>`, `http://127.0.0.1:<port>` or `https://<host>[:<port>]`. Desktop asks the presenter to approve an HTTPS origin the first time it is opened, and remembers the choice. Remove an approval under **Approved demo addresses** in Presentation. Local origins need no approval. Any other origin is rejected. |
 | `start.route` | The `id` of the route the demo window opens first and returns to on Stop & reset. |
 | `routes` | 1–50 routes. Each has an `id`; a `label` of 1–120 characters; and a `path` that starts with `/`, is at most 500 characters, and has no `//` prefix, `#` fragment or origin. Each also has a `ready` field: the id of a target that must be visible before the route counts as loaded. |
-| `targets` | 1–300 targets. Each has an `id` equal to the element's `data-demo-id`; a `label` of 1–120 characters; a `kind` (see *Target kinds*); and a `description` of 1–500 characters saying what the element shows. `route` is optional: it is the route id where the target appears. Omit it only for elements present on every route, such as the main navigation. |
-| `to` | Required for `link` targets, and allowed only on them: the route id the link opens. |
-| `values` | Required for `search` targets, and allowed only on them: the 1–20 exact strings the demo may type, with no repeats. Each is at most 100 characters. `""` means clear the field. |
+| `targets` | 1–300 targets. Each has an `id` equal to the element's `data-demo-id` (or, with `text`, any unique name); a `label` of 1–120 characters; a `kind` (see *Target kinds*); and a `description` of 1–500 characters saying what the element shows and, for a `button`, what its click changes. `route` is optional: it is the route id where the target appears. Omit it only for elements present on every route, such as the main navigation. `gone` is reserved and cannot be an id. |
+| `to` | Required for `link` targets: the route id the link opens. A `button` target has exactly one of `to` (the route its click opens) or `after`. No other kind may have `to`. |
+| `after` | `button` targets only. The id of the target the click reveals on the same page, such as a dialog's content, or `"gone"` when the click removes or hides the button itself. It cannot be the button's own id or a target on another route. |
+| `values` | Required for `search` and `choose` targets, and allowed only on them: the 1–20 exact strings the demo may type or choose, with no repeats. Each is at most 100 characters. For `search`, `""` means clear the field. For `choose`, each value is an option's exact visible text. |
+| `text`, `within`, `withinLabel`, `inDialog`, `first` | Optional on any target. They find the element by its text instead of a `data-demo-id` (see *Text locators*). |
+| `setup` | Optional, top level: 1–24 actions run each time the demo window opens, before playback (see *Setup*). |
 
 Every object in `manifest.json` and `plan.json` may contain only the fields
 listed in this document. The validator rejects any other field.
@@ -168,14 +184,18 @@ kind that matches the element.
 | `disclosure` | An enabled `<button aria-expanded>` or a `<summary>`. A button associated with a form must be `type="button"`. | Opens it if closed, then confirms it is open. It never closes an open disclosure. The pathname must not change. |
 | `dismiss` | An enabled `<button type="button">` outside any `<form>` and with no form association, such as a close or "x" button on a banner, dialog or panel. | Clicks it, then confirms that it disappears. The pathname must not change. |
 | `search` | A text or search `<input>` (`type="text"`, `type="search"`, or `role="searchbox"`) that is not disabled or read-only. | `inspect` points at it. `type` focuses it, clears it and types one of the declared `values`. The demo never presses Enter and never submits a form. |
+| `button` | An enabled `<button>`, or an element with `role="button"` or `role="menuitem"`. A `<button>` associated with a form must be `type="button"`. | Clicks it and confirms the declared result: the `to` route loads and shows its ready target; the `after` target appears; or, for `"gone"`, the button disappears or fewer elements match it. Desktop waits while the button is disabled. **The click can change the application's data.** |
+| `choose` | A custom dropdown: an element with `role="combobox"` or `aria-haspopup`, a `<button>`, or a container holding one. Its options have `role="option"`. A native `<select>` is rejected because Desktop cannot open it. | `inspect` points at it. `type` opens it, clicks the option whose visible text is exactly the declared value, and confirms that the dropdown then shows that value. If it already shows the value, nothing is clicked. |
 
-The runner sends only these interactions. The demo must not save, submit, delete,
-approve, send, upload, run jobs or change settings. Element kinds are not proof
-that application event handlers are read-only: a tab, link or search change can
-still invoke arbitrary application code. The authoring agent must check those
-handlers and exclude mutating controls; declaring a kind does not make them safe.
-Do not place another interactive control inside the marked click area. A demo
-must show the application as it already is, using data already present.
+The runner sends only these interactions. It never presses Enter and never clicks
+a button that would submit or reset a form. Only `button` targets and `setup`
+steps may change data, and only as agreed with the presenter (see *Buttons,
+choices and setup*). Every other target must leave the application's data as it
+is. Element kinds are not proof that application event handlers are read-only: a
+tab, link, choice or search change can still invoke arbitrary application code.
+The authoring agent must check those handlers; declaring a kind does not make
+them safe. Do not place another interactive control inside the marked click
+area.
 
 ### Marking elements
 
@@ -195,6 +215,87 @@ must show the application as it already is, using data already present.
   rehearsal and recording.
 - Mark elements that are visible when they are needed. A `point` target that is
   taller than half the screen is pointed at by its first heading.
+
+### Text locators
+
+When the application cannot be changed, find a target by its text instead of a
+marker. Give it `text`, at most one scope and, if needed, `first`:
+
+| Field | Rule |
+| --- | --- |
+| `text` | 1–200 characters. It matches a control whose accessible name contains the text (its own text, `aria-label`, `aria-labelledby`, `<label>`, an input's placeholder or an input button's value), or an element whose own visible text is exactly the text. Matching is case-sensitive; runs of whitespace count as one space. |
+| `within` | Search only inside the first visible element with this `data-demo-id`. It need not be a declared target. |
+| `withinLabel` | Search only inside the first visible element whose `aria-label` is exactly this text (1–120 characters). |
+| `inDialog` | `true`: search only inside the open dialog (`role="dialog"` or `role="alertdialog"`, `<dialog open>` or `aria-modal="true"`). If several are open, the last innermost one is used. |
+| `first` | `true`: when the text matches several elements, use the first in page order. Without it, several matches pause the demo with an error. |
+
+Scopes and `first` need `text`. If the scope is not on screen, the target is not
+found. Desktop also applies these rules:
+
+- Only visible elements count. Hidden and `aria-hidden="true"` content, such as
+  a closed tooltip, never matches.
+- Text inside a control, such as a heading inside a clickable tile, resolves to
+  that control. For `point` and `hover` targets, text outside any control can
+  match too; for other kinds it cannot.
+- For `button` and `choose` targets, an enabled match is preferred over a
+  disabled one.
+- A wording change in the application breaks a text locator. Prefer markers in
+  applications you can change.
+
+### Buttons, choices and setup
+
+`button` targets and `setup` steps can change the application's data, for
+example an approval, a reset or a new run. Use them only for clicks the presenter
+has agreed to. Trace each click's handler, say in the target's `description` what
+it changes, and note whether other users of the same application instance will
+see the change. Do not declare clicks that send messages or email outside the
+application, spend money, delete real records, or change permissions or
+settings.
+
+At each cue, Desktop:
+
+1. waits up to 10 seconds for the element to be visible, enabled, still and
+   uncovered (it moves the pointer aside when a tooltip covers it), then pauses
+   with the actual problem;
+2. moves the demo cursor to the element and shows the action's note, if any;
+3. clicks, then waits up to 10 seconds for the declared result (15 seconds for a
+   button's `after` or `"gone"`) before pausing with an error.
+
+Write each `button` so that its result can be confirmed. Give `to` when the click
+opens another route; `after` with the target that appears when it opens a dialog
+or panel; and `"gone"` when the button disappears, or when one of several
+identical buttons is used up, such as the first **Approve** in a list.
+
+### Setup
+
+`setup` holds 1–24 `navigate`, `inspect` or `type` actions without phrases or
+notes, such as opening a reset dialog and confirming it. The same route
+simulation checks them from `start.route`. Each time the demo window opens, and
+on every **Stop & reset**, Desktop:
+
+1. loads the start route and waits for its ready target;
+2. covers the window with "Preparing the <app name> demo…" (the start page can
+   show briefly first);
+3. runs the steps behind the cover, without the cursor or notes, allowing 60
+   seconds to find each element and 120 seconds for a button's `after` or
+   `"gone"` result;
+4. reloads the start route, which removes the cover.
+
+If a step fails, the window closes and the error says why; nothing plays. The
+presenter's account in the demo window must have permission for every step.
+
+```json
+"targets": [
+  { "id": "reset-open", "label": "Reset data", "kind": "button", "after": "reset-confirm", "text": "Reset data", "within": "run-panel", "description": "Opens the reset dialog. Changes nothing by itself." },
+  { "id": "reset-confirm", "label": "Confirm reset", "kind": "button", "after": "reset-done", "text": "Confirm reset", "inDialog": true, "description": "Clears approvals and tasks for every user of this instance." },
+  { "id": "reset-done", "label": "Reset finished", "kind": "point", "text": "New run started", "inDialog": true, "description": "Confirmation shown when the reset completes" },
+  { "id": "region-filter", "label": "Region", "kind": "choose", "route": "orders", "values": ["North", "South"], "text": "Region", "within": "orders-filters", "description": "Region dropdown above the grid" }
+],
+"setup": [
+  { "action": "inspect", "target": "reset-open" },
+  { "action": "inspect", "target": "reset-confirm" }
+]
+```
 
 ## script.md
 
@@ -272,7 +373,7 @@ do not provide a real figure, story or name, ask the presenter. Never invent one
     { "title": "Finding late orders", "directions": "Wait for the grid to load before speaking.",
       "actions": [
         { "action": "inspect", "target": "nav-orders", "phrase": "open the orders list" },
-        { "action": "inspect", "target": "orders-tab-late", "phrase": "under the late tab" },
+        { "action": "inspect", "target": "orders-tab-late", "phrase": "under the late tab", "note": "Late orders only" },
         { "action": "type", "target": "orders-search", "value": "Contoso", "phrase": "under the late tab" }
       ] }
   ]
@@ -286,17 +387,24 @@ do not provide a real figure, story or name, ask the presenter. Never invent one
 | `title` | The new note's title, 1–200 characters. |
 | `sections` | Same number and order as the `##` sections in `script.md`. Each `title` must equal its heading exactly. |
 | `directions` | Optional. Non-spoken presenter directions, at most 4,000 characters. Stored in the section's **Presenter directions (not spoken)** field. |
-| `actions` | 0–24 per section, at most 96 in total. A section with no actions stays manual. |
+| `actions` | 0–24 per section, at most 96 in total. A section with no actions leaves the demo display as it is. |
 
 ### Actions
 
 | Action | Fields | Meaning |
 | --- | --- | --- |
-| `navigate` | `route` | Opens the route directly, like typing its address, and waits for its ready target. To show a click instead, use `inspect` on a `link` target. |
+| `navigate` | `route` | Opens the route directly, like typing its address, and waits for its ready target. To show a click instead, use `inspect` on a `link` or `button` target. |
 | `inspect` | `target` | Performs the target kind's behaviour from the table above. |
-| `type` | `target`, `value` | Only for `search` targets. `value` must be one of the target's `values`. |
+| `type` | `target`, `value` | Only for `search` and `choose` targets. `value` must be one of the target's `values`. |
 
 Every action has a `phrase`: the exact spoken words at which it runs.
+
+Any action may also have a `note` of 1–200 characters: an on-screen caption for
+the audience, never spoken. When the action runs, Desktop draws a ring around its
+element and shows the note at the bottom of the demo display, or at the top when
+the element is low on the screen. The ring goes once the element is clicked; the
+note stays until the next action starts. Use notes for the point the audience
+should take from the screen, not as a running commentary.
 
 ### Cue rules
 
@@ -316,28 +424,38 @@ The validator simulates the demo from `start.route` through every section in
 order:
 
 - `navigate` moves to its route.
-- `inspect` on a `link` target moves to that target's `to` route.
+- `inspect` on a `link` target, or on a `button` target with `to`, moves to that
+  target's `to` route.
 - Every other action leaves the route unchanged.
 - An `inspect` or `type` target must be available on the current route: its
-  `route` must equal the current route, or be omitted.
+  `route` must equal the current route, or be omitted. So must the target that
+  a `button` reveals with `after`.
+- `setup` is simulated on its own from `start.route`. The plan's simulation also
+  starts at `start.route`, because Desktop reloads it after setup.
 
 Write the plan so this simulation holds. For example, do not point at an order's
 header before navigating to that order.
 
 ## Checklist before zipping
 
-1. Every target id exists as a `data-demo-id` on the stated route in the running
-   application. Each element satisfies its kind's element requirements.
+1. Every target can be found on its stated route in the running application:
+   by its `data-demo-id`, or by exactly one text match (or the first, with
+   `first`). Each element satisfies its kind's element requirements.
 2. Every route's `ready` target is visible once that route has loaded with the
    demo data.
 3. Every `link` target's href matches its `to` route's `path`.
-4. The section headings in `script.md` match `plan.json` exactly and in order.
-5. Every phrase appears exactly once in its own section, and phrases follow
+4. Every `button` and `setup` click has been traced, its `description` says what
+   it changes, and the presenter has agreed to it. Each button's `to` or `after`
+   result is what the click actually produces.
+5. Every `choose` value is an option's exact visible text.
+6. The section headings in `script.md` match `plan.json` exactly and in order.
+7. Every phrase appears exactly once in its own section, and phrases follow
    narration order.
-6. The route sequence simulation holds from `start.route`.
-7. The narration follows the script rules, and nothing in it is invented.
-8. The zip contains exactly `manifest.json`, `script.md` and `plan.json` at its
-   root.
+8. The route sequence simulation holds from `start.route`, for `setup` and for
+   the plan.
+9. The narration follows the script rules, and nothing in it is invented.
+10. The zip contains exactly `manifest.json`, `script.md` and `plan.json` at its
+    root.
 
 After importing, rehearse the demo in Athena Desktop before recording, following
 [presentation-walkthroughs.md](presentation-walkthroughs.md). Passing the import
