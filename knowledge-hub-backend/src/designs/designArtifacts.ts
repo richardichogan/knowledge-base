@@ -13,7 +13,7 @@ import { getDesign, requiredText, type DesignDetail } from './designStore.js';
 import { blueprintAuthoringContract, blueprintAuthoringGuidance, authoredForModel, authoredSchema, authoredTarget, isAuthored, parseAuthored, renderAuthored, selectionBelongs, type AuthoredBlueprint } from './visualArtifact.js';
 import { withAiWorkflow } from '../ai/aiWorkflow.js';
 import { promptGuidance } from '../ai/operationalGuidance.js';
-import { loadProjectGenerationContext, lockProjectGenerationContext, WORKSTREAM_CONTEXT_GUIDANCE } from '../ai/projectContext.js';
+import { loadProjectGenerationContext, lockProjectGenerationContext } from '../ai/projectContext.js';
 import { WORKFORCE_DEFINITION_BOUNDARY, WORKFORCE_DEFINITION_MARKER } from './workforceDefinitionScope.js';
 import { escapeHtml as escape } from '../utils/html.js';
 import { readDesignSaveReceipt, saveDesignReceipt } from './designSaveReceipt.js';
@@ -308,10 +308,10 @@ async function generateArtifactInner(db: Pool, id: string, instruction: unknown,
   const authoring = await blueprintAuthoringGuidance();
   const previousVisualGuidance = await promptGuidance('blueprint-previous-visual-revision');
   const briefBoundary = await requiredDesignGuidance('blueprint-brief-boundary');
+  const workstreamContext = await promptGuidance('workstream-context');
   const raw = await getFoundryClient('design-visual').chat('reasoning', [
    { role: 'system', content: `${blueprintAuthoringContract(design.imagineDemo && !definitionOnly, authoring)}
-${WORKSTREAM_CONTEXT_GUIDANCE}
-${definitionOnly ? WORKFORCE_DEFINITION_BOUNDARY : ''}
+${workstreamContext ? `${workstreamContext}\n` : ''}${definitionOnly ? WORKFORCE_DEFINITION_BOUNDARY : ''}
 ${previousVisualGuidance ? `${previousVisualGuidance}\n` : ''}${briefBoundary}` },
     { role: 'user', content },
   ], VISUAL_TOKENS, VISUAL_TIMEOUT_MS, signal, { name: 'design_visual', schema: authoredSchema }, graphicsRoute('medium'));

@@ -5,8 +5,8 @@ import type { ChatGuidance } from '../../src/ai/contextBuilder.js';
 
 // Read the shipped seeds as fixture data, without executing migration SQL.
 const seeds = ['212_chat_recovery_guidance.sql', '221_chat_core_prompt_guidance.sql', '223_editorial_rewrites_and_headlines.sql', '224_chat_delivery.sql',
-  '258_discover_and_correction_guidance.sql', '259_runtime_capability_guidance.sql', '260_think_navigation_guidance.sql',
-  '262_chat_working_state.sql', '263_chat_rolling_summary_structure.sql', '264_chat_unread_item_repair.sql']
+  '257_tool_usage_guidance.sql', '258_discover_and_correction_guidance.sql', '259_runtime_capability_guidance.sql', '260_think_navigation_guidance.sql',
+  '262_chat_working_state.sql', '263_chat_rolling_summary_structure.sql', '264_chat_unread_item_repair.sql', '266_chat_core_guidance.sql']
   .map(file => readFileSync(new URL(`../../src/db/migrations/${file}`, import.meta.url), 'utf8')).join('\n');
 const dialogueSeeds = readFileSync(new URL('../../src/db/migrations/248_dialogue_prompt_guidance.sql', import.meta.url), 'utf8');
 export const chatCoreSeeds = new Map([...seeds.matchAll(/\$prompt\$([\s\S]*?)\$prompt\$, 'feature', '([^']+)', 'active'/g)]
@@ -14,12 +14,14 @@ export const chatCoreSeeds = new Map([...seeds.matchAll(/\$prompt\$([\s\S]*?)\$p
 for (const match of dialogueSeeds.matchAll(/\('([^']+)', \$prompt\$([\s\S]*?)\$prompt\$\)/g)) {
   chatCoreSeeds.set(match[1]!, match[2]!);
 }
-// Later migrations that rewrite shipped wording in place; each statement must find its seed's shipped text.
-const updates = ['265_chat_guidance_conditions.sql']
+// Later migrations that rewrite shipped wording in place, in order; each statement must find its seed's shipped text.
+// Entries seeded outside this fixture's migrations are skipped.
+const updates = ['265_chat_guidance_conditions.sql', '266_chat_core_guidance.sql']
   .map(file => readFileSync(new URL(`../../src/db/migrations/${file}`, import.meta.url), 'utf8')).join('\n');
 const lf = (text: string): string => text.replace(/\r\n/g, '\n');
 for (const match of updates.matchAll(/SET content = \$new\$([\s\S]*?)\$new\$,[\s\S]*?scope_value = '([^']+)'[\s\S]*?AND content = \$old\$([\s\S]*?)\$old\$;/g)) {
   const [, next, id, old] = match;
+  if (!chatCoreSeeds.has(id!)) continue;
   if (lf(chatCoreSeeds.get(id!) ?? '') !== lf(old!)) throw new Error(`The shipped seed for ${id} no longer matches its update.`);
   chatCoreSeeds.set(id!, next!);
 }

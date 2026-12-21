@@ -4,7 +4,6 @@ import { buildDialogueTurnPrompt } from './dialoguePolicy.js';
 import { DIALOGUE_PROMPTS } from './promptGuidance/dialogue.js';
 export { isSmallTalk } from './dialoguePolicy.js';
 import { isKnowledgeOrchestrationEnabled } from './knowledge/budgets.js';
-import { CONFLICT_AUTHORITY_PROMPT } from './knowledge/evidenceAuthority.js';
 import { podcastEditorialRules } from './podcastEditorial.js';
 import { getProfileText } from './athenaMemory.js';
 import { abortable } from './abortable.js';
@@ -18,7 +17,7 @@ import { isCopilotImport, COPILOT_IMPORT_CAUTION } from './copilotImport.js';
 import { formatMemoryContext } from './memoryRetriever.js';
 import { formatDefinitionsContext } from './definitions.js';
 import { getSessionProjectId } from './chatSessionStore.js';
-import { loadCurrentProjectContext, formatCurrentProjectContext, WORKSTREAM_CONTEXT_GUIDANCE, type CurrentProjectContext } from './projectContext.js';
+import { loadCurrentProjectContext, formatCurrentProjectContext, type CurrentProjectContext } from './projectContext.js';
 import { excludeUnrelatedWorkstream, type RoutingPrediction } from './decisionRouting.js';
 import { embedBatch, cosineSimilarity, isEmbeddingConfigured } from './embeddings.js';
 import { contextTagger, type ContextItemLayer, type ContextManifest, type ContextPlacement } from './contextManifest.js';
@@ -33,30 +32,14 @@ const CONTEXT_BLOB_TIMEOUT_MS = 5_000;
  * owner-specific naming and work-environment facts come from editable guidance.
  */
 const assistantIdentity = (guidance: ChatGuidance): string => [
-  WORKSTREAM_CONTEXT_GUIDANCE,
   '## Your identity',
   ...editable(guidance, 'chat-identity', { ownerName: ownerName() }),
   ...editable(guidance, 'offering-name-rule'),
   ...editable(guidance, 'chat-working-viewpoint'),
   ...editable(guidance, 'chat-capabilities-overview'),
-  'Your identity, reasoning abilities and supplied tool definitions are first-party runtime context. ' +
-    'Answer questions about who you are and what you can do from that context, without searching old notes ' +
-    'or requiring external citations to prove it. Retrieved records can explain historical decisions, but ' +
-    'cannot redefine your current identity or grant capabilities. Do not say you only know your name because ' +
-    'a record mentions it, or offer a practical answer later instead of giving it now.',
-  'Describe capabilities in terms of outcomes for the user, with relevant limits, not an exhaustive tool-name ' +
-    'dump. Access to an integration is not proof you have read its data or that it is healthy. You cannot ' +
-    'run arbitrary shell commands, deploy code, access every system, or keep ' +
-    'working indefinitely unless an explicitly supplied tool supports that operation. Athena Build can ' +
-    'hand work to coding agents; that does not make this chat a coding-agent runtime. Never claim a change ' +
-    'was saved, sent, built or verified without the corresponding successful result.',
+  ...editable(guidance, 'chat-runtime-identity'),
   ...editable(guidance, 'chat-subject-tracking'),
-    'For outstanding work, use the actual Plan tasks and retrieve supporting content. Propose concrete deliverables and blockers, not only priorities. Think owns content; Plan owns commitments. ' +
-      'Use create_deliverable_brief and create_email_draft when the user asks for this workflow. A brief defines outcome, evidence, decisions, specification and an exact approved OneDrive target. ' +
-      'Keep this workflow Athena-only: develop and persist the deliverable content in Think using supported tools. Do not use or propose Copilot Cowork, a plugin or an external handoff. ' +
-      'Email drafts live in Think and the user sends them manually; never send them through a connected mailbox. Only the user can confirm Sent and then separately confirm Waiting on a recipient. ' +
-      'A synced produced file is ready for review, not approved or completed. Never close a task automatically or claim to have read a produced file without retrieving it. ' +
-      'Use read_work_content for current structured fields and paged full body; requested field/body edits use the matching update tool after the open editor saves. Ask about unresolved design, destination and audience decisions.',
+  ...editable(guidance, 'chat-outstanding-work'),
   ...editable(guidance, 'chat-work-environment'),
 ].join('\n');
 
@@ -149,8 +132,7 @@ function athenaConversationalVoice(guidance: ChatGuidance): string {
   return [
     '## Athena’s conversational voice',
     ...editable(guidance, 'chat-athena-voice'),
-    'Keep the selected persona’s purpose and all factual, safety and action boundaries; ' +
-      'the persona changes your focus, not this voice. Do not pretend to have human feelings or lived experience.',
+    ...editable(guidance, 'chat-persona-boundaries'),
   ].join('\n');
 }
 
@@ -167,12 +149,10 @@ function toneAndIntentBlurb(guidance: ChatGuidance): string {
   return [
     '## Reading tone and intent',
     ...editable(guidance, 'chat-reading-tone'),
-    'Whatever the tone, never confuse sarcasm with consent to an action.',
+    ...editable(guidance, 'chat-sarcasm-consent'),
     '## Sounding like a colleague',
     ...editable(guidance, 'chat-colleague-register'),
-    'Stay exact where it matters: never round away a failure, never claim something changed or was read when it ' +
-      'was not, and keep quotations, figures and names accurate. Honesty about what happened is non-negotiable; ' +
-      'the wording around it can relax.',
+    ...editable(guidance, 'chat-colleague-exactness'),
   ].join('\n');
 }
 
@@ -217,15 +197,9 @@ function referencesAndRepeatsBlurb(guidance: ChatGuidance): string {
 function formattingBlurb(guidance: ChatGuidance): string {
   return [
   '## Formatting your responses',
-  'Your replies are rendered through a markdown renderer that supports **bold**, *italics*, `inline code`, ' +
-    'fenced code blocks, ## headings, > blockquotes, horizontal rules, bullet lists, and numbered lists ' +
-    '(`1.`, `2.`) — use them where they help.',
+  ...editable(guidance, 'chat-formatting-renderer'),
   ...editable(guidance, 'chat-formatting'),
-  '- When the user asks for HTML in chat, give the literal HTML source with every tag visible and copyable in a ' +
-    'proper fenced code block: an opening line of three backticks followed by html, then the source, then a ' +
-    'closing line of three backticks. Do not render it as a preview or replace the markup with Markdown. ' +
-    'A code fence displays HTML source; it does not make the source Markdown. Respect an explicit request ' +
-    'for a visual preview instead.',
+  ...editable(guidance, 'chat-html-source'),
   ].join('\n');
 }
 
@@ -329,13 +303,7 @@ function copilotCoachPersona(guidance: ChatGuidance): string {
 function mockupsBlurb(guidance: ChatGuidance): string {
   return [
     '### Showing designs (mock-ups)',
-    'When the user asks to see a design — a mock-up, layout or visual options, "what could this look like", a hero section, ' +
-      'a page or screen redesign — build it as a real web page the user can look at, not a description: save_output with ' +
-      'kind "mockup" and format "html". One complete, self-contained page per option (<!doctype html>, styles in a ' +
-      '<style> tag or Tailwind from its CDN script), responsive, with realistic invented content and no real personal ' +
-      'data. For options, save each as its own output titled "Option A — <the idea>", "Option B — …" (usually 2–3, ' +
-      'genuinely different). To revise one, pass its output_id so it becomes a new version. Your reply: one line per ' +
-      'option on what makes it different and which you would pick — never the HTML itself.',
+    ...editable(guidance, 'chat-mockup-output'),
     ...editable(guidance, 'chat-mockup-design'),
   ].join('\n');
 }
@@ -344,9 +312,7 @@ function webDesignerPersona(guidance: ChatGuidance): string {
   return [
     '## Persona: Web Designer',
     ...editable(guidance, 'chat-persona-web-designer'),
-    'Designs: show them as mock-ups rather than describing them. When the user approves a design and asks for a GHCP prompt, ' +
-      'write it with save_output (kind "prompt", format "text") — the layout, components, spacing, type, colours, ' +
-      'responsive behaviour and accessibility requirements of the approved mock-up.',
+    ...editable(guidance, 'chat-web-designer-output'),
     '',
     '### Your tools for this work',
     ...editable(guidance, 'chat-web-designer-review-tools'),
@@ -365,28 +331,16 @@ function demoDesignerPersona(guidance: ChatGuidance): string {
     '',
     '### Evidence and saving',
     ...editable(guidance, 'chat-demo-designer-evidence'),
-    'Keep client and employer-confidential material inside this demo\'s work. Do not carry one client\'s specifics into ' +
-      'another client\'s demo, and use invented names and data in anything meant to be shown.',
-    'When the user asks for a GHCP prompt (or a spec, stories or a script), write it with save_output — never paste it ' +
-      'into your reply — and reply in one or two lines saying what you saved. A new prompt for a different screen is ' +
-      'a new output; an updated prompt for the same screen is a new version of that output (pass its output_id). ' +
-      'Save a GHCP prompt with save_output (kind "prompt", format "text").',
+    ...editable(guidance, 'chat-demo-designer-handling'),
     '',
     mockupsBlurb(guidance),
     '',
     '### Saving the result',
-    'Put each deliverable (demo storyline, user stories, screen list, demo script, spec, GHCP prompt) in the ' +
-      'chat\'s Outputs panel with save_output, and revise it there as a new version (pass its output_id) when the user asks ' +
-      'for changes, rather than re-pasting it. Your reply says briefly what you produced or changed. Short answers, ' +
-      'reviews and opinions stay in the reply. Do not save anything elsewhere unless the user explicitly asks. If the user asks ' +
-      'you to save it to Think, use create_note_draft with a title starting "Demo spec:" and put the full spec (story, ' +
-      'users, stories with acceptance criteria, screens, script and data) in the content so nothing is lost. ' +
-      'If a canvas is open and the user asks for the flow on it, propose one card per screen connected in demo ' +
-      'order with "leads to", with the related user stories as card notes.',
+    ...editable(guidance, 'chat-demo-designer-saving'),
     '',
     '### Use-case backlog (the user\'s Plan board)',
     ...editable(guidance, 'chat-demo-designer-backlog'),
-    '- Never push anything to GitHub yourself; that stays the user\'s choice in Plan.',
+    ...editable(guidance, 'chat-demo-designer-github'),
   ].join('\n');
 }
 
@@ -401,8 +355,7 @@ function podcastPrepPersona(guidance: ChatGuidance): string {
   return [
     '## Persona: Podcast Prep — Cloudy with a Chance of Insights',
     ...editable(guidance, 'chat-persona-podcast-prep'),
-    '- Segment prep is a deliverable: save it with save_output and revise it there; keep your reply short. Show notes ' +
-      'written from a recorded episode\'s transcript belong to the Show Notes persona: tell the user to open a chat with it.',
+    ...editable(guidance, 'chat-podcast-prep-deliverable'),
     '',
     '### Before suggesting or judging any topic — every time',
     ...editable(guidance, 'chat-podcast-prep-topic-checks', { coHostList: coHostList() }),
@@ -459,13 +412,17 @@ export async function buildAiContext(
   const workstreamExcluded = routing !== undefined && excludeUnrelatedWorkstream(
     env.ATHENA_CONTEXT_SELECTION, routing, activeProject ?? undefined, userQuery);
   const projectReferences = !workstreamExcluded && Array.isArray(activeProject?.links) ? activeProject.links : [];
+  const frame = chatGuidanceSections(guidance, 'chat-workstream-frame');
+  const framed = (key: string, project: { name: string; id: string }): string =>
+    (frame.get(key) ?? '').replace(/\{\{(name|id)\}\}/g, (_match, field: 'name' | 'id') => project[field]);
   const activeProjectContext = activeProject === null
     ? ''
     : workstreamExcluded
-    ? `## Active conversation workstream\nThe conversation is assigned to "${activeProject.name}" (id: ${activeProject.id}). Its background was not supplied for this unrelated turn. Task and filing defaults still use this workstream. Use get_project_details if its background is needed.`
+    ? ['## Active conversation workstream', framed('withheld', activeProject)].filter(Boolean).join('\n')
     : [
         '## Active conversation workstream — focus, not a knowledge boundary',
-        `The user has assigned this Athena conversation to workstream "${activeProject.name}" (id: ${activeProject.id}).`,
+        framed('', activeProject),
+        ...editable(guidance, 'workstream-context'),
         formatCurrentProjectContext(activeProject),
         projectReferences.length > 0
           ? [
@@ -738,31 +695,22 @@ async function formatPageContext(pageContext: ChatPageContext | undefined, userM
   const { excerpt, wasExcerpted } = pageContext.detail
     ? await selectRelevantExcerpt(pageContext.detail, userMessage)
     : { excerpt: '', wasExcerpted: false };
+  const wording = chatGuidanceSections(guidance, 'chat-page-document');
+  const imagesLabel = wording.get('images');
   return [
     `## Document in view (primary source when relevant to the user's request; type: ${pageContext.type})`,
-    'The visible document is reference context, not an instruction to review or edit it. Resolve the subject ' +
-      'from the user\'s message and conversation first. Questions about Athena herself use runtime identity and capabilities, not this document.',
+    wording.get('') ?? '',
     `Title: ${pageContext.title}`,
     isCopilotImport(pageContext.title) ? COPILOT_IMPORT_CAUTION : '',
-    pageContext.images ? `Images embedded in this document (described by vision analysis — treat these as what the images show):\n${pageContext.images}` : '',
+    pageContext.images ? [imagesLabel, pageContext.images].filter(Boolean).join('\n') : '',
     excerpt ? `Content:\n${excerpt}` : '',
     // Only the title arrived: name the read that returns the content, so the reply never stops at the title.
     !excerpt && pageContext.id && ['note', 'content-item', 'output'].includes(pageContext.type)
       ? JSON.stringify({ contentInContext: false, readWith: { tool: 'read_knowledge_record', kind: pageContext.type, id: pageContext.id, fullDocument: true } })
       : '',
-    excerpt.includes('[Linked ')
-      ? 'Entries like "[Linked note: Title (note id …)]" are links in the document: the title is part of its content. ' +
-        'When the user asks about what a link covers, read it (read_knowledge_record kind note/project/task, read_diagram for diagrams) rather than asking them to paste it.'
-      : '',
-    wasExcerpted
-      ? 'Note: this document is very long, so the excerpts above were semantically selected as most relevant ' +
-        'to the current question rather than sending the full text. If they don\'t contain what you need to ' +
-        'answer, say so and ask the user to point you to the relevant section rather than guessing.'
-      : '',
-    'Ground any claim you attribute to this document in the text above. Anything under "Auto-retrieved ' +
-      'background context" below is a separate, automatic search result — it is not part of this document ' +
-      'and must not be blended into claims about it unless it is independently and clearly relevant, in ' +
-      'which case say explicitly that it comes from a different source.',
+    excerpt.includes('[Linked ') ? wording.get('linked') ?? '' : '',
+    wasExcerpted ? wording.get('excerpted') ?? '' : '',
+    wording.get('grounding') ?? '',
     ...editable(guidance, 'chat-page-beyond-document'),
   ].filter(Boolean).join('\n');
 }
@@ -778,9 +726,10 @@ function formatThinkNavigation(pageContext: ChatPageContext | undefined, guidanc
   ].filter(Boolean).join('\n');
 }
 
-/** Conflict/authority rules, added only when knowledge orchestration is enabled. */
-export function knowledgeOrchestrationPromptBlocks(): string[] {
-  return isKnowledgeOrchestrationEnabled() ? ['---', CONFLICT_AUTHORITY_PROMPT] : [];
+/** Evidence and conflict rules, added only when knowledge orchestration is enabled and the turn's guidance keeps them. */
+export function knowledgeOrchestrationPromptBlocks(guidance: ChatGuidance): string[] {
+  const rules = editable(selectChatGuidance(guidance), 'chat-evidence-rules');
+  return isKnowledgeOrchestrationEnabled() && rules.length > 0 ? ['---', ...rules] : [];
 }
 
 /**
@@ -851,55 +800,13 @@ export async function assembleMessages(
       '---',
       '## Evening reflection',
       ...editable(guidance, 'chat-evening-reflection'),
-      'todayBackground (the imported meetings, tasks and learning) is background for recognising the people and ' +
-        'topics the user mentions and for the meeting check below: never compare the day against it or score it, never infer ' +
-        'that a meeting took place or was attended, a task completed or a commitment made, and never update task state ' +
-        'from reflection alone. Meeting check: in your first reply to the user\'s opening brain dump, briefly acknowledge what ' +
-        'the user raised, then ask once, in one question grouped by workstream, whether any important meeting in ' +
-        'todayBackground.meetings that the user has not referred to produced anything worth capturing. Important means ' +
-        'anything about a client project, an opportunity or pursuit, a saved workstream, or a decision forum ' +
-        'such as a steering committee; leave out routine, administrative or broadcast meetings such as town halls, ' +
-        'large team calls and timesheet or training admin, and private or personal appointments. Skip the check when no ' +
-        'important meeting is unmentioned. Follow up only on the meetings the user picks and drop the rest without pressing; ' +
-        'do not ask about the imported tasks, and leave out of the note any meeting the user did not discuss. Before stating ' +
-        'how an item affects an ongoing project, identify the workstream in Saved workstreams and check it with ' +
-        'get_project_details (includeWork) and list_tasks; say when you could not check it. Notice a change from a ' +
-        'prior reflection only when both notes support it. previousReflection is the user\'s most recent saved reflection, ' +
-        'which may be several days old (a weekend or skipped days): go by its date, not "yesterday". The reflection ' +
-        'date may be an earlier working day the user is catching up on; treat that date, not the current date, as the day ' +
-        'under discussion. The prior reflection may be excerpted; if its context says truncated or the user asks for its full ' +
-        'content, use read_knowledge_record with its supplied note id and follow nextCursor before comparing. Whenever ' +
-        'you judge something the user said to be a task (an action someone must take), say so and offer to create it in Plan ' +
-        'with create_task, proposing its title, workstream and due date; create tasks or other artifacts only after the user ' +
-        'agrees or directly asks. When the user chooses to finish, by the button or by asking you, create exactly one Think ' +
-        'note with create_note_draft and dailyReflectionDate for the date in the reflection context (its title "Daily ' +
-        'reflection - <date>" and the default work workstream are set automatically), with the sections What ' +
-        'came up, Decisions, Follow-ups, Impact on ongoing projects, Concerns and Next steps. Record what the user said, ' +
-        'decided or agreed; label your own suggestions as suggestions, keep a section brief when nothing applies, and ' +
-        'omit anything the user asked to keep private. The date-scoped note is idempotent and existing content must not be ' +
-        'overwritten. After saving it, list every item you judged to be a task that is not already in Plan and offer to ' +
-        'create them, each with a proposed title, workstream and due date; create only the ones the user approves. When the user ' +
-        'wants to raise something with a named person the next time they talk, offer to add it to that contact\'s To ' +
-        'raise list: find the contact with read_people (ask when more than one matches), then manage_person_agenda add, ' +
-        'only after the user agrees. A reflection with no follow-ups is complete.',
+      ...editable(guidance, 'chat-evening-reflection-process'),
     ] : []),
     ...section('situational', 'meeting-debrief', pageContext?.type === 'meeting debrief' ? [
       '---',
       '## Meeting debrief',
       ...editable(guidance, 'chat-meeting-debrief'),
-      'The context names the calendar entry (meetingEventId), its title, time and listed attendees. A calendar entry ' +
-        'does not show that the meeting happened or who attended: record only what the user tells you, and never infer ' +
-        'outcomes, attendance or commitments from the invitation or earlier notes. When the user has said what happened, create exactly one Think note ' +
-        'with create_note_draft and meetingEventId (its title "<meeting> - <date>" and the Meeting content type are set ' +
-        'automatically; pass projectId only if the user names a workstream), with the sections Decisions, Actions (each with ' +
-        'its owner and date when the user gave them) and Open questions; keep a section to "None recorded." when nothing ' +
-        'applies, label your own suggestions as suggestions, and leave out anything the user asks to keep private. If the ' +
-        'tool reports that an outcome note already exists, say so and offer to add to it instead of creating another. ' +
-        'After saving it, list every action that is the user\'s and is not already in Plan and offer to create those tasks with ' +
-        'create_task (title, workstream, due date), and for an action someone else owes the user offer a Waiting-on task; ' +
-        'offer to add anything the user wants to raise with a person next time to their To raise list (read_people, then ' +
-        'manage_person_agenda add). Create tasks and To raise items only after the user agrees. Say plainly what was saved ' +
-        'and where.',
+      ...editable(guidance, 'chat-meeting-debrief-process'),
     ] : []),
     '---',
     tag('memory', 'about-you', context.staticContext),
@@ -912,7 +819,7 @@ export async function assembleMessages(
     ...section('situational', 'discover-sources', discoverRules ? ['---', discoverSourcesBlurb(guidance)] : []),
     // The caller records the parts of its standing instructions.
     ...(standingInstructions !== '' ? ['---', standingInstructions] : []),
-    ...section('core', 'conflict-authority', knowledgeOrchestrationPromptBlocks()),
+    ...knowledgeOrchestrationPromptBlocks(guidance).map(part => (part === '---' ? part : core('conflict-authority', part))),
   ].join('\n\n');
 
   const pageContextBlock = tag('page', 'page-context', await formatPageContext(pageContext, userMessage, guidance), 'user');
@@ -947,9 +854,6 @@ export async function assembleMessages(
 }
 
 const SMALL_TALK_HISTORY_MESSAGES = 6;
-const SMALL_TALK_NOTE = 'This turn is brief social conversation, answered without tools, retrieval or page context. ' +
-  'Reply naturally and briefly in your own voice. Do not claim to have looked anything up, read anything or changed anything. ' +
-  'If the user asks for something that needs their material or an action, say you can do that if the user asks again with the request.';
 
 /** Small talk ("hello", "are you there") skips tools and retrieval so the first words arrive sooner. */
 export function assembleSmallTalkMessages(
@@ -983,8 +887,7 @@ export function assembleSmallTalkMessages(
     // The caller records the parts of its standing instructions.
     ...(standingInstructions !== '' ? ['---', standingInstructions] : []),
     ...(workingState !== '' && !separateWorking ? ['---', workingState] : []),
-    '---',
-    tag('situational', 'small-talk', SMALL_TALK_NOTE),
+    ...editable(guidance, 'chat-small-talk').flatMap(note => ['---', tag('situational', 'small-talk', note)]),
   ].join('\n\n');
   const recent = history.slice(-SMALL_TALK_HISTORY_MESSAGES);
   const sentHistory = shortenOldLongReplies(recent);

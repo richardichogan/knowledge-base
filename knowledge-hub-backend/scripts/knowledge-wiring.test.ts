@@ -4,7 +4,6 @@ import type { Pool } from 'pg';
 import { assembleMessages, knowledgeOrchestrationPromptBlocks } from '../src/ai/contextBuilder.js';
 import { chatCoreGuidance } from './fixtures/chatCoreGuidance.js';
 import type { AiContext } from '../src/types/aiContext.js';
-import { CONFLICT_AUTHORITY_PROMPT } from '../src/ai/knowledge/evidenceAuthority.js';
 import { createEdgeLoader, createTargetResolver, executeTraverseRelationships, INFERRED_EDGE_TYPES } from '../src/ai/knowledge/traversalLoader.js';
 import { focusTools, selectKnowledgeRetrievalChoice } from '../src/ai/toolRouting.js';
 import { unreadFoundCandidates, openFoundInstruction, updatePendingRead, continuationInstruction, type PendingRead } from '../src/ai/knowledge/openFound.js';
@@ -28,9 +27,14 @@ function fakeDb(handler: (sql: string, params: unknown[]) => unknown[]): Pool {
   return { query: async (sql: string, params: unknown[]) => ({ rows: handler(sql, params) }) } as unknown as Pool;
 }
 
-test('wiring: conflict/authority prompt is injected only when the flag is on', () => {
-  assert.deepEqual(withFlag(undefined, () => knowledgeOrchestrationPromptBlocks()), []);
-  assert.deepEqual(withFlag('1', () => knowledgeOrchestrationPromptBlocks()), ['---', CONFLICT_AUTHORITY_PROMPT]);
+test('wiring: the evidence rules are injected only when the flag is on and the turn keeps them', () => {
+  const guidance = chatCoreGuidance();
+  assert.deepEqual(withFlag(undefined, () => knowledgeOrchestrationPromptBlocks(guidance)), []);
+  const blocks = withFlag('1', () => knowledgeOrchestrationPromptBlocks(guidance));
+  assert.equal(blocks[0], '---');
+  assert.match(blocks[1]!, /^Evidence rules:/);
+  assert.doesNotMatch(blocks[1]!, /\[family:/);
+  assert.deepEqual(withFlag('1', () => knowledgeOrchestrationPromptBlocks({ ...guidance, 'chat-evidence-rules': '' })), []);
 });
 
 test('wiring: edge loader labels explicit vs inferred and records provenance', async () => {
@@ -471,7 +475,7 @@ test('wiring: a retrieval turn that found nothing says so; evidence rule forbids
   assert.match(none, /did not find any matching record/);
   const some = finalizeKnowledgeAnswer('Find Robert feedback.md', 'Here.', { budget, counts: { found: 1, read: 1 }, retrievalUsed: true, deterministicPath: false });
   assert.equal(some, 'Here.');
-  assert.match(CONFLICT_AUTHORITY_PROMPT, /no tool returned a matching record/);
+  assert.match(chatCoreGuidance()['chat-evidence-rules']!, /no tool returned a matching record/);
 });
 
 test('fix: knowledge questions force retrieval; writes and structured counts do not', () => {

@@ -103,18 +103,3 @@ export type ChatEvidenceKind = 'summary' | 'verbatim' | 'decision';
 export function chatQuoteAllowed(kind: ChatEvidenceKind, wantsExactQuote: boolean): boolean {
   return !wantsExactQuote || kind === 'verbatim' || kind === 'decision';
 }
-
-export const CONFLICT_AUTHORITY_PROMPT = [
-  'Evidence rules:',
-  '- Cite only records you read this turn, as [[cite:kind:id@version|short exact quote]]. Never cite search hits you did not open.',
-  '- Where sources disagree, state each position with its date/version and cite both; do not decide a winner unless live state settles it. Later is not automatically more correct.',
-  '- Live structured state beats old snapshots for current fields. A recorded human decision is not an AI suggestion; say which one it is.',
-  '- Copilot-import notes are reconstructions: say "the note says", never "the meeting decided". Chat summaries are summaries; exact quotes need the original messages.',
-  '- Watchlist findings are AI analysis, not independent corroboration. A failed or empty-coverage run is not "no change". Syndicated copies count once.',
-  '- Graph links labelled inferred are suggestions; say so and cite the records behind them. Never claim an inferred link is a dependency.',
-  '- If a limit was reached say "not everything was checked" and name what is covered. Never claim to have checked everything or give exact counts from search results.',
-  '- Distinguish missing evidence from undecided intent. Retrieve a missing fact instead of making the user fetch it, but ask about the desired outcome, review depth or consequential choice before expensive retrieval when those are unclear. Search only the sources needed for the chosen task, and open records you rely on. Do not search every family by default or retrieve supporting documents for a decision whose saved provenance already answers the question.',
-  '- Cite markers are stripped from the shown answer, so put any quoted wording in the answer text itself. When values conflict, open each record stating one, state every value with its source, and say plainly that the sources disagree or conflict.',
-  '- Never list raw, hidden or internal metadata fields; say they are not available to you and excluded, and describe only the visible content.',
-  '- If no tool returned a matching record, or the record is outside the requested workstream, say plainly it was not found (and what you looked for); never fill the gap from memory or another record. Never quote, link or give the id of a record no tool returned this turn, and never use records the user excluded.',
-].join('\n');

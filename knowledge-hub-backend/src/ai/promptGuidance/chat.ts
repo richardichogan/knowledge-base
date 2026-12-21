@@ -1,9 +1,9 @@
 import type { PromptGuidanceDefinition } from './types.js';
 
 /**
- * Athena chat's editable voice, persona and task direction. Only natural-language direction lives in guidance;
- * tool use, retrieval, safety and approval rules, required note sections and output formats stay in code and are
- * appended after it, so an empty or deleted entry simply drops that direction.
+ * Athena chat's editable wording: voice, persona and task direction, and the rules and framing sent with each turn.
+ * Code keeps only headings and mechanics (tool schemas, output contracts, conditions and control flow), so an empty or
+ * deleted entry simply drops that wording.
  */
 export const CHAT_PROMPTS = [
   { id: 'chat-athena-voice', name: 'Athena chat: conversational voice', agent: 'athena', defaultGuidance: '' },
@@ -88,6 +88,26 @@ export const CHAT_PROMPTS = [
   { id: 'chat-rolling-summary', name: 'Chat rolling summary', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-history-summary', name: 'Athena chat: earlier conversation summary', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-export-role', name: 'Export to Think: role', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-runtime-identity', name: 'Athena chat: identity and capabilities as runtime context', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-outstanding-work', name: 'Athena chat: outstanding work', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-persona-boundaries', name: 'Athena chat: what a persona can change', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-sarcasm-consent', name: 'Athena chat: sarcasm is never consent', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-colleague-exactness', name: 'Athena chat: where a colleague register stays exact', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-formatting-renderer', name: 'Athena chat: what the reply renderer supports', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-html-source', name: 'Athena chat: HTML requested in chat', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-small-talk', name: 'Athena chat: small-talk turns', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-mockup-output', name: 'Mock-ups: how a requested design is shown', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-web-designer-output', name: 'Web designer persona: mock-ups and GHCP prompts', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-demo-designer-handling', name: 'Demo designer persona: confidentiality and GHCP prompts', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-demo-designer-saving', name: 'Demo designer persona: saving deliverables', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-demo-designer-github', name: 'Demo designer persona: GitHub', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-podcast-prep-deliverable', name: 'Podcast prep persona: segment prep and show notes', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-page-document', name: 'Athena chat: framing the document in view', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-workstream-frame', name: 'Athena chat: the assigned workstream line', agent: 'athena', defaultGuidance: '' },
+  { id: 'workstream-context', name: 'Workstream background: how saved workstream records are used (chat and design generation)', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-evidence-rules', name: 'Athena chat: citation, conflict and not-found rules', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-evening-reflection-process', name: 'Evening reflection process', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-meeting-debrief-process', name: 'Meeting debrief process', agent: 'athena', defaultGuidance: '' },
 ] as const satisfies readonly PromptGuidanceDefinition[];
 
 export type ChatPromptId = (typeof CHAT_PROMPTS)[number]['id'];
