@@ -11,6 +11,7 @@ import type { TaskStatusProposal } from '../work/taskStatusChange.js';
 import { getDesign } from '../designs/designStore.js';
 import { WORKFORCE_DEFINITION_BOUNDARY } from '../designs/workforceDefinitionScope.js';
 import { buildStandingInstructionsBlock } from './athenaMemory.js';
+import { standingBudget } from './memorySelection.js';
 import type { Pool } from 'pg';
 import { getFoundryClient, AiStoppedError } from './foundryClient.js';
 import { describeToolActivity } from './turnActivity.js';
@@ -337,7 +338,8 @@ async function smallTalkTurn(
     : []);
   const safeHistory = scrubExcludedHistory(history, excluded);
   const [standingBlock, rawGuidance] = await Promise.all([
-    buildStandingInstructionsBlock(db, { persona, projectId: activeProjectId, includeExamples: false }),
+    buildStandingInstructionsBlock(db, { persona, projectId: activeProjectId, includeExamples: false,
+      selection: env.ATHENA_CONTEXT_SELECTION ? { budget: standingBudget(0), query: userMessage } : undefined }),
     loadChatGuidance(db),
   ]);
   // Small talk has no page, tools or retrieval, so only unconditioned and persona-conditioned guidance applies.
@@ -537,11 +539,22 @@ async function conversationTurn(
       diagramBlock = 'The open diagram could not be loaded. Tell the user; use read_diagram to retry, and do not claim to have seen its contents.';
     }
   }
-  // Learned standing instructions + liked examples for this persona/project.
+  // Learned standing instructions + liked examples for this persona/project. With selection on, global preferences,
+  // facts and liked replies are chosen by relevance within the memory budget the profile and workstreams leave.
+  const previousUserMessage = [...history].reverse().find(m => m.role === 'user')?.content ?? '';
+  const memoryBudget = standingBudget(textTokens(context.staticContext) + textTokens(context.projectContext));
+  let memoryCounts: { kept: number; withheld: number } | undefined;
   const standingBlock = await buildStandingInstructionsBlock(db, {
     persona, projectId: activeProjectId, includeExamples: true,
     excludeProjectMemories: env.ATHENA_CONTEXT_SELECTION && workstreamWouldExclude,
+    selection: env.ATHENA_CONTEXT_SELECTION ? {
+      budget: memoryBudget,
+      query: [userMessage, previousUserMessage, pageExcluded ? '' : `${pageContext?.type ?? ''} ${pageContext?.title ?? ''}`,
+        ...(guidanceFamilies ?? [])].join('\n'),
+      onSelected: counts => { memoryCounts = counts; },
+    } : undefined,
   });
+  if (memoryCounts !== undefined) await recordTurnTrace('context.memory', { ...memoryCounts, budget: memoryBudget });
   hooks.signal?.throwIfAborted();
   const mapBlock = pageExcluded ? '' : mapId !== undefined && openCanvas === null && pageContext?.type === 'canvas'
     ? `The open canvas (ID ${mapId}) could not be loaded. Tell the user and do not infer contents from its title. For a diagram, read_diagram can retry.`

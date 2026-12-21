@@ -61,6 +61,40 @@ test('an unrelated workstream withholds only its saved facts, not user rules or 
   } finally { await db.close(); }
 });
 
+test('memory selection keeps rules and scoped preferences, fills the budget by relevance and names what it left out', async () => {
+  const db = new Pool();
+  const applied: string[][] = [];
+  const query = mock.method(db, 'query', async (sql: string, values?: unknown[]) => {
+    const framing = chatCoreGuidanceRows(sql, values);
+    if (framing) return framing;
+    if (sql.includes('last_applied_at = NOW()')) applied.push(values?.[0] as string[]);
+    if (sql.includes("kind = 'instruction'")) return { rows: [
+      { id: 'podcast', kind: 'instruction', content: 'Podcast show notes list every guest before the topics. '.repeat(30), scope_type: 'global', scope_value: null },
+      { id: 'blog', kind: 'instruction', content: 'Blog posts use British English and short paragraphs. '.repeat(30), scope_type: 'global', scope_value: null },
+      { id: 'persona', kind: 'instruction', content: 'Keep replies playful.', scope_type: 'persona', scope_value: 'general' },
+    ] };
+    if (sql.includes("kind = 'example'")) return { rows: [{ id: 'liked', kind: 'example', content: 'A liked reply. '.repeat(400), scope_type: 'persona', scope_value: 'general' }] };
+    if (sql.includes("kind IN ('memory', 'rule')")) return { rows: [{ id: 'rule', kind: 'rule', content: 'Never publish without approval.', scope_type: 'global', scope_value: null }] };
+    return { rows: [] };
+  });
+  try {
+    let counts: { kept: number; withheld: number } | undefined;
+    const selected = await buildStandingInstructionsBlock(db, { persona: 'general', includeExamples: true,
+      selection: { budget: 600, query: 'Draft the blog post about Fabric', onSelected: c => { counts = c; } } });
+    assert.match(selected, /Never publish without approval/);
+    assert.match(selected, /Keep replies playful/);
+    assert.match(selected, /British English/);
+    assert.doesNotMatch(selected, /Podcast show notes|A liked reply/);
+    assert.match(selected, /2 other saved items[\s\S]*list_memories/);
+    assert.deepEqual(counts, { kept: 3, withheld: 2 });
+    assert.deepEqual(applied.at(-1)?.slice().sort(), ['blog', 'persona', 'rule']);
+
+    const everything = await buildStandingInstructionsBlock(db, { persona: 'general', includeExamples: true });
+    assert.match(everything, /Podcast show notes[\s\S]*British English[\s\S]*A liked reply/);
+    assert.doesNotMatch(everything, /other saved items/);
+  } finally { query.mock.restore(); await db.end(); }
+});
+
 test('the profile migration replaces only the exact active legacy delivery preference and is idempotent', async () => {
   const db = new PGlite();
   const legacy = "On open-ended or creative asks, produce output first with assumptions briefly stated, then iterate — don't withhold output just to ask a clarifying question unless the task genuinely cannot proceed without one.";

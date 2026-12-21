@@ -17,6 +17,8 @@ import type { Pool, PoolClient } from 'pg';
 import { ValidationError } from '../types/errors.js';
 import { OPERATIONAL_GUIDANCE, operationalGuidance, promptGuidance } from './operationalGuidance.js';
 import { whenSections } from './guidanceConditions.js';
+import { textTokens } from './knowledge/reviewContext.js';
+import { orderByRelevance } from './memorySelection.js';
 import { parseSkillConfig } from './skillConfig.js';
 
 export type MemoryKind = 'instruction' | 'example' | 'profile' | 'memory' | 'rule';
@@ -249,8 +251,9 @@ export async function getProfileText(db: Pool, loadLegacyBlob: () => Promise<str
 /**
  * The wording that introduces each kind of saved record in a prompt: the "[when: rules|memory|preferences|examples|lessons]"
  * sections of the saved-guidance-framing guidance. A missing section leaves only the heading and the records.
+ * "[when: withheld]" is the notice for records left out by relevance selection; "{{count}}" is the number left out.
  */
-export async function savedGuidanceFraming(db: Pool): Promise<(key: 'rules' | 'memory' | 'preferences' | 'examples' | 'lessons') => string[]> {
+export async function savedGuidanceFraming(db: Pool): Promise<(key: 'rules' | 'memory' | 'preferences' | 'examples' | 'lessons' | 'withheld') => string[]> {
   const sections = whenSections(await promptGuidance('saved-guidance-framing', {}, db));
   return key => {
     const text = sections.get(key);
@@ -258,15 +261,31 @@ export async function savedGuidanceFraming(db: Pool): Promise<(key: 'rules' | 'm
   };
 }
 
+/** Relevance selection for buildStandingInstructionsBlock; absent, every record in scope is sent. */
+export interface StandingSelection {
+  /** Tokens available to the whole block (standingBudget). */
+  budget: number;
+  /** What the turn is about: the user's message and previous message, the page and the routed families. */
+  query: string;
+  onSelected?: (counts: { kept: number; withheld: number }) => void;
+}
+
 /**
  * Standing instructions + approved examples that apply to this turn,
  * formatted for the system prompt. Output-scoped instructions are always
  * included, labelled with their output type, so they apply whenever Athena
  * produces that kind of thing.
+ *
+ * With a selection, rules and records scoped to the turn's persona or workstream are always sent; global and
+ * output-scoped preferences and facts follow by relevance, then liked replies, while they fit the budget. Records
+ * left out are counted in the framing's "withheld" notice, which points to list_memories.
  */
 export async function buildStandingInstructionsBlock(
   db: Pool,
-  opts: { persona?: string | undefined; projectId?: string | null | undefined; includeExamples?: boolean; excludeProjectMemories?: boolean },
+  opts: {
+    persona?: string | undefined; projectId?: string | null | undefined; includeExamples?: boolean;
+    excludeProjectMemories?: boolean; selection?: StandingSelection | undefined;
+  },
 ): Promise<string> {
   const persona = opts.persona ?? 'general';
   const projectId = opts.projectId ?? '';
@@ -303,30 +322,61 @@ export async function buildStandingInstructionsBlock(
     if (m.scope_type === 'project') return ` (workstream: ${m.scope_value ?? ''})`;
     return '';
   };
+  const line = (m: MemoryRow): string => `- ${m.content}${label(m)}`;
+  const example = (m: MemoryRow, i: number): string => `### Example ${(i + 1).toString()}\n${m.content.slice(0, EXAMPLE_CHARS)}`;
 
   const lead = await savedGuidanceFraming(db);
-  const parts: string[] = [];
   const rules = additional.rows.filter(m => m.kind === 'rule');
-  if (rules.length > 0) {
-    parts.push('## Mandatory user rules', ...lead('rules'), ...rules.map(m => `- ${m.content}${label(m)}`));
-  }
   const facts = additional.rows.filter(m => m.kind === 'memory');
-  if (facts.length > 0) {
-    parts.push('## Saved memory', ...lead('memory'), ...facts.map(m => `- ${m.content}${label(m)}`));
+  const headings = {
+    rules: ['## Mandatory user rules', ...lead('rules')],
+    memory: ['## Saved memory', ...lead('memory')],
+    preferences: ['## Standing preferences from the user', ...lead('preferences')],
+    examples: ['', '## Replies the user liked for this persona', ...lead('examples')],
+  };
+  const kept = new Set<string>();
+  const notice = lead('withheld');
+  const selection = opts.selection;
+  if (selection === undefined) {
+    for (const m of [...rows, ...examples.rows, ...additional.rows]) kept.add(m.id);
+  } else {
+    type Section = keyof typeof headings;
+    const scoped = (m: MemoryRow): boolean => m.scope_type === 'persona' || m.scope_type === 'project';
+    const ranked = orderByRelevance([...rows, ...facts].filter(m => !scoped(m)), m => `${m.content} ${m.scope_value ?? ''}`, selection.query);
+    const candidate = (section: Section, always: boolean) => (m: MemoryRow, i = 0) =>
+      ({ m, section, always, cost: textTokens(section === 'examples' ? example(m, i) : line(m)) });
+    const candidates = [
+      ...rules.map(m => candidate('rules', true)(m)),
+      ...facts.filter(scoped).map(m => candidate('memory', true)(m)),
+      ...rows.filter(scoped).map(m => candidate('preferences', true)(m)),
+      ...ranked.map(m => candidate(m.kind === 'memory' ? 'memory' : 'preferences', false)(m)),
+      ...examples.rows.map((m, i) => candidate('examples', false)(m, i)),
+    ];
+    const headingCost = (section: Section): number => textTokens(headings[section].join('\n'));
+    const total = candidates.reduce((sum, c) => sum + c.cost, 0)
+      + [...new Set(candidates.map(c => c.section))].reduce((sum, section) => sum + headingCost(section), 0);
+    // When anything has to be left out, the notice saying so is paid for from the same budget.
+    const budget = total <= selection.budget ? total : selection.budget - textTokens(notice.join('\n'));
+    const opened = new Set<Section>();
+    let used = 0;
+    for (const c of candidates) {
+      const cost = c.cost + (opened.has(c.section) ? 0 : headingCost(c.section));
+      if (!c.always && used + cost > budget) continue;
+      used += cost;
+      opened.add(c.section);
+      kept.add(c.m.id);
+    }
+    selection.onSelected?.({ kept: kept.size, withheld: candidates.length - kept.size });
   }
-  if (rows.length > 0) {
-    parts.push('## Standing preferences from the user', ...lead('preferences'), ...rows.map((m) => `- ${m.content}${label(m)}`));
-  }
-  if (examples.rows.length > 0) {
-    parts.push(
-      '',
-      '## Replies the user liked for this persona',
-      ...lead('examples'),
-      ...examples.rows.map((m, i) => `### Example ${(i + 1).toString()}\n${m.content.slice(0, EXAMPLE_CHARS)}`),
-    );
-  }
+  const keep = (list: MemoryRow[]): MemoryRow[] => list.filter(m => kept.has(m.id));
+  const parts: string[] = [];
+  if (keep(rules).length > 0) parts.push(...headings.rules, ...keep(rules).map(line));
+  if (keep(facts).length > 0) parts.push(...headings.memory, ...keep(facts).map(line));
+  if (keep(rows).length > 0) parts.push(...headings.preferences, ...keep(rows).map(line));
+  if (keep(examples.rows).length > 0) parts.push(...headings.examples, ...keep(examples.rows).map(example));
+  const withheld = rows.length + examples.rows.length + additional.rows.length - kept.size;
+  if (withheld > 0) parts.push(...notice.map(text => text.replace(/\{\{count\}\}/g, withheld.toString())));
 
-  const ids = [...rows, ...examples.rows, ...additional.rows].map((m) => m.id);
-  void db.query(`UPDATE athena_memories SET last_applied_at = NOW() WHERE id::text = ANY($1::text[])`, [ids]).catch(() => undefined);
+  void db.query(`UPDATE athena_memories SET last_applied_at = NOW() WHERE id::text = ANY($1::text[])`, [[...kept]]).catch(() => undefined);
   return parts.join('\n');
 }

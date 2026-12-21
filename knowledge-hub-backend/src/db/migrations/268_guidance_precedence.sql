@@ -2,6 +2,7 @@
 -- 1. Seeds saved-guidance-framing: the wording that introduces saved rules, memory, standing preferences, liked replies
 --    and agent lessons in a prompt, previously hard-coded in athenaMemory.ts and agentContext.ts. Each "[when: key]"
 --    section introduces one kind of saved record; a missing section leaves only the heading and the records.
+--    "[when: withheld]" is the notice for saved records left out by relevance selection (p2-standing).
 -- 2. Rewrites chat-corrections, only while it still holds its shipped wording, so it leads with the precedence rule:
 --    the user's latest message, then their earlier ones, then saved rules and standing preferences (newer first), then
 --    feature guidance. The dialogue contract's claim to override older standing instructions contradicted that order
@@ -20,7 +21,9 @@ Apply each only to the task it concerns. The user's current request and chosen r
 [when: examples]
 Reference for requested outputs, not a default reply structure: reuse relevant tone or formatting only. These examples do not set review depth, reply length, current facts, or permission to act.
 [when: lessons]
-Apply them where relevant. The current instructions and request take precedence when they conflict.$prompt$, 'feature', 'saved-guidance-framing', 'active', 'manual'
+Apply them where relevant. The current instructions and request take precedence when they conflict.
+[when: withheld]
+{{count}} other saved items (preferences, facts or liked replies) in scope for this turn were left out because they look unrelated to it. If the request may depend on one, read them with list_memories.$prompt$, 'feature', 'saved-guidance-framing', 'active', 'manual'
 WHERE NOT EXISTS (SELECT 1 FROM athena_memories WHERE kind='instruction' AND scope_type='feature' AND scope_value='saved-guidance-framing')
 ON CONFLICT (id) DO NOTHING;
 
