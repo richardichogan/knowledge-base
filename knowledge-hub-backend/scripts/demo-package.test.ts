@@ -148,6 +148,16 @@ test('buttons, choices, text locators, setup and on-screen notes follow the same
   assert.throws(() => build({ manifest: target({ kind: 'button', after: 'missing' }) }), /unknown target "missing"/);
   assert.throws(() => build({ manifest: target({ kind: 'button', after: 'extra' }) }), /cannot reveal itself/);
   assert.throws(() => build({ manifest: target({ kind: 'button', route: 'home', after: 'orders-table' }) }), /another route/);
+  const oneWay = (extra: object): unknown => target({ kind: 'button', route: 'orders', text: 'Prepare', after: 'gone', ...extra });
+  assert.equal(build({ manifest: oneWay({ doneWhen: 'orders-table' }) }).manifest.targets.find(item => item.id === 'extra')?.doneWhen, 'orders-table');
+  assert.throws(() => build({ manifest: oneWay({ after: undefined, to: 'home', doneWhen: 'orders-table' }) }), /only for a button whose result stays/);
+  assert.throws(() => build({ manifest: oneWay({ doneWhen: 'missing' }) }), /doneWhen refers to unknown target "missing"/);
+  assert.throws(() => build({ manifest: oneWay({ doneWhen: 'gone' }) }), /doneWhen refers to unknown target "gone"/);
+  assert.throws(() => build({ manifest: oneWay({ doneWhen: 'extra' }) }), /not the button itself/);
+  assert.throws(() => build({ manifest: oneWay({ doneWhen: 'home-summary' }) }), /another route/);
+  assert.throws(() => build({ manifest: target({ doneWhen: 'orders-table' }) }), /unsupported field\(s\): doneWhen/);
+  assert.throws(() => build({ manifest: oneWay({ route: undefined, doneWhen: 'orders-table' }),
+    plan: withActions([{ action: 'inspect', target: 'extra', phrase: 'open the orders list' }]) }), /shows its result with "orders-table", which is on route "orders"/);
   assert.throws(() => build({ manifest: { ...driven, targets: [...driven.targets, { id: 'gone', label: 'Gone', kind: 'point', description: 'Gone' }] } }), /reserved/);
   assert.throws(() => build({ manifest: { ...driven, setup: [{ action: 'inspect', target: 'orders-approve' }] } }), /setup\[0\]: target "orders-approve" is on route "orders"/);
   assert.throws(() => build({ manifest: { ...driven, setup: [{ action: 'inspect', target: 'orders-reset', phrase: 'x' }] } }), /unsupported field/);

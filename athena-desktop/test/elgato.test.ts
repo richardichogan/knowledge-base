@@ -200,6 +200,13 @@ test('imported application demos parse setup, buttons, dropdowns, text locators 
   assert.throws(() => parsePresentationAppDemo(targets({ withinLabel: 'Summary' }), 10), /target locator/);
   assert.throws(() => parsePresentationAppDemo(targets({ text: undefined, within: undefined, first: true }), 10), /target locator/);
   assert.throws(() => parsePresentationAppDemo(targets({ after: 'reset-open' }), 10), /reveals an unknown target/);
+  assert.equal(parsePresentationAppDemo(targets({ doneWhen: 'summary' }), 10)!.targets.find(target => target.id === 'reset-open')?.doneWhen, 'summary');
+  assert.throws(() => parsePresentationAppDemo(targets({ after: undefined, to: 'scenarios', doneWhen: 'summary' }), 10), /revealed result have doneWhen/);
+  assert.throws(() => parsePresentationAppDemo({ ...demo, targets: demo.targets.map(target => (target.id === 'summary' ? { ...target, doneWhen: 'levers' } : target)) }, 10),
+    /revealed result have doneWhen/);
+  for (const doneWhen of ['missing', 'gone', 'reset-open', 'levers']) {
+    assert.throws(() => parsePresentationAppDemo(targets({ doneWhen }), 10), /doneWhen must name another target on its page/);
+  }
   assert.throws(() => parsePresentationAppDemo({ ...demo, actions: [{ ...demo.actions[1], note: 'x'.repeat(201) }] }, 10), /note/);
   assert.throws(() => parsePresentationAppDemo({ ...demo, actions: [demo.actions[1], { action: 'type', target: 'ram', value: '4GB RAM build', at: 5 }] }, 10), /declared value/);
 });

@@ -298,6 +298,7 @@ export function presentationScript(contentJson: string, options: PresentationOpt
         routes: manifest.routes.map(route => ({ id: route.id, path: route.path, ready: route.ready })),
         targets: manifest.targets.map(target => ({ id: target.id, kind: target.kind, ...(target.route !== undefined ? { route: target.route } : {}),
           ...(target.to !== undefined ? { to: target.to } : {}), ...(target.after !== undefined ? { after: target.after } : {}),
+          ...(target.doneWhen !== undefined ? { doneWhen: target.doneWhen } : {}),
           ...(target.values ? { values: target.values } : {}), ...(target.text !== undefined ? { text: target.text } : {}),
           ...(target.within !== undefined ? { within: target.within } : {}), ...(target.withinLabel !== undefined ? { withinLabel: target.withinLabel } : {}),
           ...(target.inDialog ? { inDialog: true } : {}), ...(target.first ? { first: true } : {}) })),

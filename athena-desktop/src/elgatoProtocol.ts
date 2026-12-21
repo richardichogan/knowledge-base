@@ -154,6 +154,8 @@ export interface AppDemoTarget extends AppDemoLocator {
   to?: string;
   /** button: the target the click reveals, or "gone" when the click removes the button. */
   after?: string;
+  /** button with `after`: a target showing the click's result already happened; Desktop points at it instead of clicking. */
+  doneWhen?: string;
   values?: string[];
 }
 export type AppDemoSetupAction =
@@ -230,6 +232,8 @@ export function parsePresentationAppDemo(value: unknown, length: number): Presen
     const to = target.to === undefined ? undefined : id(target.to, 'link destination');
     if (to !== undefined && !routeIds.has(to)) throw new Error('Application demo link opens an unknown route.');
     const after = target.after === undefined ? undefined : target.after === APP_DEMO_BUTTON_GONE ? APP_DEMO_BUTTON_GONE : id(target.after, 'revealed target');
+    if (target.doneWhen !== undefined && (kind !== 'button' || after === undefined)) throw new Error('Only buttons with a revealed result have doneWhen.');
+    const doneWhen = target.doneWhen === undefined ? undefined : id(target.doneWhen, 'done target');
     const valued = kind === 'search' || kind === 'choose';
     if (valued !== (target.values !== undefined)) throw new Error('Only search and choose targets have declared values.');
     let values: string[] | undefined;
@@ -249,7 +253,7 @@ export function parsePresentationAppDemo(value: unknown, length: number): Presen
     };
     return {
       id: id(target.id, 'target'), kind, ...(route !== undefined ? { route } : {}), ...(to !== undefined ? { to } : {}),
-      ...(after !== undefined ? { after } : {}), ...(values ? { values } : {}),
+      ...(after !== undefined ? { after } : {}), ...(doneWhen !== undefined ? { doneWhen } : {}), ...(values ? { values } : {}),
       ...(target.text !== undefined ? { text: words(target.text, 200) } : {}),
       ...(target.within !== undefined ? { within: id(target.within, 'target scope') } : {}),
       ...(target.withinLabel !== undefined ? { withinLabel: words(target.withinLabel, 120) } : {}),
@@ -263,6 +267,11 @@ export function parsePresentationAppDemo(value: unknown, length: number): Presen
   for (const target of targets) {
     if (target.after !== undefined && target.after !== APP_DEMO_BUTTON_GONE && (!byId.has(target.after) || target.after === target.id)) {
       throw new Error('Application demo button reveals an unknown target.');
+    }
+    const done = target.doneWhen === undefined ? undefined : byId.get(target.doneWhen);
+    if (target.doneWhen !== undefined && (!done || done.id === target.id
+      || (done.route !== undefined && target.route !== undefined && done.route !== target.route))) {
+      throw new Error('Application demo button doneWhen must name another target on its page.');
     }
   }
   for (const route of routes) {
@@ -290,8 +299,10 @@ export function parsePresentationAppDemo(value: unknown, length: number): Presen
       return { action: 'type', target: target.id, value: entry.value };
     }
     if (target.to !== undefined) current = target.to;
-    const revealed = target.after === undefined || target.after === APP_DEMO_BUTTON_GONE ? undefined : byId.get(target.after);
-    if (revealed?.route !== undefined && revealed.route !== current) throw new Error('Application demo button reveals a target that is not on the current route.');
+    for (const shown of [target.after, target.doneWhen]) {
+      const revealed = shown === undefined || shown === APP_DEMO_BUTTON_GONE ? undefined : byId.get(shown);
+      if (revealed?.route !== undefined && revealed.route !== current) throw new Error('Application demo button reveals a target that is not on the current route.');
+    }
     return { action: 'inspect', target: target.id };
   };
   let setup: AppDemoSetupAction[] | undefined;

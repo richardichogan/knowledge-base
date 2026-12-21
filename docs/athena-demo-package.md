@@ -150,6 +150,7 @@ actions, and this document grants no permission to perform them.
 | `targets` | 1–300 targets. Each has an `id` equal to the element's `data-demo-id` (or, with `text`, any unique name); a `label` of 1–120 characters; a `kind` (see *Target kinds*); and a `description` of 1–500 characters saying what the element shows and, for a `button`, what its click changes. `route` is optional: it is the route id where the target appears. Omit it only for elements present on every route, such as the main navigation. `gone` is reserved and cannot be an id. |
 | `to` | Required for `link` targets: the route id the link opens. A `button` target has exactly one of `to` (the route its click opens) or `after`. No other kind may have `to`. |
 | `after` | `button` targets only. The id of the target the click reveals on the same page, such as a dialog's content, or `"gone"` when the click removes or hides the button itself. It cannot be the button's own id or a target on another route. |
+| `doneWhen` | Optional, `button` targets with `after` only. The id of another target on the same page that is visible only once the click's result has already happened, such as a "Plan approved" banner. When it is on screen, Desktop points at it instead of clicking (see *Buttons, choices and setup*). |
 | `values` | Required for `search` and `choose` targets, and allowed only on them: the 1–20 exact strings the demo may type or choose, with no repeats. Each is at most 100 characters. For `search`, `""` means clear the field. For `choose`, each value is an option's exact visible text. |
 | `text`, `within`, `withinLabel`, `inDialog`, `first` | Optional on any target. They find the element by its text instead of a `data-demo-id` (see *Text locators*). |
 | `setup` | Optional, top level: 1–24 actions run each time the demo window opens, before playback (see *Setup*). |
@@ -184,7 +185,7 @@ kind that matches the element.
 | `disclosure` | An enabled `<button aria-expanded>` or a `<summary>`. A button associated with a form must be `type="button"`. | Opens it if closed, then confirms it is open. It never closes an open disclosure. The pathname must not change. |
 | `dismiss` | An enabled `<button type="button">` outside any `<form>` and with no form association, such as a close or "x" button on a banner, dialog or panel. | Clicks it, then confirms that it disappears. The pathname must not change. |
 | `search` | A text or search `<input>` (`type="text"`, `type="search"`, or `role="searchbox"`) that is not disabled or read-only. | `inspect` points at it. `type` focuses it, clears it and types one of the declared `values`. The demo never presses Enter and never submits a form. |
-| `button` | An enabled `<button>`, or an element with `role="button"` or `role="menuitem"`. A `<button>` associated with a form must be `type="button"`. | Clicks it and confirms the declared result: the `to` route loads and shows its ready target; the `after` target appears; or, for `"gone"`, the button disappears or fewer elements match it. Desktop waits while the button is disabled. **The click can change the application's data.** |
+| `button` | An enabled `<button>`, or an element with `role="button"` or `role="menuitem"`. A `<button>` associated with a form must be `type="button"`. | Clicks it and confirms the declared result: the `to` route loads and shows its ready target; the `after` target appears; or, for `"gone"`, the button disappears or fewer elements match it. Desktop waits while the button is disabled. If the button's `doneWhen` target is already on screen, Desktop points at that instead and clicks nothing. **The click can change the application's data.** |
 | `choose` | A custom dropdown: an element with `role="combobox"` or `aria-haspopup`, a `<button>`, or a container holding one. Its options have `role="option"`. A native `<select>` is rejected because Desktop cannot open it. | `inspect` points at it. `type` opens it, clicks the option whose visible text is exactly the declared value, and confirms that the dropdown then shows that value. If it already shows the value, nothing is clicked. |
 
 The runner sends only these interactions. It never presses Enter and never clicks
@@ -265,6 +266,27 @@ Write each `button` so that its result can be confirmed. Give `to` when the clic
 opens another route; `after` with the target that appears when it opens a dialog
 or panel; and `"gone"` when the button disappears, or when one of several
 identical buttons is used up, such as the first **Approve** in a list.
+
+#### One-way clicks
+
+Some clicks cannot be undone without resetting the application, such as an
+approval or a status change. Prefer a `setup` reset so that every run starts
+from the same state. When the application has no reset the demo can use, give
+the button `doneWhen`: a target that is visible only after the result has
+already happened, on the same page. Before each search for the button, and again
+just before clicking it, Desktop checks for that target. If it is on screen, it
+points at it, shows the action's note and moves on without clicking. A later
+rehearsal therefore shows the finished state instead of stopping because the
+button has gone.
+
+```json
+{ "id": "approve-next", "label": "Approve", "kind": "button", "route": "review", "after": "gone", "doneWhen": "plan-ready", "text": "Approve", "within": "approval-list", "first": true, "description": "Records an approval for the first pending reviewer; every user of this instance sees it." },
+{ "id": "plan-ready", "label": "Plan ready", "kind": "point", "route": "review", "text": "Plan ready for execution", "description": "Banner shown once every reviewer has approved" }
+```
+
+`doneWhen` must name a different declared target on the button's page and
+cannot be `"gone"`. Choose a target that cannot appear before the click's result
+has happened: if it is on screen too early, the click is skipped.
 
 ### Setup
 
@@ -428,8 +450,8 @@ order:
   target's `to` route.
 - Every other action leaves the route unchanged.
 - An `inspect` or `type` target must be available on the current route: its
-  `route` must equal the current route, or be omitted. So must the target that
-  a `button` reveals with `after`.
+  `route` must equal the current route, or be omitted. So must the targets that
+  a `button` reveals with `after` and names in `doneWhen`.
 - `setup` is simulated on its own from `start.route`. The plan's simulation also
   starts at `start.route`, because Desktop reloads it after setup.
 
@@ -446,7 +468,8 @@ header before navigating to that order.
 3. Every `link` target's href matches its `to` route's `path`.
 4. Every `button` and `setup` click has been traced, its `description` says what
    it changes, and the presenter has agreed to it. Each button's `to` or `after`
-   result is what the click actually produces.
+   result is what the click actually produces, and any `doneWhen` target is
+   visible only once that result has happened.
 5. Every `choose` value is an option's exact visible text.
 6. The section headings in `script.md` match `plan.json` exactly and in order.
 7. Every phrase appears exactly once in its own section, and phrases follow

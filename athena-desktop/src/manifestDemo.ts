@@ -543,6 +543,18 @@ export class ManifestDemoOutput {
     }
   }
 
+  /** A button whose result is already on screen (for example after an earlier rehearsal) is pointed at, not clicked again. */
+  private async showDone(win: BrowserWindow, done: AppDemoTarget, note: string | undefined, setup: boolean): Promise<boolean> {
+    const shown = await this.locate(win, done, false, 'point');
+    if (!shown || shown.problem) return false;
+    if (setup) return true;
+    const there = shown.ambiguous ? null : await this.locate(win, done, true, 'point');
+    const aim = there && !there.problem && !there.ambiguous ? there : null;
+    if (aim) await this.cursor(win, aim.x, aim.y);
+    if (note) await this.overlay(win, note, aim?.box ?? null);
+    return true;
+  }
+
   /** Setup steps run while the window opens, behind a curtain, without the cursor or notes. */
   private async perform(win: BrowserWindow, action: AppDemoSetupAction | AppDemoTimedAction, generation: number, setup = false): Promise<boolean> {
     const active = (): boolean => (setup || this.playing) && this.win === win && generation === this.generation && !win.isDestroyed();
@@ -572,9 +584,11 @@ export class ManifestDemoOutput {
     const value = action.action === 'type' ? action.value : undefined;
     const pointOnly = target.kind === 'point' || target.kind === 'hover' || (value === undefined && (target.kind === 'search' || target.kind === 'choose'));
     const deadline = Date.now() + (setup ? 60_000 : 10_000);
+    const done = target.kind === 'button' && target.doneWhen !== undefined ? this.target(target.doneWhen) : null;
     let last: AppDemoElement | null = null;
     let item: AppDemoElement | null = null;
     while (active() && Date.now() < deadline) {
+      if (done && await this.showDone(win, done, note, setup)) return active();
       const found = await this.locate(win, target, true);
       if (!active()) return false;
       last = found;
@@ -601,6 +615,8 @@ export class ManifestDemoOutput {
         last = check;
         continue;
       }
+      // The page can finish loading the button before the content that shows its result.
+      if (done && await this.showDone(win, done, note, setup)) return active();
       win.webContents.sendInputEvent({ type: 'mouseMove', x: check.x, y: check.y });
       item = check;
       break;

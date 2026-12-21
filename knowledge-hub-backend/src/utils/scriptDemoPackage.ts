@@ -27,6 +27,8 @@ export interface DemoTarget {
   to?: string;
   /** button: the target its click reveals, or "gone" when the click removes the button. */
   after?: string;
+  /** button: a target that shows the click's result is already on screen (for example after a rehearsal); Desktop points at it instead of clicking. */
+  doneWhen?: string;
   values?: string[];
   /** Finds the element by its visible text or accessible name instead of data-demo-id="<id>". */
   text?: string;
@@ -189,9 +191,12 @@ export function parseDemoManifest(value: unknown): DemoManifest {
     const kind = target.kind as DemoTargetKind;
     const valued = kind === 'search' || kind === 'choose';
     keys(target, where, ['id', 'label', 'kind', 'description', ...(kind === 'link' ? ['to'] : []), ...(valued ? ['values'] : [])],
-      ['route', 'text', 'within', 'withinLabel', 'inDialog', 'first', ...(kind === 'button' ? ['to', 'after'] : [])]);
+      ['route', 'text', 'within', 'withinLabel', 'inDialog', 'first', ...(kind === 'button' ? ['to', 'after', 'doneWhen'] : [])]);
     if (kind === 'button' && (target.to === undefined) === (target.after === undefined)) {
       throw new Error(`${where} is a button: give either "to" (the route its click opens) or "after" (the target its click reveals, or "${DEMO_BUTTON_GONE}" when the click removes it).`);
+    }
+    if (target.doneWhen !== undefined && target.to !== undefined) {
+      throw new Error(`${where}.doneWhen is only for a button whose result stays on its page ("after"), not one that opens a route.`);
     }
     let values: string[] | undefined;
     if (valued) {
@@ -209,6 +214,7 @@ export function parseDemoManifest(value: unknown): DemoManifest {
       ...(target.route !== undefined ? { route: knownRoute(identifier(target.route, `${where}.route`), `${where}.route`) } : {}),
       ...(target.to !== undefined ? { to: knownRoute(identifier(target.to, `${where}.to`), `${where}.to`) } : {}),
       ...(target.after !== undefined ? { after: target.after === DEMO_BUTTON_GONE ? DEMO_BUTTON_GONE : identifier(target.after, `${where}.after`) } : {}),
+      ...(target.doneWhen !== undefined ? { doneWhen: identifier(target.doneWhen, `${where}.doneWhen`) } : {}),
       ...(values ? { values } : {}),
       ...targetLocator(target, where),
     };
@@ -219,6 +225,14 @@ export function parseDemoManifest(value: unknown): DemoManifest {
     targetIds.set(target.id, target);
   }
   for (const target of targets) {
+    if (target.doneWhen !== undefined) {
+      const shown = targetIds.get(target.doneWhen);
+      if (!shown) throw new Error(`Target "${target.id}" doneWhen refers to unknown target "${target.doneWhen}".`);
+      if (shown.id === target.id) throw new Error(`Target "${target.id}" doneWhen must name the target its result shows, not the button itself.`);
+      if (shown.route !== undefined && target.route !== undefined && shown.route !== target.route) {
+        throw new Error(`Target "${target.id}" doneWhen names "${shown.id}" on another route; it must be on the button's page.`);
+      }
+    }
     if (target.after === undefined || target.after === DEMO_BUTTON_GONE) continue;
     const revealed = targetIds.get(target.after);
     if (!revealed) throw new Error(`Target "${target.id}" after refers to unknown target "${target.after}".`);
@@ -323,10 +337,11 @@ export function validateAppDemoSequence(manifest: DemoManifest, actions: DemoSeq
       continue;
     }
     if (target.kind === 'link' || (target.kind === 'button' && target.to !== undefined)) current = target.to!;
-    if (target.kind === 'button' && target.after !== undefined && target.after !== DEMO_BUTTON_GONE) {
-      const revealed = targets.get(target.after);
+    for (const [field, id] of [['reveals', target.after], ['shows its result with', target.doneWhen]] as const) {
+      if (target.kind !== 'button' || id === undefined || id === DEMO_BUTTON_GONE) continue;
+      const revealed = targets.get(id);
       if (revealed?.route !== undefined && revealed.route !== current) {
-        throw new Error(`${where}: "${target.id}" reveals "${revealed.id}", which is on route "${revealed.route}", but the demo is on "${current}".`);
+        throw new Error(`${where}: "${target.id}" ${field} "${revealed.id}", which is on route "${revealed.route}", but the demo is on "${current}".`);
       }
     }
   }
