@@ -47,6 +47,19 @@ test('the catalogue lists every permitted capability by name, grouped by area in
   assert.ok(catalogueListsTool('update_diagram: Change a saved diagram.', 'update_diagram'), 'earlier traces still read');
 });
 
+test('family entry readers load with their routed family, and for every family while routing is undecided', () => {
+  const tools: LlmToolDefinition[] = ['search_knowledge_base', 'search_library', 'list_tasks', 'get_today_schedule', 'create_task']
+    .map(name => ({ type: 'function', function: { name, description: name, parameters: { type: 'object' } } }));
+  const none = new ToolCatalog(tools);
+  assert.deepEqual(none.loadEntryReaders(new Set()), []);
+  assert.deepEqual(none.schemas().map(tool => tool.function.name), ['load_tools', 'search_knowledge_base', 'search_library'],
+    'the retrieval readers are always loaded');
+  const tasks = new ToolCatalog(tools);
+  assert.deepEqual(tasks.loadEntryReaders(new Set(['tasks'])), ['list_tasks'], 'a write tool is never an entry reader');
+  assert.equal(tasks.state('get_today_schedule'), 'loadable');
+  assert.deepEqual(new ToolCatalog(tools).loadEntryReaders(), ['get_today_schedule', 'list_tasks']);
+});
+
 test('tool usage rules are sent only with the permitted tools they name, once a turn', () => {
   const catalog = new ToolCatalog([...definitions,
     { type: 'function', function: { name: 'create_task', description: 'Create a task.', parameters: { type: 'object' } } }]);

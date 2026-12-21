@@ -813,6 +813,9 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     .filter((t) => !['read_script_visuals', 'design_script_visuals', 'apply_script_visuals', 'read_freeform_look', 'update_freeform_look'].includes(t.function.name) || noteOpen && !design && (!toolContext.podcastOwner || linkedScript))
     .filter((t) => t.function.name !== 'propose_map_changes' || mapOutlineResult !== null);
   const catalog = new ToolCatalog(permittedTools);
+  // With context selection off every entry reader stays loaded, as before routing chose them.
+  catalog.loadEntryReaders(env.ATHENA_CONTEXT_SELECTION ? guidanceFamilies : undefined);
+  if (/\bhttps?:\/\//i.test(userMessage)) catalog.loadPermitted(['fetch_web_page']);
   const taskCommission = requestsTaskCreation(userMessage) && catalog.state('create_task') !== 'prohibited';
   if (taskCommission) catalog.loadPermitted(['create_task']);
   catalog.loadPermitted(['read_skills']);

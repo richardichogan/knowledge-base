@@ -2,12 +2,16 @@ import type { LlmToolDefinition } from './foundryClient.js';
 import { RETRIEVAL_SCOPE_PARAMETERS } from './knowledge/retrievalScope.js';
 import { ROUTING_FAMILIES, toolFamily } from './decisionRouting.js';
 
+/** Always loaded: the retrieval readers, which the routing model predicts least reliably. */
 const CORE_TOOLS = new Set([
-  'search_knowledge_base', 'read_knowledge_record', 'search_library',
-  'search_past_chats', 'read_past_chat', 'search_diagrams', 'read_diagram',
-  'get_today_schedule', 'get_podcast_prep', 'list_tasks', 'get_discover_sources', 'get_discover_watchlist_records',
-  'fetch_web_page', 'read_output', 'knowledge_count_tasks', 'knowledge_list_tasks', 'knowledge_list_changes',
+  'search_knowledge_base', 'read_knowledge_record', 'search_library', 'search_past_chats', 'read_past_chat',
 ]);
+/** Readers loaded when their routing family is predicted, and for every family while routing is undecided. */
+const FAMILY_ENTRY_TOOLS = [
+  'search_diagrams', 'read_diagram', 'get_today_schedule', 'get_podcast_prep', 'list_tasks', 'knowledge_count_tasks',
+  'knowledge_list_tasks', 'get_discover_sources', 'get_discover_watchlist_records', 'fetch_web_page', 'read_output',
+  'knowledge_list_changes',
+];
 const CATALOGUE_HEADING = '## Available capability catalogue';
 const OTHER_GROUP = 'other';
 /** Catalogue groups follow the routing families' fixed order, then the tools no family covers. */
@@ -104,6 +108,11 @@ export class ToolCatalog {
     const permitted = names.filter(name => this.available.has(name));
     for (const name of permitted) this.loaded.add(name);
     return permitted;
+  }
+
+  /** Loads the permitted entry readers of the routed families, or of every family while routing is undecided. */
+  loadEntryReaders(families?: ReadonlySet<string>): string[] {
+    return this.loadPermitted(FAMILY_ENTRY_TOOLS.filter(name => routedTool(name, families)));
   }
 
   requestedNames(value: unknown): string[] {
