@@ -20,7 +20,8 @@ import { diagramReceipt, recordDiagramAction, unconfirmedDiagramClaim, previousD
 import type { ModelRoute } from './modelChoices.js';
 import { spreadsheetsBlock } from './chatFiles.js';
 import { getExcludedSources, filterExcluded, recordToolSources, recordToolEvidence, attachEvidence, type ContextUsed } from './contextUsage.js';
-import { recordRead, type ReadContext } from './readRecord.js';
+import { findReadRecordEntries, loadReadRecord, recordRead, type ReadContext } from './readRecord.js';
+import { parseRollingSummary, ROLLING_SUMMARY_SCHEMA, serializeRollingSummary, summariserInput, summaryFromModel, summaryLimits, USER_ONLY_SUMMARY_SCHEMA, verifyReadClaims } from './rollingSummary.js';
 import { createLedger, ledgerCounts } from './knowledge/evidence.js';
 import { recordTurnAudit, looksAbstained, type TurnAuditRow } from './knowledge/turnAudit.js';
 import { RECORD_TOOLS } from './knowledge/toolRecords.js';
@@ -109,7 +110,7 @@ const NOTE_EDIT_QUALITY_REVIEW_MAX_ATTEMPTS = 3;
 const NOTE_EDIT_BLOCKER_CHARS = 500;
 const MAX_ROUND_SCREENSHOTS = 6;
 const NOTE_SUMMARY_MAX_TOKENS = 400;
-const ROLLUP_MAX_TOKENS = 400;
+const ROLLUP_MAX_TOKENS = 6_000;
 const SESSION_SUMMARY_MAX_TOKENS = 1_000;
 const EXPORT_MAX_TOKENS = 1_500;
 const EXPORT_SEPARATOR = '---';
@@ -2462,39 +2463,54 @@ export async function summariseSession(
 }
 
 /**
- * Rolls an older batch of messages into (or alongside) a session's existing
- * rolling summary, producing a compact plain-prose paragraph — not a
- * structured report like summariseSession — since this gets re-injected as
- * context on every future turn and needs to stay short. Called by
- * chatSessionStore.rollUpSummaryIfNeeded once a session accumulates more
- * than AI_ROLLING_SUMMARY_TRIGGER_MESSAGES unsummarized messages, so a long
- * chat doesn't replay its full history — and cost — on every turn.
+ * Which summary a rollup writes: the conversation's, whose read claims are checked against the chat's read record,
+ * or the summary of user messages alone that is kept while sources are excluded.
+ */
+export type RollupScope = { kind: 'conversation'; db: Pool; sessionId: string } | { kind: 'user-only' };
+
+const ROLLUP_READ_RECORD_ROWS = 100;
+
+/**
+ * Folds an older batch of messages into a session's rolling summary (see rollingSummary.ts), so a long chat doesn't
+ * replay its full history, and cost, on every turn. Called by chatSessionStore.rollUpSummaryIfNeeded and
+ * rollUpExcludedUserSummaryIfNeeded once a session accumulates more than AI_ROLLING_SUMMARY_TRIGGER_MESSAGES
+ * unsummarized messages. The wording comes from the chat-rolling-summary setting; the input and the reply are JSON.
+ * On the conversation path the summariser also lists the items the conversation says were read, given the read
+ * record, and each claim is checked against the record before it is stored. Returns the stored form.
  */
 export async function rollUpConversationSummary(
   previousSummary: string | null,
   batch: ConversationMessage[],
+  scope: RollupScope,
 ): Promise<string> {
-  const client = getFoundryClient('chat-rollup');
+  const userOnly = scope.kind === 'user-only';
+  const wording = chatGuidanceSections(await loadChatGuidance(undefined, ['chat-rolling-summary']), 'chat-rolling-summary');
+  const instruction = [wording.get(''), wording.get(userOnly ? 'user-only' : 'read-record')]
+    .filter((part): part is string => part !== undefined).join('\n\n');
+  const previous = parseRollingSummary(previousSummary);
+  const readRecord = scope.kind === 'conversation'
+    ? (await loadReadRecord(scope.db, scope.sessionId, { limit: ROLLUP_READ_RECORD_ROWS })).rows
+      .map(({ kind, id, title }) => ({ kind, id, ...(title ? { title } : {}) }))
+    : undefined;
+  const input = {
+    previousSummary: previous === null ? null : summariserInput(previous, userOnly),
+    messages: batch.map(({ role, content }) => ({ role, content })),
+    limits: summaryLimits(userOnly),
+    ...(readRecord !== undefined && { readRecord }),
+  };
   const messages: ConversationMessage[] = [
-    {
-      role: 'system',
-      content: [
-        await chatGuidanceText('chat-rolling-summary'),
-        'Do not invent missing facts or imply that a summary is the complete original conversation.',
-      ].filter(Boolean).join(' '),
-    },
-    {
-      role: 'user',
-      content: [
-        previousSummary != null && previousSummary.trim() !== ''
-          ? `Previous summary:\n${previousSummary}`
-          : 'No previous summary yet.',
-        `Older messages to fold in:\n\n${batch.map((m) => `**${m.role}**: ${m.content}`).join('\n\n')}`,
-      ].join('\n\n---\n\n'),
-    },
+    ...(instruction !== '' ? [{ role: 'system' as const, content: instruction }] : []),
+    { role: 'user', content: JSON.stringify(input) },
   ];
-
-  return client.chat('light', messages, ROLLUP_MAX_TOKENS);
+  const reply = await getFoundryClient('chat-rollup').chat('light', messages, ROLLUP_MAX_TOKENS, undefined, undefined,
+    userOnly ? USER_ONLY_SUMMARY_SCHEMA : ROLLING_SUMMARY_SCHEMA);
+  const { summary, claims } = summaryFromModel(reply, userOnly);
+  if (scope.kind === 'user-only' || claims.length === 0) return serializeRollingSummary({ ...summary, reads: [] });
+  const entries = await findReadRecordEntries(scope.db, scope.sessionId, {
+    keys: claims.flatMap((claim) => (claim.kind !== null && claim.id !== null ? [`${claim.kind}:${claim.id}`] : [])),
+    titles: claims.map((claim) => claim.title),
+  });
+  return serializeRollingSummary({ ...summary, reads: verifyReadClaims(claims, entries) });
 }
 
 /**

@@ -8,6 +8,85 @@ import { AI_ROLLING_SUMMARY_TRIGGER_MESSAGES } from '../src/config/constants.js'
 import { optionalChatTurnId, parseNoteEditReceipt, noteEditReceiptText, setNoteEditReceipt, toConversationMessages } from '../src/ai/chatSessionStore.js';
 import { listAlternates, saveAlternate, useAlternate } from '../src/ai/chatAlternates.js';
 import { topicShiftInstruction } from '../src/ai/decisionRouting.js';
+import { findReadRecordEntries } from '../src/ai/readRecord.js';
+import { parseRollingSummary, serializeRollingSummary, verifyReadClaims } from '../src/ai/rollingSummary.js';
+
+test('summary read claims are confirmed only by the read record, by identity or a unique title', () => {
+  const entries = [
+    { kind: 'note', id: 'n1', title: 'Launch  Plan', completeness: 'full' as const },
+    { kind: 'note', id: 'n2', title: 'Budget', completeness: 'partial' as const },
+    { kind: 'task', id: 't1', title: 'budget', completeness: 'preview' as const },
+  ];
+  assert.deepEqual(verifyReadClaims([
+    { title: 'A wrong title', kind: 'note', id: 'n2' },
+    { title: ' launch plan ', kind: null, id: null },
+    { title: 'BUDGET', kind: null, id: null },
+    { title: 'Roadmap', kind: 'note', id: 'missing' },
+    { title: 'Roadmap', kind: null, id: null },
+  ], entries), [
+    { title: 'Budget', kind: 'note', id: 'n2', verified: true, completeness: 'partial' },
+    { title: 'Launch  Plan', kind: 'note', id: 'n1', verified: true, completeness: 'full' },
+    { title: 'Roadmap', kind: null, id: null, verified: false },
+  ]);
+  assert.deepEqual(verifyReadClaims([{ title: 'BUDGET', kind: null, id: null }], entries),
+    [{ title: 'BUDGET', kind: null, id: null, verified: false }]);
+  assert.deepEqual(verifyReadClaims([{ title: 'Launch plan', kind: 'note', id: 'n1' }], []),
+    [{ title: 'Launch plan', kind: null, id: null, verified: false }]);
+});
+
+test('a stored summary keeps legacy prose, caps to the newest items and never trusts an unverified identity', () => {
+  assert.deepEqual(parseRollingSummary('Earlier prose summary'),
+    { goal: '', decisions: [], openQuestions: [], narrative: 'Earlier prose summary', reads: [] });
+  assert.equal(parseRollingSummary('   '), null);
+  assert.equal(parseRollingSummary(JSON.stringify({ v: 2, goal: '', decisions: [], openQuestions: [], narrative: '', reads: [] })), null);
+  const summary = { goal: 'Ship the launch', decisions: ['Use JSON'], openQuestions: ['Which date?'], narrative: 'Discussed the format.',
+    reads: [{ title: 'Spec', kind: 'note', id: 'n1', verified: true, completeness: 'full' as const }] };
+  assert.deepEqual(parseRollingSummary(serializeRollingSummary(summary)), summary);
+  const stored = parseRollingSummary(JSON.stringify({ v: 2, goal: '', openQuestions: [], narrative: 'n',
+    decisions: Array.from({ length: 14 }, (_, index) => `Decision ${index}`),
+    reads: [{ title: 'Claimed', kind: 'note', id: 'n9', verified: false }] }));
+  assert.deepEqual(stored?.decisions, Array.from({ length: 12 }, (_, index) => `Decision ${index + 2}`));
+  assert.deepEqual(stored?.reads, [{ title: 'Claimed', kind: null, id: null, verified: false }]);
+});
+
+test('the history summary is framed by its settings wording, and the user-only path never shows read claims', async t => {
+  const db = await fixture();
+  t.after(() => db.close());
+  const pool = db as unknown as Pool;
+  const sessionId = '00000000-0000-0000-0000-000000000003';
+  const summary = serializeRollingSummary({ goal: 'Plan the launch', decisions: [], openQuestions: ['Which date?'], narrative: 'Talked about the launch.',
+    reads: [{ title: 'Launch plan', kind: 'note', id: 'n1', verified: true, completeness: 'full' }, { title: 'Budget', kind: null, id: null, verified: false }] });
+  await db.query('UPDATE ai_chat_sessions SET summary=$2, excluded_user_summary=$2 WHERE id=$1', [sessionId, summary]);
+  const wording = new Map([['', 'PREAMBLE'], ['reads', 'READS'], ['conversation', 'CONVERSATION'], ['user-only', 'USER-ONLY']]);
+  const [ordinary] = await getModelHistory(pool, sessionId, false, wording);
+  assert.equal(ordinary?.role, 'system');
+  assert.equal(ordinary?.summaryKind, undefined);
+  const lines = ordinary!.content.split('\n');
+  assert.deepEqual(lines.slice(0, 3), ['PREAMBLE', 'READS', 'CONVERSATION']);
+  assert.deepEqual(JSON.parse(lines.slice(3).join('\n')), { goal: 'Plan the launch', openQuestions: ['Which date?'], narrative: 'Talked about the launch.',
+    reads: [{ title: 'Launch plan', kind: 'note', id: 'n1', verified: true, completeness: 'full' }, { title: 'Budget', verified: false }] });
+  const [userOnly] = await getModelHistory(pool, sessionId, true, wording);
+  assert.equal(userOnly?.summaryKind, 'user-only');
+  const userLines = userOnly!.content.split('\n');
+  assert.deepEqual(userLines.slice(0, 2), ['PREAMBLE', 'USER-ONLY']);
+  assert.equal('reads' in JSON.parse(userLines.slice(2).join('\n')), false);
+});
+
+test('read claims are looked up by key or normalised title, and excluded items are never confirmed', async t => {
+  const db = await fixture();
+  t.after(() => db.close());
+  await db.exec(await readFile(new URL('../src/db/migrations/261_chat_read_record.sql', import.meta.url), 'utf8'));
+  const pool = db as unknown as Pool;
+  const sessionId = '00000000-0000-0000-0000-000000000003';
+  await db.query(`INSERT INTO ai_chat_read_record (session_id, item_kind, item_id, title, completeness, unit, tool) VALUES
+    ($1,'note','n1','Launch   Plan','full','chars','read_note'),
+    ($1,'note','n2','Private','full','chars','read_note'),
+    ($1,'task','t1','Other','preview','items','list_tasks')`, [sessionId]);
+  await db.query('UPDATE ai_chat_sessions SET excluded_sources=$2::jsonb WHERE id=$1', [sessionId, JSON.stringify([{ id: 'note:n2', title: 'Private' }])]);
+  const found = await findReadRecordEntries(pool, sessionId, { keys: ['note:n2', 'task:t1'], titles: [' launch plan ', 'private'] });
+  assert.deepEqual(found.map(entry => `${entry.kind}:${entry.id}`).sort(), ['note:n1', 'task:t1']);
+  assert.deepEqual(await findReadRecordEntries(pool, sessionId, { keys: [], titles: [] }), []);
+});
 
 test('note receipts require coherent counts and cannot replace a confirmed verdict', async () => {
   const receipt = { state: 'saved' as const, applied: 1, failed: [] };

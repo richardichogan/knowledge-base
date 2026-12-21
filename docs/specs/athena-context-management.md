@@ -1,6 +1,6 @@
 # Athena context management
 
-**Status:** Approved by the owner on 21 December 2026 for implementation of all phases (0–5). In progress: Phase 0 complete; Phase 1 `p1-read-record` complete. **Resume from section 11.**
+**Status:** Approved by the owner on 21 December 2026 for implementation of all phases (0–5). In progress: Phase 0 complete; Phase 1 `p1-read-record`, `p1-inject` and `p1-summary` complete. **Resume from section 11.**
 **Scope:** What Athena's chat sends to the model on every turn, how it is selected, measured, budgeted and compressed, and what she remembers she has actually read.
 **Tracking:** This document is the durable tracker. The phase checklist in section 7 is updated as each item lands; an item is ticked only when its code, settings migration and documentation are complete. Decisions taken during implementation are recorded in section 8.
 
@@ -80,7 +80,7 @@ Ids match the session tracker. `[x]` means code, settings and documentation are 
 
 - [x] `p1-read-record` Server-written per-chat read record from the evidence ledger and the dedicated read tools.
 - [x] `p1-inject` Working-state block placed last in the request; wording in settings.
-- [ ] `p1-summary` Rolling summary keeps decisions, open questions and read-versus-claimed provenance; summariser instructions in settings.
+- [x] `p1-summary` Rolling summary keeps decisions, open questions and read-versus-claimed provenance; summariser instructions in settings.
 - [ ] `p1-claim-check` Unread-artifact claim check consults the persisted read record across turns.
 
 ### Phase 2: guidance and tools
@@ -134,6 +134,7 @@ Ids match the session tracker. `[x]` means code, settings and documentation are 
 | 21 Dec 2026 | Working-state format and flag | The message is the `chat-working-state` settings wording followed by one JSON object of server facts: date, loaded web build, Decisions (decided, open and dismissed lists), background work, running tasks, a verified prior diagram save and the read record. The wording is split into `[when: …]` sections, each sent only when its fact is present. The previously hard-coded wording of those blocks moves into that entry with its existing text. `chat-background-tasks` is unchanged and is sent with the running tasks. Small-talk turns send the same block with only the date and web build. Behind `ATHENA_CONTEXT_SELECTION`: when it is off, the same facts and wording go at the end of the system prompt as before, without the read record. |
 | 21 Dec 2026 | Rolling summary provenance | Structured summary: the summariser returns the goal, decisions, open questions, a narrative and the items it says were read. The server checks each read claim against the read record and marks it verified or unverified. Summariser instructions, payload labels and the history prefix are in settings. |
 | 21 Dec 2026 | Unread-content claim check | Generalised from the transcript to every current-page item with a dedicated reader. When a reply discusses such an item that was never read, or has changed since it was read, the reply is repaired by forcing that reader. Repair wording is in settings. |
+| 21 Dec 2026 | Rolling summary format | Stored as versioned JSON (`goal`, `decisions`, `openQuestions`, `narrative`, `reads`) in the existing summary columns; a summary written before this is kept whole as the narrative until its next rollup. Caps keep the newest 12 decisions, 12 open questions and 30 read claims, 400 characters per item and 3,000 for the narrative. A read claim is verified when the read record holds the item by kind and id, or by a title matching exactly one entry (case and spacing ignored); it then carries the record's identity, title and completeness. An unverified claim keeps only its title. Claims are rechecked at every rollup, so an item excluded later becomes unverified. The user-only summary never sees the read record and holds no claims. Summariser wording: `chat-rolling-summary` (sections `read-record`, `user-only`). History wording: `chat-history-summary` (sections `reads`, `conversation`, `user-only`), followed by the summary as one JSON object with empty fields left out. Migration 263 replaces the shipped summariser seed only when unchanged, otherwise appends once. |
 
 ## 9. Earlier fixes this design builds on
 
@@ -155,7 +156,7 @@ Ids match the session tracker. `[x]` means code, settings and documentation are 
 
 ## 11. Handoff: resume here
 
-**State on 21 December 2026.** The earlier fixes (migrations 255–260) and Phase 0 are complete. `p1-read-record` is implemented as described in 11.1–11.7: migration 261, `src/ai/readRecord.ts`, the two `conversationService` hooks, the `chatTurn` collector and upsert, and the `read_chat_read_record` tool. `p1-inject` is implemented: `src/ai/workingState.ts` builds the working state from server facts (`listDecisionsState`, `backgroundWorkContext`, `runningBackgroundJobs`, the prior diagram save and `loadReadRecordFact`), migration 262 seeds `chat-working-state`, and `assembleMessages` / `assembleSmallTalkMessages` send it as its own system message before the user's when `ATHENA_CONTEXT_SELECTION` is on. Its proofs are in `scripts/athena-dialogue.test.ts` (written, not run). Continue from `p1-summary` in 11.8. Line numbers are approximate, so search for the named symbol.
+**State on 21 December 2026.** The earlier fixes (migrations 255–260) and Phase 0 are complete. `p1-read-record` is implemented as described in 11.1–11.7: migration 261, `src/ai/readRecord.ts`, the two `conversationService` hooks, the `chatTurn` collector and upsert, and the `read_chat_read_record` tool. `p1-inject` is implemented: `src/ai/workingState.ts` builds the working state from server facts (`listDecisionsState`, `backgroundWorkContext`, `runningBackgroundJobs`, the prior diagram save and `loadReadRecordFact`), migration 262 seeds `chat-working-state`, and `assembleMessages` / `assembleSmallTalkMessages` send it as its own system message before the user's when `ATHENA_CONTEXT_SELECTION` is on. Its proofs are in `scripts/athena-dialogue.test.ts` (written, not run). `p1-summary` is implemented (see 11.8; migration 263). Continue from `p1-claim-check` in 11.8. Line numbers are approximate, so search for the named symbol.
 
 ### 11.1 Migration `261_chat_read_record.sql` (table only)
 
@@ -285,7 +286,7 @@ These are not recorded:
   - **Working-state blocks to move:** `dateBlock` (~533), `decisionsBlock` (~553), `actionBlock` (~559), the working-state parts of `volatileExtras` / `systemExtras` (~644) and of `chatTurn` `referenceParts` (~288–301).
   - **Turn start:** run `changedReadItems`.
   - **Wording:** seed the framing as `chat-working-state`.
-- **`p1-summary`:**
+- **`p1-summary`:** done. `src/ai/rollingSummary.ts` holds the structure, caps, claim verification and rendering; `rollUpConversationSummary` sends JSON input with the `rolling_summary` (or `user_only_summary`) schema and checks claims with `findReadRecordEntries`; `getModelHistory` renders the stored summary with the `chat-history-summary` wording that `chatTurn` loads. The `[pending-editor-replies: …]` header written by `joinSummary` is a storage marker stripped before the model sees it, so it stays in code. Proofs are in `scripts/chat-session-store.test.ts` (written, not run).
   - **Summariser:** `rollUpConversationSummary` (`conversationService.ts` ~2456–2481, `client.chat('light', msgs, 400)`). Move its wording to settings, request structured output through the sixth parameter (`jsonSchema`) and raise the token limit.
   - **Provenance:** the server marks each read claim verified or unverified against the record.
   - **Hard-coded prefixes:** move the two in `getModelHistory` (`chatSessionStore.ts` ~783–850) and the `splitSummary` / `joinSummary` ones (~262) to settings.

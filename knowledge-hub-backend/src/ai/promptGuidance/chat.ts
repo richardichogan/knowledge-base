@@ -86,6 +86,7 @@ export const CHAT_PROMPTS = [
   { id: 'chat-session-title', name: 'Chat session title', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-session-summary-role', name: 'Chat session summary: role', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-rolling-summary', name: 'Chat rolling summary', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-history-summary', name: 'Athena chat: earlier conversation summary', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-export-role', name: 'Export to Think: role', agent: 'athena', defaultGuidance: '' },
 ] as const satisfies readonly PromptGuidanceDefinition[];
 

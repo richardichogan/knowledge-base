@@ -21,6 +21,7 @@ import {
 } from '../config/constants.js';
 import type { ConversationMessage } from '../types/aiContext.js';
 import { excludedSafeUserContent } from '../services/knowledge/historyScrub.js';
+import { parseRollingSummary, renderRollingSummary } from './rollingSummary.js';
 
 export function optionalChatTurnId(value: unknown): string | undefined {
   if (value === undefined) return undefined;
@@ -778,9 +779,13 @@ export async function linkSessionToItem(db: Pool, sessionId: string, itemKey: st
  * (if one exists) as a leading system-role message, followed by every
  * message since the last summarisation point, verbatim. This is what keeps
  * a long-running session from replaying its entire history — and cost — on
- * every single turn.
+ * every single turn. The summary is framed by the chat-history-summary
+ * wording, passed in as its sections; with source exclusions active only the
+ * summary of user messages is used, and never its read claims.
  */
-export async function getModelHistory(db: Pool, sessionId: string, exclusionsActive = false): Promise<ConversationMessage[]> {
+export async function getModelHistory(
+  db: Pool, sessionId: string, exclusionsActive = false, summaryWording: ReadonlyMap<string, string> = new Map(),
+): Promise<ConversationMessage[]> {
   const { rows: sessionRows } = await db.query<{
     summary: string | null; summarized_through_id: number;
     excluded_user_summary: string | null; excluded_user_summary_through_id: number;
@@ -812,16 +817,11 @@ export async function getModelHistory(db: Pool, sessionId: string, exclusionsAct
     return content === null ? [] : [{ role: r.role, content, ...(r.incomplete_draft && { incompleteDraft }) }];
   });
 
-  if (exclusionsActive && session?.excluded_user_summary?.trim()) {
+  const stored = parseRollingSummary(exclusionsActive ? session?.excluded_user_summary : summary.text);
+  if (stored !== null) {
     return [
-      { role: 'system', summaryKind: 'user-only',
-        content: `Earlier user messages (summarised for brevity; assistant replies and the ordinary summary are not included): ${session.excluded_user_summary}` },
-      ...recent,
-    ];
-  }
-  if (summary.text?.trim()) {
-    return [
-      { role: 'system', content: `Earlier in this conversation (summarised for brevity): ${summary.text}` },
+      { role: 'system', ...(exclusionsActive && { summaryKind: 'user-only' as const }),
+        content: renderRollingSummary(stored, summaryWording, exclusionsActive) },
       ...recent,
     ];
   }

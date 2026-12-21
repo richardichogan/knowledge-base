@@ -668,6 +668,31 @@ export async function loadReadRecord(db: Pool, sessionId: string, page: { limit?
   return { rows: found.map(toEntry), total: Number(counted[0]?.total ?? 0) };
 }
 
+const FOUND_ENTRY_LIMIT = 200;
+
+/**
+ * The chat's read-record entries for particular items, matched by "kind:id" key or by title (ignoring case and runs
+ * of whitespace), for checking a summary's read claims. Excluded items are withheld as in loadReadRecord, and this
+ * throws when the exclusions cannot be loaded.
+ */
+export async function findReadRecordEntries(db: Pool, sessionId: string, items: { keys: readonly string[]; titles: readonly string[] }): Promise<ReadRecordEntry[]> {
+  const keys = [...new Set(items.keys.filter((key) => key.includes(':')))];
+  const titles = [...new Set(items.titles.map((title) => title.trim().replace(/\s+/g, ' ').toLowerCase()).filter((title) => title !== ''))];
+  if (keys.length === 0 && titles.length === 0) return [];
+  const withheld = withheldIds(await getExcludedSources(db, sessionId));
+  const { rows } = await db.query<RecordRow>(
+    `SELECT item_kind, item_id, title, project_id, completeness, unit, amount_read, total, ranges, version, stamp_source, stamp_key, stamp,
+            tool, first_read_at, last_read_at, last_turn_id
+       FROM ai_chat_read_record
+      WHERE session_id = $1 AND NOT (lower(item_id) = ANY($2::text[]) OR lower(COALESCE(stamp_key, '')) = ANY($2::text[]))
+        AND (item_kind || ':' || item_id = ANY($3::text[])
+             OR lower(btrim(regexp_replace(COALESCE(title, ''), '[[:space:]]+', ' ', 'g'))) = ANY($4::text[]))
+      ORDER BY last_read_at DESC, item_kind, item_id LIMIT $5`,
+    [sessionId, withheld, keys, titles, FOUND_ENTRY_LIMIT],
+  );
+  return rows.map(toEntry);
+}
+
 /** Stored reads whose item has changed (or gone) since it was read. Items without a stamp source are never reported. */
 export async function changedReadItems<T extends Pick<ReadRecordEntry, 'stampSource' | 'stampKey' | 'stamp'>>(db: Pool, entries: readonly T[]): Promise<T[]> {
   const stamped = entries.filter((entry) => entry.stampSource !== null && entry.stampKey !== null);

@@ -3,6 +3,7 @@ import { backgroundWorkContext } from './agentTools.js';
 import { markSharedLink } from '../integrations/discovery/projectFit.js';
 import { getDb } from '../db/db.js';
 import { handleConversationTurn, type TurnHooks, rollUpConversationSummary, generateSessionTitle } from './conversationService.js';
+import { chatGuidanceSections, loadChatGuidance } from './contextBuilder.js';
 import { activeTopicHistory, startDecisionRouting } from './decisionRouting.js';
 import { excludedSafeUserContent, needsWithheldTurnNotice, scrubExcludedHistory, WITHHELD_TURN_NOTICE } from '../services/knowledge/historyScrub.js';
 import { getOrCreateSessionHistory, getModelHistory, appendTurn, toConversationMessages, setSessionTitleIfMissing, rollUpSummaryIfNeeded, rollUpExcludedUserSummaryIfNeeded, getSessionPersona, setSessionPersona, setSessionProjectId, linkSessionToNote, linkSessionToItem, ITEM_KEY_PATTERN, setGeneratedSessionTitle, countUserTurns, setNextSteps } from './chatSessionStore.js';
@@ -156,9 +157,10 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   const initialExclusions = new Set((await getExcludedSources(db, effectiveSessionId)).map(source => source.id));
   if (initialExclusions.size > 0) {
     await rollUpExcludedUserSummaryIfNeeded(db, effectiveSessionId,
-      (prev, batch) => rollUpConversationSummary(prev, toConversationMessages(batch)));
+      (prev, batch) => rollUpConversationSummary(prev, toConversationMessages(batch), { kind: 'user-only' }));
   }
-  let modelHistory = await getModelHistory(db, effectiveSessionId, initialExclusions.size > 0);
+  const summaryWording = chatGuidanceSections(await loadChatGuidance(db, ['chat-history-summary']), 'chat-history-summary');
+  let modelHistory = await getModelHistory(db, effectiveSessionId, initialExclusions.size > 0, summaryWording);
 
   // Remembers which Think note (if any) this chat belongs to, so the
   // embedded Athena panel can restore it when the user switches back to
@@ -445,14 +447,14 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   void (async (): Promise<void> => {
     if ((await getExcludedSources(db, effectiveSessionId)).length > 0) {
       await rollUpExcludedUserSummaryIfNeeded(db, effectiveSessionId,
-        (prev, batch) => rollUpConversationSummary(prev, toConversationMessages(batch)));
+        (prev, batch) => rollUpConversationSummary(prev, toConversationMessages(batch), { kind: 'user-only' }));
       return;
     }
     await rollUpSummaryIfNeeded(db, effectiveSessionId, async (prev, batch) => {
       if ((await getExcludedSources(db, effectiveSessionId)).length > 0) {
         throw new Error('Source exclusions changed before the rolling summary was generated.');
       }
-      return rollUpConversationSummary(prev, toConversationMessages(batch));
+      return rollUpConversationSummary(prev, toConversationMessages(batch), { kind: 'conversation', db, sessionId: effectiveSessionId });
     });
   })().catch((error: unknown) => {
     console.error('[chat] Rolling summary was not updated:', error);
