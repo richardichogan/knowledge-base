@@ -20,6 +20,7 @@ import { STRUCTURED_TOOL_DEFINITIONS } from './knowledge/structuredTools.js';
 import { getAssetToolDefinitions } from './assetTools.js';
 import { REVIEW_DECISIONS_DEFINITION } from './semanticDecisionReview.js';
 import { TRACE_TOOLS } from './traceTools.js';
+import { READ_RECORD_TOOL } from './readRecord.js';
 import { LEDGER_TOOLS } from './ledgerTools.js';
 import { HEALTH_TOOL } from './healthTools.js';
 
@@ -38,6 +39,7 @@ export async function getToolDefinitions({ script, guidance, external = true }: 
     ...githubTools,
     ...EXTERNAL_ANALYTICS_TOOLS,
     ...TRACE_TOOLS,
+    READ_RECORD_TOOL,
     ...LEDGER_TOOLS,
     HEALTH_TOOL,
     ...WORK_CONTENT_TOOLS,

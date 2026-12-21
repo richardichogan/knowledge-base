@@ -1,6 +1,6 @@
 # Athena context management
 
-**Status:** Approved by the owner on 21 December 2026 for implementation of all phases (0–5). In progress: Phase 0 complete; Phase 1 has no code yet. **Resume from section 11.**
+**Status:** Approved by the owner on 21 December 2026 for implementation of all phases (0–5). In progress: Phase 0 complete; Phase 1 `p1-read-record` complete. **Resume from section 11.**
 **Scope:** What Athena's chat sends to the model on every turn, how it is selected, measured, budgeted and compressed, and what she remembers she has actually read.
 **Tracking:** This document is the durable tracker. The phase checklist in section 7 is updated as each item lands; an item is ticked only when its code, settings migration and documentation are complete. Decisions taken during implementation are recorded in section 8.
 
@@ -78,7 +78,7 @@ Ids match the session tracker. `[x]` means code, settings and documentation are 
 
 ### Phase 1: remember what was read
 
-- [ ] `p1-read-record` Server-written per-chat read record from the evidence ledger and the dedicated read tools.
+- [x] `p1-read-record` Server-written per-chat read record from the evidence ledger and the dedicated read tools.
 - [ ] `p1-inject` Working-state block placed last in the request; wording in settings.
 - [ ] `p1-summary` Rolling summary keeps decisions, open questions and read-versus-claimed provenance; summariser instructions in settings.
 - [ ] `p1-claim-check` Unread-artifact claim check consults the persisted read record across turns.
@@ -154,7 +154,7 @@ Ids match the session tracker. `[x]` means code, settings and documentation are 
 
 ## 11. Handoff: resume here
 
-**State on 21 December 2026.** The earlier fixes (migrations 255–260) and Phase 0 are complete. No Phase 1 code exists yet. Everything below was verified against the code: implement `p1-read-record` directly from it, without surveying the readers again. Line numbers are approximate, so search for the named symbol.
+**State on 21 December 2026.** The earlier fixes (migrations 255–260) and Phase 0 are complete. `p1-read-record` is implemented as described in 11.1–11.7: migration 261, `src/ai/readRecord.ts`, the two `conversationService` hooks, the `chatTurn` collector and upsert, and the `read_chat_read_record` tool. Continue from 11.8. Line numbers are approximate, so search for the named symbol.
 
 ### 11.1 Migration `261_chat_read_record.sql` (table only)
 
@@ -179,6 +179,7 @@ Guidance seeds for later items go in migrations 262 onwards, alongside the code 
   - A null stamp source means there is no staleness check.
   - A stored non-null stamp whose item no longer returns a row counts as changed.
   - Athena's own edits in the same turn count as current.
+  - At upsert, a stored entry whose stamp differs from the current stamp is replaced, not combined, so an earlier full read of an older state never makes the current state look fully read. The stamp acts as a version for readers that report none.
 - Never record budget-exhausted results: `{ partial: true, note }`, and `observeResult` with `code: 'budget_exhausted'` (`conversationService.ts` ~1859–1877).
 - Persist only from `chatTurn`, after `appendTurn`. Log a failure with `console.warn`; never throw. Alternates (`chatPanel.ts`) and non-chat callers (`taskAssistance.ts`, `chatResearch.ts`) have no collector, so they record nothing.
 

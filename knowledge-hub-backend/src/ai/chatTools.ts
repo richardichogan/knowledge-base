@@ -116,6 +116,7 @@ const NOTE_EDIT_REVIEW_TOKENS = 1800;
 import { assertBlogNote, assertNoteBlogNotPublished, getNoteBlogPublication, loadNoteBlogPackage, sendNoteToBlog } from '../services/noteBlogPackage.js';
 import { parsePublishBody } from '../services/blogPublisher.js';
 import { TRACE_TOOL_NAMES, executeTraceTool } from './traceTools.js';
+import { READ_RECORD_TOOL_NAME, executeReadRecordTool } from './readRecord.js';
 import { LEDGER_TOOL_NAMES, executeLedgerTool } from './ledgerTools.js';
 import { executeHealthTool } from './healthTools.js';
 import { BUILD_TOOL_NAMES, executeBuildTool, type BuildTurnState } from './buildTools.js';
@@ -261,6 +262,7 @@ export async function executeToolCall(
       ? { ...args, projectId: activeProjectId }
       : args;
   if (TRACE_TOOL_NAMES.has(name)) return executeTraceTool(db, name, args, turn);
+  if (name === READ_RECORD_TOOL_NAME) return executeReadRecordTool(db, args, turn);
   if (name === 'search_bluesky_posts' || name === 'read_clarity_analytics') {
     if (turn.strictProjectId || turn.retrievalScope) {
       return { error: 'External analytics are outside the enforced collection scope.', code: 'scope_mismatch' };

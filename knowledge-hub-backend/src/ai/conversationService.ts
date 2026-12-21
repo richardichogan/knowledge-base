@@ -20,6 +20,7 @@ import { diagramReceipt, recordDiagramAction, unconfirmedDiagramClaim, previousD
 import type { ModelRoute } from './modelChoices.js';
 import { spreadsheetsBlock } from './chatFiles.js';
 import { getExcludedSources, filterExcluded, recordToolSources, recordToolEvidence, attachEvidence, type ContextUsed } from './contextUsage.js';
+import { recordRead, type ReadContext } from './readRecord.js';
 import { createLedger, ledgerCounts } from './knowledge/evidence.js';
 import { recordTurnAudit, looksAbstained, type TurnAuditRow } from './knowledge/turnAudit.js';
 import { RECORD_TOOLS } from './knowledge/toolRecords.js';
@@ -569,6 +570,11 @@ It proves persistence of that revision, not visual correctness or that the open 
   const sheetsBlock = spreadsheetsBlock(hooks.codeFiles?.names ?? []);
   const peopleBlock = excluded.size ? '' : await buildPeopleContext(db, [userMessage]);
   const openCompanyId = !pageExcluded && !excluded.size && pageContext?.type === 'company' ? pageContext.id : undefined;
+  const readContext: ReadContext = {
+    noteId: toolContext.noteId, podcastOwner: toolContext.podcastOwner, designOwner: toolContext.designOwner,
+    buildSpecId: toolContext.buildSpecId, useCaseId: toolContext.useCaseId, openCompanyId,
+    openWatchlistId: pageContext?.type === 'watchlist' ? pageContext.id : undefined,
+  };
   const localFolders = toolContext.localFolders ?? [];
   let retrievalScope: RetrievalScope | undefined;
   let declaredScopeKey: string | undefined;
@@ -1995,6 +2001,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
                   await recordTurnTrace('tool.result', { callId, name: read.name, content: admitted.content, recoveryFor: call.id });
                   await checkDraftScope();
                   observeResult(read.name, read.args, admitted.result);
+                  recordRead(read.name, read.args, admitted.result, readContext);
                   if (used) recordToolSources(used, read.name, admitted.result);
                   if (ledger) {
                     recordToolEvidence(ledger, read.name, admitted.result, read.args);
@@ -2280,6 +2287,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         return incomplete(failures.report('That item already exists. I did not overwrite it or create another copy.'));
       }
       if (used !== undefined) recordToolSources(used, call.function.name, result);
+      recordRead(call.function.name, requestedArgs, result, readContext);
       if (ledger !== undefined) {
         recordToolEvidence(ledger, call.function.name, result, parseToolArgs(call.function.arguments));
         if (used !== undefined) attachEvidence(used, ledger);

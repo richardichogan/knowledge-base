@@ -44,6 +44,7 @@ import type { DesignTurnState } from './designTools.js';
 import type { BuildTurnState } from './buildTools.js';
 import type { UseCaseTurnState } from './useCaseTools.js';
 import { linkTraceMessage, linkTraceSession, recordTurnTrace, withTurnTrace, withTurnSpan } from './turnTrace.js';
+import { ReadCollector, upsertReadRecord, withReadCollector } from './readRecord.js';
 import { linkChatHandoffs } from '../agents/engine.js';
 import { setSessionSkill } from './chatSessionStore.js';
 import { getSkill } from './skills.js';
@@ -323,7 +324,8 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   const alreadyHeld = keepsDocument
     && modelHistory.some((m) => m.role === 'user' && m.content.startsWith(documentMarker) && m.content.length > HELD_DOCUMENT_MIN_CHARS);
   let scopedLookup = false;
-  const modelReply = await handleConversationTurn(
+  const reads = new ReadCollector();
+  const modelReply = await withReadCollector(reads, () => handleConversationTurn(
     db, modelHistory, message, effectiveModel, persona, effectiveSessionId, alreadyHeld ? undefined : pageContext,
     (toolName) => { toolsUsed.add(toolName); },
     { userId, browserOrigin, noteId: openNoteId, designOwner, designState, podcastOwner, podcastState, workState,
@@ -332,7 +334,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
       if (name === 'load_tools' && result && typeof result === 'object' && 'enforcedScope' in result) scopedLookup = true;
       hooks.onToolResult?.(name, result);
     } },
-  );
+  ));
   hooks.signal?.throwIfAborted();
   // The user asked for a deliverable and the model wrote it into the reply instead of saving it:
   // it goes to Outputs and the reply just says so (only where the Outputs panel is shown).
@@ -400,6 +402,9 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
       confidentTopicContinuity: routing.confidentTopicContinuity,
       ...(lastWithheld?.id ? { withheldNotice: { throughId: lastWithheld.id, text: WITHHELD_TURN_NOTICE } } : {}) }));
   if (!assistantMessageId || !userMessageId) throw new Error('Chat persistence returned no message pair.');
+  await upsertReadRecord(db, effectiveSessionId, String(assistantMessageId), reads.observations()).catch((error: unknown) => {
+    console.warn('[read-record] Could not save what this turn read:', error);
+  });
   if (noticeAdded) {
     reply = `${reply}\n\n${WITHHELD_TURN_NOTICE}`;
     hooks.onDelta?.(`\n\n${WITHHELD_TURN_NOTICE}`);
