@@ -87,6 +87,7 @@ export const CHAT_PROMPTS = [
   { id: 'chat-session-summary-role', name: 'Chat session summary: role', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-rolling-summary', name: 'Chat rolling summary', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-history-summary', name: 'Athena chat: earlier conversation summary', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-tool-result-placeholder', name: 'Athena chat: earlier tool results left out', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-export-role', name: 'Export to Think: role', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-runtime-identity', name: 'Athena chat: identity and capabilities as runtime context', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-outstanding-work', name: 'Athena chat: outstanding work', agent: 'athena', defaultGuidance: '' },

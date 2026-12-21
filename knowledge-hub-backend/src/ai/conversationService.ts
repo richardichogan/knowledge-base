@@ -30,7 +30,8 @@ import { RECORD_TOOLS } from './knowledge/toolRecords.js';
 import { collectIds, resolveAnswer, stripUnseenIds } from './knowledge/citations.js';
 import { BUDGET_LIMITS, TurnBudget, TRANSCRIPT_REVIEW_BUDGET, RESEARCH_TURN_BUDGET, DETERMINISTIC_TOOLS, budgetLimitation, finalizeEvidenceAnswer, isDeterministicResultComplete, isKnowledgeOrchestrationEnabled } from './knowledge/budgets.js';
 import { STRUCTURED_MAX_PAGE } from '../services/knowledge/structuredQuery.js';
-import { ContextManifest, contextTagger, currentContextManifest, withContextManifest, type ContextPart } from './contextManifest.js';
+import { CONTEXT_LAYER_BUDGETS, ContextManifest, DOCUMENT_REVIEW_PAGE_BUDGET, contextTagger, currentContextManifest, withContextManifest, type ContextPart } from './contextManifest.js';
+import { ToolResultBudget } from './toolResultBudget.js';
 
 const DISCOVERY_TOOLS = new Set(['search_diagrams', 'search_knowledge_base', 'search_library', 'search_past_chats', 'search_knowledge_graph']);
 const RETRIEVAL_TOOLS = new Set([...DISCOVERY_TOOLS, 'read_diagram', 'read_diagram_versions', 'read_past_chat',
@@ -45,6 +46,15 @@ const RESEARCH_RETRIEVAL_TOOLS = new Set([...RETRIEVAL_TOOLS, 'search_ica', 'get
 function isRetrievalTool(name: string, researchMode = false): boolean {
   return (researchMode ? RESEARCH_RETRIEVAL_TOOLS : RETRIEVAL_TOOLS).has(name);
 }
+/**
+ * Readers that return the same content when called again with the same arguments, so an earlier result can be
+ * replaced by a placeholder once a turn's results are over budget (toolResultBudget.ts). Whole-document reads and
+ * the structured readers below are kept by call instead: reading them again costs another reading-model pass.
+ */
+const RESTORABLE_TOOLS = new Set([...RESEARCH_RETRIEVAL_TOOLS, 'read_podcast_script', 'read_podcast_transcript',
+  'read_script_visuals', 'read_note_layout', 'fetch_web_page', 'tavily_search']);
+const RESTORABLE_SEARCHES = new Set([...DISCOVERY_TOOLS, 'search_ica', 'tavily_search']);
+const STRUCTURED_READING_TOOLS = new Set(['knowledge_list_tasks', 'knowledge_list_changes']);
 import { STRUCTURED_TOOL_NAMES } from './knowledge/structuredTools.js';
 import { buildOutputsBlock } from './chatOutputs.js';
 import { listDecisionsState } from './chatDecisions.js';
@@ -1428,6 +1438,12 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     toolLinkFixes.push(...guard.fixed);
     return JSON.stringify(guard.args);
   };
+  // Earlier tool results resent in later calls are kept within the page budget (toolResultBudget.ts); `messages` keeps them all.
+  const keptToolResults = new Set<string>();
+  const toolResultBudget = env.ATHENA_CONTEXT_SELECTION
+    ? new ToolResultBudget({ wording: chatGuidance['chat-tool-result-placeholder'], restorable: RESTORABLE_TOOLS,
+      searches: RESTORABLE_SEARCHES, kept: keptToolResults })
+    : undefined;
   for (let i = 0; i < maxRounds; i++) {
     if (isStopped(hooks)) throw new AiStoppedError();
     hooks.onActivity?.(i === 0 ? 'Thinking' : 'Reading what I found');
@@ -1470,17 +1486,24 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     const onDelta = !hooks.onDelta || publicCommission || chatDraft || requestedNoteEdit && noteOpen || publicDrafts.size || failures.seen || diagnosticRepair
       ? NOT_FOLLOWED_LIVE : failures.liveDeltas(hooks.onDelta);
     manifest?.setDocumentReview(documentReview);
-    manifest?.snapshotRound(messages, tools);
+    const toolResultTokens = documentReview ? DOCUMENT_REVIEW_PAGE_BUDGET : CONTEXT_LAYER_BUDGETS.page;
+    const fitted = toolResultBudget?.fit(messages, toolResultTokens);
+    if (fitted !== undefined && fitted.replaced.length > 0) {
+      await recordTurnTrace('context.tool_results', { round: i, budget: toolResultTokens, before: fitted.before,
+        after: fitted.after, replaced: fitted.replaced });
+    }
+    const sent = fitted?.sent ?? messages;
+    manifest?.snapshotRound(sent, tools);
     let response;
     try {
       response = hooks.onDelta !== undefined || hooks.modelRoute !== undefined
-        ? await client.chatWithToolsStream(model, messages, tools, maxTokens, roundToolChoice, roundTimeoutMs, onDelta, hooks.signal, hooks.modelRoute, {
+        ? await client.chatWithToolsStream(model, sent, tools, maxTokens, roundToolChoice, roundTimeoutMs, onDelta, hooks.signal, hooks.modelRoute, {
           ...(roundToolChoice !== 'none' && hooks.codeFiles !== undefined && hooks.codeFiles.ids.length > 0 && {
             builtInTools: [{ type: 'code_interpreter', container: { type: 'auto', file_ids: hooks.codeFiles.ids } }],
           }),
           ...(hooks.onActivity !== undefined && { onActivity: hooks.onActivity }),
         })
-        : await client.chatWithTools(model, messages, tools, maxTokens, roundToolChoice, roundTimeoutMs, hooks.signal);
+        : await client.chatWithTools(model, sent, tools, maxTokens, roundToolChoice, roundTimeoutMs, hooks.signal);
     } catch (error) {
       if (isStopped(hooks) || error instanceof AiStoppedError || !failures.hasReceipts && !draftFailure && !diagnosticRepair) throw error;
       console.warn('[ai] Could not finish reporting the turn:', error);
@@ -2354,6 +2377,8 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         recordToolEvidence(ledger, call.function.name, result, parseToolArgs(call.function.arguments));
         if (used !== undefined) attachEvidence(used, ledger);
       }
+      // Reading these again would cost another reading-model pass, so they are never replaced by a placeholder.
+      if (wholeReadRequested || STRUCTURED_READING_TOOLS.has(call.function.name)) keptToolResults.add(call.id);
       messages.push({ role: 'tool', tool_call_id: call.id, content: toolContent });
     }
     if (chatDraft && followUp.research && followUp.notes > 1 && savedDrafts.size === followUp.notes) {

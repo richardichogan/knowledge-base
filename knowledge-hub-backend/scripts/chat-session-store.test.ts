@@ -12,6 +12,9 @@ import { findReadRecordEntries } from '../src/ai/readRecord.js';
 import { parseRollingSummary, serializeRollingSummary, verifyReadClaims } from '../src/ai/rollingSummary.js';
 import { fitHistory, rollupSplit } from '../src/ai/historyBudget.js';
 import { textTokens } from '../src/ai/knowledge/reviewContext.js';
+import { ToolResultBudget } from '../src/ai/toolResultBudget.js';
+import { ContextManifest } from '../src/ai/contextManifest.js';
+import type { LlmMessage, LlmToolCall } from '../src/ai/foundryClient.js';
 import type { ConversationMessage } from '../src/types/aiContext.js';
 
 test('summary read claims are confirmed only by the read record, by identity or a unique title', () => {
@@ -653,4 +656,73 @@ test('the rolling summary folds by size under context selection, keeping the lat
   // Folding only deferred pending-receipt replies would move the summary's position back.
   assert.equal(rollupSplit([{ role: 'assistant', content: 'pending '.repeat(3000), deferred: true },
     { role: 'user', content: 'x '.repeat(3500) }, { role: 'assistant', content: 'y '.repeat(3500) }], true), undefined);
+});
+
+const toolCall = (id: string, name: string, args: Record<string, unknown>): LlmToolCall =>
+  ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+const toolCalls = (...calls: LlmToolCall[]): LlmMessage => ({ role: 'assistant', content: null, tool_calls: calls });
+const toolResult = (id: string): LlmMessage => ({ role: 'tool', tool_call_id: id, content: 'x '.repeat(1000) });
+
+test('earlier tool results over the budget are sent as placeholders: repeated results, then searches, then reads', () => {
+  const size = textTokens('x '.repeat(1000));
+  const messages: LlmMessage[] = [
+    { role: 'system', content: 'system' }, { role: 'user', content: 'question' },
+    toolCalls(toolCall('r1', 'read_knowledge_record', { id: 'a', query: 'q' }), toolCall('s1', 'search_knowledge_base', { query: 'q' })),
+    toolResult('r1'), toolResult('s1'),
+    toolCalls(toolCall('r2', 'read_knowledge_record', { query: 'q', id: 'a' }), toolCall('w1', 'propose_note_edit', { content: 'c' }),
+      toolCall('k1', 'read_knowledge_record', { id: 'b' })),
+    toolResult('r2'), toolResult('w1'), toolResult('k1'),
+    toolCalls(toolCall('n1', 'read_knowledge_record', { id: 'c' })), toolResult('n1'),
+  ];
+  const options = { wording: '{{tool}} {{tokens}}', restorable: new Set(['read_knowledge_record', 'search_knowledge_base']),
+    searches: new Set(['search_knowledge_base']), kept: new Set(['k1']) };
+  const budget = new ToolResultBudget(options);
+  const placeholder = (tool: string, args: Record<string, unknown>): string =>
+    JSON.stringify({ replaced: true, tool, arguments: args, note: `${tool} ${size.toLocaleString('en-GB')}` });
+
+  // r2 repeats r1 with its arguments in another order, so r1 goes first, then the search; the reads then fit.
+  const first = budget.fit(messages, 4 * size + 200);
+  assert.deepEqual(first.replaced, [
+    { callId: 'r1', name: 'read_knowledge_record', tokens: size, reason: 'repeated' },
+    { callId: 's1', name: 'search_knowledge_base', tokens: size, reason: 'search' },
+  ]);
+  assert.deepEqual(first.sent[3], { role: 'tool', tool_call_id: 'r1', content: placeholder('read_knowledge_record', { id: 'a', query: 'q' }) });
+  assert.deepEqual(first.sent[4], { role: 'tool', tool_call_id: 's1', content: placeholder('search_knowledge_base', { query: 'q' }) });
+  assert.equal(first.sent.filter((message, index) => message !== messages[index]).length, 2);
+  assert.equal(messages[3]!.content, 'x '.repeat(1000), 'the turn keeps every result for its own checks');
+  assert.equal(first.before, 6 * size);
+  assert.ok(first.after <= 4 * size + 200);
+
+  // Write receipts, kept calls and results the model has not seen yet stay whatever the budget; placeholders persist.
+  const second = budget.fit(messages, 0);
+  assert.deepEqual(second.replaced.map(item => [item.callId, item.reason]), [['r2', 'read']]);
+  assert.deepEqual(second.sent.slice(3, 5), first.sent.slice(3, 5));
+  assert.deepEqual(second.sent.slice(7), messages.slice(7));
+
+  // A result read again after it was replaced is kept for the rest of the turn, so reads never displace each other.
+  messages.push(toolCalls(toolCall('r3', 'read_knowledge_record', { id: 'a', query: 'q' })), toolResult('r3'),
+    toolCalls(toolCall('t1', 'read_note_tags', {})), { role: 'tool', tool_call_id: 't1', content: '[]' });
+  const third = budget.fit(messages, 0);
+  assert.deepEqual(third.replaced.map(item => item.callId), ['n1']);
+  assert.equal(third.sent[12], messages[12]);
+
+  // Without the placeholder wording nothing is replaced.
+  for (const wording of [undefined, ' ']) assert.equal(new ToolResultBudget({ ...options, wording }).fit(messages, 0).sent, messages);
+});
+
+test('the context manifest counts a replaced tool result as its placeholder from the call that sends it', async () => {
+  const manifest = new ContextManifest();
+  const read = toolCall('r1', 'read_knowledge_record', { id: 'a' });
+  const messages: LlmMessage[] = [{ role: 'user', content: 'question' }, toolCalls(read), toolResult('r1')];
+  manifest.setBaseMessages(1);
+  manifest.snapshotRound(messages, []);
+  manifest.snapshotRound([...messages.slice(0, 2), { role: 'tool', tool_call_id: 'r1', content: 'placeholder' }], []);
+  await manifest.settled();
+  const summary = manifest.summary();
+  const calls = textTokens(JSON.stringify([read]));
+  const [full, small] = [textTokens('x '.repeat(1000)), textTokens('placeholder')];
+  assert.deepEqual(summary.rounds.map(round => round.estimatedTokens), [calls + full, calls + small]);
+  assert.equal(summary.layers.page.tokens, calls + small);
+  assert.deepEqual(summary.items.filter(item => item.detail === 'read_knowledge_record').map(item => [item.source, item.round, item.tokens]),
+    [['replaced-tool-results', 1, full], ['tool-result-placeholders', 2, small]]);
 });

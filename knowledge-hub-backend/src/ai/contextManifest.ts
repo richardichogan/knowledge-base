@@ -30,6 +30,8 @@ const COUNT_SLICE_CHARS = 16_000;
 interface ContextItem {
   layer: ContextItemLayer; source: string; placement: ContextPlacement; round: number;
   detail?: string; chars: number; images: number; tokens: number;
+  /** The model call from which this item was no longer sent: an earlier tool result replaced by a placeholder. */
+  withdrawn?: number;
 }
 
 interface RoundRecord {
@@ -61,7 +63,8 @@ export interface ContextManifestSummary {
   enforced: false;
   documentReview: boolean;
   budgets: Record<ContextLayer, number>;
-  /** Sizes in the largest request of the turn (the last model call, as messages are only ever added). */
+  /** Sizes in the turn's last model call, which holds every message of the turn (ai/toolResultBudget.ts may have
+   * replaced earlier tool results by placeholders). */
   layers: Record<ContextLayer, ContextLayerSize>;
   overBudget: ContextLayer[];
   messageTokens: number;
@@ -115,6 +118,8 @@ export class ContextManifest {
   private readonly historySources = new WeakMap<ConversationMessage, string>();
   private readonly schemaItems = new Map<string, ContextItem>();
   private readonly toolNames = new Map<string, string>();
+  /** Each tool result as last sent, so a later call that sends a placeholder instead is noticed. */
+  private readonly toolResults = new Map<string, { item: ContextItem | undefined; content: string }>();
   private draining: Promise<void> | undefined;
   private round = 1;
   /** Messages already labelled; anything after them was added during the turn's tool rounds. */
@@ -126,13 +131,14 @@ export class ContextManifest {
   get modelCalls(): number { return this.rounds.length; }
 
   add(layer: ContextItemLayer, source: string, text: string, placement: ContextPlacement,
-    extra: { detail?: string | undefined; images?: number } = {}): void {
+    extra: { detail?: string | undefined; images?: number } = {}): ContextItem | undefined {
     const images = extra.images ?? 0;
-    if (text === '' && images === 0) return;
+    if (text === '' && images === 0) return undefined;
     const item: ContextItem = { layer, source, placement, round: this.round, chars: text.length, images,
       tokens: images * IMAGE_TOKENS, ...(extra.detail !== undefined && { detail: extra.detail }) };
     this.items.push(item);
     this.count(item, text);
+    return item;
   }
 
   /** Labels history turns that are not ordinary earlier messages, such as a linked script brief. */
@@ -169,6 +175,15 @@ export class ContextManifest {
       this.labelled = messages.length;
     }
     const added = Math.max(0, messages.length - this.labelled);
+    for (const message of messages.slice(0, this.labelled)) {
+      const sent = message.role === 'tool' ? this.toolResults.get(message.tool_call_id) : undefined;
+      if (message.role !== 'tool' || sent === undefined || sent.content === message.content) continue;
+      if (sent.item !== undefined) {
+        sent.item.withdrawn = this.round;
+        sent.item.source = 'replaced-tool-results';
+      }
+      this.addMessage(message, 'tool-result-placeholders');
+    }
     for (const message of messages.slice(this.labelled)) this.addMessage(message);
     this.labelled = messages.length;
     this.rounds.push({ round: this.round, messages: messages.length, added, tools: tools.length, schema: this.schemaItem(tools), usage: undefined });
@@ -189,6 +204,7 @@ export class ContextManifest {
     const tokens = Object.fromEntries(CONTEXT_LAYERS.map(layer => [layer, 0])) as Record<ContextLayer, number>;
     let messageTokens = 0;
     for (const item of this.items) {
+      if (item.withdrawn !== undefined) continue;
       if (item.layer === 'message') messageTokens += item.tokens;
       else tokens[item.layer] += item.tokens;
     }
@@ -223,8 +239,8 @@ export class ContextManifest {
       rounds: this.rounds.map(round => ({
         round: round.round, messages: round.messages, added: round.added, tools: round.tools,
         schemaTokens: round.schema?.tokens ?? 0,
-        estimatedTokens: this.items.filter(item => item.round <= round.round).reduce((total, item) => total + item.tokens, 0)
-          + (round.schema?.tokens ?? 0),
+        estimatedTokens: this.items.filter(item => item.round <= round.round && (item.withdrawn === undefined || item.withdrawn > round.round))
+          .reduce((total, item) => total + item.tokens, 0) + (round.schema?.tokens ?? 0),
         provider: round.usage === undefined ? null : {
           promptTokens: round.usage.promptTokens, cachedTokens: round.usage.cachedTokens,
           completionTokens: round.usage.completionTokens, reasoningTokens: round.usage.reasoningTokens,
@@ -233,9 +249,10 @@ export class ContextManifest {
     };
   }
 
-  private addMessage(message: LlmMessage): void {
+  private addMessage(message: LlmMessage, toolSource = 'tool-results'): void {
     if (message.role === 'tool') {
-      this.add('page', 'tool-results', message.content, 'turn', { detail: this.toolNames.get(message.tool_call_id) });
+      const item = this.add('page', toolSource, message.content, 'turn', { detail: this.toolNames.get(message.tool_call_id) });
+      this.toolResults.set(message.tool_call_id, { item, content: message.content });
       return;
     }
     if (message.role === 'assistant') {
