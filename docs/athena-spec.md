@@ -1241,6 +1241,9 @@ triggers are removed. Weekly Microsoft updates retains Monday 08:00 and its
 previous-full-Monday-to-Sunday evidence window, Think note, pinned chat and Slack
 summary. Its blog → Bluesky/LinkedIn delivery chain is automatically authorized
 by the saved schedule. Both social destinations use the confirmed public blog URL.
+The excerpt is optional: every blog send omits an excerpt over the blog API's
+300-character limit, so the blog writes its own and the post still publishes.
+The saved copy, approval and review are unchanged.
 A weekly Think Blog note with a saved published receipt hides manual publishing;
 both the editor and Athena reject another manual send for that occurrence.
 Weekly editorial repairs may restore a punctuation-damaged Markdown citation

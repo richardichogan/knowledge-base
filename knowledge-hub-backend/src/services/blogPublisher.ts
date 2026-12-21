@@ -21,7 +21,7 @@ export interface BlogSendResult {
     | { success: false; error: { code: string; message: string } };
 }
 
-/** Recommended excerpt length; the blog itself has no hard limit. */
+/** The blog posts API rejects longer excerpts. The excerpt is optional, so a longer one is not sent and the blog writes its own. */
 const MAX_EXCERPT = 300;
 export { MAX_EXCERPT as MAX_BLOG_EXCERPT };
 const MAX_TITLE = 200;
@@ -98,7 +98,7 @@ export async function sendToBlog(post: BlogPublishBody, linkDeps?: Partial<LinkF
   const response = await fetch(env.BLOG_POSTS_URL, {
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...post, excerpt: post.excerpt || undefined }),
+    body: JSON.stringify({ ...post, excerpt: post.excerpt && post.excerpt.length <= MAX_EXCERPT ? post.excerpt : undefined }),
     signal: AbortSignal.timeout(BLOG_POST_TIMEOUT_MS),
   });
   const result = await response.json().catch(() => ({})) as { id?: unknown; error?: string; details?: string[]; editUrl?: string; url?: string };

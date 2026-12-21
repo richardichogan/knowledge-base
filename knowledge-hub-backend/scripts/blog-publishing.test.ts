@@ -240,6 +240,27 @@ test('delivery uses the configured endpoint and preserves quick post type indepe
   assert.equal(result.payload.success, true);
 });
 
+test('an excerpt over the blog limit is left out so the post still publishes; a fitting one is sent unchanged', async t => {
+  const sent: Array<Record<string, unknown>> = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string | URL | Request, options?: RequestInit) => {
+    const body = JSON.parse(String(options?.body)) as Record<string, unknown>;
+    sent.push(body);
+    if (typeof body['excerpt'] === 'string' && body['excerpt'].length > 300) {
+      return new Response(JSON.stringify({ error: 'Validation failed', details: ['excerpt must be 300 characters or fewer'] }), { status: 400 });
+    }
+    return new Response(JSON.stringify({ url: 'https://blog.fixture.test/post' }), { status: 201 });
+  });
+  const long = 'Word '.repeat(61).trim();
+  const fitting = 'x'.repeat(300);
+  const longPost = parsePublishBody({ ...fields, postType: 'weekly', excerpt: long });
+  assert.equal((await sendToBlog(longPost)).payload.success, true);
+  assert.equal(longPost.excerpt, long);
+  assert.equal(sent[0]!['excerpt'], undefined);
+  assert.equal(sent[0]!['content'], fields.content);
+  assert.equal((await sendToBlog(parsePublishBody({ ...fields, postType: 'weekly', excerpt: fitting }))).payload.success, true);
+  assert.equal(sent[1]!['excerpt'], fitting);
+});
+
 test('the editor category endpoint serves the same taxonomy used by generation and publishing', async t => {
   const { default: express } = await import('express');
   const { discoverRouter } = await import('../src/routes/discover.js');
