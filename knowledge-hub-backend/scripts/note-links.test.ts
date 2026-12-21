@@ -4,7 +4,7 @@ import { mock, test, type TestContext } from 'node:test';
 import express from 'express';
 import { PGlite } from '@electric-sql/pglite';
 import { getDb } from '../src/db/db.js';
-import { applyNamedReferences, linkNamedReferences, findLinkTargets, noteBacklinks, resolveNoteLinks, suggestLinkTargets, isDistinctiveLinkTitle } from '../src/services/noteLinks.js';
+import { applyNamedReferences, linkNamedReferences, findLinkTargets, noteBacklinks, resolveNoteLinks, resolveMentionLabels, suggestLinkTargets, isDistinctiveLinkTitle } from '../src/services/noteLinks.js';
 import { noteLinksRouter } from '../src/routes/noteLinks.js';
 import { errorHandler } from '../src/middleware/errorHandler.js';
 import { noteMarkdown } from '../src/services/noteMarkdown.js';
@@ -12,6 +12,7 @@ import { renderNoteAsText } from '../src/services/noteTextService.js';
 import { decideNoteName, groundedNames, noteNames, resolveNoteNameTargets } from '../src/ai/noteNames.js';
 import { getFoundryClient } from '../src/ai/foundryClient.js';
 import { writeNoteInTransaction } from '../src/services/noteVersionService.js';
+import { setOwnerProfileForTests } from '../src/config/ownerProfile.js';
 import { insertNoteRecord } from '../src/services/noteRecords.js';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -51,6 +52,13 @@ test('transactional creation returns the stored linked text before any post-comm
     assert.ok(saved.contentJson.includes(id(1)) && saved.contentJson.includes(id(2)));
     assert.match(saved.contentJson, /Unknown Name/);
     assert.equal(afterCommit.length, 1);
+    const migrated = writing('Script', [{ type: 'paragraph', content: [
+      { type: 'text', text: 'Alex Stone', styles: { textColor: '#3ddbd9' } },
+    ] }]);
+    const preserved = await insertNoteRecord(pool, { content: migrated }, { stableId: id(5), pending, linkNames: false });
+    assert.equal(preserved.note.content, migrated);
+    assert.equal((await db.query<{ content: string }>('SELECT content FROM notes WHERE id=$1', [id(5)])).rows[0]?.content, migrated);
+    assert.equal(afterCommit.length, 2);
     const edited = writing('Edited since creation', []);
     await client.query('UPDATE notes SET content=$2 WHERE id=$1', [note.id, edited]);
     await client.query(`CREATE FUNCTION reject_update() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -60,9 +68,9 @@ test('transactional creation returns the stored linked text before any post-comm
     assert.equal(retry.created, false);
     assert.equal(retry.note.content, edited);
     assert.equal(retry.note.projectId, 'alpha');
-    assert.equal(afterCommit.length, 1);
+    assert.equal(afterCommit.length, 2);
     await assert.rejects(insertNoteRecord(pool, { content: '{' }, { stableId: id(4), pending }), /malformed/);
-    assert.equal(afterCommit.length, 1);
+    assert.equal(afterCommit.length, 2);
     assert.equal(outside.mock.callCount(), 0);
   } finally {
     await client.query('ROLLBACK');
@@ -99,6 +107,20 @@ test('creation pass links all unique named references while preserving styles, c
     assert.equal(result.automaticNamedLinks, true);
     assert.equal((result.contentJson.match(/noteMention/g) ?? []).length, 12, 'creation pass is not limited to eight suggestions');
   } finally { query.mock.restore(); }
+});
+
+test('person mentions retain the original written name in exports and edit matching', async t => {
+  const pool = getDb();
+  const person = { type: 'entityMention', props: { entityType: 'person', entityId: id(1), originalText: 'Alex' } };
+  t.mock.method(pool, 'query', async () => ({ rows: [{ type: 'person', id: id(1), title: 'Alex Owner', url: null }] }));
+  const content = writing('Source', [{ type: 'paragraph', content: [person] }]);
+  const blocks = await resolveNoteLinks(pool, content);
+  assert.match(JSON.stringify(blocks), /"text":"Alex"/);
+  assert.doesNotMatch(JSON.stringify(blocks), /Alex Owner/);
+  const label = await resolveMentionLabels(pool, [person]);
+  assert.equal(label(person), 'Alex');
+  const excluded = await resolveMentionLabels(pool, [person], new Set([id(1)]));
+  assert.equal(excluded(person), undefined);
 });
 
 test('new imports link repeated short identities, but not URLs or parts of an ambiguous longer name', async t => {
@@ -218,6 +240,51 @@ test('person matches prefer exact titles, then first and last names, then conser
     [id(2), 'Mirelal', 'spelling'], [id(2), 'Vale', 'surname'], [id(3), 'Vale', 'first-name'],
     [id(5), 'Mirellas', 'first-name'],
   ]);
+});
+
+test('owner first name resolves to the owner rather than another contact, but not without a unique owner or meeting context', async t => {
+  const { db, pool } = await nameSuggestionDb(t);
+  setOwnerProfileForTests({ name: 'Alex Owner', firstName: 'Alex' });
+  t.after(() => { setOwnerProfileForTests(); });
+  await db.query(`INSERT INTO people VALUES ($1,'Alex Other'), ($2,'Alex Owner')`, [id(2), id(3)]);
+  const names = [{ type: 'person' as const, name: 'Alex' }];
+  const regular = await resolveNoteNameTargets(pool, id(1), names);
+  assert.deepEqual(regular.map(target => [target.id, target.matchedName, target.requiresClarification]), [[id(3), 'Alex', undefined]]);
+  const meetingWithoutRoster = await resolveNoteNameTargets(pool, id(1), names, undefined, false);
+  assert.equal(meetingWithoutRoster.length, 2);
+  assert.ok(meetingWithoutRoster.every(target => target.requiresClarification));
+  await db.query('DELETE FROM people WHERE id=$1', [id(3)]);
+  assert.deepEqual(await resolveNoteNameTargets(pool, id(1), names), []);
+});
+
+test('new ordinary notes link the owner first name only to the uniquely identified owner', async t => {
+  const { db, pool } = await nameSuggestionDb(t);
+  setOwnerProfileForTests({ name: 'Alex Owner', firstName: 'Alex' });
+  t.after(() => { setOwnerProfileForTests(); });
+  await db.query(`INSERT INTO people VALUES ($1,'Alex Other'), ($2,'Alex Owner')`, [id(2), id(3)]);
+  const content = writing('Discussion', [{ type: 'paragraph', content: 'Alex spoke to ALEX.' }]);
+  const linked = await linkNamedReferences(pool, content);
+  assert.equal((linked.match(new RegExp(id(3), 'g')) ?? []).length, 2);
+  assert.match(linked, /originalText/);
+  await db.query('DELETE FROM people WHERE id=$1', [id(3)]);
+  assert.doesNotMatch(await linkNamedReferences(pool, content), /entityMention/);
+  await db.query("INSERT INTO people VALUES ($1,'Alex')", [id(4)]);
+  const meeting = JSON.stringify({ title: 'Meeting', contentType: 'meeting',
+    contentJson: JSON.stringify([{ type: 'paragraph', content: 'Alex spoke.' }]) });
+  assert.doesNotMatch(await linkNamedReferences(pool, meeting), /entityMention/);
+});
+
+test('owner-name handling does not replace a same-named company link', async t => {
+  const pool = getDb();
+  setOwnerProfileForTests({ name: 'Alex Owner', firstName: 'Alex' });
+  t.after(() => { setOwnerProfileForTests(); });
+  t.mock.method(pool, 'query', async (sql: string) => {
+    if (sql.includes('WITH targets AS')) return { rows: [{ type: 'company', id: id(4), title: 'Alex', url: null, title_count: 1 }] };
+    throw new Error('Unexpected query');
+  });
+  const linked = await linkNamedReferences(pool, writing('Discussion', [{ type: 'paragraph', content: 'Alex' }]));
+  assert.match(linked, /"entityType\\":\\"company\\"/);
+  assert.doesNotMatch(linked, new RegExp(id(3)));
 });
 
 test('cached person mentions resolve against current contacts without creating duplicates or guessing between people', async t => {

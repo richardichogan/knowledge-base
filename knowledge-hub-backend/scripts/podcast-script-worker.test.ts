@@ -4,6 +4,7 @@ import { Pool } from 'pg';
 import { PGlite } from '@electric-sql/pglite';
 import { readFile } from 'node:fs/promises';
 import { editorialAgent } from '../src/agents/agentIdentity.js';
+import { podcastScriptBlocks } from '../src/podcasts/podcastScriptDocument.js';
 
 process.env.DATABASE_URL = 'postgresql://isolated.invalid/podcast-script';
 process.env.NODE_ENV = 'development';
@@ -11,7 +12,8 @@ const { getSpecialist } = await import('../src/agents/index.js');
 const { getFoundryClient } = await import('../src/ai/foundryClient.js');
 const { mockFoundry } = await import('./fixtures/mockFoundry.js');
 const { createPodcastShowNotes } = await import('../src/ai/podcastShowNotes.js');
-const { ensureEpisodeForPrep, saveScript, draftScript } = await import('../src/podcasts/podcastEpisodeStore.js');
+const { ensureEpisodeForPrep, saveScript, saveScriptDocumentDraft, draftScript } = await import('../src/podcasts/podcastEpisodeStore.js');
+const { cancelNoteIndexing } = await import('../src/services/noteIndexing.js');
 const { withAgentAttempt } = await import('../src/agents/attempt.js');
 const guidance = new Map([...(await readFile(new URL('../src/db/migrations/246_podcast_script_guidance.sql', import.meta.url), 'utf8'))
   .matchAll(/\(\s*'([^']+)'\s*,\s*\$prompt\$([\s\S]*?)\$prompt\$\)/g)].map(match => [match[1]!, match[2]!]));
@@ -21,6 +23,22 @@ const jobId = '00000000-0000-0000-0000-000000000002';
 const synopsis = 'Azure introduces a new deployment option. We can examine the documented limits before trying it with a workload.';
 const candidate = { intro: 'Welcome to the episode.', cards: [{ title: 'Azure deployment', synopsis, bullets: ['Check region availability.'] }] };
 
+test('existing intro and topics become script sections without adding stored bullets to spoken content', () => {
+  const sections = podcastScriptBlocks('[colour=teal]Welcome[/colour] [pause]', [
+    { id: 'topic-a', title: 'Topic A', synopsis: '## Subheading\nA sentence.', bullets: ['Legacy supporting material'] },
+  ]);
+  assert.equal(sections.length, 3);
+  assert.equal(sections[1]!.id, 'topic-a');
+  assert.deepEqual(sections[2], { type: 'paragraph', content: [] });
+  assert.match(JSON.stringify(sections), /"scriptCue"/);
+  assert.match(JSON.stringify(sections), /"textColor":"#3ddbd9"/);
+  assert.match(JSON.stringify(sections), /"Subheading"/);
+  assert.doesNotMatch(JSON.stringify(sections), /Legacy supporting material/);
+  assert.throws(() => podcastScriptBlocks('', [
+    { id: 'same', title: 'A', synopsis: '', bullets: [] }, { id: 'same', title: 'B', synopsis: '', bullets: [] },
+  ]), /duplicated/);
+});
+
 test('script save and job receipt commit together and recover without overwriting later edits', async t => {
   const local = new PGlite();
   const db = new Pool({ connectionString: 'postgresql://isolated.invalid/podcast-script-recovery' });
@@ -29,7 +47,7 @@ test('script save and job receipt commit together and recover without overwritin
     created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW(),linked_items TEXT[] DEFAULT '{}');
     CREATE TABLE agent_jobs(id UUID PRIMARY KEY,specialist TEXT,subject_type TEXT,subject_id TEXT,
       assignment_id UUID,status TEXT,attempts INTEGER,lease_owner UUID,lease_until TIMESTAMPTZ,result JSONB,updated_at TIMESTAMPTZ DEFAULT NOW())`);
-  for (const name of ['064_note_list_metadata', '119_podcast_episodes', '120_podcast_script_intro', '127_podcast_prep_document']) {
+  for (const name of ['064_note_list_metadata', '119_podcast_episodes', '120_podcast_script_intro', '127_podcast_prep_document', '251_podcast_script_document']) {
     await local.exec(await readFile(new URL(`../src/db/migrations/${name}.sql`, import.meta.url), 'utf8'));
   }
   await local.query('INSERT INTO notes(id,content) VALUES($1,$2)', [noteId,
@@ -68,6 +86,67 @@ test('script save and job receipt commit together and recover without overwritin
   await local.query(`UPDATE agent_jobs SET result='{"podcastScriptReceipt":null}'::jsonb WHERE id=$1`, [jobId]);
   await assert.rejects(withAgentAttempt(recoveryAttempt, () => draftScript(db, noteId, { revision: 1 }, recoveryWorker)), /receipt is invalid/);
   assert.equal((await local.query<{ script_intro: string }>('SELECT script_intro FROM podcast_episodes')).rows[0]!.script_intro, 'Later user edit');
+  await local.query('UPDATE podcast_episodes SET script_document_initialized=TRUE WHERE note_id=$1', [noteId]);
+  await assert.rejects(saveScript(db, noteId, { ...input, revision: 3 }), /changed elsewhere/);
+  assert.equal((await local.query<{ script_intro: string }>('SELECT script_intro FROM podcast_episodes')).rows[0]!.script_intro, 'Later user edit');
+});
+
+test('linked script redraft commits its receipt with the note and preserves legacy bullets', async t => {
+  const local = new PGlite();
+  const db = new Pool({ connectionString: 'postgresql://isolated.invalid/podcast-document' });
+  const scriptId = '00000000-0000-0000-0000-000000000004';
+  const owner = '00000000-0000-0000-0000-000000000003';
+  t.after(async () => { cancelNoteIndexing(scriptId); await db.end(); await local.close(); });
+  await local.exec(`CREATE TABLE notes(id UUID PRIMARY KEY,content TEXT,project_id TEXT,status TEXT DEFAULT 'active',
+    revision INT DEFAULT 1,last_history_at TIMESTAMPTZ,created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW(),linked_items TEXT[] DEFAULT '{}');
+    CREATE TABLE note_versions(id UUID PRIMARY KEY DEFAULT gen_random_uuid(),note_id UUID,writing JSONB,
+      fingerprint TEXT,revision INT,writing_updated_at TIMESTAMPTZ,created_at TIMESTAMPTZ DEFAULT NOW(),
+      reason TEXT,restored_from UUID,audit JSONB);
+    CREATE TABLE note_github_publications(note_id UUID,status TEXT,error TEXT,updated_at TIMESTAMPTZ);
+    CREATE TABLE agent_jobs(id UUID PRIMARY KEY,specialist TEXT,subject_type TEXT,subject_id TEXT,
+      assignment_id UUID,status TEXT,attempts INTEGER,lease_owner UUID,lease_until TIMESTAMPTZ,result JSONB,updated_at TIMESTAMPTZ DEFAULT NOW())`);
+  for (const name of ['064_note_list_metadata', '119_podcast_episodes', '120_podcast_script_intro', '127_podcast_prep_document', '251_podcast_script_document']) {
+    await local.exec(await readFile(new URL(`../src/db/migrations/${name}.sql`, import.meta.url), 'utf8'));
+  }
+  const original = JSON.stringify({ title: 'Script', contentType: 'script', contentJson: JSON.stringify([
+    { type: 'paragraph', content: [{ type: 'text', text: 'Original', styles: {} }] },
+  ]) });
+  await local.query('INSERT INTO notes(id,content) VALUES($1,$2),($3,$4)', [noteId,
+    JSON.stringify({ title: 'Episode', contentType: 'podcast-episode', contentJson: '[]' }), scriptId, original]);
+  const legacy = [{ id: 'legacy', title: 'Old', synopsis: 'Old spoken text', bullets: ['Keep this exactly.'] }];
+  await local.query(`UPDATE podcast_episodes SET script_note_id=$2,script_document_initialized=TRUE,script_cards=$3
+    WHERE note_id=$1`, [noteId, scriptId, JSON.stringify(legacy)]);
+  await local.query(`INSERT INTO agent_jobs(id,specialist,subject_type,subject_id,status,attempts,lease_owner,lease_until)
+    VALUES($1,'podcast-script-writer','podcast-episode',$2,'running',1,$3,clock_timestamp()+interval '1 hour')`, [jobId, noteId, owner]);
+  let failReceipt = true;
+  const query = async (sql: string, values?: unknown[]) => {
+    if (failReceipt && sql.includes("'{podcastScriptReceipt}'")) throw new Error('receipt unavailable');
+    if (sql.includes('INSERT INTO ai_authored_content')) return { rows: [], rowCount: 1 };
+    const result = await local.query(sql, values);
+    return { rows: result.rows, rowCount: result.rows.length || result.affectedRows || 0 };
+  };
+  t.mock.method(db, 'query', query);
+  t.mock.method(db, 'connect', async () => ({ query, release() {} }));
+  const signal = new AbortController().signal;
+  const worker = { jobId, attempt: 1, signal, progress: () => {} };
+  const attempt = { ...worker, owner, assignmentId: null };
+  const current = { note_id: noteId, revision: 1, script_note_id: scriptId };
+  const cards = [{ id: 'new-topic', title: 'New topic', synopsis: 'New spoken text.', bullets: [] }];
+  const save = () => withAgentAttempt(attempt, () => saveScriptDocumentDraft(db, current, 'New intro.', cards, worker));
+  await assert.rejects(save(), /receipt unavailable/);
+  assert.equal((await local.query<{ content: string }>('SELECT content FROM notes WHERE id=$1', [scriptId])).rows[0]?.content, original);
+  assert.equal((await local.query<{ revision: number }>('SELECT revision FROM podcast_episodes WHERE note_id=$1', [noteId])).rows[0]?.revision, 1);
+  failReceipt = false;
+  await save();
+  const saved = (await local.query<{ content: string }>('SELECT content FROM notes WHERE id=$1', [scriptId])).rows[0]!.content;
+  assert.match(saved, /New spoken text/);
+  assert.doesNotMatch(saved, /Keep this exactly/);
+  const episode = (await local.query<{ revision: number; script_cards: unknown }>('SELECT revision,script_cards FROM podcast_episodes WHERE note_id=$1', [noteId])).rows[0]!;
+  assert.equal(episode.revision, 2);
+  assert.deepEqual(episode.script_cards, legacy);
+  await assert.rejects(save(), /changed elsewhere/);
+  assert.equal((await local.query<{ content: string }>('SELECT content FROM notes WHERE id=$1', [scriptId])).rows[0]?.content, saved);
 });
 
 test('failed episode binding leaves no note, and retrying a date keeps the original session and edited prep', async t => {
@@ -76,7 +155,7 @@ test('failed episode binding leaves no note, and retrying a date keeps the origi
   t.after(async () => { await db.end(); await local.close(); });
   await local.exec(`CREATE TABLE notes(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), content TEXT, project_id TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW(), linked_items TEXT[] DEFAULT '{}', status TEXT DEFAULT 'active')`);
-  for (const name of ['064_note_list_metadata', '119_podcast_episodes', '120_podcast_script_intro', '127_podcast_prep_document']) {
+  for (const name of ['064_note_list_metadata', '119_podcast_episodes', '120_podcast_script_intro', '127_podcast_prep_document', '251_podcast_script_document']) {
     await local.exec(await readFile(new URL(`../src/db/migrations/${name}.sql`, import.meta.url), 'utf8'));
   }
   const date = '2026-02-03';

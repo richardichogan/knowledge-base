@@ -7,6 +7,7 @@ import { ConflictError, ValidationError } from '../types/errors.js';
 import { spokenScriptText } from '../podcasts/scriptAnnotations.js';
 import { coHostList, ownerHostName } from '../podcasts/podcastHosts.js';
 import { getPodcastCampaign, saveRecordingTeaserCopy, savePodcastImageSpec, replacePodcastYoutubeLink, PODCAST_CAMPAIGN_WRITER_SUBJECT } from '../publishing/podcastCampaignStore.js';
+import { readNoteRecord } from '../services/noteRecords.js';
 
 const MAX_READ_CHARS = 32_000;
 const MAX_CAMPAIGN_READ_CHARS = 128_000;
@@ -69,10 +70,10 @@ export const PODCAST_CHAT_TOOLS: LlmToolDefinition[] = [
   } },
   { type: 'function', function: {
     name: 'read_podcast_script',
-    description: 'Read this Podcast episode’s actual intro and topic cards, stable card IDs, revision, worker status and spoken-duration estimates. Markdown headings (# script title, ## chapter, ### section) are editor-only structural labels, excluded from autocue and spoken-duration estimates; their following spoken text remains included. Cards are paged without truncation; use nextOffset to continue, or cardId to read a specific card. Read before editing; the generic parent note body does not contain this script.',
+    description: 'Read this Podcast episode’s saved script and worker status. Legacy scripts return intro and topic cards with card IDs and duration estimates; use nextOffset or cardId. Linked Script documents return their actual BlockNote JSON in character-offset chunks; concatenate content in order and follow nextOffset. The episode revision guards the read, and noteRevision identifies the linked note version. The parent note body is not the script.',
     parameters: { type: 'object', additionalProperties: false, properties: {
-      offset: { type: 'integer', minimum: 0 },
-      cardId: { type: 'string', description: 'Exact ID from the card overview; omit to read cards in running order.' },
+      offset: { type: 'integer', minimum: 0, description: 'Card offset for legacy scripts; character offset for linked documents.' },
+      cardId: { type: 'string', description: 'Legacy scripts only: exact card ID from the overview.' },
     } },
   } },
   { type: 'function', function: {
@@ -178,6 +179,38 @@ export async function executePodcastTool(db: Pool, name: string, owner: string, 
   }
   const job = jobs.find(item => item.specialist === 'podcast-script-writer' && ['queued', 'running'].includes(item.status));
   if (name === 'read_podcast_script') {
+    if (episode.scriptNoteId) {
+      if (access.excludedIds?.has(episode.scriptNoteId)) throw new ValidationError('The linked script is excluded from this conversation.');
+      if (args['cardId'] !== undefined) throw new ValidationError('Card IDs are not available for a linked Script document.');
+      const offset = args['offset'] ?? 0;
+      if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) throw new ValidationError('Use a valid script offset.');
+      const note = await readNoteRecord(db, episode.scriptNoteId, 'active');
+      if (access.strictProjectId && note.projectId !== access.strictProjectId) throw new ValidationError('The linked script is outside the enforced workstream scope.');
+      let document: unknown;
+      try { document = JSON.parse(note.content); }
+      catch { throw new ValidationError('The linked script could not be read. Its saved content was not changed.'); }
+      if (!document || typeof document !== 'object' || Array.isArray(document)
+        || !('contentType' in document) || document.contentType !== 'script'
+        || !('contentJson' in document) || typeof document.contentJson !== 'string') {
+        throw new ValidationError('The linked script could not be read. Its saved content was not changed.');
+      }
+      const content = document.contentJson;
+      try {
+        if (!Array.isArray(JSON.parse(content))) throw new Error('Expected blocks.');
+      } catch { throw new ValidationError('The linked script content is invalid. Its saved content was not changed.'); }
+      if (offset > content.length) throw new ValidationError('Use a valid script offset.');
+      if (offset > 0 && state?.readRevision !== episode.revision) {
+        throw new ConflictError('The script changed or was not read in this turn. Read it again from the beginning.', 'PODCAST_EPISODE_CONFLICT');
+      }
+      if ((await getEpisode(db, owner)).revision !== episode.revision) throw new ConflictError('The script changed while it was being read.', 'PODCAST_EPISODE_CONFLICT');
+      if (state) { state.readRevision = episode.revision; state.readCardIds.clear(); }
+      const next = Math.min(offset + MAX_READ_CHARS, content.length);
+      return { noteId: owner, scriptNoteId: note.id, revision: episode.revision, noteRevision: note.revision,
+        format: 'blocknote-json', offset, content: content.slice(offset, next), nextOffset: next < content.length ? next : null,
+        totalCharacters: content.length, worker: job ? { id: job.id, status: job.status, progress: job.progress.at(-1) ?? null } : null,
+        stages: { prepSessionId: episode.prepSessionId, transcriptAvailable: !!episode.transcript,
+          showNotesSessionId: episode.showNotesSessionId, showNotesNoteId: episode.showNotesNoteId } };
+    }
     const offset = args['offset'] ?? 0;
     if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset > episode.scriptCards.length) {
       throw new ValidationError('Use a valid script card offset.');
@@ -231,6 +264,7 @@ export async function executePodcastTool(db: Pool, name: string, owner: string, 
     };
   }
   if (name !== 'update_podcast_script') throw new ValidationError('Unknown Podcast script operation.');
+  if (episode.scriptNoteId) throw new ConflictError('This episode uses a linked Script document; the legacy script fields were not changed.', 'PODCAST_SCRIPT_DOCUMENT');
   if (!state || state.readRevision !== episode.revision || args['expectedRevision'] !== episode.revision) {
     throw new ConflictError('Read the current episode script before editing it. Your saved script is unchanged.', 'PODCAST_EPISODE_CONFLICT');
   }

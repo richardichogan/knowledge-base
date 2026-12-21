@@ -23,6 +23,7 @@ export const NoteEditorHost: React.FC<{ enabled: boolean; loading: boolean; chil
   }, []);
   const chrome = binding?.chrome;
   const pending = enabled && (loading || !binding?.active || chrome?.loading === true);
+  const showLoading = enabled && (loading || (binding?.active === true && chrome?.loading === true));
   const actions = chrome && <fieldset className="notes-editor-lock" disabled={pending} aria-label="Document actions">
     {chrome.actions}
   </fieldset>;
@@ -34,9 +35,9 @@ export const NoteEditorHost: React.FC<{ enabled: boolean; loading: boolean; chil
           {chrome?.header}
           {chrome?.viewToggle}
         </fieldset>}
-        <div className="notes-editor-host__document" aria-busy={pending}>
+        <div className="notes-editor-host__document" aria-busy={showLoading}>
           {children}
-          {pending && <div className="notes-editor-host__loading" role="status" aria-label="Loading note">
+          {showLoading && <div className="notes-editor-host__loading" role="status" aria-label="Loading note">
             <AthenaRibbon size={88} mood="thinking" label="Loading note" />
             <span>Loading note...</span>
           </div>}

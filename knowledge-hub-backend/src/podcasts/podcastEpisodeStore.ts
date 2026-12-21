@@ -11,8 +11,10 @@ import { findBlogTropes } from '../ai/styleCheck.js';
 import { textToBlocks } from '../ai/markdownToNoteBlocks.js';
 import { createStructuredDraft } from '../agents/workforce/contentDraft.js';
 import { promptGuidance } from '../ai/operationalGuidance.js';
-import { createNoteRecord } from '../services/noteRecords.js';
+import { createNoteRecord, insertNoteRecord } from '../services/noteRecords.js';
 import { scheduleNoteIndexing } from '../services/noteIndexing.js';
+import { scheduleGitHubPublish } from '../services/noteGitHubService.js';
+import { recordAiAuthoredNote } from '../ai/aiLedger.js';
 import { blockContentSpans, parseNoteContent } from '../utils/noteContent.js';
 import { writeNoteInTransaction } from '../services/noteVersionService.js';
 import { renderNoteAsText } from '../services/noteTextService.js';
@@ -24,6 +26,7 @@ import { scrubExcludedHistory } from '../services/knowledge/historyScrub.js';
 import { coHostList, ownerHostName } from './podcastHosts.js';
 import { readScriptReceipt, saveScriptReceipt } from './podcastScriptReceipt.js';
 import { requiredPodcastGuidance } from './podcastGuidance.js';
+import { podcastScriptBlocks } from './podcastScriptDocument.js';
 
 export const SHOW_NAME = 'Cloudy with a Chance of Insights';
 const MAX_CARDS = 30;
@@ -52,6 +55,7 @@ export interface ScriptCard { id: string; title: string; synopsis: string; bulle
 export interface PodcastEpisode {
   noteId: string; title: string; episodeNumber: number | null; recordingDate: string | null;
   prepSessionId: string | null; prepHasContent: boolean; scriptIntro: string; scriptCards: ScriptCard[];
+  scriptNoteId: string | null;
   transcript: string | null; transcriptFilename: string | null; transcriptUploadedAt: string | null;
   showNotesSessionId: string | null; showNotesNoteId: string | null; revision: number;
 }
@@ -59,11 +63,11 @@ interface Row {
   note_id: string; content: string; project_id: string | null; episode_number: number | null; recording_date: string | null;
   prep_session_id: string | null; script_intro: string; script_cards: unknown; script_note_id: string | null; transcript: string | null;
   transcript_filename: string | null; transcript_uploaded_at: Date | null; show_notes_session_id: string | null;
-  show_notes_note_id: string | null; revision: number; prep_document_initialized?: boolean;
+  show_notes_note_id: string | null; revision: number; prep_document_initialized?: boolean; script_document_initialized?: boolean;
 }
 const SELECT = `SELECT e.note_id::text, n.content, n.project_id, e.episode_number, to_char(e.recording_date,'YYYY-MM-DD') AS recording_date,
   e.prep_session_id::text, e.script_intro, e.script_cards, e.script_note_id::text, e.transcript, e.transcript_filename, e.transcript_uploaded_at,
-  e.show_notes_session_id::text, e.show_notes_note_id::text, e.revision,e.prep_document_initialized
+  e.show_notes_session_id::text, e.show_notes_note_id::text, e.revision,e.prep_document_initialized,e.script_document_initialized
   FROM podcast_episodes e JOIN notes n ON n.id=e.note_id AND n.status='active'`;
 
 const text = (value: unknown, field: string, max: number): string => {
@@ -95,6 +99,7 @@ const view = (r: Row): PodcastEpisode => ({
   prepSessionId: r.prep_session_id, prepHasContent: parseNoteContent(r.content).blocks.some(block =>
     blockContentSpans(block).some(span => span.text?.trim()) || !!block.children?.length),
   scriptIntro: r.script_intro, scriptCards: storedCards(r.script_cards),
+  scriptNoteId: r.script_document_initialized ? r.script_note_id : null,
   transcript: r.transcript, transcriptFilename: r.transcript_filename, transcriptUploadedAt: r.transcript_uploaded_at?.toISOString() ?? null,
   showNotesSessionId: r.show_notes_session_id, showNotesNoteId: r.show_notes_note_id, revision: r.revision,
 });
@@ -197,6 +202,43 @@ export async function ensurePrepDocument(db: Pool, noteId: string): Promise<void
   });
 }
 
+/** Attach a Script document once without replacing either legacy data or an older linked note. */
+export async function ensureScriptDocument(db: Pool, noteId: string): Promise<string> {
+  return transactionWithEffects(db, async pending => {
+    const result = await pending.client.query<{
+      script_note_id: string | null; script_document_initialized: boolean; script_intro: string; script_cards: unknown;
+      content: string; project_id: string | null;
+    }>(`SELECT e.script_note_id::text,e.script_document_initialized,e.script_intro,e.script_cards,n.content,n.project_id
+      FROM podcast_episodes e JOIN notes n ON n.id=e.note_id AND n.status='active'
+      WHERE e.note_id=$1 FOR UPDATE OF e`, [noteId]);
+    const episode = result.rows[0];
+    if (!episode) throw new NotFoundError('Podcast episode not found');
+    if (episode.script_document_initialized) {
+      if (!episode.script_note_id) throw new ConflictError('The linked podcast script is missing. The episode was not changed.', 'PODCAST_SCRIPT_MISSING');
+      const saved = await pending.client.query<{ content: string }>("SELECT content FROM notes WHERE id=$1 AND status='active'", [episode.script_note_id]);
+      if (!saved.rows[0] || parseNoteContent(saved.rows[0].content).contentType !== 'script') {
+        throw new ConflictError('The linked podcast script is unavailable. The episode was not changed.', 'PODCAST_SCRIPT_MISSING');
+      }
+      return episode.script_note_id;
+    }
+    if (episode.script_note_id) {
+      throw new ConflictError('This episode already has an older linked script. Both copies were preserved; reconcile them before migrating.', 'PODCAST_SCRIPT_RECONCILIATION');
+    }
+    const blocks = podcastScriptBlocks(episode.script_intro, parseCards(episode.script_cards));
+    // Automatic mention conversion would discard emphasis on matching legacy text.
+    const { note } = await insertNoteRecord(db, {
+      content: JSON.stringify({ title: `${noteTitle(episode.content)}: Script`, contentType: 'script',
+        contentJson: JSON.stringify(blocks), automaticNamedLinks: true, namedLinkVersion: 1 }),
+      ...(episode.project_id ? { projectId: episode.project_id } : {}),
+    }, { pending, linkNames: false });
+    const updated = await pending.client.query(`UPDATE podcast_episodes SET script_note_id=$2,script_document_initialized=TRUE,
+      revision=revision+1,updated_at=NOW() WHERE note_id=$1 AND script_note_id IS NULL AND NOT script_document_initialized`,
+    [noteId, note.id]);
+    if (updated.rowCount !== 1) throw conflict();
+    return note.id;
+  });
+}
+
 function requireRevision(current: Row, revision: unknown): void {
   if (revision !== current.revision) throw conflict();
 }
@@ -249,6 +291,46 @@ interface ScriptWorker {
   jobId: string; attempt: number; signal: AbortSignal; progress: (message: string) => void;
 }
 
+/** Replace an explicitly redrafted linked script and record its worker receipt atomically. */
+export async function saveScriptDocumentDraft(
+  db: Pool, current: Pick<Row, 'note_id' | 'revision' | 'script_note_id'>, intro: string, cards: ScriptCard[], worker?: ScriptWorker,
+): Promise<PodcastEpisode> {
+  const scriptId = current.script_note_id;
+  if (!scriptId) throw new ConflictError('The linked podcast script is missing. The episode was not changed.', 'PODCAST_SCRIPT_MISSING');
+  const blocks = podcastScriptBlocks(intro, cards);
+  worker?.signal.throwIfAborted();
+  await transactionWithEffects(db, async ({ client, afterCommit }) => {
+    await lockAgentAttempt(client);
+    // Note writes lock the note before the episode revision trigger locks its parent.
+    const note = (await client.query<{ content: string; revision: number }>(
+      "SELECT content,revision FROM notes WHERE id=$1 AND status='active' FOR UPDATE", [scriptId])).rows[0];
+    if (!note || parseNoteContent(note.content).contentType !== 'script') {
+      throw new ConflictError('The linked podcast script is unavailable. The episode was not changed.', 'PODCAST_SCRIPT_MISSING');
+    }
+    const episode = (await client.query<{ revision: number; script_note_id: string | null; script_document_initialized: boolean }>(
+      'SELECT revision,script_note_id::text,script_document_initialized FROM podcast_episodes WHERE note_id=$1 FOR UPDATE', [current.note_id])).rows[0];
+    if (!episode || episode.revision !== current.revision || !episode.script_document_initialized || episode.script_note_id !== scriptId) throw conflict();
+    const wrapper: unknown = JSON.parse(note.content);
+    if (!wrapper || typeof wrapper !== 'object' || Array.isArray(wrapper)) throw conflict();
+    const saved = await writeNoteInTransaction(client, scriptId, {
+      content: JSON.stringify({ ...wrapper, contentJson: JSON.stringify(blocks) }),
+      expectedRevision: note.revision, protectBefore: true,
+    });
+    const revised = (await client.query<{ revision: number }>('SELECT revision FROM podcast_episodes WHERE note_id=$1', [current.note_id])).rows[0];
+    if (revised?.revision !== current.revision + 1) throw conflict();
+    if (worker) await saveScriptReceipt(client, worker,
+      { episodeId: current.note_id, expectedRevision: current.revision, savedRevision: revised.revision });
+    await lockAgentAttempt(client);
+    worker?.signal.throwIfAborted();
+    afterCommit.push(() => {
+      scheduleNoteIndexing(db, saved.note);
+      recordAiAuthoredNote(db, scriptId, saved.note.content);
+      if (saved.publish) scheduleGitHubPublish(db, scriptId);
+    });
+  });
+  return getEpisode(db, current.note_id);
+}
+
 export async function saveScript(db: Pool, noteId: string, input: Record<string, unknown>, worker?: ScriptWorker): Promise<PodcastEpisode> {
   const current = await row(db, noteId);
   requireRevision(current, input['revision']);
@@ -268,7 +350,7 @@ export async function saveScript(db: Pool, noteId: string, input: Record<string,
   await transaction(db, async client => {
     await lockAgentAttempt(client);
     const updated = await client.query(`UPDATE podcast_episodes SET script_intro=$3,script_cards=$4,script_note_id=NULL,revision=revision+1,updated_at=NOW()
-      WHERE note_id=$1 AND revision=$2
+      WHERE note_id=$1 AND revision=$2 AND NOT script_document_initialized
       AND ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM agent_jobs WHERE id=$5 AND status='running' AND attempts=$6 AND lease_until>clock_timestamp()))`,
     [noteId, current.revision, intro, JSON.stringify(cards), worker?.jobId ?? null, worker?.attempt ?? null]);
     if (!updated.rowCount) throw conflict();
@@ -285,9 +367,9 @@ export async function saveScript(db: Pool, noteId: string, input: Record<string,
   return getEpisode(db, noteId);
 }
 
-async function draftContract(db: Pool, owner = ownerHostName(), coHosts = coHostList('or')): Promise<string> {
+async function draftContract(db: Pool, document: boolean, owner = ownerHostName(), coHosts = coHostList('or')): Promise<string> {
   const vars = { owner, coHosts, showName: SHOW_NAME };
-  return requiredPodcastGuidance(db, 'podcast-script-draft-contract', { ...vars,
+  return requiredPodcastGuidance(db, document ? 'podcast-document-draft-contract' : 'podcast-script-draft-contract', { ...vars,
     briefPrecedence: await promptGuidance('podcast-script-brief-precedence', vars, db),
     cohostScope: await promptGuidance('podcast-script-cohost-scope', vars, db),
     cardSelection: await promptGuidance('podcast-script-card-selection', vars, db),
@@ -295,12 +377,21 @@ async function draftContract(db: Pool, owner = ownerHostName(), coHosts = coHost
     language: await promptGuidance('podcast-script-language', vars, db),
   });
 }
-const draftInstructions = async (db: Pool): Promise<string> =>
-  [await promptGuidance('podcast-script-drafting', {}, db), await draftContract(db)].filter(Boolean).join('\n');
+const draftInstructions = async (db: Pool, document: boolean): Promise<string> =>
+  [await promptGuidance(document ? 'podcast-document-drafting' : 'podcast-script-drafting', {}, db),
+    await draftContract(db, document)].filter(Boolean).join('\n');
 const draftSchema: LlmJsonSchema = { name: 'podcast_script', schema: {
   type: 'object', additionalProperties: false, required: ['intro', 'cards'],
   properties: { intro: { type: 'string' }, cards: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['title', 'synopsis', 'bullets'],
     properties: { title: { type: 'string' }, synopsis: { type: 'string' }, bullets: { type: 'array', items: { type: 'string' } } } } } },
+} };
+
+const documentDraftSchema: LlmJsonSchema = { name: 'podcast_script_document', schema: {
+  type: 'object', additionalProperties: false, required: ['intro', 'cards'],
+  properties: { intro: { type: 'string' }, cards: { type: 'array', items: {
+    type: 'object', additionalProperties: false, required: ['title', 'synopsis'],
+    properties: { title: { type: 'string' }, synopsis: { type: 'string' } },
+  } } },
 } };
 
 const synopsisRevisionSchema: LlmJsonSchema = { name: 'podcast_synopsis_revision', schema: {
@@ -381,13 +472,14 @@ export async function draftScript(db: Pool, noteId: string, input: Record<string
   }
   const requestBrief = parseScriptBrief(input['instruction']);
   worker?.progress('Writing the intro and topic mini-scripts');
-  const output = await createStructuredDraft({ formats: ['podcast'], requirements: await draftInstructions(db),
+  const document = current.script_document_initialized === true;
+  const output = await createStructuredDraft({ formats: ['podcast'], requirements: await draftInstructions(db, document),
     evidence: { episode: noteTitle(current.content), conversation, prepDocument, ...(requestBrief ? { requestBrief } : {}) },
-    tokens: DRAFT_TOKENS, schema: draftSchema, retryOutputLimit: true, signal: worker?.signal });
+    tokens: DRAFT_TOKENS, schema: document ? documentDraftSchema : draftSchema, retryOutputLimit: true, signal: worker?.signal });
   const drafted: unknown[] = Array.isArray(output['cards']) ? output['cards'] as unknown[] : [];
   const cards = parseCards(drafted.slice(0, MAX_CARDS).map((card: unknown) => {
     const c = (card && typeof card === 'object' ? card : {}) as Record<string, unknown>;
-    const bullets: unknown[] = Array.isArray(c['bullets']) ? c['bullets'] as unknown[] : [];
+    const bullets: unknown[] = !document && Array.isArray(c['bullets']) ? c['bullets'] as unknown[] : [];
     return {
       title: String(c['title'] ?? '').slice(0, MAX_CARD_TITLE), synopsis: String(c['synopsis'] ?? '').slice(0, MAX_SYNOPSIS),
       bullets: bullets.slice(0, MAX_BULLETS).map(b => String(b).slice(0, MAX_BULLET)),
@@ -399,7 +491,10 @@ export async function draftScript(db: Pool, noteId: string, input: Record<string
   const refined = await refineSynopses(db, cards, worker?.signal);
   worker?.signal.throwIfAborted();
   worker?.progress('Saving the script if the episode is unchanged');
-  return { episode: await saveScript(db, noteId, { revision: current.revision, intro: String(output['intro'] ?? '').slice(0, MAX_INTRO), cards: refined }, worker),
+  const intro = String(output['intro'] ?? '').slice(0, MAX_INTRO);
+  return { episode: current.script_document_initialized
+    ? await saveScriptDocumentDraft(db, current, intro, refined, worker)
+    : await saveScript(db, noteId, { revision: current.revision, intro, cards: refined }, worker),
     recoveredChanged: false };
 }
 

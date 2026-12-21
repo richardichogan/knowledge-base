@@ -11,6 +11,7 @@ export interface PodcastEpisode {
   prepHasContent: boolean;
   scriptIntro: string;
   scriptCards: ScriptCard[];
+  scriptNoteId: string | null;
   transcript: string | null;
   transcriptFilename: string | null;
   transcriptUploadedAt: string | null;
@@ -29,7 +30,7 @@ export function episodeUrl(noteId: string, tab: PodcastEpisodeTab = 'prep'): str
 
 /** Presentation-only text with compact numbered headings; saved topic titles stay unchanged. */
 export function episodeScriptText(intro: string, cards: ScriptCard[]): string {
-  return [scriptSentenceLines(scriptReadingText(intro)), ...cards.map((card, index) => [`Topic ${index + 1}`, scriptSentenceLines(scriptReadingText(card.synopsis)),
-    card.bullets.map(item => scriptReadingText(item).trim()).filter(Boolean).map(item => `• ${scriptSentenceLines(item)}`).join('\n\n')].filter(Boolean).join('\n\n'))]
+  return [scriptSentenceLines(scriptReadingText(intro)), ...cards.map((card, index) => [`Topic ${index + 1}`, scriptSentenceLines(scriptReadingText(card.synopsis))]
+    .filter(Boolean).join('\n\n'))]
     .filter(Boolean).join('\n\n');
 }

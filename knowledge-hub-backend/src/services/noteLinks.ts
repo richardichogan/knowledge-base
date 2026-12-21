@@ -4,6 +4,7 @@ import { NotFoundError, ValidationError } from '../types/errors.js';
 import { parseNoteContent } from '../utils/noteContent.js';
 import { parseWriting } from '../utils/noteWriting.js';
 import { meetingRoster } from './meetingRoster.js';
+import { ownerProfile } from '../config/ownerProfile.js';
 
 export const LINK_TYPES = ['note', 'spark', 'diagram', 'project', 'task', 'usecase', 'article', 'person', 'company'] as const;
 export type LinkType = typeof LINK_TYPES[number];
@@ -196,6 +197,26 @@ export async function linkNamedReferences(db: Pick<Pool, 'query'>, content: stri
   if (!Array.isArray(blocks)) throw new ValidationError('Named-reference linking requires valid note blocks.');
   const writing = plainMentionText(blocks).join('\n');
   const targets = await namedTargets(db, writing, exclude);
+  if (writingContent.contentType === 'meeting') {
+    for (const target of targets) {
+      if (target.type === 'person' && !/\s/.test(target.title)) target.requiresClarification = true;
+    }
+  }
+  const owner = ownerProfile();
+  const first = owner.firstName || owner.name.trim().split(/\s+/)[0] || '';
+  if (writingContent.contentType !== 'meeting' && owner.name.trim() && first
+    && isDistinctiveLinkTitle(first, true) && namePattern(first).test(writing)
+    && !targets.some(target => target.type !== 'person' && target.title.toLowerCase() === first.toLowerCase())) {
+    const matches = await db.query<{ id: string }>(
+      'SELECT id::text FROM people WHERE lower(trim(name))=lower(trim($1)) LIMIT 2', [owner.name]);
+    for (let i = targets.length - 1; i >= 0; i--) {
+      if (targets[i]?.type === 'person' && targets[i]?.title.toLowerCase() === first.toLowerCase()) targets.splice(i, 1);
+    }
+    if (matches.rows.length === 1) {
+      const ownerId = matches.rows[0]!.id;
+      targets.push({ type: 'person', id: ownerId, title: first, href: linkHref('person', ownerId) });
+    } else targets.push({ type: 'person', id: '', title: first, href: '', requiresClarification: true });
+  }
   const attendees = (await meetingRoster(db, writingContent.contentType, blocks))?.attendees ?? [];
   // A Teams display name belongs to this meeting only. Never auto-link a bare first name as an alias.
   for (const attendee of attendees) {
@@ -317,7 +338,7 @@ export async function noteBacklinks(db: Pool, id: string, offset: number): Promi
   return { items: result.rows.slice(0, BACKLINK_PAGE_SIZE).map(row => ({ type: 'note', ...row, href: linkHref('note', row.id) })), hasMore: result.rows.length > BACKLINK_PAGE_SIZE };
 }
 
-/** Resolve ID references before exports/indexing; never trust a persisted display title. */
+/** Resolve ID references before exports/indexing, preserving the author's person-name wording. */
 export async function resolveNoteLinks(db: Pool, content: string, literalWriting = false, excludedIds?: ReadonlySet<string>): Promise<unknown[]> {
   const { blocks } = parseNoteContent(content);
   return resolveBlockLinks(db, blocks, literalWriting ? 'literal' : 'export', excludedIds);
@@ -347,9 +368,11 @@ export async function resolveBlockLinks(db: Pool, blocks: unknown[], mode: 'lite
       const key = `${type}:${id}`;
       if (!refs.has(key)) refs.set(key, findLinkTargets(db, '', type as LinkType, id).then(targets => targets[0]));
       const target = await refs.get(key);
-      if (mode === 'review') return { ...item, props: { ...props, originalText: target?.title ?? props?.['originalText'] ?? `Unavailable ${type}` } };
-      return target ? { type: 'link', href: target.href, content: [{ type: 'text', text: target.title, styles: {} }] }
-        : { type: 'text', text: `Unavailable ${type}`, styles: {} };
+      const original = type === 'person' && typeof props?.['originalText'] === 'string' && props.originalText
+        ? props.originalText : undefined;
+      if (mode === 'review') return { ...item, props: { ...props, originalText: original ?? target?.title ?? props?.['originalText'] ?? `Unavailable ${type}` } };
+      return target ? { type: 'link', href: target.href, content: [{ type: 'text', text: original ?? target.title, styles: {} }] }
+        : { type: 'text', text: original ?? `Unavailable ${type}`, styles: {} };
     }
     const entries = await Promise.all(Object.entries(item).map(async ([key, child]): Promise<[string, unknown]> => [key, await walk(child)]));
     const resolved: Record<string, unknown> = Object.fromEntries(entries);
@@ -393,6 +416,9 @@ export async function resolveMentionLabels(
   }));
   return mention => {
     const ref = readRef(mention);
+    if (ref?.type === 'person' && labels.has(`${ref.type}:${ref.id}`) && mention && typeof mention === 'object' && 'props' in mention
+      && mention.props && typeof mention.props === 'object' && 'originalText' in mention.props
+      && typeof mention.props.originalText === 'string' && mention.props.originalText) return mention.props.originalText;
     return ref ? labels.get(`${ref.type}:${ref.id}`) : undefined;
   };
 }

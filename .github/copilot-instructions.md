@@ -75,6 +75,8 @@ Path-specific rules live in `.github/instructions/*.instructions.md` (each scope
 
 ## Code Changes
 
+- **Reuse existing controls and editors whenever they already serve the need.** Do not create a separate control without a good reason; explain the reason and obtain the user's approval before diverging.
+- **Every long-running job must have a background task visible in the notifications panel**, including Podcast Prep. Show its running, completed and failed states so the user can see what is happening without remaining on the originating screen.
 - Design a testable proof for every behaviour change: specify the input, the observable result and what must remain unchanged on failure. For a regression, capture the failing case. Distinguish proofs written from proofs actually run; the test-execution rules above still apply.
 - Follow the user's specification, including data source and workflow, without substituting a different implementation. Athena content in local development uses the production database: real drafts and approvals must work against shared production data, not an isolated snapshot or synthetic preview. Keep local automatic delivery disabled; do not disable requested editing or scheduling just because the application is running in development.
 - Development against production data uses the same real Microsoft sign-in and owner identity as production, never `dev-user` or an auth bypass. Preserve production behaviour except for the explicitly requested feature; keep automatic local scheduling/delivery disabled.

@@ -3,7 +3,7 @@ import { getDb } from '../db/db.js';
 import { ConflictError, ValidationError } from '../types/errors.js';
 import { handOff } from '../agents/index.js';
 import { requiredText } from '../designs/designStore.js';
-import { ensurePrepDocument, episodeForRecording, getEpisode, saveScript, saveShowNotes, saveTranscript, startShowNotes } from '../podcasts/podcastEpisodeStore.js';
+import { ensurePrepDocument, ensureScriptDocument, episodeForRecording, getEpisode, saveScript, saveShowNotes, saveTranscript, startShowNotes } from '../podcasts/podcastEpisodeStore.js';
 import { getPodcastCampaign } from '../publishing/podcastCampaignStore.js';
 
 export const podcastEpisodesRouter = Router();
@@ -25,6 +25,10 @@ podcastEpisodesRouter.get('/recording/:date', wrap(async req => {
 podcastEpisodesRouter.get('/:id', wrap(req => getEpisode(getDb(), id(req))));
 podcastEpisodesRouter.post('/:id/prep/document', wrap(async req => {
   await ensurePrepDocument(getDb(), id(req));
+  return getEpisode(getDb(), id(req));
+}));
+podcastEpisodesRouter.post('/:id/script/document', wrap(async req => {
+  await ensureScriptDocument(getDb(), id(req));
   return getEpisode(getDb(), id(req));
 }));
 podcastEpisodesRouter.put('/:id/script', wrap(req => saveScript(getDb(), id(req), body(req))));

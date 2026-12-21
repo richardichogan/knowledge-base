@@ -742,8 +742,7 @@ test('podcast Elgato export separates sentences without altering stored cards or
     bullets: ['First feature. Its constraint.', 'A possible enterprise use.'] }];
   const original = JSON.stringify(cards);
   assert.equal(episodeScriptText('Welcome. Recorded as live.', cards),
-    'Welcome.\n\nRecorded as live.\n\nTopic 1\n\nStart here.\n\nThen explain the impact.\n\nThis part is optional.'
-    + '\n\n• First feature.\n\nIts constraint.\n\n• A possible enterprise use.');
+    'Welcome.\n\nRecorded as live.\n\nTopic 1\n\nStart here.\n\nThen explain the impact.\n\nThis part is optional.');
   assert.equal(JSON.stringify(cards), original);
 });
 
@@ -754,7 +753,7 @@ test('podcast presentation numbers topics in current order without including ful
     { id: 'untitled', title: '', synopsis: 'Untitled topic script.', bullets: [] },
   ];
   assert.equal(episodeScriptText('', cards),
-    'Topic 1\n\nSecond topic script.\n\nTopic 2\n\nFirst topic script.\n\n• Key point.\n\nTopic 3\n\nUntitled topic script.');
+    'Topic 1\n\nSecond topic script.\n\nTopic 2\n\nFirst topic script.\n\nTopic 3\n\nUntitled topic script.');
   assert.equal(episodeScriptText('Intro only.', []), 'Intro only.');
 });
 
@@ -872,7 +871,7 @@ test('podcast headings are editor-only even with sentence punctuation, colour sp
     id: 'one', title: 'Saved card title', synopsis: '## Section. Editor only.\n\nActual story.',
     bullets: ['### Supporting label\n\nSpoken supporting point.', '## No spoken material'],
   }]);
-  assert.equal(episode, 'Welcome.\n\nTopic 1\n\nActual story.\n\n• Spoken supporting point.');
+  assert.equal(episode, 'Welcome.\n\nTopic 1\n\nActual story.');
 });
 
 test('standalone native script emphasis and atomic cues use the existing Elgato run protocol', () => {

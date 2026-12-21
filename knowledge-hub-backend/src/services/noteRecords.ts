@@ -160,7 +160,9 @@ export async function createNoteRecord(
 /** Stable IDs make retries reads of the winning note, not fresh edits or new authorship. */
 export async function insertNoteRecord(
   db: Pool, input: Partial<CreateNoteInput>,
-  { stableId, pending, agent }: { stableId?: string | undefined; pending?: PendingWrite | undefined; agent?: string },
+  { stableId, pending, agent, linkNames = true }: {
+    stableId?: string | undefined; pending?: PendingWrite | undefined; agent?: string; linkNames?: boolean;
+  },
 ): Promise<{ note: Note; created: boolean }> {
   if (typeof input.content !== 'string' || input.content.trim() === '') {
     throw new ValidationError('content is required', { content: 'must be a non-empty string' });
@@ -171,7 +173,7 @@ export async function insertNoteRecord(
       ? input.projectId.trim()
       : null;
   const writer = pending?.client ?? db;
-  const content = await linkNamedReferences(writer, input.content.trim(), stableId);
+  const content = linkNames ? await linkNamedReferences(writer, input.content.trim(), stableId) : input.content.trim();
 
   const result = await writer.query<NoteRow>(
     stableId ? `INSERT INTO notes (content, project_id, id)

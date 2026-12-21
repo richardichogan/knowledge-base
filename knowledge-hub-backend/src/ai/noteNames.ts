@@ -10,6 +10,7 @@ import { ConflictError, NotFoundError, ValidationError } from '../types/errors.j
 import type { Note } from '../types/index.js';
 import { effectiveOperationalGuidance } from './operationalGuidance.js';
 import { getFoundryClient } from './foundryClient.js';
+import { ownerProfile } from '../config/ownerProfile.js';
 
 export interface NoteName { type: 'person' | 'company'; name: string }
 type MatchKind = 'display-name' | 'first-name' | 'surname' | 'spelling';
@@ -116,21 +117,40 @@ function personMatch(key: string, label: string): MatchKind | undefined {
 }
 
 /** Only resolve grounded person mentions, never arbitrary words in the editor or organisation names. */
-export async function resolveNoteNameTargets(db: Pick<Pool, 'query'>, id: string, names: NoteName[], roster?: MeetingRoster): Promise<NameTarget[]> {
+export async function resolveNoteNameTargets(
+  db: Pick<Pool, 'query'>, id: string, names: NoteName[], roster?: MeetingRoster, ownerDefault = true,
+): Promise<NameTarget[]> {
   const exact = await exactNamedTargets(db, id, names.map(item => item.name));
+  if (!ownerDefault) {
+    for (const target of exact) {
+      if (target.type === 'person' && !/\s/.test(target.title)) target.requiresClarification = true;
+    }
+  }
+  const owner = ownerProfile();
+  const ownerFirst = ownerDefault && !roster && owner.name.trim() ? foldName(owner.firstName || owner.name.trim().split(/\s+/)[0]!) : '';
   const aliases = new Set(roster?.attendees.filter(attendee => attendee.via !== 'name'
     && attendee.contacts.some(person => foldName(person.name) !== foldName(attendee.name))).map(attendee => foldName(attendee.name)));
   const known = new Set(exact.map(target => target.title.toLowerCase()));
-  const unresolved = names.filter(item => item.type === 'person' && (!known.has(item.name.toLowerCase()) || aliases.has(foldName(item.name)))
+  const unresolved = names.filter(item => item.type === 'person' && (!known.has(item.name.toLowerCase()) || aliases.has(foldName(item.name))
+    || Boolean(ownerFirst && foldName(item.name) === ownerFirst))
     && (roster || /^[\p{L}\p{M}'’-]+$/u.test(item.name)));
   if (!unresolved.length) return exact;
 
   const people = roster?.people ?? (await db.query<{ id: string; name: string }>(
     'SELECT id::text, name FROM people ORDER BY lower(name), id')).rows;
   const resolving = new Set(unresolved.map(item => item.name.toLowerCase()));
-  const targets: NameTarget[] = exact.filter(target => !resolving.has(target.title.toLowerCase()));
+  const targets: NameTarget[] = exact.filter(target => target.type !== 'person' || !resolving.has(target.title.toLowerCase()));
   for (const { name } of unresolved) {
     const key = foldName(name);
+    if (ownerFirst && key === ownerFirst) {
+      const ownerMatches = people.filter(person => foldName(person.name) === foldName(owner.name));
+      if (ownerMatches.length === 1) {
+        const person = ownerMatches[0]!;
+        targets.push({ type: 'person', id: person.id, title: person.name, href: linkHref('person', person.id),
+          matchedName: name, matchKind: 'first-name' });
+      }
+      continue;
+    }
     const matches = new Map<string, NameTarget>();
     let best = 0;
     const consider = (person: { id: string; name: string }, label: string, attendeeMatch?: Attendee['via']): void => {
@@ -151,7 +171,8 @@ export async function resolveNoteNameTargets(db: Pick<Pool, 'query'>, id: string
       }
     }
     for (const match of matches.values()) {
-      targets.push({ ...match, requiresClarification: matches.size > 1 || match.matchKind === 'spelling' });
+      targets.push({ ...match, requiresClarification: matches.size > 1 || match.matchKind === 'spelling'
+        || (match.matchKind !== 'display-name' && !match.attendeeMatch) });
     }
   }
   return targets;
@@ -199,7 +220,7 @@ export async function noteNames(db: Pool, id: string, mode: 'read' | 'ensure' | 
   view.status = row.status;
   if (row.status !== 'done') return view;
   const visible = row.candidates.filter(candidate => !row.dismissed.includes(candidate.name.toLowerCase()));
-  const existing = await resolveNoteNameTargets(db, id, visible, roster);
+  const existing = await resolveNoteNameTargets(db, id, visible, roster, writing.contentType !== 'meeting');
   const known = new Set(existing.map(target => (target.matchedName ?? target.title).toLowerCase()));
   view.candidates = visible.filter(candidate => !known.has(candidate.name.toLowerCase()));
   view.existing = existing;
@@ -236,7 +257,7 @@ export async function decideNoteName(db: Pool, id: string, input: Record<string,
       return null;
     }
     const roster = await meetingRoster(client, wrapper.contentType, blocks);
-    const existing = await resolveNoteNameTargets(client, id, [{ type, name }], roster);
+    const existing = await resolveNoteNameTargets(client, id, [{ type, name }], roster, wrapper.contentType !== 'meeting');
     let record: { id: string };
     if (action === 'link') {
       const selected = existing.find(target => target.type === 'person' && target.matchedName === name && target.id === targetId);

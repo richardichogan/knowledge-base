@@ -43,6 +43,7 @@ function fixture(t: TestContext) {
   const settings = new Map(guidance);
   const script = {
     revision: 1, intro: 'Welcome to the podcast.', activeWorker: false, writes: 0,
+    linkedContent: null as string | null,
     cards: [
       { id: 'github', title: 'GitHub story', synopsis: 'An agent can support a delivery team.', bullets: ['Check permissions.'] },
       { id: 'azure', title: 'Azure story', synopsis: 'A team can evaluate the deployment limits.', bullets: ['Check availability.'] },
@@ -58,7 +59,8 @@ function fixture(t: TestContext) {
     if (sql.includes('FROM podcast_episodes e JOIN notes')) return { rows: [{
       note_id: owner, content: JSON.stringify({ title: 'Episode 46', contentType: 'podcast-episode' }), project_id: null,
       episode_number: 46, recording_date: null, prep_session_id: null, script_intro: script.intro,
-      script_cards: structuredClone(script.cards), script_note_id: null, transcript: null, transcript_filename: null,
+      script_cards: structuredClone(script.cards), script_note_id: script.linkedContent === null ? null : 'linked-script',
+      script_document_initialized: script.linkedContent !== null, transcript: null, transcript_filename: null,
       transcript_uploaded_at: null, show_notes_session_id: null, show_notes_note_id: null, revision: script.revision,
     }], rowCount: 1 };
     if (sql.includes('FROM agent_jobs') && !sql.startsWith('UPDATE podcast_episodes')) return { rows: script.activeWorker ? [{
@@ -67,6 +69,11 @@ function fixture(t: TestContext) {
       result: null, error: null, depends_on: null, is_step: false, conversation_id: null, requested_by: 'app',
       acknowledged_at: null, created_at: new Date(), started_at: new Date(), finished_at: null,
     }] : [], rowCount: script.activeWorker ? 1 : 0 };
+    if (sql.includes('FROM notes n') && sql.includes('LEFT JOIN note_tags')) return { rows: [{
+      id: 'linked-script', content: JSON.stringify({ title: 'Script', contentType: 'script', contentJson: script.linkedContent }),
+      created_at: '', updated_at: '', linked_items: [], status: 'active', project_id: null,
+      revision: 3, taxonomy_tag_ids: [], demo_manifest: null,
+    }], rowCount: 1 };
     if (sql.startsWith('UPDATE podcast_episodes')) {
       if (values[1] !== script.revision) return { rows: [], rowCount: 0 };
       script.writes++;
@@ -85,6 +92,25 @@ function fixture(t: TestContext) {
   const update = (args: Record<string, unknown>) => executePodcastTool(db, 'update_podcast_script', owner, args, {}, state);
   return { db, script, state, read, update, settings };
 }
+
+test('linked scripts are read in revision-bound chunks and legacy writes are refused', async t => {
+  const f = fixture(t);
+  f.script.linkedContent = JSON.stringify([{ id: 'intro', type: 'paragraph', content: [{ type: 'text', text: 'a'.repeat(40_000), styles: { bold: true } }] }]);
+  const first = await f.read();
+  assert.ok(first && typeof first === 'object' && 'content' in first && 'nextOffset' in first);
+  assert.equal(first.nextOffset, 32_000);
+  const second = await f.read({ offset: first.nextOffset });
+  assert.ok(second && typeof second === 'object' && 'content' in second && 'nextOffset' in second);
+  assert.equal(String(first.content) + String(second.content), f.script.linkedContent);
+  assert.equal(second.nextOffset, null);
+  f.script.revision++;
+  await assert.rejects(() => f.read({ offset: 32_000 }), /changed or was not read/);
+  await assert.rejects(() => f.update({ expectedRevision: f.script.revision, intro: 'Replacement' }), /linked Script/);
+  assert.equal(f.script.writes, 0);
+  f.script.linkedContent = '{invalid';
+  await assert.rejects(() => f.read(), /content is invalid/);
+  assert.equal(f.script.writes, 0);
+});
 
 test('missing script guidance does not mark unread content as read or permit an edit', async t => {
   const f = fixture(t);

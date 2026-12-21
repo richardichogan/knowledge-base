@@ -428,23 +428,28 @@ export const NotesPage: React.FC = () => {
     assertCurrentPresentationSelection(selection, cancellation);
     await saveCurrentPresentationDocument(selection, cancellation);
     assertCurrentPresentationSelection(selection, cancellation);
+    let presentationNoteId = openDoc?.id;
     if (mode === 'notes' && selectedEpisode) {
       if (!presentation.present) throw new Error('Install the updated Athena Desktop to present directly without the settings window.');
       const episode = requireApiData(await api.getPodcastEpisode(selectedEpisode));
       assertCurrentPresentationSelection(selection, cancellation);
-      const text = episodeScriptText(episode.scriptIntro, episode.scriptCards);
-      if (!text.trim()) throw new Error('Write or draft the script before presenting.');
-      const annotated = annotatedPresentation(text);
-      if (annotated.runs.some(run => run.styles.length) && !presentation.scriptAnnotations) {
-        throw new Error('Update Athena Desktop to present script colours and delivery cues. Your saved script is unchanged.');
+      if (episode.scriptNoteId) {
+        presentationNoteId = episode.scriptNoteId;
+      } else {
+        const text = episodeScriptText(episode.scriptIntro, episode.scriptCards);
+        if (!text.trim()) throw new Error('Write or draft the script before presenting.');
+        const annotated = annotatedPresentation(text);
+        if (annotated.runs.some(run => run.styles.length) && !presentation.scriptAnnotations) {
+          throw new Error('Update Athena Desktop to present script colours and delivery cues. Your saved script is unchanged.');
+        }
+        await presentation.present({ noteId: episode.noteId, title: episode.title, ...annotated });
+        recordPresentedVisuals(episode.noteId, null);
+        return;
       }
-      await presentation.present({ noteId: episode.noteId, title: episode.title, ...annotated });
-      recordPresentedVisuals(episode.noteId, null);
-      return;
     }
-    if (mode !== 'notes' || !openDoc) { await presentation.open(); return; }
+    if (mode !== 'notes' || !presentationNoteId) { await presentation.open(); return; }
     if (!presentation.present) throw new Error('Install the updated Athena Desktop to present directly without the settings window.');
-    const saved = await fetchNote(openDoc.id);
+    const saved = await fetchNote(presentationNoteId);
     assertCurrentPresentationSelection(selection, cancellation);
     if (!saved) throw new Error('Save the note before presenting.');
     const script = await preparePresentationScript(saved.contentJson, { script: saved.contentType === 'script', demoManifest: saved.demoManifest ?? null });
@@ -459,14 +464,15 @@ export const NotesPage: React.FC = () => {
     const desktopIssue = desktopVisualIssue(script.visuals, presentation);
     const brand = !desktopIssue && script.visuals.length ? await visualBrand() : null;
     assertCurrentPresentationSelection(selection, cancellation);
-    await presentation.present({ noteId: saved.id, title: saved.title, text: script.text, runs: script.runs, visuals: desktopIssue ? [] : script.visuals,
+    const outputNoteId = selectedEpisode ?? saved.id;
+    await presentation.present({ noteId: outputNoteId, title: saved.title, text: script.text, runs: script.runs, visuals: desktopIssue ? [] : script.visuals,
       ...(brand ? { brand } : {}),
       ...(presentation.scriptDemo && !script.demoIssue && script.demo.length
         && (presentation.scriptDemoInspection || !script.demo.some(action => action.action === 'inspect'))
         && (presentation.scriptDemoWorkforce || !script.demo.some(action => action.action === 'navigate' && action.route === 'workforce'
           || action.action === 'inspect' && action.target.startsWith('workforce-'))) ? { demo: script.demo } : {}),
       ...(presentation.scriptAppDemo && !script.demoIssue && script.appDemo ? { appDemo: script.appDemo } : {}) });
-    recordPresentedVisuals(saved.id, script.visualIssue ?? desktopIssue);
+    recordPresentedVisuals(outputNoteId, script.visualIssue ?? desktopIssue);
   }
   useDesktopCommand('present-note', presentNote);
   const openVisualsHandler = getDesktop()?.presentation ? async (): Promise<void> => {

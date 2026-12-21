@@ -313,7 +313,7 @@ function imagineSlidePage(html, fontCss, slide) {
 
 /** The brand artwork a renderer may show, from the owner's brand pack; every part is optional. */
 function brandValue(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) value = {};
   const image = text => typeof text === 'string' && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(text) ? text : '';
   const library = {};
   if (value.library && typeof value.library === 'object' && !Array.isArray(value.library)) {

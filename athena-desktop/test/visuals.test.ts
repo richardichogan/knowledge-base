@@ -81,6 +81,32 @@ test('only the dedicated close scene carries the logo, regardless of slide posit
   }
 });
 
+test('Imagine slides render before the brand pack loads and use its copyright when available', async () => {
+  const source = await readFile(join(__dirname, '../../assets/visuals.js'), 'utf8');
+  const copyright = { hidden: true, textContent: '' };
+  const context = createContext({
+    signature: '', sceneRevision: 0, imageError: '', packetError: '', wantsMotion: false, live: false,
+    renderedSection: null, openingDelay: 0, stated: [], ring: null, previousRevealed: -1, buildSteps: [],
+    animations: new Map(), reveals: new Map(),
+    presenterVideo: { update() {} }, slide: { classList: { toggle() {} } },
+    presentationTitle: {}, pageNumber: {}, footer: {}, progress: {}, progressFill: { style: {} }, lockup: {}, copyright,
+    lastPacket: null, layer: { append() {}, querySelectorAll() { return []; } },
+    showStatus() {}, setLive() {}, stopLoops() {}, closeSlideFrame() {}, setCloseMarks() {}, setReveals() {},
+    closeScene() {}, titleScene() {}, composed() {}, legacy() {}, brandLogo() {}, replaceLayer() {},
+  });
+  runInContext(source.replace(/^import .*;\r?$/gm, '').replace(/^export /gm, ''), context);
+  runInContext(source.slice(source.indexOf('  function render(packet)'), source.indexOf('  render.disconnectVideo')), context);
+  const packet = { scene: { template: 'title', theme: 'imagine' }, page: 1, total: 1, revealed: 0, animate: false };
+  context.brand = context.brandValue(null);
+  context.render(packet);
+  assert.equal(copyright.hidden, true);
+  assert.equal(copyright.textContent, '');
+  context.brand = context.brandValue({ copyright: 'Copyright {year}' });
+  context.render(packet);
+  assert.equal(copyright.hidden, false);
+  assert.equal(copyright.textContent, `Copyright ${new Date().getFullYear()}`);
+});
+
 test('lifecycle arcs share one clockwise ring and stop short of each stage for the arrowhead', async () => {
   const { route, ring } = await geometryContext();
   const nodes = [

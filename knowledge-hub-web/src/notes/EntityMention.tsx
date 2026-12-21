@@ -9,11 +9,13 @@ import { openLinkPreview } from './linkPreview';
 function EntityMention({ type, id, originalText }: { type: EntityLinkType; id: string; originalText: string }): React.ReactElement {
   const navigate = useNavigate();
   const { data, error, isPending } = useQuery(entityLinkQuery(type, id));
-  const text = error ? 'Link lookup failed' : isPending ? originalText || `Loading ${type}...` : data?.title ?? `Unavailable ${type}`;
+  const text = type === 'person' && originalText
+    ? originalText
+    : error ? 'Link lookup failed' : isPending ? originalText || `Loading ${type}...` : data?.title ?? `Unavailable ${type}`;
   return <span className="note-mention-wrap" contentEditable={false}>
     <a className={`note-mention${!data ? ' note-mention--unavailable' : ''}`}
       href={data?.href ?? entityLinkHref(type, id)} aria-disabled={!data}
-      title={error ? 'Could not look up this link. Reopen the note to retry.' : undefined}
+      title={error ? 'Could not look up this link. Reopen the note to retry.' : !isPending && !data ? `Unavailable ${type}` : undefined}
       onClick={event => {
         if (!data || (!event.metaKey && !event.ctrlKey && !event.shiftKey && event.button === 0)) {
           event.preventDefault();
@@ -26,9 +28,9 @@ function EntityMention({ type, id, originalText }: { type: EntityLinkType; id: s
   </span>;
 }
 
-function externalLink(type: EntityLinkType, id: string): React.ReactElement {
+function externalLink(type: EntityLinkType, id: string, originalText = ''): React.ReactElement {
   return <a href={new URL(entityLinkHref(type, id), window.location.origin).href}>
-    {linkLabel(type, id)}
+    {type === 'person' && originalText ? originalText : linkLabel(type, id)}
   </a>;
 }
 
@@ -47,5 +49,5 @@ export const entityMentionSpec = createReactInlineContentSpec({
   content: 'none',
 }, {
   render: ({ inlineContent }) => <EntityMention type={inlineContent.props.entityType} id={inlineContent.props.entityId} originalText={inlineContent.props.originalText} />,
-  toExternalHTML: ({ inlineContent }) => externalLink(inlineContent.props.entityType, inlineContent.props.entityId),
+  toExternalHTML: ({ inlineContent }) => externalLink(inlineContent.props.entityType, inlineContent.props.entityId, inlineContent.props.originalText),
 });

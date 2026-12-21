@@ -43,6 +43,7 @@ export const CONTENT_PROMPTS = [
   { id: 'weekly-source-validation', name: 'Weekly digest source validation', agent: 'themis', defaultGuidance: '' },
   { id: 'podcast-show-notes-reference-check', name: 'Podcast show notes reference check', agent: 'echo', defaultGuidance: '' },
   { id: 'podcast-coverage-summary', name: 'Podcast episode coverage summary', agent: 'echo', defaultGuidance: '' },
+  { id: 'podcast-research-searches', name: 'Podcast research searches', agent: 'echo', defaultGuidance: '' },
   { id: 'content-draft-blog-brief', name: 'Content draft: blog brief', agent: 'calliope', defaultGuidance: '' },
   { id: 'content-draft-quick-opening', name: 'Content draft: quick take opening', agent: 'calliope', defaultGuidance: '' },
   { id: 'content-draft-article-direction', name: 'Content draft: full article direction', agent: 'calliope', defaultGuidance: '' },

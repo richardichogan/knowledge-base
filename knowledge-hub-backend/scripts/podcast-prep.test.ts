@@ -49,7 +49,7 @@ async function fixture(): Promise<{ memory: PGlite; db: Pool }> {
       note_id uuid PRIMARY KEY,recording_date date UNIQUE,episode_number int,prep_session_id uuid,script_intro text NOT NULL DEFAULT '',
       script_cards jsonb NOT NULL DEFAULT '[]',script_note_id uuid,transcript text,transcript_filename text,transcript_uploaded_at timestamptz,
       show_notes_session_id uuid,show_notes_note_id uuid,revision int NOT NULL DEFAULT 1,
-      prep_document_initialized boolean NOT NULL DEFAULT false,updated_at timestamptz DEFAULT NOW());`);
+      prep_document_initialized boolean NOT NULL DEFAULT false,script_document_initialized boolean NOT NULL DEFAULT false,updated_at timestamptz DEFAULT NOW());`);
   await memory.exec(await readFile(new URL('../src/db/migrations/077_podcast_prep.sql', import.meta.url), 'utf8'));
   await memory.exec(await readFile(new URL('../src/db/migrations/249_podcast_prep_overrides.sql', import.meta.url), 'utf8'));
   const query = (sql: string, values?: unknown[]) => memory.query(sql, values);
@@ -120,6 +120,24 @@ test('episode selection groups transcript/show notes, keeps complete bodies, and
   const selected = selectEpisodeDocuments(rows);
   assert.deepEqual([...selected.keys()], ['44', '43']);
   assert.equal(selected.get('44')?.length, 2);
+});
+
+test('episode coverage uses CMS blog numbering, not the RSS GUID or Spotify numbering', () => {
+  const cms = (number: number) => ({
+    id: String(number), title: 'Show notes without an episode number', body: 'Full show notes',
+    date: '2026-11-30', url: `https://themicrosoftcloudblog.com/2026/11/ep${number}-show/`,
+    source: 'cms-podcast-show-notes', metadata: { podcastEpisode: '51183057-08bf-44e2-abd8-b0d8590a1ab2' },
+  });
+  assert.deepEqual([...selectEpisodeDocuments([cms(48), cms(49)], '50').keys()], ['49', '48']);
+  const transcript = { episode: '49', row: { ...cms(49), body: 'Full transcript' } };
+  assert.deepEqual(selectEpisodeDocuments([cms(48), cms(49)], null, [transcript]).get('49')?.map(row => row.body), ['Full transcript']);
+  assert.equal(selectEpisodeDocuments([{ ...cms(49), source: 'note' }]).size, 0);
+  assert.deepEqual([...selectEpisodeDocuments([{ ...cms(49), title: 'Episode 48 show notes' }]).keys()], ['48']);
+  assert.deepEqual([...selectEpisodeDocuments([{ ...cms(49), metadata: { podcastEpisode: '50' } }]).keys()], ['49']);
+  assert.deepEqual([...selectEpisodeDocuments([{ ...cms(49), title: 'Episode 49 show notes', url: null,
+    metadata: { podcastEpisode: '50' } }]).keys()], ['49']);
+  assert.equal(selectEpisodeDocuments([{ ...cms(49), url: null, metadata: { podcastEpisode: '50' } }]).size, 0);
+  assert.equal(selectEpisodeDocuments([cms(0)]).has('0'), true);
 });
 
 test('episode selection skips the episode being recorded and prefers an uploaded transcript over show notes', () => {

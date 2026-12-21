@@ -41,24 +41,36 @@ export function Presenter(): React.JSX.Element {
     queryFn: async () => requireApiData(await api.getPodcastEpisode(noteId)),
     enabled: !!desktop && note.data?.contentType === 'podcast-episode',
   });
-  const preparedScript = useQuery({
-    queryKey: ['presentation-script', noteId, note.data?.contentJson, note.data?.contentType, note.data?.demoManifest?.app.id],
-    queryFn: () => {
-      if (!note.data) throw new Error('Choose a saved note before presenting.');
-      return preparePresentationScript(note.data.contentJson, { script: note.data.contentType === 'script', demoManifest: note.data.demoManifest ?? null });
+  const linkedId = episode.data?.scriptNoteId;
+  const linkedScript = useQuery({
+    queryKey: ['presentation-linked-script', linkedId],
+    queryFn: async () => {
+      const saved = linkedId ? await fetchNote(linkedId) : null;
+      if (!saved || saved.contentType !== 'script') throw new Error('The linked podcast script is unavailable.');
+      return saved;
     },
-    enabled: !!desktop && !!note.data && note.data.contentType !== 'podcast-episode',
+    enabled: !!desktop && note.data?.contentType === 'podcast-episode' && !!linkedId,
+  });
+  const presentationNote = note.data?.contentType === 'podcast-episode' ? linkedScript.data : note.data;
+  const preparedScript = useQuery({
+    queryKey: ['presentation-script', presentationNote?.id, presentationNote?.contentJson, presentationNote?.contentType, presentationNote?.demoManifest?.app.id],
+    queryFn: () => {
+      if (!presentationNote) throw new Error('Choose a saved note before presenting.');
+      return preparePresentationScript(presentationNote.contentJson, { script: presentationNote.contentType === 'script', demoManifest: presentationNote.demoManifest ?? null });
+    },
+    enabled: !!desktop && !!presentationNote,
   });
   const { script, scriptError } = useMemo(() => {
     try {
-      if (note.data?.contentType === 'podcast-episode') {
+      if (note.data?.contentType === 'podcast-episode' && !linkedId) {
         return { script: episode.data ? { ...annotatedPresentation(episodeScriptText(episode.data.scriptIntro, episode.data.scriptCards)), warnings: [] } : null,
           scriptError: episode.error?.message ?? null };
       }
-      return { script: preparedScript.error ? null : preparedScript.data ?? null, scriptError: preparedScript.error?.message ?? null };
+      return { script: linkedScript.error || preparedScript.error ? null : preparedScript.data ?? null,
+        scriptError: linkedScript.error?.message ?? preparedScript.error?.message ?? null };
     }
     catch (err) { return { script: null, scriptError: err instanceof Error ? err.message : 'Could not read this script.' }; }
-  }, [note.data, episode.data, episode.error, preparedScript.data, preparedScript.error]);
+  }, [note.data, episode.data, episode.error, linkedId, linkedScript.error, preparedScript.data, preparedScript.error]);
   const annotationUnsupported = !!script?.runs.some(run => run.styles.some(style => style.startsWith('colour-') || style.startsWith('cue-')))
     && !desktop?.scriptAnnotations;
   const visualScenes = script && 'visuals' in script ? script.visuals : undefined;
@@ -68,7 +80,7 @@ export function Presenter(): React.JSX.Element {
   const workforceDemo = isWorkforceDemo(demo);
   const workforceUnsupported = workforceDemo && !desktop?.scriptDemoWorkforce;
   const appDemoUnsupported = !!appDemo && !desktop?.scriptAppDemo;
-  const appName = note.data?.demoManifest?.app.name;
+  const appName = presentationNote?.demoManifest?.app.name;
   const demoLabel = appName ? `${appName} demo` : workforceDemo ? 'Workforce Intelligence demo' : 'Turnaround demo';
   const outputDemo = workforceUnsupported ? [] : demo;
   const outputAppDemo = appDemoUnsupported ? null : appDemo;
@@ -130,7 +142,9 @@ export function Presenter(): React.JSX.Element {
   const rows = notes.data?.pages.flatMap(page => page.items) ?? [];
   const selected = note.data;
   const currentListed = rows.some(item => item.id === noteId);
-  const canStart = !expired && !!selected && !!script?.text.trim() && !!displayId && !note.isFetching && !episode.isFetching && !preparedScript.isFetching && !annotationUnsupported;
+  const canStart = !expired && !!selected && !!script?.text.trim() && !!displayId
+    && !note.isFetching && !episode.isFetching && !linkedScript.isFetching && !preparedScript.isFetching
+    && !note.error && !episode.error && !linkedScript.error && !preparedScript.error && !annotationUnsupported;
   const startPresentation = async (): Promise<void> => {
     if (!desktop || !canStart || !selected || !script) throw new Error('Choose a saved script and an available output display before presenting.');
     if (!connected || playback?.noteId !== selected.id || playback?.displayId !== Number(displayId)) {
@@ -172,7 +186,7 @@ export function Presenter(): React.JSX.Element {
         {notes.error && <p className="kh-presenter__error" role="alert">{notes.error.message} <button onClick={() => { void notes.refetch(); }}>Retry</button></p>}
         {notes.hasNextPage && <button disabled={notes.isFetchingNextPage} onClick={() => { void notes.fetchNextPage(); }}>Load more notes</button>}
         {notes.isFetchNextPageError && <p className="kh-presenter__error" role="alert">Could not load more notes. Retry Load more notes.</p>}
-        {(note.isFetching || episode.isFetching || preparedScript.isFetching) && <p role="status">Loading script...</p>}
+        {(note.isFetching || episode.isFetching || linkedScript.isFetching || preparedScript.isFetching) && <p role="status">Loading script...</p>}
         {(note.error || scriptError) && <p className="kh-presenter__error" role="alert">{note.error?.message ?? scriptError}</p>}
         {script?.warnings.map(warning => <p key={warning}>{warning}</p>)}
         <h3>{selected?.title ?? 'No note selected'}</h3>
@@ -279,9 +293,14 @@ export function Presenter(): React.JSX.Element {
             if (refreshed.data?.contentType === 'podcast-episode') {
               const nextEpisode = await episode.refetch();
               if (nextEpisode.error) throw nextEpisode.error;
+              if (nextEpisode.data?.scriptNoteId) {
+                const linked = await fetchNote(nextEpisode.data.scriptNoteId);
+                if (!linked || linked.contentType !== 'script') throw new Error('The linked podcast script is unavailable.');
+                queryClient.setQueryData(['presentation-linked-script', nextEpisode.data.scriptNoteId], linked);
+              }
             } else {
               const nextScript = await preparePresentationScript(refreshed.data.contentJson, { script: refreshed.data.contentType === 'script', demoManifest: refreshed.data.demoManifest ?? null });
-              queryClient.setQueryData(['presentation-script', noteId, refreshed.data.contentJson, refreshed.data.contentType, refreshed.data.demoManifest?.app.id], nextScript);
+              queryClient.setQueryData(['presentation-script', refreshed.data.id, refreshed.data.contentJson, refreshed.data.contentType, refreshed.data.demoManifest?.app.id], nextScript);
             }
           }, 'Preview reloaded. Open script on display to replace the paused output.'); }}>Reload saved script</button>
         </section>

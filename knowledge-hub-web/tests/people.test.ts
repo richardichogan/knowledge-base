@@ -70,4 +70,7 @@ test('person mentions have stable links and do not consume project @mentions', (
     { type: 'person', id: 'stable-id', title: 'Example Person', href: '/people?personId=stable-id' });
   assert.equal(linked.count, 1);
   assert.match(JSON.stringify(linked.blocks), /"entityType":"person"/);
+  const variant = linkPlainMentions([{ type: 'paragraph', content: [{ type: 'text', text: 'Ask EXAMPLE Person.' }] }],
+    { type: 'person', id: 'stable-id', title: 'Example Person', href: '/people?personId=stable-id' });
+  assert.match(JSON.stringify(variant.blocks), /"originalText":"EXAMPLE Person"/);
 });

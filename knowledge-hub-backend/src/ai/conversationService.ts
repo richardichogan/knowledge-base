@@ -96,6 +96,7 @@ import { describeBackgroundJobs, hasBackgroundNoteEdit } from './turnJobs.js';
 import { effectiveOperationalGuidance, promptGuidance } from './operationalGuidance.js';
 import { scriptKind, scriptKindShows, type ScriptSectionBlock } from '../utils/scriptSections.js';
 import { coHostList, ownerHostName } from '../podcasts/podcastHosts.js';
+import { getEpisode as getPodcastEpisode } from '../podcasts/podcastEpisodeStore.js';
 
 const RAG_USED_LIMIT = 10;
 const TOOL_ERROR_LOG_CHARS = 400;
@@ -579,6 +580,9 @@ Call successful tools before claiming a save. There is no Apply preview for dire
 Existing interactive-visual feedback still requires its explicit Accept/Discard workflow. Do not claim to regenerate a visual or mutate a diagram through the document tools.
 IMAGINE specification readiness lives in the existing Spec tab. read_design_readiness retrieves saved revision-bound findings, coverage and freshness; follow its pagination rather than claiming unread findings were reviewed. check_design_readiness runs only on explicit request, never on an unrelated question. prepare_design_readiness_repair creates a finding-specific preview, NOT a save; only the user’s Spec-tab Apply can accept it. Do not bypass that boundary through save_design_documents. Synthetic fixtures require explicit user authorisation for the repair. Applying writing makes the assessment stale; recheck before claiming a finding was resolved. Readiness is not implementation success, phase acceptance, live consent or a blocked handoff.
 Writing the whole spec from the use case, or generating the Blueprint, is specialist work: use hand_off_to_specialist (spec-writer or blueprint-designer) instead of writing it yourself. It runs in the background and reports back in this chat; do not wait for it or claim it has finished. Targeted edits to a section stay with save_design_documents.` : '';
+  const linkedScript = !!toolContext.podcastOwner && toolContext.noteId !== undefined && toolContext.noteId !== toolContext.podcastOwner
+    && await getPodcastEpisode(db, toolContext.podcastOwner).then(episode => episode.scriptNoteId === toolContext.noteId).catch(() => false);
+  const linkedScriptGuidance = linkedScript ? await effectiveOperationalGuidance(db, 'podcast-linked-script-chat') : '';
   const podcastBlock = toolContext.podcastOwner ? `## Working Podcast episode (server-resolved)
 Episode identity: ${toolContext.podcastOwner}. Active stage: ${pageContext?.podcastTab ?? 'unspecified'}.
 A Podcast episode is a COMPOUND content type: one parent Think note whose five stages each live in a different place. Always work out which stage the request concerns (the active stage above is the default) and use that stage's own tool:
@@ -601,7 +605,7 @@ Creating or refreshing the full campaign is specialist work: read_podcast_campai
 For explicitly requested teaser-copy changes, read its current revision then use update_podcast_recording_teaser. It saves the draft in Campaign but never approves or publishes. Never substitute chat prose for a successful save.
 Generated image specifications, exact text, presenter attribution, dimensions and image identifiers are included in read_podcast_campaign. For a requested artwork-text correction use update_podcast_campaign_image; it renders only that image from saved source and refreshes Campaign without altering other posts or scheduling.
 The Monday launch and weekday quote posts over two weeks are authored in Show Notes; campaign creation writes only missing weekday Bluesky posts from the transcript, each with a verbatim presenter quote. Scheduling must not rewrite them or let other bookings, spacing or daily caps displace them.
-For newly prepared campaigns the publication order is Teaser, Launch, Blog Post, then Quotes and fuller/generic posts. Stages may span different days. A campaign requires the user's approval once; after approval it must not require another. Flag conflicting authored dates before approval instead of silently shifting them. Existing scheduled campaigns retain their schedule.` : '';
+For newly prepared campaigns the publication order is Teaser, Launch, Blog Post, then Quotes and fuller/generic posts. Stages may span different days. A campaign requires the user's approval once; after approval it must not require another. Flag conflicting authored dates before approval instead of silently shifting them. Existing scheduled campaigns retain their schedule.${linkedScriptGuidance ? `\n${linkedScriptGuidance}` : ''}` : '';
   const insightsBlock = !pageExcluded && toolContext.noteId !== undefined && (pageContext?.type === 'note' || pageContext?.type === 'document')
     ? await noteInsightsContextBlock(db, toolContext.noteId).catch((err: unknown) => { console.error('[note-insights] context failed:', err); return ''; })
     : '';
@@ -768,7 +772,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     .filter((t) => t.function.name !== 'read_open_watchlist_draft' || pageContext?.type === 'watchlist' && !!pageContext.watchlistDraft)
     .filter((t) => t.function.name !== 'read_open_company' || !!openCompanyId)
     .filter((t) => !['publish_blog_note', 'read_note_blog_publication'].includes(t.function.name) || noteOpen && !design && !toolContext.podcastOwner)
-    .filter((t) => !['read_script_visuals', 'design_script_visuals', 'apply_script_visuals', 'read_freeform_look', 'update_freeform_look'].includes(t.function.name) || noteOpen && !design && !toolContext.podcastOwner)
+    .filter((t) => !['read_script_visuals', 'design_script_visuals', 'apply_script_visuals', 'read_freeform_look', 'update_freeform_look'].includes(t.function.name) || noteOpen && !design && (!toolContext.podcastOwner || linkedScript))
     .filter((t) => t.function.name !== 'propose_map_changes' || mapOutlineResult !== null);
   const catalog = new ToolCatalog(permittedTools);
   const taskCommission = requestsTaskCreation(userMessage) && catalog.state('create_task') !== 'prohibited';

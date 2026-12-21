@@ -37,6 +37,7 @@ import { ValidationError } from '../types/errors.js';
 import { draftDiscussion } from './chatContentDraft.js';
 import type { ChatPageContext } from '../types/aiContext.js';
 import type { PodcastTurnState } from './podcastTools.js';
+import { getEpisode } from '../podcasts/podcastEpisodeStore.js';
 import { getDesign } from '../designs/designStore.js';
 import type { DesignTurnState } from './designTools.js';
 import type { BuildTurnState } from './buildTools.js';
@@ -255,7 +256,14 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   }
   if (openNoteId && /^[0-9a-f-]{36}$/i.test(openNoteId)) {
     const owner = (await db.query<{ type: string }>("SELECT note_list_metadata(content)->>'contentType' AS type FROM notes WHERE id=$1 AND status='active'", [openNoteId])).rows[0];
-    if (owner?.type === 'podcast-episode') podcastOwner = openNoteId;
+    if (owner?.type === 'podcast-episode') {
+      podcastOwner = openNoteId;
+      if (pageContext?.podcastTab === 'script' && pageContext.podcastEpisodeId === openNoteId
+        && pageContext.id && pageContext.id !== openNoteId) {
+        const episode = await getEpisode(db, openNoteId);
+        if (episode.scriptNoteId === pageContext.id) openNoteId = episode.scriptNoteId;
+      }
+    }
     if (owner?.type === 'design') {
       const design = await getDesign(db, openNoteId);
       designOwner = design.parentNoteId;

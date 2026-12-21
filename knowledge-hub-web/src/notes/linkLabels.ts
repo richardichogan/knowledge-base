@@ -36,6 +36,7 @@ export function resolveMentionText(value: unknown): string | undefined {
   }
   if (item.type === 'entityMention' && item.props?.entityType && item.props.entityId
     && ENTITY_LINK_TYPES.some(type => type === item.props?.entityType)) {
+    if (item.props.entityType === 'person' && item.props.originalText) return item.props.originalText;
     return titles.get(key(item.props.entityType as EntityLinkType, item.props.entityId)) ?? item.props.originalText;
   }
   return item.props?.originalText;

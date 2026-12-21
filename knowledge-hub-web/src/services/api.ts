@@ -3054,6 +3054,9 @@ export class KnowledgeHubApi {
   async ensurePodcastPrepDocument(id: string): Promise<ApiResponse<PodcastEpisode>> {
     return (await this.client.post<ApiResponse<PodcastEpisode>>(`/api/podcast-episodes/${encodeURIComponent(id)}/prep/document`)).data;
   }
+  async ensurePodcastScriptDocument(id: string): Promise<ApiResponse<PodcastEpisode>> {
+    return (await this.client.post<ApiResponse<PodcastEpisode>>(`/api/podcast-episodes/${encodeURIComponent(id)}/script/document`)).data;
+  }
   async savePodcastScript(id: string, intro: string, cards: ScriptCard[], revision: number): Promise<ApiResponse<PodcastEpisode>> {
     return (await this.client.put<ApiResponse<PodcastEpisode>>(`/api/podcast-episodes/${encodeURIComponent(id)}/script`, { intro, cards, revision })).data;
   }

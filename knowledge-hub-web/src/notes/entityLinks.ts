@@ -45,7 +45,8 @@ export function linkPlainMentions(blocks: unknown, target: EntityLinkTarget): { 
         if (start > cursor) result.push({ ...span, text: text.slice(cursor, start) });
         if (start >= offset) result.push(target.type === 'note'
           ? { type: 'noteMention', props: { noteId: target.id } }
-          : { type: 'entityMention', props: { entityType: target.type, entityId: target.id } });
+          : { type: 'entityMention', props: { entityType: target.type, entityId: target.id,
+            ...(target.type === 'person' && { originalText: match[0].replace(/^\[\[(.*)\]\]$/, '$1') }) } });
         cursor = Math.min(stop, end);
       }
       if (cursor < end) result.push({ ...span, text: text.slice(cursor, end) });
