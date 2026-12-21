@@ -10,6 +10,9 @@ import { listAlternates, saveAlternate, useAlternate } from '../src/ai/chatAlter
 import { topicShiftInstruction } from '../src/ai/decisionRouting.js';
 import { findReadRecordEntries } from '../src/ai/readRecord.js';
 import { parseRollingSummary, serializeRollingSummary, verifyReadClaims } from '../src/ai/rollingSummary.js';
+import { fitHistory, rollupSplit } from '../src/ai/historyBudget.js';
+import { textTokens } from '../src/ai/knowledge/reviewContext.js';
+import type { ConversationMessage } from '../src/types/aiContext.js';
 
 test('summary read claims are confirmed only by the read record, by identity or a unique title', () => {
   const entries = [
@@ -585,4 +588,69 @@ test('query-focused chat read returns full relevant messages rather than a clipp
   } finally {
     await db.close();
   }
+});
+
+test('history over its budget keeps the summary and latest exchange, then the newest messages, behind a read_past_chat notice', () => {
+  const wording = new Map([['shortened', 'SHORT {{count}} {{chatId}}'], ['withheld', 'WITHHELD {{count}} {{chatId}}']]);
+  const summary: ConversationMessage = { role: 'system', content: 'Earlier summary.' };
+  const oldest: ConversationMessage = { role: 'user', content: 'one '.repeat(900) };
+  const older: ConversationMessage = { role: 'assistant', content: 'two '.repeat(900) };
+  const recent: ConversationMessage[] = [{ role: 'user', content: 'three '.repeat(100) }, { role: 'assistant', content: 'four '.repeat(100) }];
+  const latest: ConversationMessage = { role: 'user', content: 'latest question' };
+  const history = [summary, oldest, older, ...recent, latest];
+  const kept = [summary, ...recent, latest].reduce((sum, message) => sum + textTokens(message.content), 0);
+
+  const fitted = fitHistory(history, { wording, chatId: 'chat-1', budget: kept + 60 });
+  const notice = { role: 'system', content: 'WITHHELD 2 chat-1' };
+  assert.deepEqual(fitted.sent, [summary, notice, ...recent, latest]);
+  assert.deepEqual(fitted.origins, fitted.sent);
+  assert.equal(fitted.notice, fitted.sent[1]);
+  assert.deepEqual([fitted.withheld, fitted.shortened], [2, 0]);
+
+  // A long message that does not fit whole goes as its opening when that fits; nothing is skipped from the middle.
+  const long: ConversationMessage = { role: 'assistant', content: 'two '.repeat(2000) };
+  const opening = `${long.content.slice(0, 2000)}\n\nSHORT 6,000 chat-1`;
+  const shortened = fitHistory([summary, oldest, long, ...recent, latest],
+    { wording, chatId: 'chat-1', budget: kept + 60 + textTokens(opening) });
+  assert.deepEqual(shortened.sent, [summary, { role: 'system', content: 'WITHHELD 1 chat-1' }, { ...long, content: opening }, ...recent, latest]);
+  assert.deepEqual(shortened.origins.slice(2), [long, ...recent, latest]);
+  assert.deepEqual([shortened.withheld, shortened.shortened], [1, 1]);
+
+  // Pinned messages are sent whatever the budget; without the wording or the chat's id nothing is left out.
+  const pinned = fitHistory(history, { wording, chatId: 'chat-1', budget: kept + textTokens(oldest.content) + 60, pinned: new Set([oldest]) });
+  assert.deepEqual(pinned.sent, [summary, oldest, { role: 'system', content: 'WITHHELD 1 chat-1' }, ...recent, latest]);
+  assert.deepEqual(fitHistory(history, { wording: new Map(), chatId: 'chat-1', budget: kept + 60 }).sent, history);
+  assert.deepEqual(fitHistory(history, { wording, budget: kept + 60 }).sent, history);
+  assert.deepEqual(fitHistory(history, { wording, chatId: 'chat-1', budget: 100_000 }).sent, history);
+});
+
+test('without a budget only older long replies are shortened, and only when the notice can name the chat', () => {
+  const wording = new Map([['shortened', 'SHORT {{count}} {{chatId}}']]);
+  const long: ConversationMessage = { role: 'assistant', content: 'draft '.repeat(1200) };
+  const history: ConversationMessage[] = [long, ...Array.from({ length: 6 }, (_, index): ConversationMessage =>
+    ({ role: index % 2 === 0 ? 'user' : 'assistant', content: `message ${index}` })), long];
+  const fitted = fitHistory(history, { wording, chatId: 'chat-1' });
+  assert.equal(fitted.sent[0]!.content, `${long.content.slice(0, 2000)}\n\nSHORT 5,200 chat-1`);
+  assert.deepEqual(fitted.sent.slice(1), history.slice(1));
+  assert.deepEqual([fitted.withheld, fitted.shortened], [0, 1]);
+  assert.deepEqual(fitHistory(history, { wording }).sent, history);
+});
+
+test('the rolling summary folds by size under context selection, keeping the latest exchange and never only deferred replies', () => {
+  const short = (count: number): { role: string; content: string }[] => Array.from({ length: count }, (_, index) =>
+    ({ role: index % 2 === 0 ? 'user' : 'assistant', content: `m${index}` }));
+  assert.equal(rollupSplit(short(24), false), undefined);
+  assert.equal(rollupSplit(short(25), false), 17);
+  assert.equal(rollupSplit(short(25), true), 17);
+
+  const large = [
+    { role: 'user', content: 'x '.repeat(3000) }, { role: 'assistant', content: 'y '.repeat(3000) },
+    { role: 'user', content: 'small' }, { role: 'assistant', content: 'small reply' },
+    { role: 'user', content: 'latest' }, { role: 'assistant', content: 'z '.repeat(1500) },
+  ];
+  assert.equal(rollupSplit(large, false), undefined);
+  assert.equal(rollupSplit(large, true), 2);
+  // Folding only deferred pending-receipt replies would move the summary's position back.
+  assert.equal(rollupSplit([{ role: 'assistant', content: 'pending '.repeat(3000), deferred: true },
+    { role: 'user', content: 'x '.repeat(3500) }, { role: 'assistant', content: 'y '.repeat(3500) }], true), undefined);
 });

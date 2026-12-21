@@ -21,6 +21,8 @@ import { loadCurrentProjectContext, formatCurrentProjectContext, type CurrentPro
 import { excludeUnrelatedWorkstream, type RoutingPrediction } from './decisionRouting.js';
 import { embedBatch, cosineSimilarity, isEmbeddingConfigured } from './embeddings.js';
 import { contextTagger, type ContextItemLayer, type ContextManifest, type ContextPlacement } from './contextManifest.js';
+import { fitHistory, type HistoryFitOptions } from './historyBudget.js';
+import { recordTurnTrace } from './turnTrace.js';
 import { conditionedGuidance, selectChatGuidance, selectedAway, whenSections } from './guidanceConditions.js';
 import type { AiContext, ConversationMessage, ChatPageContext } from '../types/aiContext.js';
 
@@ -750,6 +752,8 @@ export async function assembleMessages(
   manifest?: ContextManifest,
   /** This turn's working state (ai/workingState.ts), already recorded; sent as its own system message before the user's. */
   workingState = '',
+  /** This chat's id, the history budget under context selection, and messages always sent whole (fitHistory). */
+  historyOptions: HistorySendOptions = {},
 ): Promise<ConversationMessage[]> {
   const guidance = selectChatGuidance(rawGuidance);
   const tag = contextTagger(manifest);
@@ -817,8 +821,7 @@ export async function assembleMessages(
     ? tag('message', 'user-message', userMessage, 'user')
     : `${dynamicBlocks}\n\n---\n\n## The user's message (the material above is reference for it, not the request itself)\n\n${tag('message', 'user-message', userMessage, 'user')}`;
 
-  const sentHistory = shortenOldLongReplies(history);
-  manifest?.addHistory(history, sentHistory);
+  const sentHistory = sendHistory(history, guidance, historyOptions, manifest);
   const messages: ConversationMessage[] = [
     { role: 'system', content: systemPrompt },
     ...sentHistory,
@@ -846,6 +849,8 @@ export function assembleSmallTalkMessages(
   manifest?: ContextManifest,
   /** Sends the working state as its own system message before the user's instead of inside the system prompt. */
   separateWorking = false,
+  /** This chat's id and, under context selection, the history budget (fitHistory). */
+  historyOptions: HistorySendOptions = {},
 ): ConversationMessage[] {
   const guidance = selectChatGuidance(rawGuidance);
   const tag = contextTagger(manifest);
@@ -867,8 +872,7 @@ export function assembleSmallTalkMessages(
     ...editable(guidance, 'chat-small-talk').flatMap(note => ['---', tag('situational', 'small-talk', note)]),
   ].join('\n\n');
   const recent = history.slice(-SMALL_TALK_HISTORY_MESSAGES);
-  const sentHistory = shortenOldLongReplies(recent);
-  manifest?.addHistory(recent, sentHistory);
+  const sentHistory = sendHistory(recent, guidance, historyOptions, manifest);
   const messages: ConversationMessage[] = [
     { role: 'system', content: systemPrompt },
     ...sentHistory,
@@ -879,26 +883,23 @@ export function assembleSmallTalkMessages(
   return messages;
 }
 
-/** The latest messages are always sent in full. */
-const KEEP_RECENT_IN_FULL = 6;
-/** An older reply longer than this is shortened in what is sent to the model … */
-const LONG_REPLY_CHARS = 6_000;
-/** … to its opening this long. A single long reply can be 8,000 tokens, replayed on every later turn. */
-const SHORTENED_REPLY_CHARS = 2_000;
+export type HistorySendOptions = Pick<HistoryFitOptions, 'budget' | 'chatId' | 'pinned'>;
 
 /**
- * Earlier long replies (a full draft, a long analysis) are replayed on every later turn at full length.
- * Deliverables are kept in Outputs, which is sent separately, so older long replies go as their opening only.
- * Only what is sent to the model changes; the saved chat is untouched.
+ * The history as sent: within the budget when there is one, otherwise with older long replies shortened, as fitHistory
+ * describes. Each notice names read_past_chat; only what is sent changes, the saved chat is untouched.
  */
-export function shortenOldLongReplies(history: ConversationMessage[]): ConversationMessage[] {
-  const cutoff = history.length - KEEP_RECENT_IN_FULL;
-  return history.map((m, i) => (i < cutoff && m.role === 'assistant' && m.content.length > LONG_REPLY_CHARS
-    ? {
-        ...m,
-        content: `${m.content.slice(0, SHORTENED_REPLY_CHARS)}\n\n[…the remaining ${(m.content.length - SHORTENED_REPLY_CHARS).toLocaleString('en-GB')} characters of this earlier reply are not repeated here to save space; they are still in the chat. If the user asks about that part, say it was shortened and ask them to point to it.]`,
-      }
-    : m));
+function sendHistory(
+  history: ConversationMessage[], guidance: ChatGuidance, options: HistorySendOptions, manifest: ContextManifest | undefined,
+): ConversationMessage[] {
+  const fitted = fitHistory(history, { wording: chatGuidanceSections(guidance, 'chat-history-summary'), ...options });
+  if (fitted.notice !== undefined) manifest?.labelHistory([fitted.notice], 'withheld-messages');
+  manifest?.addHistory(fitted.origins, fitted.sent);
+  if (fitted.withheld > 0 || fitted.shortened > 0) {
+    void recordTurnTrace('context.history', { budget: options.budget ?? null, messages: history.length,
+      sent: fitted.sent.length, withheld: fitted.withheld, shortened: fitted.shortened });
+  }
+  return fitted.sent;
 }
 
 async function loadBlobText(blobPath: string): Promise<string> {

@@ -45,7 +45,9 @@ WHERE id = (SELECT id FROM athena_memories
 
 -- chat-history-summary: frames the stored summary in the model's history. Each "[when: key]" section is sent only when
 -- it applies: reads when the summary lists read claims, and one of the conversation or user-only lead-ins, which sit
--- directly before the summary's JSON.
+-- directly before the summary's JSON. shortened follows an earlier message sent as its opening only, and withheld
+-- stands for earlier messages left out to keep the history within its budget (ai/historyBudget.ts); both name
+-- read_past_chat with this chat's id ({{chatId}}), so what was left out can be read back.
 INSERT INTO athena_memories (id, kind, content, scope_type, scope_value, status, origin)
 SELECT '044ab289-7d65-4919-8982-ed3c4352f9db'::uuid, 'instruction', $prompt$The JSON object after this text summarises the older part of this conversation. It is a summary, not the original messages: details may be missing and the exact wording is not shown. goal is what the user was trying to achieve, decisions are what the user agreed, openQuestions were still unanswered when the summary was written, and narrative covers the rest.
 [when: reads]
@@ -53,6 +55,10 @@ reads lists the items the conversation said were read. verified: true means the 
 [when: conversation]
 Earlier in this conversation (summarised for brevity):
 [when: user-only]
-Earlier user messages (summarised for brevity; assistant replies and the ordinary summary are not included):$prompt$, 'feature', 'chat-history-summary', 'active', 'manual'
+Earlier user messages (summarised for brevity; assistant replies and the ordinary summary are not included):
+[when: shortened]
+[…the remaining {{count}} characters of this earlier message are not repeated here to keep the request small; they are still in the chat. If the user asks about that part, read it with read_past_chat using sessionId {{chatId}} and a query naming it, rather than guessing what it said.]
+[when: withheld]
+{{count}} earlier messages of this conversation are left out here to keep the request small; the messages after this note are the most recent ones. The left-out messages are still in the chat: if the request depends on one, read it with read_past_chat using sessionId {{chatId}} and a query naming what you need, rather than guessing what it said.$prompt$, 'feature', 'chat-history-summary', 'active', 'manual'
 WHERE NOT EXISTS (SELECT 1 FROM athena_memories WHERE kind='instruction' AND scope_type='feature' AND scope_value='chat-history-summary')
 ON CONFLICT (id) DO NOTHING;

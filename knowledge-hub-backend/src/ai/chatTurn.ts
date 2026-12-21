@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { env } from '../config/env.js';
 import { backgroundWorkContext } from './agentTools.js';
 import { markSharedLink } from '../integrations/discovery/projectFit.js';
 import { getDb } from '../db/db.js';
@@ -443,11 +444,12 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     // Titles are cosmetic; the truncated first message stays if this fails.
   });
   // Fire-and-forget: fold older messages into the rolling summary once the
-  // session grows past the trigger threshold. Never blocks the reply.
+  // session grows past the trigger (by size under context selection). Never blocks the reply.
   void (async (): Promise<void> => {
+    const bySize = env.ATHENA_CONTEXT_SELECTION;
     if ((await getExcludedSources(db, effectiveSessionId)).length > 0) {
       await rollUpExcludedUserSummaryIfNeeded(db, effectiveSessionId,
-        (prev, batch) => rollUpConversationSummary(prev, toConversationMessages(batch), { kind: 'user-only' }));
+        (prev, batch) => rollUpConversationSummary(prev, toConversationMessages(batch), { kind: 'user-only' }), bySize);
       return;
     }
     await rollUpSummaryIfNeeded(db, effectiveSessionId, async (prev, batch) => {
@@ -455,7 +457,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
         throw new Error('Source exclusions changed before the rolling summary was generated.');
       }
       return rollUpConversationSummary(prev, toConversationMessages(batch), { kind: 'conversation', db, sessionId: effectiveSessionId });
-    });
+    }, bySize);
   })().catch((error: unknown) => {
     console.error('[chat] Rolling summary was not updated:', error);
   });

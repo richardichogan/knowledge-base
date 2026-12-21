@@ -52,6 +52,7 @@ import { buildScreensBlock } from './chatScreens.js';
 import type { LlmMessage, LlmToolChoice } from './foundryClient.js';
 import type { NoteEditTurnState, ToolImages } from './chatTools.js';
 import { buildAiContext, assembleMessages, assembleSmallTalkMessages, loadChatGuidance, chatGuidanceText, chatGuidanceSections, filledChatGuidance, FULL_DOCUMENT_CHAR_THRESHOLD, type ChatGuidance } from './contextBuilder.js';
+import { HISTORY_BUDGET } from './historyBudget.js';
 import { renderBlocksAsText } from '../services/noteTextService.js';
 import type { Block } from '../utils/noteContent.js';
 import type { ChatPromptId } from './promptGuidance/chat.js';
@@ -353,7 +354,8 @@ async function smallTalkTurn(
   const separateWorking = env.ATHENA_CONTEXT_SELECTION;
   const workingState = buildWorkingState({ date: ukClock().day, loadedWebBuild: hooks.loadedWebBuild }, chatGuidance, manifest,
     separateWorking ? 'working' : 'system');
-  const messages: LlmMessage[] = assembleSmallTalkMessages(safeHistory, userMessage, persona, [tag('memory', 'standing-instructions', standingBlock), tag('situational', 'persona-skills', skills), tag('history', 'withheld-history', excludedHistoryNotice), tag('situational', 'spoken-reply', hooks.spokenReply === true ? spokenReplyNote(chatGuidance) : '')].filter(Boolean).join('\n\n'), workingState, chatGuidance, manifest, separateWorking)
+  const messages: LlmMessage[] = assembleSmallTalkMessages(safeHistory, userMessage, persona, [tag('memory', 'standing-instructions', standingBlock), tag('situational', 'persona-skills', skills), tag('history', 'withheld-history', excludedHistoryNotice), tag('situational', 'spoken-reply', hooks.spokenReply === true ? spokenReplyNote(chatGuidance) : '')].filter(Boolean).join('\n\n'), workingState, chatGuidance, manifest, separateWorking,
+    { budget: env.ATHENA_CONTEXT_SELECTION ? HISTORY_BUDGET : undefined, chatId: sessionId })
     .map((m) => ({ role: m.role, content: m.content }) as LlmMessage);
   const client = getFoundryClient('chat').scoped({ persona, sessionId });
   const maxTokens = model === 'reasoning' ? AI_REASONING_MODEL_MAX_TOKENS : AI_CHAT_MAX_TOKENS;
@@ -682,6 +684,8 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   const safeHistory = scrubExcludedHistory(history, excluded);
   let scriptBrief: ConversationMessage[] = [];
   let writingHistory = safeHistory;
+  // Linked brief turns are sent whole whatever the history budget leaves out.
+  let pinnedHistory: ReadonlySet<ConversationMessage> = new Set();
   const noteOpen = toolContext.noteId !== undefined && toolContext.noteId !== '' && !toolContext.noteId.startsWith('doc:') && mapId === undefined;
   const openNote = !pageExcluded && noteOpen ? await loadNoteBlocks(db, toolContext.noteId ?? '', excluded) : null;
   const editorialType = !design && !toolContext.podcastOwner && pageContext?.type === 'note'
@@ -741,6 +745,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       const briefTurns = scriptBrief.filter(turn => !recent.has(turn.content));
       manifest?.labelHistory(briefTurns, 'script-brief');
       writingHistory = [...briefTurns, ...safeHistory];
+      pinnedHistory = new Set(briefTurns);
       toolContext.scriptDuration = requestedScriptDuration(scriptBrief, userMessage);
       toolContext.scriptRewrite = parseScriptDuration(userMessage) !== null || toolContext.allowFullNoteRewrite;
     }
@@ -752,7 +757,8 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   const discoverRules = !routing.families || routing.families.includes('discover')
     || (!pageExcluded && pageContext?.type?.startsWith('discover') === true) || isDiscoverSourceRequest(userMessage, safeHistory);
   const baseMessages = await assembleMessages(context, writingHistory, userMessage, persona, pageExcluded ? undefined : pageForPrompt,
-    systemExtras, chatGuidance, discoverRules, manifest, separateWorking ? workingState : '');
+    systemExtras, chatGuidance, discoverRules, manifest, separateWorking ? workingState : '',
+    { budget: env.ATHENA_CONTEXT_SELECTION ? HISTORY_BUDGET : undefined, chatId: sessionId, pinned: pinnedHistory });
   hooks.signal?.throwIfAborted();
   const messages: LlmMessage[] = baseMessages.map((m) => ({ role: m.role, content: m.content }) as LlmMessage);
   const images = hooks.screenImages ?? [];

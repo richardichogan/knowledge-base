@@ -22,6 +22,7 @@ import {
 import type { ConversationMessage } from '../types/aiContext.js';
 import { excludedSafeUserContent } from '../services/knowledge/historyScrub.js';
 import { parseRollingSummary, renderRollingSummary } from './rollingSummary.js';
+import { rollupSplit } from './historyBudget.js';
 
 export function optionalChatTurnId(value: unknown): string | undefined {
   if (value === undefined) return undefined;
@@ -828,9 +829,13 @@ export async function getModelHistory(
   return recent;
 }
 
-/** Keeps a separate summary made exclusively from user-authored messages while exclusions are active. */
+/**
+ * Keeps a separate summary made exclusively from user-authored messages while exclusions are active. With bySize, the
+ * messages are measured as they would be sent (rollupSplit).
+ */
 export async function rollUpExcludedUserSummaryIfNeeded(
   db: Pool, sessionId: string, summarise: (previousSummary: string | null, batch: StoredChatMessage[]) => Promise<string>,
+  bySize = false,
 ): Promise<void> {
   for (;;) {
     const { rows } = await db.query<{ excluded_user_summary: string | null; excluded_user_summary_through_id: number }>(
@@ -841,8 +846,9 @@ export async function rollUpExcludedUserSummaryIfNeeded(
       `SELECT id, role, content, created_at FROM ai_chat_messages
         WHERE session_id = $1 AND role = 'user' AND id > $2 ORDER BY created_at ASC, id ASC LIMIT $3`,
       [sessionId, session.excluded_user_summary_through_id, AI_ROLLING_SUMMARY_TRIGGER_MESSAGES + 1]);
-    if (users.length <= AI_ROLLING_SUMMARY_TRIGGER_MESSAGES) return;
-    const overflow = users.slice(0, users.length - AI_ROLLING_SUMMARY_KEEP_TAIL);
+    const split = rollupSplit(users.map(message => ({ role: 'user', content: excludedSafeUserContent(message.content) ?? '' })), bySize);
+    if (split === undefined) return;
+    const overflow = users.slice(0, split);
     const safeBatch: StoredChatMessage[] = overflow.flatMap(message => {
       const content = excludedSafeUserContent(message.content);
       return content === null ? [] : [{ role: 'user' as const, content, timestamp: message.created_at }];
@@ -857,10 +863,9 @@ export async function rollUpExcludedUserSummaryIfNeeded(
 }
 
 /**
- * If a session has accumulated more unsummarized messages than the trigger
- * threshold, folds the oldest overflow batch into (or alongside) the
- * existing rolling summary via the provided summariser, keeping the most
- * recent AI_ROLLING_SUMMARY_KEEP_TAIL messages verbatim. No-op otherwise.
+ * If a session's unsummarized messages pass the trigger (rollupSplit: a message count, or with bySize their size),
+ * folds the oldest overflow batch into (or alongside) the existing rolling summary via the provided summariser,
+ * keeping the most recent messages verbatim. No-op otherwise.
  * The full raw history in ai_chat_messages is never deleted — this only
  * changes what gets replayed to the model on future turns.
  */
@@ -868,6 +873,7 @@ export async function rollUpSummaryIfNeeded(
   db: Pool,
   sessionId: string,
   summarise: (previousSummary: string | null, batch: StoredChatMessage[]) => Promise<string>,
+  bySize = false,
 ): Promise<void> {
   const { rows: sessionRows } = await db.query<{ summary: string | null; summarized_through_id: number }>(
     `SELECT summary, summarized_through_id FROM ai_chat_sessions WHERE id = $1`,
@@ -884,10 +890,9 @@ export async function rollUpSummaryIfNeeded(
     [sessionId, session.summarized_through_id, summary.deferred],
   );
 
-  if (unsummarized.filter(m => !m.deferred).length <= AI_ROLLING_SUMMARY_TRIGGER_MESSAGES) return;
-
-  const overflow = unsummarized.slice(0, unsummarized.length - AI_ROLLING_SUMMARY_KEEP_TAIL);
-  if (overflow.length === 0) return;
+  const split = rollupSplit(unsummarized, bySize);
+  if (split === undefined) return;
+  const overflow = unsummarized.slice(0, split);
 
   const deferred: string[] = [];
   const batch: StoredChatMessage[] = overflow.flatMap(m => {
