@@ -238,9 +238,8 @@ function knowledgeRead(tool: string, result: Record<string, unknown>, diagramId:
   const rawId = tool === 'read_diagram' ? diagramId : ref?.['id'];
   const id = typeof rawId === 'string' ? rawId.replace(/^content_item:/, '') : rawId;
   if (body === undefined || kind === undefined) return [];
-  if (review !== undefined) {
-    return read(tool, { kind, id, title: review['title'], version: review['version'], completeness: review['complete'] === true ? 'full' : 'partial' });
-  }
+  // A review is the reader's digest of the original, however much of it was read, so it never counts as a full read.
+  if (review !== undefined) return read(tool, { kind, id, title: review['title'], version: review['version'], completeness: 'digest' });
   const coverage = record(result['coverage']);
   const total = count(body['totalChars']) ?? count(coverage?.['totalChars']);
   if (count(coverage?.['returnedChars']) === 0 && (total ?? 0) > 0) return [];

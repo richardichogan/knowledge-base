@@ -2145,7 +2145,7 @@ async function conversationTurn(
                   signal: hooks.signal,
                   read: cursor => execute(JSON.stringify({ ...args, limit: STRUCTURED_MAX_PAGE, cursor })),
                   onProgress: text => { hooks.onActivity?.(text); hooks.onReadingProgress?.(); },
-                  ...modelReadingSteps(readingClient, hooks.signal, false),
+                  ...modelReadingSteps(db, readingClient, hooks.signal, false),
                 });
                 if (call.function.name === 'knowledge_list_changes' && args['mode'] !== 'list'
                   && typeof complete.total === 'number' && complete.total > 0) activitySurveyNeedsSources = true;
@@ -2203,9 +2203,9 @@ async function conversationTurn(
                 purpose: typeof args['purpose'] === 'string' ? args['purpose'] : userMessage,
                 resume: args['resumeReading'] === true,
                 batchTokens: hooks.checkpointSources === true ? RESEARCH_READING_BATCH_TOKENS : READING_BATCH_TOKENS,
-                signal: hooks.signal, read,
+                signal: hooks.signal, read, citeRanges: true,
                 onProgress: text => { hooks.onActivity?.(text); hooks.onReadingProgress?.(); },
-                ...modelReadingSteps(readingClient, hooks.signal, hooks.checkpointSources !== true),
+                ...modelReadingSteps(db, readingClient, hooks.signal, hooks.checkpointSources !== true),
               });
               if ('review' in reviewed) {
                 retrievalAudit.documentReviews++;

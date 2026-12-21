@@ -9,6 +9,7 @@ import { createLedger, ledgerCounts } from '../src/ai/knowledge/evidence.js';
 import { recordToolEvidence } from '../src/ai/contextUsage.js';
 import { readDirectDocument } from '../src/ai/knowledge/directDocumentReading.js';
 import { remainingReviewTokens, reviewContextTokens, textTokens } from '../src/ai/knowledge/reviewContext.js';
+import { seededGuidanceDb } from './fixtures/chatCoreGuidance.js';
 
 const sessionId = '11111111-1111-4111-8111-111111111111';
 
@@ -79,7 +80,7 @@ test('full originals beyond the former passage limit retain exact citation text'
 
 test('invalid checkpoint quotations retry the same page once; provider failures are not silently retried', async () => {
   const inputs: Array<{ sourcePage: string; priorMemory: string; checkpointCorrection?: string }> = [];
-  const steps = modelReadingSteps({
+  const steps = modelReadingSteps(seededGuidanceDb(), {
     chatBulk: async messages => {
       const input = JSON.parse(messages[1]!.content);
       inputs.push(input);
@@ -94,7 +95,7 @@ test('invalid checkpoint quotations retry the same page once; provider failures 
   assert.equal(inputs[0]?.priorMemory, inputs[1]?.priorMemory);
   assert.match(inputs[1]?.checkpointCorrection ?? '', /sourcePage only/);
   let failedCalls = 0;
-  const failing = modelReadingSteps({ chatBulk: async () => { failedCalls++; throw new Error('Provider rejected source'); } });
+  const failing = modelReadingSteps(seededGuidanceDb(), { chatBulk: async () => { failedCalls++; throw new Error('Provider rejected source'); } });
   await assert.rejects(failing.summarise('Source', '', 'Review'), /Provider rejected source/);
   assert.equal(failedCalls, 1);
 });

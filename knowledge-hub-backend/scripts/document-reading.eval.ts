@@ -7,6 +7,7 @@ import type { Pool } from 'pg';
 import { getDb, closeDb } from '../src/db/db.js';
 import { FoundryClient } from '../src/ai/foundryClient.js';
 import { modelReadingSteps, readWholeDocument } from '../src/ai/knowledge/documentReading.js';
+import { seededGuidanceDb } from './fixtures/chatCoreGuidance.js';
 import type { KnowledgeAccess } from '../src/types/knowledge.js';
 
 if (process.env['DOCUMENT_READING_EVAL_LIVE'] !== 'approved') {
@@ -33,7 +34,7 @@ try {
   await pg.query('INSERT INTO ai_chat_sessions VALUES ($1)', [sessionId]);
   await pg.exec(await readFile(new URL('../src/db/migrations/097_document_reading_memory.sql', import.meta.url), 'utf8'));
   const client = new FoundryClient('document-reading-eval');
-  const model = modelReadingSteps(client);
+  const model = modelReadingSteps(seededGuidanceDb(), client);
   const result = await readWholeDocument(pg as unknown as Pool, {
     sessionId, scopeKey: 'synthetic-evaluation', purpose: 'Review this specification/newsletter source in full. Preserve all six labelled requirements/acceptance facts, exact financial figures, audience, and the unresolved retention conflict.',
     read: async cursor => {

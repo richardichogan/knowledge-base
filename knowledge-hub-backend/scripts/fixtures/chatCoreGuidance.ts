@@ -7,7 +7,7 @@ import type { ChatGuidance } from '../../src/ai/contextBuilder.js';
 const seeds = ['212_chat_recovery_guidance.sql', '221_chat_core_prompt_guidance.sql', '223_editorial_rewrites_and_headlines.sql', '224_chat_delivery.sql',
   '256_capability_catalogue_guidance.sql', '257_tool_usage_guidance.sql', '258_discover_and_correction_guidance.sql', '259_runtime_capability_guidance.sql', '260_think_navigation_guidance.sql',
   '262_chat_working_state.sql', '263_chat_rolling_summary_structure.sql', '264_chat_unread_item_repair.sql', '266_chat_core_guidance.sql', '268_guidance_precedence.sql',
-  '269_chat_tool_result_placeholder.sql', '270_chat_page_budget.sql', '271_chat_situational_wording.sql']
+  '269_chat_tool_result_placeholder.sql', '270_chat_page_budget.sql', '271_chat_situational_wording.sql', '272_document_reader_digest.sql']
   .map(file => readFileSync(new URL(`../../src/db/migrations/${file}`, import.meta.url), 'utf8')).join('\n');
 const dialogueSeeds = readFileSync(new URL('../../src/db/migrations/248_dialogue_prompt_guidance.sql', import.meta.url), 'utf8');
 export const chatCoreSeeds = new Map([...seeds.matchAll(/\$prompt\$([\s\S]*?)\$prompt\$, 'feature', '([^']+)', 'active'/g)]
@@ -41,6 +41,11 @@ export function chatCoreGuidanceRows(sql: string, values?: readonly unknown[]): 
   const ids = Array.isArray(values?.[0]) ? values[0] as string[] : [String(values?.[0])];
   const rows = [...new Set(ids)].filter(id => chatCoreSeeds.has(id)).map(id => ({ scope_value: id, content: chatCoreSeeds.get(id)! }));
   return rows.length > 0 ? { rows } : undefined;
+}
+
+/** A database that answers only shipped guidance reads, for code that reads its wording from settings. */
+export function seededGuidanceDb(): Pool {
+  return { query: async (sql: string, values?: unknown[]) => chatCoreGuidanceRows(sql, values) ?? { rows: [] } } as unknown as Pool;
 }
 
 /** Combines shipped guidance with test rows; explicit test guidance overrides its seed. */

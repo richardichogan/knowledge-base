@@ -298,7 +298,7 @@ async function compileSource(context: SpecialistContext, input: CompileInput, so
       if (typeof result !== 'object' || result === null || !('status' in result)) throw new Error(describeUnread(result));
       return result as KnowledgeAccess;
     },
-    ...modelReadingSteps(client, signal, false),
+    ...modelReadingSteps(context.db, client, signal, false),
   });
   if (!('review' in review)) return { id: source.id, title: source.title, failure: describeUnread(review) };
   if (!review.review.complete) throw new Error('The document was not read to the end; saved reading checkpoints will be reused.');
