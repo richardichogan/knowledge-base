@@ -616,7 +616,7 @@ test('policy encourages a natural, varied conversation without imposing a fixed 
   assert.match(policy, /Do not manufacture an endless interview/);
   assert.match(policy, /never ask a question merely to prove you are conversational/);
   assert.match(policy, /material ambiguity or risk/);
-  assert.match(policy, /does not override safety, evidence requirements, tool permissions/);
+  assert.match(policy, /does not relax evidence requirements or tool permissions/);
 });
 
 test('brainstorming replaces interview pacing with a two-way session that holds the thread', () => {
@@ -795,7 +795,7 @@ test('migration 265 conditions shipped chat guidance without changing it when se
   assert.match(plain[0]!.content, /## Podcast planning outside Podcast Prep/);
   assert.doesNotMatch(dialogue[0]!.content, /## Podcast planning outside Podcast Prep/, 'an entry the turn leaves out loses its heading');
   assert.doesNotMatch(dialogue[0]!.content, /## Weighing sources and surfacing connections/);
-  assert.match(dialogue[0]!.content, /## How to actually think, not just retrieve\n[\s\S]*Use the conversation history/);
+  assert.doesNotMatch(dialogue[0]!.content, /## How to actually think, not just retrieve/, 'migration 266 sends it only when a record-returning family is routed');
   assert.equal(guidanceSelectionCounts(dialogueGuidance).kept, 0);
   assert.ok(guidanceSelectionCounts(dialogueGuidance).dropped > 0);
 
@@ -811,13 +811,16 @@ test('migration 265 conditions shipped chat guidance without changing it when se
 
   const manifest = new ContextManifest();
   const knowledge = selectChatGuidance(raw, { persona: 'general', families: new Set(['knowledge']) });
-  await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, [], 'What do my notes say about pricing?', 'general', undefined, '', knowledge, false, manifest);
+  const knowledgeMessages = await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, [], 'What do my notes say about pricing?', 'general', undefined, '', knowledge, false, manifest);
+  assert.match(knowledgeMessages[0]!.content, /## How to actually think, not just retrieve\n[\s\S]*Use the conversation history/);
   const guidanceBlocks = new Set(['identity', 'voice', 'corrections', 'tone-and-intent', 'evidence-calibration', 'unseen-references',
-    'formatting', 'constructive-challenge', 'tool-and-reasoning-rules', 'dialogue-contract']);
+    'formatting', 'constructive-challenge', 'tool-and-reasoning-rules', 'conflict-authority', 'dialogue-contract']);
   const situational = manifest.summary().items.filter(item => item.layer === 'situational' && guidanceBlocks.has(item.source));
   assert.ok(situational.some(item => item.source === 'tool-and-reasoning-rules'));
+  const sentText = knowledgeMessages.map(m => m.content).join('\n');
   assert.equal(situational.reduce((total, item) => total + item.chars, 0),
-    conditionedGuidance(knowledge).reduce((total, part) => total + part.length, 0), 'every kept section is measured as situational guidance');
+    conditionedGuidance(knowledge).filter(part => sentText.includes(part)).reduce((total, part) => total + part.length, 0),
+    'every kept section that is sent is measured as situational guidance');
 });
 
 test('a document longer than the page budget is sent as its outline and relevant passages, naming the read for the rest', async () => {
@@ -831,8 +834,8 @@ test('a document longer than the page budget is sent as its outline and relevant
     const sent = messages.at(-1)!.content;
     return sent.slice(0, sent.indexOf('\n\n---\n\n'));
   };
-  const previousKey = env.AZURE_OPENAI_API_KEY;
-  mutableEnv.AZURE_OPENAI_API_KEY = undefined;
+  const keyDescriptor = Object.getOwnPropertyDescriptor(env, 'AZURE_OPENAI_API_KEY')!;
+  Object.defineProperty(env, 'AZURE_OPENAI_API_KEY', { value: undefined, configurable: true });
   try {
     const result: { shortened?: PageShortening | undefined } = {};
     const shortened = pageBlock(await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, [], question, 'general',
@@ -863,7 +866,7 @@ test('a document longer than the page budget is sent as its outline and relevant
       { type: 'note', title: 'Launch plan', detail }, '', chatCoreGuidance(), false));
     assert.ok(unbudgeted.includes(detail), 'without a page budget the document is sent whole, as before');
   } finally {
-    mutableEnv.AZURE_OPENAI_API_KEY = previousKey;
+    Object.defineProperty(env, 'AZURE_OPENAI_API_KEY', keyDescriptor);
   }
 });
 
@@ -890,8 +893,8 @@ test('under a page budget, recalled chats and then the lowest-ranked retrieval m
     return { result, block: sent.slice(0, sent.indexOf('\n\n---\n\n## The user\'s message')) };
   };
   const lastMatch = new RegExp(`Title: Retrieved match ${ragItems.length}\\n`);
-  const previousKey = env.AZURE_OPENAI_API_KEY;
-  mutableEnv.AZURE_OPENAI_API_KEY = undefined;
+  const keyDescriptor = Object.getOwnPropertyDescriptor(env, 'AZURE_OPENAI_API_KEY')!;
+  Object.defineProperty(env, 'AZURE_OPENAI_API_KEY', { value: undefined, configurable: true });
   try {
     const fitted = await send(chatCoreGuidance(), plan(count));
     const withheld = fitted.result.withheld;
@@ -921,6 +924,6 @@ test('under a page budget, recalled chats and then the lowest-ranked retrieval m
     assert.match(roomy.block, lastMatch);
     assert.doesNotMatch(roomy.block, /backgroundLeftOut/);
   } finally {
-    mutableEnv.AZURE_OPENAI_API_KEY = previousKey;
+    Object.defineProperty(env, 'AZURE_OPENAI_API_KEY', keyDescriptor);
   }
 });

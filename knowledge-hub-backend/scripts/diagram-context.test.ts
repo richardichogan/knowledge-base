@@ -164,8 +164,9 @@ test('diagram tools honour optional filters rather than forced scope, route comp
   process.env['DATABASE_URL'] = 'postgresql://isolated.invalid/offline';
   const { executeToolCall } = await import('../src/ai/chatTools.js');
   const params: unknown[][] = [];
-  const db = { query: async (_sql: string, values: unknown[]) => {
-    params.push(values); return { rows: [] };
+  const db = { query: async (sql: string, values: unknown[]) => {
+    // Guidance lookups (the diagram-reading wording) are not diagram queries.
+    if (!/athena_memories/i.test(sql)) params.push(values); return { rows: [] };
   } } as unknown as Pool;
   await executeToolCall(db, 'search_diagrams', '{"query":"claims","projectId":"different","limit":999}', 'imagine');
   assert.deepEqual(params[0], [null, 'different', 'claims', 5, []]);
