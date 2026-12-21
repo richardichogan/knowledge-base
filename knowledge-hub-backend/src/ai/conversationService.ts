@@ -10,7 +10,7 @@ import { USE_CASE_CHAT_TOOLS, USE_CASE_WRITE_TOOLS, type UseCaseTurnState } from
 import type { TaskStatusProposal } from '../work/taskStatusChange.js';
 import { getDesign } from '../designs/designStore.js';
 import { workforceDefinitionBoundary } from '../designs/workforceDefinitionScope.js';
-import { buildStandingInstructionsBlock } from './athenaMemory.js';
+import { buildStandingInstructionsBlock, type StandingChoice } from './athenaMemory.js';
 import { standingBudget } from './memorySelection.js';
 import type { Pool } from 'pg';
 import { getFoundryClient, AiStoppedError } from './foundryClient.js';
@@ -82,7 +82,7 @@ import type { AiModel, BackgroundWorkContext, ChatPageContext } from '../types/a
 import { ConflictError, KnowledgeHubError, ValidationError } from '../types/errors.js';
 import { getNoteLinkedBriefHistory, getSessionProjectId } from './chatSessionStore.js';
 import { ToolCatalog, ToolUsageGuidance, LOAD_TOOLS, loadEntryReadersWithin, routedTool } from './toolCatalog.js';
-import { guidanceSelectionCounts, selectChatGuidance } from './guidanceConditions.js';
+import { guidanceSelectionRecord, selectChatGuidance } from './guidanceConditions.js';
 import { getSessionSkill } from './chatSessionStore.js';
 import { listSkills } from './skills.js';
 import { skillInstructions } from './skillConfig.js';
@@ -528,7 +528,7 @@ async function conversationTurn(
     activeProjectId && context.activeProjectName ? { id: activeProjectId, name: context.activeProjectName } : undefined, userMessage);
   await recordTurnTrace('context.selection', { enabled: env.ATHENA_CONTEXT_SELECTION, pageUnrelated: routing.pageUnrelated,
     pageWouldExclude, pageExcluded, workstreamUnrelated: routing.workstreamUnrelated, workstreamWouldExclude,
-    workstreamExcluded: env.ATHENA_CONTEXT_SELECTION && workstreamWouldExclude, guidanceSections: guidanceSelectionCounts(chatGuidance) });
+    workstreamExcluded: env.ATHENA_CONTEXT_SELECTION && workstreamWouldExclude, guidanceSections: guidanceSelectionRecord(chatGuidance) });
   await setTraceProject(activeProjectId);
   let diagramBlock = '';
   if (openDiagram !== null && pageContext !== undefined && !exclusionsFailed && !pageExcluded) {
@@ -551,7 +551,7 @@ async function conversationTurn(
   // facts and liked replies are chosen by relevance within the memory budget the profile and workstreams leave.
   const previousUserMessage = [...history].reverse().find(m => m.role === 'user')?.content ?? '';
   const memoryBudget = standingBudget(textTokens(context.staticContext) + textTokens(context.projectContext));
-  let memoryCounts: { kept: number; withheld: number } | undefined;
+  let memoryCounts: { kept: number; withheld: number; items: StandingChoice[] } | undefined;
   const standingBlock = await buildStandingInstructionsBlock(db, {
     persona, projectId: activeProjectId, includeExamples: true,
     excludeProjectMemories: env.ATHENA_CONTEXT_SELECTION && workstreamWouldExclude,

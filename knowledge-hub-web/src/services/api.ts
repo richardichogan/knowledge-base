@@ -337,9 +337,22 @@ export interface HealthContextManifest {
   rounds: Array<{ round: number; messages: number; added: number; tools: number; schemaTokens: number; estimatedTokens: number;
     provider: { promptTokens: number; cachedTokens: number; completionTokens: number; reasoningTokens: number } | null }>;
 }
+export interface HealthGuidanceSectionChoice { entry: string; when: string; kept: boolean; preview: string }
+export interface HealthStandingChoice {
+  id: string; kind: string; section: 'rules' | 'memory' | 'preferences' | 'examples'; scope: string;
+  kept: boolean; reason: string; preview: string; tokens: number;
+}
+/** Selection events of a turn; older turns lack the per-item lists. */
+export type HealthSelectionEvent =
+  | { sequence: number; kind: 'context.selection'; payload: { enabled: boolean; pageUnrelated?: boolean; pageWouldExclude?: boolean; pageExcluded?: boolean;
+      workstreamUnrelated?: boolean; workstreamWouldExclude?: boolean; workstreamExcluded?: boolean;
+      guidanceSections?: { kept: number; dropped: number; sections?: HealthGuidanceSectionChoice[] } } }
+  | { sequence: number; kind: 'context.memory'; payload: { kept: number; withheld: number; budget: number; items?: HealthStandingChoice[] } }
+  | { sequence: number; kind: 'context.tools'; payload: { budget: number; before: number; tokens: number; dropped: string[]; families: string[] | null } };
 export interface HealthTraceContext {
   manifests: Array<{ sequence: number; manifest: HealthContextManifest }>;
   check: { criterion: string; verdict: 'pass' | 'fail' | 'uncertain'; reason: string; evidenceSequences: number[] };
+  selection?: HealthSelectionEvent[];
 }
 export interface HealthTrace {
   id: string; session_id: string; environment: string; started_at: string; finished_at: string | null;

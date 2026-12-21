@@ -267,8 +267,20 @@ export interface StandingSelection {
   budget: number;
   /** What the turn is about: the user's message and previous message, the page and the routed families. */
   query: string;
-  onSelected?: (counts: { kept: number; withheld: number }) => void;
+  onSelected?: (selected: { kept: number; withheld: number; items: StandingChoice[] }) => void;
 }
+
+/** One saved record the selection considered, with why it was sent or left out. */
+export interface StandingChoice {
+  id: string; kind: string; section: 'rules' | 'memory' | 'preferences' | 'examples'; scope: string;
+  kept: boolean;
+  /** "always: rule", "always: persona scope", "always: workstream scope", "relevance rank N", "liked reply N" or "over budget". */
+  reason: string;
+  preview: string;
+  tokens: number;
+}
+
+const CHOICE_PREVIEW_CHARS = 100;
 
 /**
  * Standing instructions + approved examples that apply to this turn,
@@ -343,14 +355,16 @@ export async function buildStandingInstructionsBlock(
     type Section = keyof typeof headings;
     const scoped = (m: MemoryRow): boolean => m.scope_type === 'persona' || m.scope_type === 'project';
     const ranked = orderByRelevance([...rows, ...facts].filter(m => !scoped(m)), m => `${m.content} ${m.scope_value ?? ''}`, selection.query);
-    const candidate = (section: Section, always: boolean) => (m: MemoryRow, i = 0): { m: MemoryRow; section: Section; always: boolean; cost: number } =>
-      ({ m, section, always, cost: textTokens(section === 'examples' ? example(m, i) : line(m)) });
+    const scopeReason = (m: MemoryRow): string => `always: ${m.scope_type === 'project' ? 'workstream' : 'persona'} scope`;
+    const candidate = (section: Section, always: boolean, reason: (m: MemoryRow, i: number) => string) =>
+      (m: MemoryRow, i = 0): { m: MemoryRow; section: Section; always: boolean; cost: number; reason: string } =>
+        ({ m, section, always, cost: textTokens(section === 'examples' ? example(m, i) : line(m)), reason: reason(m, i) });
     const candidates = [
-      ...rules.map(m => candidate('rules', true)(m)),
-      ...facts.filter(scoped).map(m => candidate('memory', true)(m)),
-      ...rows.filter(scoped).map(m => candidate('preferences', true)(m)),
-      ...ranked.map(m => candidate(m.kind === 'memory' ? 'memory' : 'preferences', false)(m)),
-      ...examples.rows.map((m, i) => candidate('examples', false)(m, i)),
+      ...rules.map(m => candidate('rules', true, () => 'always: rule')(m)),
+      ...facts.filter(scoped).map(m => candidate('memory', true, scopeReason)(m)),
+      ...rows.filter(scoped).map(m => candidate('preferences', true, scopeReason)(m)),
+      ...ranked.map((m, i) => candidate(m.kind === 'memory' ? 'memory' : 'preferences', false, () => `relevance rank ${(i + 1).toString()}`)(m)),
+      ...examples.rows.map((m, i) => candidate('examples', false, () => `liked reply ${(i + 1).toString()}`)(m, i)),
     ];
     const headingCost = (section: Section): number => textTokens(headings[section].join('\n'));
     const total = candidates.reduce((sum, c) => sum + c.cost, 0)
@@ -366,7 +380,21 @@ export async function buildStandingInstructionsBlock(
       opened.add(c.section);
       kept.add(c.m.id);
     }
-    selection.onSelected?.({ kept: kept.size, withheld: candidates.length - kept.size });
+    const flat = (text: string): string => {
+      const one = text.replace(/\s+/g, ' ').trim();
+      return one.length > CHOICE_PREVIEW_CHARS ? `${one.slice(0, CHOICE_PREVIEW_CHARS - 1)}…` : one;
+    };
+    selection.onSelected?.({
+      kept: kept.size, withheld: candidates.length - kept.size,
+      items: candidates.map(c => {
+        const sent = kept.has(c.m.id);
+        return {
+          id: c.m.id, kind: c.m.kind, section: c.section,
+          scope: c.m.scope_value === null || c.m.scope_value === '' ? c.m.scope_type : `${c.m.scope_type}: ${c.m.scope_value}`,
+          kept: sent, reason: sent ? c.reason : `over budget (${c.reason})`, preview: flat(c.m.content), tokens: c.cost,
+        };
+      }),
+    });
   }
   const keep = (list: MemoryRow[]): MemoryRow[] => list.filter(m => kept.has(m.id));
   const parts: string[] = [];

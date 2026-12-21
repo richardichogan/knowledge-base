@@ -207,15 +207,23 @@ export async function listTraceEvaluations(db: Pool, sessionId: unknown, traceId
   } : null }));
 }
 
-/** The context manifests saved on a turn, with the size check computed from the same events. */
+/** The context manifests saved on a turn, its selection decisions, and the size check computed from the same events. */
 export async function readTraceContext(db: Pool, sessionId: unknown, traceId: unknown): Promise<{
   manifests: Array<{ sequence: number; manifest: unknown }>; check: EvaluationCheck;
+  selection: Array<{ sequence: number; kind: string; payload: unknown }>;
 }> {
   await readTurnTrace(db, sessionId, traceId);
   // A trace holds one manifest per conversation pass (a retry adds another), so this is a handful of rows.
   const { rows } = await db.query<{ sequence: number; payload: unknown }>(
     "SELECT sequence,payload FROM ai_turn_trace_events WHERE trace_id=$1 AND kind='context.manifest' ORDER BY sequence LIMIT 20", [traceId]);
-  return { manifests: rows.map(row => ({ sequence: row.sequence, manifest: redactTrace(row.payload) })), check: reviewContextBudget(rows) };
+  // What selection kept and left out for each pass: guidance sections, page/workstream, saved records and tools.
+  const selection = await db.query<{ sequence: number; kind: string; payload: unknown }>(
+    `SELECT sequence,kind,payload FROM ai_turn_trace_events WHERE trace_id=$1
+      AND kind IN ('context.selection','context.memory','context.tools') ORDER BY sequence LIMIT 60`, [traceId]);
+  return {
+    manifests: rows.map(row => ({ sequence: row.sequence, manifest: redactTrace(row.payload) })), check: reviewContextBudget(rows),
+    selection: selection.rows.map(row => ({ sequence: row.sequence, kind: row.kind, payload: redactTrace(row.payload) })),
+  };
 }
 
 function validateModelChecks(value: unknown, sequences: Set<number>): EvaluationCheck[] {

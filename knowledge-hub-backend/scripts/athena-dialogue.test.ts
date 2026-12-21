@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { assembleMessages, assembleSmallTalkMessages, type ChatGuidance, type PageSendOptions, type PageShortening } from '../src/ai/contextBuilder.js';
 import { CONTEXT_LAYER_BUDGETS, ContextManifest } from '../src/ai/contextManifest.js';
-import { conditionedGuidance, guidanceSelectionCounts, selectChatGuidance, selectGuidance, selectedAway } from '../src/ai/guidanceConditions.js';
+import { conditionedGuidance, guidanceSelectionRecord, selectChatGuidance, selectGuidance, selectedAway } from '../src/ai/guidanceConditions.js';
 import { readFileSync } from 'node:fs';
 import { textTokens } from '../src/ai/knowledge/reviewContext.js';
 import { buildWorkingState, type ReadRecordFactItem } from '../src/ai/workingState.js';
@@ -732,11 +732,13 @@ test('a conditioned guidance section is sent only on turns its header matches, a
   const text = 'Always first.\n[family: podcast; page: note]\nPodcast or note.\n[always]\nAlways last.';
   const without = 'Always first.\nAlways last.';
   const withSection = 'Always first.\nPodcast or note.\nAlways last.';
-  assert.deepEqual(selectGuidance(text, { families: new Set(['web']) }), { text: without, conditioned: [], dropped: 1 });
-  assert.deepEqual(selectGuidance(text, { families: new Set(['podcast']) }), { text: withSection, conditioned: ['Podcast or note.'], dropped: 0 });
+  assert.deepEqual(selectGuidance(text, { families: new Set(['web']) }), { text: without, conditioned: [], dropped: 1,
+    sections: [{ when: 'family: podcast; page: note', kept: false, preview: 'Podcast or note.' }] });
+  assert.deepEqual(selectGuidance(text, { families: new Set(['podcast']) }), { text: withSection, conditioned: ['Podcast or note.'], dropped: 0,
+    sections: [{ when: 'family: podcast; page: note', kept: true, preview: 'Podcast or note.' }] });
   assert.equal(selectGuidance(text, { page: ' Note ', families: new Set() }).text, withSection, 'the conditions in one header are alternatives');
   assert.equal(selectGuidance(text, { persona: 'general' }).text, withSection, 'every family matches while routing is undecided');
-  assert.deepEqual(selectGuidance(text), { text: withSection, conditioned: [], dropped: 0 }, 'without a turn every section is kept');
+  assert.deepEqual(selectGuidance(text), { text: withSection, conditioned: [], dropped: 0, sections: [] }, 'without a turn every section is kept');
   assert.equal(selectGuidance('A\r\n[family: podcast]\r\nB\r\n[always]\r\nC', { families: new Set() }).text, 'A\r\nC');
 
   const personas = '[persona: brainstorming]\nBrainstorm.\n[persona: general]\nGeneral.';
@@ -768,10 +770,11 @@ test('selecting chat guidance is idempotent, leaves chat-tool-usage to its own g
   assert.equal(selected['chat-corrections'], 'Plain rule.');
   assert.equal(selectedAway(selected, 'chat-podcast-outside-prep'), true);
   assert.equal(selectedAway(selected, 'chat-unseen-references'), false, 'an entry that is simply empty keeps its heading');
-  assert.deepEqual(guidanceSelectionCounts(selected), { kept: 0, dropped: 1 });
+  assert.deepEqual(guidanceSelectionRecord(selected), { kept: 0, dropped: 1,
+    sections: [{ entry: 'chat-podcast-outside-prep', when: 'family: podcast', kept: false, preview: 'Podcast rule.' }] });
   assert.equal(selectChatGuidance(selected, { families: new Set(['podcast']) }), selected, 'selected guidance is not selected again');
   assert.equal(selectChatGuidance(selected), selected);
-  assert.deepEqual(guidanceSelectionCounts(raw), { kept: 0, dropped: 0 });
+  assert.deepEqual(guidanceSelectionRecord(raw), { kept: 0, dropped: 0, sections: [] });
 });
 
 test('migration 265 conditions shipped chat guidance without changing it when selection is off', async () => {
@@ -796,8 +799,8 @@ test('migration 265 conditions shipped chat guidance without changing it when se
   assert.doesNotMatch(dialogue[0]!.content, /## Podcast planning outside Podcast Prep/, 'an entry the turn leaves out loses its heading');
   assert.doesNotMatch(dialogue[0]!.content, /## Weighing sources and surfacing connections/);
   assert.doesNotMatch(dialogue[0]!.content, /## How to actually think, not just retrieve/, 'migration 266 sends it only when a record-returning family is routed');
-  assert.equal(guidanceSelectionCounts(dialogueGuidance).kept, 0);
-  assert.ok(guidanceSelectionCounts(dialogueGuidance).dropped > 0);
+  assert.equal(guidanceSelectionRecord(dialogueGuidance).kept, 0);
+  assert.ok(guidanceSelectionRecord(dialogueGuidance).dropped > 0);
 
   const contract = (messages: ConversationMessage[]): string => messages.at(-2)!.content;
   assert.match(contract(plain), /An accepted note-edit batch is queued/);

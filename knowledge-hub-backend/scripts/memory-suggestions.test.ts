@@ -78,7 +78,7 @@ test('memory selection keeps rules and scoped preferences, fills the budget by r
     return { rows: [] };
   });
   try {
-    let counts: { kept: number; withheld: number } | undefined;
+    let counts: { kept: number; withheld: number; items: Array<{ id: string; kept: boolean; reason: string }> } | undefined;
     const selected = await buildStandingInstructionsBlock(db, { persona: 'general', includeExamples: true,
       selection: { budget: 600, query: 'Draft the blog post about Fabric', onSelected: c => { counts = c; } } });
     assert.match(selected, /Never publish without approval/);
@@ -86,7 +86,15 @@ test('memory selection keeps rules and scoped preferences, fills the budget by r
     assert.match(selected, /British English/);
     assert.doesNotMatch(selected, /Podcast show notes|A liked reply/);
     assert.match(selected, /2 other saved items[\s\S]*list_memories/);
-    assert.deepEqual(counts, { kept: 3, withheld: 2 });
+    assert.equal(counts?.kept, 3);
+    assert.equal(counts?.withheld, 2);
+    assert.deepEqual(counts?.items.map(({ id, kept, reason }) => ({ id, kept, reason })), [
+      { id: 'rule', kept: true, reason: 'always: rule' },
+      { id: 'persona', kept: true, reason: 'always: persona scope' },
+      { id: 'blog', kept: true, reason: 'relevance rank 1' },
+      { id: 'podcast', kept: false, reason: 'over budget (relevance rank 2)' },
+      { id: 'liked', kept: false, reason: 'over budget (liked reply 1)' },
+    ], 'each record is listed with why it was sent or withheld');
     assert.deepEqual(applied.at(-1)?.slice().sort(), ['blog', 'persona', 'rule']);
 
     const everything = await buildStandingInstructionsBlock(db, { persona: 'general', includeExamples: true });

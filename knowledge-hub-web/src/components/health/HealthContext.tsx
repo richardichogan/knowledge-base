@@ -5,7 +5,7 @@
 import React from 'react';
 import { InlineLoading } from '@carbon/react';
 import type { UseQueryResult } from '@tanstack/react-query';
-import type { HealthContextLayer, HealthContextManifest, HealthContextSizes, HealthTraceContext } from '../../services/api';
+import type { HealthContextLayer, HealthContextManifest, HealthContextSizes, HealthSelectionEvent, HealthTraceContext } from '../../services/api';
 import { DataNotice } from '../DataNotice';
 import { HealthDataTable } from './HealthDataTable';
 
@@ -75,8 +75,71 @@ const ManifestDetail: React.FC<{ sequence: number; manifest: HealthContextManife
   </>;
 };
 
+const SECTION_LABELS: Readonly<Record<string, string>> = { rules: 'Rule', memory: 'Saved fact', preferences: 'Preference', examples: 'Liked reply' };
+
+const SentTag: React.FC<{ kept: boolean; left?: string }> = ({ kept, left = 'Left out' }) =>
+  <span className={`kh-health__tag kh-health__tag--${kept ? 'pass' : 'warning'}`}>{kept ? 'Sent' : left}</span>;
+
+/** What selection chose for one pass: page and workstream, conditioned guidance, saved records and tool families. */
+const SelectionDetail: React.FC<{ events: HealthSelectionEvent[]; numbered: boolean }> = ({ events, numbered }) => {
+  const selection = events.find(event => event.kind === 'context.selection');
+  const memory = events.find(event => event.kind === 'context.memory');
+  const tools = events.find(event => event.kind === 'context.tools');
+  const caption = numbered ? `event ${events[0]?.sequence ?? 0}` : 'this turn';
+  const flags = selection?.kind === 'context.selection' ? selection.payload : undefined;
+  const guidance = flags?.guidanceSections;
+  const sections = guidance?.sections ?? [];
+  const items = memory?.kind === 'context.memory' ? memory.payload.items ?? [] : [];
+  const scopeRow = (label: string, unrelated: boolean | undefined, would: boolean | undefined, excluded: boolean | undefined) =>
+    <tr key={label}><td>{label}</td><td>{unrelated ? 'Judged unrelated' : 'Related or not judged'}</td>
+      <td>{excluded ? <SentTag kept={false} /> : would ? <span className="kh-health__tag kh-health__tag--warning">Would leave out</span> : <SentTag kept />}</td></tr>;
+  return <>
+    {numbered && <p className="kh-health__note">From event {events[0]?.sequence}</p>}
+    {flags && <>
+      <p className="kh-health__note">Context selection {flags.enabled ? 'was on' : 'was off: everything was sent, and the table shows what it would have left out'}.</p>
+      <HealthDataTable label={`Page and workstream, ${caption}`}
+        headers={<tr><th>Context</th><th>Judgement</th><th>Decision</th></tr>}
+        rows={[scopeRow('Page in view', flags.pageUnrelated, flags.pageWouldExclude, flags.pageExcluded),
+          scopeRow('Active workstream', flags.workstreamUnrelated, flags.workstreamWouldExclude, flags.workstreamExcluded)]} />
+    </>}
+    {guidance && <details className="kh-health__details">
+      <summary>Conditioned guidance sections: {number.format(guidance.kept)} sent, {number.format(guidance.dropped)} left out</summary>
+      {sections.length === 0
+        ? <p className="kh-health__note">{guidance.kept + guidance.dropped === 0 ? 'No guidance section had conditions this turn.' : 'This turn recorded counts only, not the sections.'}</p>
+        : <HealthDataTable label={`Guidance sections, ${caption}`}
+          headers={<tr><th>Settings entry</th><th>Conditions</th><th>Opening words</th><th>Decision</th></tr>}
+          rows={[...sections].sort((a, b) => Number(a.kept) - Number(b.kept)).map((section, index) =>
+            <tr key={`${section.entry}-${index}`}><td>{section.entry}</td><td>{section.when}</td><td>{section.preview}</td><td><SentTag kept={section.kept} /></td></tr>)} />}
+    </details>}
+    {memory?.kind === 'context.memory' && <details className="kh-health__details">
+      <summary>Saved rules, preferences and facts: {number.format(memory.payload.kept)} sent, {number.format(memory.payload.withheld)} withheld (budget {number.format(memory.payload.budget)} tokens)</summary>
+      {items.length === 0
+        ? <p className="kh-health__note">This turn recorded counts only, not the records.</p>
+        : <HealthDataTable label={`Saved records, ${caption}`}
+          headers={<tr><th>Type</th><th>Scope</th><th>Content</th><th>Tokens</th><th>Reason</th><th>Decision</th></tr>}
+          rows={items.map(item => <tr key={item.id}><td>{SECTION_LABELS[item.section] ?? item.section}</td><td>{item.scope}</td>
+            <td>{item.preview}</td><td>{number.format(item.tokens)}</td><td>{item.reason}</td><td><SentTag kept={item.kept} left="Withheld" /></td></tr>)} />}
+    </details>}
+    {tools?.kind === 'context.tools' && <p className="kh-health__note">
+      Tools: {number.format(tools.payload.before)} tokens with every routed family, {number.format(tools.payload.tokens)} sent (budget {number.format(tools.payload.budget)}).
+      {' '}{tools.payload.dropped.length === 0 ? 'No tool family was left out.' : `Left out for budget: ${tools.payload.dropped.join(', ')}.`}
+    </p>}
+  </>;
+};
+
+/** Selection events grouped by conversation pass: each pass starts with a context.selection event. */
+const selectionPasses = (events: HealthSelectionEvent[]): HealthSelectionEvent[][] => {
+  const passes: HealthSelectionEvent[][] = [];
+  for (const event of events) {
+    if (event.kind === 'context.selection' || passes.length === 0) passes.push([]);
+    passes.at(-1)!.push(event);
+  }
+  return passes;
+};
+
 export const TraceContextSection: React.FC<{ context: UseQueryResult<HealthTraceContext> }> = ({ context }) => {
   const data = context.data;
+  const passes = selectionPasses(data?.selection ?? []);
   return <>
     <h3>Context</h3>
     <p className="kh-health__note">What this turn sent the model, by context layer, in o200k token estimates. The provider&apos;s own counts are shown per model call when it reported them.</p>
@@ -89,6 +152,13 @@ export const TraceContextSection: React.FC<{ context: UseQueryResult<HealthTrace
         <p>{data.check.reason}</p><small>Evidence events: {data.check.evidenceSequences.join(', ') || 'None'}</small>
       </div>
       {data.manifests.map(entry => <ManifestDetail key={entry.sequence} sequence={entry.sequence} manifest={entry.manifest} numbered={data.manifests.length > 1} />)}
+    </>}
+    {data && <>
+      <h3>Selection</h3>
+      <p className="kh-health__note">What this turn chose to send and leave out, and why: the page and workstream, conditioned guidance sections, saved records and tool families.</p>
+      {passes.length === 0
+        ? <p>No selection decisions were recorded for this turn.</p>
+        : passes.map(pass => <SelectionDetail key={pass[0]!.sequence} events={pass} numbered={passes.length > 1} />)}
     </>}
   </>;
 };

@@ -27,7 +27,7 @@ export const TRACE_TOOLS: LlmToolDefinition[] = ['list_chat_turn_traces', 'read_
 const TRACE_READS: Readonly<Record<string, string>> = {
   read_chat_trace_spans: 'one page of timed parent/child spans',
   read_chat_trace_evaluations: 'the latest 20 saved evaluation reports',
-  read_chat_trace_context: 'the context manifests (request size by context layer, items, model calls, provider counts) and context budget check',
+  read_chat_trace_context: 'the context manifests (request size by context layer, items, model calls, provider counts), the context budget check, and the selection decisions: which conditioned guidance sections were kept or left out with their conditions, whether the page and workstream were excluded, each saved rule, preference, fact and liked reply sent or withheld with its reason, and tools dropped for budget',
 };
 TRACE_TOOLS.push(...['read_chat_trace_spans', 'read_chat_trace_evaluations', 'read_chat_trace_context', 'evaluate_chat_trace'].map(name => ({
   type: 'function' as const, function: {

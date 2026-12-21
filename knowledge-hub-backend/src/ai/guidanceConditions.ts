@@ -56,12 +56,29 @@ function matches(condition: Condition, turn: GuidanceTurn): boolean {
 
 const tidy = (text: string): string => text.replace(/\n(?:[ \t]*\n){2,}/g, '\n\n').trim();
 
+/** One conditioned section and whether this turn's selection kept it, for the turn trace. */
+export interface GuidanceSectionChoice {
+  /** The header's conditions as written, e.g. "family: podcast; page: note". */
+  when: string;
+  kept: boolean;
+  /** The section's opening words, so the section can be recognised in its settings entry. */
+  preview: string;
+}
+
+const PREVIEW_CHARS = 100;
+const preview = (text: string): string => {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > PREVIEW_CHARS ? `${flat.slice(0, PREVIEW_CHARS - 1)}…` : flat;
+};
+
 export interface SelectedGuidance {
   text: string;
   /** Each conditioned section kept for the turn, for measurement as situational guidance. */
   conditioned: string[];
   /** Conditioned sections left out. */
   dropped: number;
+  /** Every non-empty conditioned section with the selection's choice; empty without a turn. */
+  sections: GuidanceSectionChoice[];
 }
 
 /**
@@ -71,20 +88,26 @@ export interface SelectedGuidance {
 export function selectGuidance(text: string, turn?: GuidanceTurn): SelectedGuidance {
   const lines = text.split('\n');
   const headers = lines.map(parseHeader);
-  if (headers.every(header => header === undefined)) return { text, conditioned: [], dropped: 0 };
+  if (headers.every(header => header === undefined)) return { text, conditioned: [], dropped: 0, sections: [] };
   const kept: string[] = [];
   const conditioned: string[] = [];
+  const sections: GuidanceSectionChoice[] = [];
   let dropped = 0;
   let conditions: Condition[] = [];
+  let when = '';
   let section: string[] = [];
   const close = (): void => {
     const conditional = conditions.length > 0;
+    const part = tidy(section.join('\n'));
     if (!conditional || turn === undefined || conditions.some(condition => matches(condition, turn))) {
       kept.push(...section);
-      const part = tidy(section.join('\n'));
-      if (conditional && turn !== undefined && part !== '') conditioned.push(part);
-    } else if (tidy(section.join('\n')) !== '') {
+      if (conditional && turn !== undefined && part !== '') {
+        conditioned.push(part);
+        sections.push({ when, kept: true, preview: preview(part) });
+      }
+    } else if (part !== '') {
       dropped++;
+      sections.push({ when, kept: false, preview: preview(part) });
     }
     section = [];
   };
@@ -96,12 +119,18 @@ export function selectGuidance(text: string, turn?: GuidanceTurn): SelectedGuida
     }
     close();
     conditions = header;
+    when = line.trim().slice(1, -1).trim();
   });
   close();
-  return { text: tidy(kept.join('\n')), conditioned, dropped };
+  return { text: tidy(kept.join('\n')), conditioned, dropped, sections };
 }
 
-interface Selection { conditioned: readonly string[]; dropped: number; emptied: ReadonlySet<string> }
+export interface GuidanceEntrySectionChoice extends GuidanceSectionChoice {
+  /** The guidance entry (settings id) the section belongs to. */
+  entry: string;
+}
+
+interface Selection { conditioned: readonly string[]; dropped: number; emptied: ReadonlySet<string>; sections: readonly GuidanceEntrySectionChoice[] }
 
 const selections = new WeakMap<object, Selection>();
 
@@ -117,6 +146,7 @@ export function selectChatGuidance<T extends Readonly<Record<string, string | un
   const selected: Record<string, string | undefined> = {};
   const conditioned: string[] = [];
   const emptied = new Set<string>();
+  const sections: GuidanceEntrySectionChoice[] = [];
   let dropped = 0;
   for (const [id, text] of Object.entries(guidance)) {
     if (text === undefined || OWN_GRAMMAR.has(id)) {
@@ -127,9 +157,10 @@ export function selectChatGuidance<T extends Readonly<Record<string, string | un
     selected[id] = result.text;
     conditioned.push(...result.conditioned);
     dropped += result.dropped;
+    sections.push(...result.sections.map(section => ({ entry: id, ...section })));
     if (result.text === '' && text.trim() !== '') emptied.add(id);
   }
-  selections.set(selected, { conditioned, dropped, emptied });
+  selections.set(selected, { conditioned, dropped, emptied, sections });
   return selected as T;
 }
 
@@ -138,10 +169,10 @@ export function conditionedGuidance(guidance: object): readonly string[] {
   return selections.get(guidance)?.conditioned ?? [];
 }
 
-/** How many conditioned sections selected guidance kept and left out. */
-export function guidanceSelectionCounts(guidance: object): { kept: number; dropped: number } {
+/** The conditioned sections selected guidance kept and left out: counts, and each section with its conditions. */
+export function guidanceSelectionRecord(guidance: object): { kept: number; dropped: number; sections: GuidanceEntrySectionChoice[] } {
   const selection = selections.get(guidance);
-  return { kept: selection?.conditioned.length ?? 0, dropped: selection?.dropped ?? 0 };
+  return { kept: selection?.conditioned.length ?? 0, dropped: selection?.dropped ?? 0, sections: [...selection?.sections ?? []] };
 }
 
 /** Whether an entry had text that this turn's selection left out entirely, so its heading goes too. */
