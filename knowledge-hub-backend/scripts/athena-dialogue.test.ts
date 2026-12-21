@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
-import { assembleMessages, assembleSmallTalkMessages, type PageShortening } from '../src/ai/contextBuilder.js';
+import { assembleMessages, assembleSmallTalkMessages, type ChatGuidance, type PageSendOptions, type PageShortening } from '../src/ai/contextBuilder.js';
 import { CONTEXT_LAYER_BUDGETS, ContextManifest } from '../src/ai/contextManifest.js';
 import { conditionedGuidance, guidanceSelectionCounts, selectChatGuidance, selectGuidance, selectedAway } from '../src/ai/guidanceConditions.js';
 import { readFileSync } from 'node:fs';
@@ -17,6 +17,8 @@ import { additionalDraftWork, exactWordRequest, excludesNewResearch, excludesTas
 import { blogSkill } from './skill-test-fixture.js';
 import { skillInstructions } from '../src/ai/skillConfig.js';
 import type { AthenaPersona, ConversationMessage } from '../src/types/aiContext.js';
+import type { ContentItem } from '../src/types/contentItem.js';
+import type { MemoryItem } from '../src/ai/memoryRetriever.js';
 
 const mutableEnv: { -readonly [K in keyof typeof env]: (typeof env)[K] } = env;
 const routingDb = new pg.Pool();
@@ -860,6 +862,64 @@ test('a document longer than the page budget is sent as its outline and relevant
     const unbudgeted = pageBlock(await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, [], question, 'general',
       { type: 'note', title: 'Launch plan', detail }, '', chatCoreGuidance(), false));
     assert.ok(unbudgeted.includes(detail), 'without a page budget the document is sent whole, as before');
+  } finally {
+    mutableEnv.AZURE_OPENAI_API_KEY = previousKey;
+  }
+});
+
+test('under a page budget, recalled chats and then the lowest-ranked retrieval matches give way to the document, with a notice', async () => {
+  const plan = (count: number): string => ['# Launch plan', ...Array.from({ length: count },
+    (_, i) => `Paragraph ${i} of the launch plan sets out pricing, audiences and timing in ordinary detail.`)].join('\n\n');
+  let count = 300;
+  while (textTokens(plan(count)) < CONTEXT_LAYER_BUDGETS.page - 2_500) count += 5;
+  const ragItems: ContentItem[] = Array.from({ length: 8 }, (_, i) => ({
+    id: `match-${i + 1}`, source: 'cms-blog', sourceId: `match-${i + 1}`, title: `Retrieved match ${i + 1}`,
+    summary: `Background match ${i + 1} about pricing.`, body: `Match ${i + 1} discusses pricing tiers at length. `.repeat(60),
+    publishedAt: '2026-01-05T00:00:00Z', indexedAt: '2026-01-05T00:00:00Z', projectContext: 'Launch', metadata: {}, tags: [],
+  }));
+  const memoryItems: MemoryItem[] = Array.from({ length: 3 }, (_, i) => ({
+    sessionId: `chat-${i + 1}`, sessionTitle: `Earlier chat ${i + 1}`, role: 'user',
+    content: `Recalled remark ${i + 1} about pricing. `.repeat(20), createdAt: '2026-01-04T00:00:00Z',
+  }));
+  const context = { ...SYNTHETIC_DIALOGUE_CONTEXT, ragItems, ragQuery: 'pricing tiers', memoryItems };
+  const send = async (guidance: ChatGuidance, detail: string) => {
+    const result: NonNullable<PageSendOptions['result']> = {};
+    const sent = (await assembleMessages(context, [], 'What does the plan say about pricing?', 'general',
+      { type: 'note', title: 'Launch plan', detail }, '', guidance, false, undefined, '', {},
+      { budget: CONTEXT_LAYER_BUDGETS.page, reserved: 0, recordId: 'note-1', result })).at(-1)!.content;
+    return { result, block: sent.slice(0, sent.indexOf('\n\n---\n\n## The user\'s message')) };
+  };
+  const lastMatch = new RegExp(`Title: Retrieved match ${ragItems.length}\\n`);
+  const previousKey = env.AZURE_OPENAI_API_KEY;
+  mutableEnv.AZURE_OPENAI_API_KEY = undefined;
+  try {
+    const fitted = await send(chatCoreGuidance(), plan(count));
+    const withheld = fitted.result.withheld;
+    assert.ok(withheld !== undefined, 'background that does not fit is left out');
+    assert.equal(fitted.result.shortened, undefined, 'the document is sent whole');
+    assert.ok(fitted.block.includes(plan(count)));
+    assert.equal(withheld.pastChats, memoryItems.length, 'recalled chats are left out before any retrieval match');
+    assert.ok(withheld.knowledgeBase >= 1 && withheld.knowledgeBase < ragItems.length);
+    assert.doesNotMatch(fitted.block, /Recalled remark/);
+    assert.match(fitted.block, /Title: Retrieved match 1\n/, 'the best-ranked match is kept');
+    assert.doesNotMatch(fitted.block, lastMatch, 'the lowest-ranked match is left out first');
+    assert.ok(fitted.block.includes(chatCoreGuidance()['chat-page-budget']!));
+    const fact = JSON.parse(fitted.block.split('\n').find(line => line.startsWith('{"backgroundLeftOut"'))!);
+    assert.deepEqual(fact.backgroundLeftOut, { ...withheld, searchWith: ['search_knowledge_base', 'search_past_chats'] });
+    assert.ok(fitted.result.tokens! <= CONTEXT_LAYER_BUDGETS.page);
+
+    const unworded = await send({ ...chatCoreGuidance(), 'chat-page-budget': '' }, plan(count));
+    assert.equal(unworded.result.withheld, undefined, 'without the wording nothing is left out');
+    assert.ok(unworded.result.shortened !== undefined, 'the document gives way instead');
+    assert.match(unworded.block, /Recalled remark 3/);
+    assert.match(unworded.block, lastMatch);
+    assert.doesNotMatch(unworded.block, /backgroundLeftOut/);
+
+    const roomy = await send(chatCoreGuidance(), plan(20));
+    assert.equal(roomy.result.withheld, undefined, 'background that fits is sent whole');
+    assert.match(roomy.block, /Recalled remark 3/);
+    assert.match(roomy.block, lastMatch);
+    assert.doesNotMatch(roomy.block, /backgroundLeftOut/);
   } finally {
     mutableEnv.AZURE_OPENAI_API_KEY = previousKey;
   }

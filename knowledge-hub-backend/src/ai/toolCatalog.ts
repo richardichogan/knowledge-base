@@ -115,6 +115,23 @@ export class ToolCatalog {
     return this.loadPermitted(FAMILY_ENTRY_TOOLS.filter(name => routedTool(name, families)));
   }
 
+  /** A copy with the same permitted and loaded capabilities, for measuring a choice before making it. */
+  copy(): ToolCatalog {
+    const copy = new ToolCatalog([...this.available.values()]);
+    for (const name of this.loaded) copy.loaded.add(name);
+    return copy;
+  }
+
+  /** The routing families of the permitted capabilities. */
+  families(): Set<string> {
+    const families = new Set<string>();
+    for (const name of this.available.keys()) {
+      const family = toolFamily(name);
+      if (family !== undefined) families.add(family);
+    }
+    return families;
+  }
+
   requestedNames(value: unknown): string[] {
     if (!Array.isArray(value) || value.length === 0 || value.length > MAX_TOOLS_PER_LOAD
       || value.some(name => typeof name !== 'string' || !this.available.has(name))) {
@@ -169,7 +186,12 @@ export class ToolUsageGuidance {
 
   /** Sections for the turn's loaded or routed capabilities, and the always-sent text. */
   initial(catalog: ToolCatalog, families?: ReadonlySet<string>): string {
-    return this.take(section => section.tools === null || section.tools.some(name => catalog.inFocus(name, families)));
+    return this.take(inFocusSection(catalog, families));
+  }
+
+  /** What initial() would send, without marking it sent. */
+  preview(catalog: ToolCatalog, families?: ReadonlySet<string>): string {
+    return this.take(inFocusSection(catalog, families), false);
   }
 
   /** Sections not yet sent for capabilities loaded later in the turn. */
@@ -178,13 +200,70 @@ export class ToolUsageGuidance {
     return this.take(section => section.tools !== null && section.tools.some(name => loaded.has(name)));
   }
 
-  private take(include: (section: UsageSection) => boolean): string {
+  private take(include: (section: UsageSection) => boolean, mark = true): string {
     const texts: string[] = [];
     this.sections.forEach((section, index) => {
       if (this.sent.has(index) || !include(section)) return;
-      this.sent.add(index);
+      if (mark) this.sent.add(index);
       texts.push(section.text);
     });
     return texts.join('\n');
   }
+}
+
+function inFocusSection(catalog: ToolCatalog, families?: ReadonlySet<string>): (section: UsageSection) => boolean {
+  return section => section.tools === null || section.tools.some(name => catalog.inFocus(name, families));
+}
+
+export interface EntryReaderFit {
+  /** The families whose entry readers were loaded and whose usage rules are sent; undefined while routing is undecided and within budget. */
+  families: ReadonlySet<string> | undefined;
+  /** Routed families left out to keep the tools layer within its budget, in the order they were left out. */
+  dropped: string[];
+  /** The tools layer with every routed family, and as loaded. */
+  before: number;
+  tokens: number;
+}
+
+/**
+ * Loads the routed families' entry readers while the tools layer fits its budget. Over budget, routed families are left
+ * out lowest routing score first (last in the fixed family order while routing is undecided): their entry readers are not
+ * preloaded and their usage rules are sent when load_tools supplies a schema. Every capability stays listed and loadable,
+ * and what the turn requires (core readers, other preloaded schemas, the rules for loaded tools and the always-sent rules)
+ * is never left out, so required content alone can still exceed the budget.
+ */
+export function loadEntryReadersWithin(
+  catalog: ToolCatalog, usage: ToolUsageGuidance, families: readonly string[] | undefined,
+  measure: (trial: ToolCatalog, usageText: string) => number, budget: number, scores: Readonly<Record<string, number>> = {},
+): EntryReaderFit {
+  const size = (candidate: ReadonlySet<string> | undefined): number => {
+    const trial = catalog.copy();
+    trial.loadEntryReaders(candidate);
+    return measure(trial, usage.preview(trial, candidate));
+  };
+  let kept: ReadonlySet<string> | undefined = families && new Set(families);
+  const before = size(kept);
+  let tokens = before;
+  const dropped: string[] = [];
+  if (before > budget) {
+    const order: readonly string[] = Object.keys(ROUTING_FAMILIES);
+    // Only a family with a permitted capability can be left out to any effect; the rest of a routed set is kept.
+    const present = catalog.families();
+    const idle = (families ?? []).filter(family => !present.has(family));
+    const ranked = (families ?? order).filter(family => present.has(family))
+      .sort((a, b) => (scores[b] ?? 0) - (scores[a] ?? 0) || order.indexOf(a) - order.indexOf(b));
+    const keep = (): ReadonlySet<string> => new Set([...idle, ...ranked]);
+    // Undecided routing also puts the rules of tools outside every family in focus; an explicit set leaves those out first.
+    if (families === undefined) {
+      kept = keep();
+      tokens = size(kept);
+    }
+    while (tokens > budget && ranked.length > 0) {
+      dropped.push(ranked.pop()!);
+      kept = keep();
+      tokens = size(kept);
+    }
+  }
+  catalog.loadEntryReaders(kept);
+  return { families: kept, dropped, before, tokens };
 }

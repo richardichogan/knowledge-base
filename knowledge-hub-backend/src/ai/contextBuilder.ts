@@ -686,14 +686,27 @@ export interface PageShortening {
   totalChars: number;
 }
 
-/** The page layer's budget for this turn; formatPageContext reports a shortened document through result. */
+/** Background items left out of the page layer to keep it within its budget. */
+export interface BackgroundWithheld {
+  knowledgeBase: number;
+  pastChats: number;
+}
+
+/**
+ * The page layer's budget for this turn. Through result, assembleMessages reports a shortened document, the page
+ * tokens it sent beside the user's message and the background items it left out.
+ */
 export interface PageSendOptions {
   budget?: number | undefined;
   /** Tokens already sent in the page layer outside assembleMessages (people, outputs, screens and so on). */
   reserved?: number | undefined;
   /** The open record's id when the page context carries none (a Think note), for the read that returns the rest. */
   recordId?: string | undefined;
-  result?: { shortened?: PageShortening | undefined } | undefined;
+  result?: {
+    shortened?: PageShortening | undefined;
+    tokens?: number | undefined;
+    withheld?: BackgroundWithheld | undefined;
+  } | undefined;
 }
 
 const OUTLINE_SHARE = 5;
@@ -842,6 +855,52 @@ function coreTagger(manifest: ContextManifest | undefined, guidance: ChatGuidanc
   };
 }
 
+const PAGE_BLOCK_SEPARATOR = '\n\n---\n\n';
+
+function joinPageBlocks(blocks: string[]): string {
+  return blocks.filter(block => block !== '').join(PAGE_BLOCK_SEPARATOR);
+}
+
+interface BackgroundFit {
+  rag: string;
+  recalled: string;
+  notice: string;
+  withheld?: BackgroundWithheld | undefined;
+}
+
+/** The chat-page-budget wording with a fact naming what was left out and the searches that find it. */
+function backgroundNotice(guidance: ChatGuidance, withheld: BackgroundWithheld): string {
+  const searchWith = [
+    ...(withheld.knowledgeBase > 0 ? ['search_knowledge_base'] : []),
+    ...(withheld.pastChats > 0 ? ['search_past_chats'] : []),
+  ];
+  return [...editable(guidance, 'chat-page-budget'), JSON.stringify({ backgroundLeftOut: { ...withheld, searchWith } })].join('\n');
+}
+
+/**
+ * Background retrieval and recalled chats are the page layer's optional content. They are kept while they fit in what
+ * the required page content leaves, recalled chats and then retrieval items left out lowest-ranked first; the notice
+ * naming what was left out counts against the same room. Both lists are in rank order and their formatters give each
+ * item the same text whatever follows it, so a shorter list is a prefix of the full block.
+ */
+function fitBackground(context: AiContext, full: BackgroundFit, available: number, guidance: ChatGuidance): BackgroundFit {
+  let rag = context.ragItems.length;
+  let recalled = context.memoryItems.length;
+  let fit = full;
+  while ((rag > 0 || recalled > 0) && textTokens(joinPageBlocks([fit.rag, fit.recalled, fit.notice])) > available) {
+    if (recalled > 0) recalled -= 1;
+    else rag -= 1;
+    const withheld = { knowledgeBase: context.ragItems.length - rag, pastChats: context.memoryItems.length - recalled };
+    fit = {
+      rag: withheld.knowledgeBase === 0 ? full.rag : formatRagContext(context.ragItems.slice(0, rag), context.ragQuery),
+      recalled: formatMemoryContext(context.memoryItems.slice(0, recalled)),
+      notice: backgroundNotice(guidance, withheld),
+      withheld,
+    };
+  }
+  return fit;
+}
+
 export async function assembleMessages(
   context: AiContext,
   history: ConversationMessage[],
@@ -921,28 +980,50 @@ export async function assembleMessages(
   );
   const ragText = formatRagContext(context.ragItems, context.ragQuery);
   const memoryText = formatMemoryContext(context.memoryItems);
-  // The document gets the page budget left by the rest of the page layer, but never less than half of it.
-  const others = pageOptions.budget === undefined
+  const budget = pageOptions.budget;
+  const reserved = pageOptions.reserved ?? 0;
+  // Under a page budget, background retrieval and recalled chats are optional and fitted after the document
+  // (fitBackground). Without the chat-page-budget wording nothing can say they were left out, so they are sent and
+  // the document gives way to them instead.
+  const withholds = budget !== undefined && (guidance['chat-page-budget']?.trim() ?? '') !== '';
+  // The document gets the page budget left by the content always sent with it, but never less than half of it.
+  const required = budget === undefined
     ? 0
-    : textTokens([thinkNavigationText, definitionsText, ragText, memoryText].filter(text => text !== '').join('\n\n---\n\n'));
-  const room = pageOptions.budget === undefined ? undefined : {
-    tokens: Math.max(Math.floor(pageOptions.budget * MIN_DOCUMENT_PAGE_SHARE), pageOptions.budget - (pageOptions.reserved ?? 0) - others),
+    : textTokens(joinPageBlocks([thinkNavigationText, definitionsText, ...(withholds ? [] : [ragText, memoryText])]));
+  const room = budget === undefined ? undefined : {
+    tokens: Math.max(Math.floor(budget * MIN_DOCUMENT_PAGE_SHARE), budget - reserved - required),
     recordId: pageOptions.recordId,
   };
   const page = await formatPageContext(pageContext, userMessage, guidance, room);
-  if (page.shortened !== undefined) {
-    if (pageOptions.result !== undefined) pageOptions.result.shortened = page.shortened;
-    void recordTurnTrace('context.page', { budget: pageOptions.budget ?? null, reserved: pageOptions.reserved ?? 0, others, ...page.shortened });
-  }
+  const fullBackground: BackgroundFit = { rag: ragText, recalled: memoryText, notice: '' };
+  // Background follows the required blocks after one more separator, so it gets what their joined text leaves.
+  const requiredStart = withholds ? textTokens(joinPageBlocks([page.text, thinkNavigationText, definitionsText])) : 0;
+  const background = withholds && budget !== undefined
+    ? fitBackground(context, fullBackground,
+      budget - reserved - requiredStart - (requiredStart > 0 ? textTokens(PAGE_BLOCK_SEPARATOR) : 0), guidance)
+    : fullBackground;
   const pageContextBlock = tag('page', 'page-context', page.text, 'user');
   const thinkNavigationBlock = tag('page', 'think-navigation', thinkNavigationText, 'user');
   const definitionsBlock = tag('page', 'definitions', definitionsText, 'user');
-  const ragBlock = tag('page', 'background-retrieval', ragText, 'user');
-  const memoryBlock = tag('page', 'recalled', memoryText, 'user');
+  const ragBlock = tag('page', 'background-retrieval', background.rag, 'user');
+  const memoryBlock = tag('page', 'recalled', background.recalled, 'user');
+  const withheldBlock = tag('page', 'withheld-background', background.notice, 'user');
   // Page context (what the user is actually looking at) comes first and is
   // framed as the primary source; RAG/memory are separate, lower-priority
   // background that must not be blended into claims about it.
-  const dynamicBlocks = [pageContextBlock, thinkNavigationBlock, definitionsBlock, ragBlock, memoryBlock].filter((b) => b !== '').join('\n\n---\n\n');
+  const dynamicBlocks = joinPageBlocks([pageContextBlock, thinkNavigationBlock, definitionsBlock, ragBlock, memoryBlock, withheldBlock]);
+  if (page.shortened !== undefined && pageOptions.result !== undefined) pageOptions.result.shortened = page.shortened;
+  if (budget !== undefined) {
+    const tokens = textTokens(dynamicBlocks);
+    if (pageOptions.result !== undefined) {
+      pageOptions.result.tokens = tokens;
+      pageOptions.result.withheld = background.withheld;
+    }
+    if (page.shortened !== undefined || background.withheld !== undefined) {
+      void recordTurnTrace('context.page', { budget, reserved, required, tokens, ...page.shortened,
+        ...(background.withheld !== undefined && { withheld: background.withheld }) });
+    }
+  }
   // The user's actual message is marked as the thing to answer, so material placed above it
   // (background search results above all) is never mistaken for the request.
   const userMessageWithContext = dynamicBlocks === ''

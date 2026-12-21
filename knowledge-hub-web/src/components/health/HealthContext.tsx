@@ -100,7 +100,7 @@ export const ContextSizeData: React.FC<{ context: HealthContextSizes }> = ({ con
     {context.measuredTurns === 0
       ? <p className="kh-health__empty">No turn in this window has a context measurement. Turns before measurement began are excluded.</p>
       : <>
-        <p className="kh-health__note">The largest request of each of {number.format(context.measuredTurns)} measured turns, in o200k token estimates. Budgets are reported, not enforced.</p>
+        <p className="kh-health__note">The largest request of each of {number.format(context.measuredTurns)} measured turns, in o200k token estimates. Turns under context selection leave optional content out to fit the budgets; content that is never left out can still exceed them.</p>
         <HealthDataTable label="Request size by context layer"
           headers={<tr><th>Layer</th><th>Budget</th><th>Median tokens</th><th>95th percentile tokens</th><th>Turns over budget</th></tr>}
           rows={[

@@ -81,7 +81,14 @@ export interface EvaluationCheck {
   criterion: string; verdict: (typeof VERDICTS)[number]; reason: string; evidenceSequences: number[];
 }
 
-/** Budgets are report-only until Phase 3 of docs/specs/athena-context-management.md: over budget is uncertain, not a failure. */
+const PAGE_COUNTING_TOLERANCE = 0.01;
+
+/**
+ * Before context selection enforces the budgets (docs/specs/athena-context-management.md), over budget is uncertain. Under it,
+ * the start of the page layer over budget while optional background was still sent is a failure; other overages are content
+ * that is never left out, so they stay uncertain. The fit measures joined text and the manifest each block on its own, so
+ * an overage within the counting tolerance is not a failure.
+ */
 export function reviewContextBudget(events: Array<{ sequence: number; payload: unknown }>): EvaluationCheck {
   const record = (value: unknown): Record<string, unknown> =>
     value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : {};
@@ -91,23 +98,47 @@ export function reviewContextBudget(events: Array<{ sequence: number; payload: u
       reason: 'No context manifest was recorded, so the size of each part of the request is unknown.' };
   }
   const over = new Map<string, { tokens: number; budget: number }>();
+  const unfitted: Array<{ sequence: number; tokens: number; budget: number; optional: number }> = [];
   let incomplete = false;
+  let enforced = true;
   let largest = 0;
   for (const event of events) {
     const payload = record(event.payload);
     if (payload.complete !== true) incomplete = true;
+    if (payload.enforced !== true) enforced = false;
     if (typeof payload.totalTokens === 'number') largest = Math.max(largest, payload.totalTokens);
     for (const [layer, value] of Object.entries(record(payload.layers))) {
       const size = record(value);
       if (size.over !== true || typeof size.tokens !== 'number' || typeof size.budget !== 'number') continue;
       if ((over.get(layer)?.tokens ?? -1) < size.tokens) over.set(layer, { tokens: size.tokens, budget: size.budget });
     }
+    const pageBudget = record(payload.budgets).page;
+    if (payload.enforced !== true || typeof pageBudget !== 'number' || !Array.isArray(payload.items)) continue;
+    let start = 0;
+    let optional = 0;
+    for (const value of payload.items) {
+      const item = record(value);
+      if (item.layer !== 'page' || item.placement === 'turn' || typeof item.tokens !== 'number') continue;
+      start += item.tokens;
+      if (item.source === 'background-retrieval' || item.source === 'recalled') optional += item.tokens;
+    }
+    if (start > pageBudget * (1 + PAGE_COUNTING_TOLERANCE) && optional > 0) {
+      unfitted.push({ sequence: event.sequence, tokens: start, budget: pageBudget, optional });
+    }
   }
   const tokens = (value: number): string => value.toLocaleString('en-GB');
   const largestRequest = `Largest request: ${tokens(largest)} tokens (o200k estimate).`;
+  if (unfitted.length > 0) {
+    const worst = unfitted.reduce((a, b) => (b.tokens > a.tokens ? b : a));
+    return { criterion: 'context_budget', verdict: 'fail', evidenceSequences: unfitted.map(item => item.sequence),
+      reason: `The page blocks sent at the start of the turn came to ${tokens(worst.tokens)} of ${tokens(worst.budget)} tokens while ${tokens(worst.optional)} tokens of optional background retrieval or recalled chats were still sent; context selection should have left them out. ${largestRequest}` };
+  }
   if (over.size > 0) {
+    const sizes = [...over].map(([layer, size]) => `${layer} ${tokens(size.tokens)} of ${tokens(size.budget)} tokens`).join('; ');
     return { criterion: 'context_budget', verdict: 'uncertain', evidenceSequences: sequences,
-      reason: `Over budget: ${[...over].map(([layer, size]) => `${layer} ${tokens(size.tokens)} of ${tokens(size.budget)} tokens`).join('; ')}. ${largestRequest} Budgets are reported, not yet enforced.` };
+      reason: `Over budget: ${sizes}. ${largestRequest} ${enforced
+        ? 'Optional context was left out to fit the budgets; what remains over is content that is never left out.'
+        : 'Budgets are reported, not yet enforced.'}` };
   }
   if (incomplete) {
     return { criterion: 'context_budget', verdict: 'uncertain', evidenceSequences: sequences,

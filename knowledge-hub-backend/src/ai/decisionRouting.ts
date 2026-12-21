@@ -96,6 +96,8 @@ export interface RoutingPrediction {
   replacesWholeNote: boolean;
   /** Capability families predicted for this turn; absent when any family score was missing or invalid. */
   families?: RoutingFamily[];
+  /** Every family's score, present with families; the tools budget leaves out the lowest-scored routed family first. */
+  familyScores?: Record<RoutingFamily, number> | undefined;
 }
 
 const UNDECIDED: RoutingPrediction = { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false,
@@ -317,7 +319,8 @@ export async function startDecisionRouting(input: RoutingInput): Promise<Routing
       noteEdit: decided && noteEdit >= PREDICT_THRESHOLD,
       replacesWholeNote: decided && authorisesEdit >= PREDICT_THRESHOLD && replacesWholeNote >= PREDICT_THRESHOLD,
       ...(typeof editorial === 'number' && Number.isFinite(editorial) && { editorialExchange: editorial >= PREDICT_THRESHOLD }),
-      ...(predictedFamilies && { families: predictedFamilies }),
+      ...(predictedFamilies && { families: predictedFamilies,
+        familyScores: Object.fromEntries(familyScores) as Record<RoutingFamily, number> }),
       ...(input.workstream ? { workstreamId: input.workstream.id, workstreamName: input.workstream.name } : {}) };
   } catch (error) {
     if (record) await record('routing.decision', { version: ROUTING_VERSION, status: 'error', latencyMs: Date.now() - startedAt,

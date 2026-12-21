@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { Pool } from 'pg';
-import { ToolCatalog, ToolUsageGuidance, catalogueListsTool } from '../src/ai/toolCatalog.js';
+import { ToolCatalog, ToolUsageGuidance, catalogueListsTool, loadEntryReadersWithin } from '../src/ai/toolCatalog.js';
 import type { LlmToolDefinition } from '../src/ai/foundryClient.js';
 import { mockFoundry } from './fixtures/mockFoundry.js';
 import { mockChatQuery } from './fixtures/chatCoreGuidance.js';
@@ -58,6 +58,43 @@ test('family entry readers load with their routed family, and for every family w
   assert.deepEqual(tasks.loadEntryReaders(new Set(['tasks'])), ['list_tasks'], 'a write tool is never an entry reader');
   assert.equal(tasks.state('get_today_schedule'), 'loadable');
   assert.deepEqual(new ToolCatalog(tools).loadEntryReaders(), ['get_today_schedule', 'list_tasks']);
+});
+
+test('over the tools budget, routed families are left out lowest score first and stay loadable with their rules', () => {
+  const tools: LlmToolDefinition[] = ['search_knowledge_base', 'list_tasks', 'get_today_schedule', 'search_diagrams', 'manage_goals']
+    .map(name => ({ type: 'function', function: { name, description: name, parameters: { type: 'object' } } }));
+  const rules = ['Always say what changed.', '[tools: list_tasks]', '- Task rules.', '[tools: get_today_schedule]', '- Calendar rules.',
+    '[tools: search_diagrams]', '- Diagram rules.', '[tools: manage_goals]', '- Goal rules.'].join('\n');
+  // One hundred per schema sent and one per usage line, so each choice has a distinct size.
+  const measure = (trial: ToolCatalog, usageText: string): number => trial.schemas().length * 100 + usageText.split('\n').length;
+  const routed = ['tasks', 'calendar', 'diagrams'];
+
+  const roomy = new ToolCatalog(tools);
+  const roomyFit = loadEntryReadersWithin(roomy, new ToolUsageGuidance(rules), routed, measure, 1_000);
+  assert.deepEqual(roomyFit.dropped, []);
+  assert.equal(roomyFit.tokens, roomyFit.before);
+  assert.deepEqual(['list_tasks', 'get_today_schedule', 'search_diagrams'].map(name => roomy.state(name)), ['loaded', 'loaded', 'loaded']);
+
+  const catalog = new ToolCatalog(tools);
+  const usage = new ToolUsageGuidance(rules);
+  const fit = loadEntryReadersWithin(catalog, usage, routed, measure, 450, { tasks: 0.9, calendar: 0.2, diagrams: 0.6 });
+  assert.deepEqual(fit.dropped, ['calendar'], 'the lowest-scored family goes first');
+  assert.equal(fit.before, 504);
+  assert.equal(fit.tokens, 403);
+  assert.deepEqual([...fit.families!].sort(), ['diagrams', 'tasks']);
+  assert.equal(catalog.state('get_today_schedule'), 'loadable', 'a left-out family stays listed and loadable');
+  assert.equal(catalog.state('list_tasks'), 'loaded');
+  assert.equal(usage.initial(catalog, fit.families), ['Always say what changed.', '- Task rules.', '- Diagram rules.'].join('\n'),
+    'measuring does not mark rules sent, and the left-out family brings none');
+  assert.equal(usage.loaded(['get_today_schedule']), '- Calendar rules.', 'its rules arrive when load_tools supplies the schema');
+
+  const undecided = new ToolCatalog(tools);
+  const undecidedFit = loadEntryReadersWithin(undecided, new ToolUsageGuidance(rules), undefined, measure, 503);
+  assert.equal(undecidedFit.before, 505, 'undecided routing puts every rule in focus');
+  assert.deepEqual(undecidedFit.dropped, ['calendar'], 'rules outside every family go first, then the last family in the fixed order');
+  assert.deepEqual([...undecidedFit.families!].sort(), ['diagrams', 'knowledge', 'tasks'],
+    'only families with a permitted capability are ranked');
+  assert.equal(undecided.state('get_today_schedule'), 'loadable');
 });
 
 test('tool usage rules are sent only with the permitted tools they name, once a turn', () => {

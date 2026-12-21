@@ -273,3 +273,28 @@ test('context manifests measure the largest request and report over-budget layer
   assert.equal(reviewContextBudget([{ sequence: 1, payload: manifest(5000, false, 1000, null) }]).verdict, 'uncertain');
   assert.equal(reviewContextBudget([{ sequence: 1, payload: manifest(5000, true, 1000, null) }]).verdict, 'pass');
 });
+
+test('an enforced context budget fails only when optional page background was sent over the page budget', () => {
+  const manifest = (items: Array<{ source: string; placement: string; tokens: number }>) => {
+    const page = items.reduce((total, item) => total + item.tokens, 0);
+    return { complete: true, enforced: true, totalTokens: page + 3000, budgets: { page: 12000 },
+      layers: { core: { tokens: 3000, budget: 4000, over: false }, page: { tokens: page, budget: 12000, over: page > 12000 } },
+      items: items.map(item => ({ layer: 'page', round: 1, count: 1, chars: item.tokens * 4, images: 0, ...item })) };
+  };
+  const unfitted = reviewContextBudget([{ sequence: 7, payload: manifest([
+    { source: 'page-context', placement: 'user', tokens: 11000 }, { source: 'background-retrieval', placement: 'user', tokens: 2000 }]) }]);
+  assert.equal(unfitted.verdict, 'fail', 'optional background was sent while the start of the page was over budget');
+  assert.deepEqual(unfitted.evidenceSequences, [7]);
+  assert.match(unfitted.reason, /13,000 of 12,000 tokens while 2,000 tokens of optional background/);
+  const required = reviewContextBudget([{ sequence: 8, payload: manifest([
+    { source: 'page-context', placement: 'user', tokens: 9000 }, { source: 'definitions', placement: 'user', tokens: 4000 }]) }]);
+  assert.equal(required.verdict, 'uncertain', 'only content that is never left out is over budget');
+  assert.match(required.reason, /never left out/);
+  const later = reviewContextBudget([{ sequence: 9, payload: manifest([
+    { source: 'page-context', placement: 'user', tokens: 8000 }, { source: 'recalled', placement: 'user', tokens: 1000 },
+    { source: 'tool-results', placement: 'turn', tokens: 6000 }]) }]);
+  assert.equal(later.verdict, 'uncertain', 'tool results read during the turn do not count against the start of the page');
+  const counted = reviewContextBudget([{ sequence: 10, payload: manifest([
+    { source: 'page-context', placement: 'user', tokens: 11950 }, { source: 'background-retrieval', placement: 'user', tokens: 100 }]) }]);
+  assert.equal(counted.verdict, 'uncertain', 'an overage within the counting tolerance is not a failure');
+});

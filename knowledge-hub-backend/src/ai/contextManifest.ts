@@ -2,7 +2,8 @@
  * ai/contextManifest.ts — what each chat turn sends the model, by context layer
  * (docs/specs/athena-context-management.md). Blocks are labelled where they are assembled and returned
  * unchanged, so measuring never alters the request. Tokens are counted off the request path and the
- * summary is saved on the turn trace as `context.manifest`. Budgets are reported, not enforced.
+ * summary is saved on the turn trace as `context.manifest`. The manifest only measures: under context selection the
+ * budgets are enforced where the request is assembled, and the summary records that they were.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ConversationMessage } from '../types/aiContext.js';
@@ -17,7 +18,7 @@ export type ContextItemLayer = ContextLayer | 'message';
 /** Where a block sits in the request. */
 export type ContextPlacement = 'system' | 'lessons' | 'history' | 'dialogue' | 'working' | 'user' | 'turn' | 'tools';
 
-/** Initial layer budgets in o200k tokens: reported from Phase 0, enforced from Phase 3. */
+/** Layer budgets in o200k tokens, enforced under context selection (docs/specs/athena-context-management.md §8). */
 export const CONTEXT_LAYER_BUDGETS: Readonly<Record<ContextLayer, number>> = {
   core: 4_000, situational: 3_000, tools: 6_000, memory: 2_000, working: 1_000, history: 8_000, page: 12_000,
 };
@@ -59,8 +60,11 @@ export interface ContextManifestSummary {
   version: 1;
   /** False when a block could not be counted or the request was not fully labelled. */
   complete: boolean;
-  /** Budgets are report-only until Phase 3. */
-  enforced: false;
+  /**
+   * Whether the turn ran under context selection, which leaves optional content out to keep within the budgets;
+   * content that is never left out can still exceed them.
+   */
+  enforced: boolean;
   documentReview: boolean;
   budgets: Record<ContextLayer, number>;
   /** Sizes in the turn's last model call, which holds every message of the turn (ai/toolResultBudget.ts may have
@@ -126,6 +130,7 @@ export class ContextManifest {
   private labelled: number | undefined;
   private lessonsRecorded = false;
   private documentReview = false;
+  private enforced = false;
   private incomplete = false;
 
   get modelCalls(): number { return this.rounds.length; }
@@ -159,6 +164,8 @@ export class ContextManifest {
   setBaseMessages(count: number): void { this.labelled = count; }
 
   setDocumentReview(value: boolean): void { this.documentReview = value; }
+
+  setEnforced(value: boolean): void { this.enforced = value; }
 
   /** The agent's rules, saved memory and lessons are added to every chat call; they are recorded once. */
   recordLessons(feature: string, block: string): void {
@@ -228,7 +235,7 @@ export class ContextManifest {
     return {
       version: 1,
       complete: !this.incomplete,
-      enforced: false,
+      enforced: this.enforced,
       documentReview: this.documentReview,
       budgets,
       layers,

@@ -54,6 +54,8 @@ function isRetrievalTool(name: string, researchMode = false): boolean {
 const RESTORABLE_TOOLS = new Set([...RESEARCH_RETRIEVAL_TOOLS, 'read_podcast_script', 'read_podcast_transcript',
   'read_script_visuals', 'read_note_layout', 'fetch_web_page', 'tavily_search']);
 const RESTORABLE_SEARCHES = new Set([...DISCOVERY_TOOLS, 'search_ica', 'tavily_search']);
+/** The share of the page budget tool results keep however large the page layer the turn started with. */
+const MIN_TOOL_RESULT_PAGE_SHARE = 0.5;
 const STRUCTURED_READING_TOOLS = new Set(['knowledge_list_tasks', 'knowledge_list_changes']);
 import { STRUCTURED_TOOL_NAMES } from './knowledge/structuredTools.js';
 import { buildOutputsBlock } from './chatOutputs.js';
@@ -61,7 +63,7 @@ import { listDecisionsState } from './chatDecisions.js';
 import { buildScreensBlock } from './chatScreens.js';
 import type { LlmMessage, LlmToolChoice } from './foundryClient.js';
 import type { NoteEditTurnState, ToolImages } from './chatTools.js';
-import { buildAiContext, assembleMessages, assembleSmallTalkMessages, loadChatGuidance, chatGuidanceText, chatGuidanceSections, filledChatGuidance, FULL_DOCUMENT_CHAR_THRESHOLD, type ChatGuidance, type PageShortening } from './contextBuilder.js';
+import { buildAiContext, assembleMessages, assembleSmallTalkMessages, loadChatGuidance, chatGuidanceText, chatGuidanceSections, filledChatGuidance, FULL_DOCUMENT_CHAR_THRESHOLD, type ChatGuidance, type PageSendOptions } from './contextBuilder.js';
 import { HISTORY_BUDGET } from './historyBudget.js';
 import { renderBlocksAsText } from '../services/noteTextService.js';
 import type { Block } from '../utils/noteContent.js';
@@ -79,7 +81,7 @@ import type { ConversationMessage } from '../types/aiContext.js';
 import type { AiModel, BackgroundWorkContext, ChatPageContext } from '../types/aiContext.js';
 import { ConflictError, KnowledgeHubError, ValidationError } from '../types/errors.js';
 import { getNoteLinkedBriefHistory, getSessionProjectId } from './chatSessionStore.js';
-import { ToolCatalog, ToolUsageGuidance, LOAD_TOOLS, routedTool } from './toolCatalog.js';
+import { ToolCatalog, ToolUsageGuidance, LOAD_TOOLS, loadEntryReadersWithin, routedTool } from './toolCatalog.js';
 import { guidanceSelectionCounts, selectChatGuidance } from './guidanceConditions.js';
 import { getSessionSkill } from './chatSessionStore.js';
 import { listSkills } from './skills.js';
@@ -89,7 +91,7 @@ import { continuationInstruction, openFoundInstruction, unreadFoundCandidates, u
 import { DEFAULT_PAGE_CHARS, MAX_PAGE_CHARS } from '../services/knowledge/projections.js';
 import { modelReadingSteps, readWholeDocument } from './knowledge/documentReading.js';
 import { readDirectDocument } from './knowledge/directDocumentReading.js';
-import { READING_BATCH_TOKENS, REVIEW_CONTEXT_RESERVE, remainingReviewTokens, textTokens } from './knowledge/reviewContext.js';
+import { IMAGE_TOKENS, READING_BATCH_TOKENS, REVIEW_CONTEXT_RESERVE, remainingReviewTokens, textTokens } from './knowledge/reviewContext.js';
 import type { KnowledgeAccess } from '../types/knowledge.js';
 import { getCanvas } from '../services/canvasService.js';
 import { buildPeopleContext } from '../services/peopleContext.js';
@@ -320,6 +322,7 @@ export async function handleConversationTurn(...args: Parameters<typeof conversa
     async () => {
       // What each model call is sent, by context layer; saved with the trace even when the turn fails.
       const manifest = new ContextManifest();
+      manifest.setEnforced(env.ATHENA_CONTEXT_SELECTION);
       try {
         const reply = await withContextManifest(manifest, () => conversationTurn(...args));
         const currentExcluded = new Set(sessionId ? (await getExcludedSources(db, sessionId)).map(source => source.id) : []);
@@ -766,35 +769,38 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   // Discover's source rules go only to turns about Discover; when routing did not decide, they are kept.
   const discoverRules = !routing.families || routing.families.includes('discover')
     || (!pageExcluded && pageContext?.type?.startsWith('discover') === true) || isDiscoverSourceRequest(userMessage, safeHistory);
-  // Under context selection the document in view gets the page budget left by the page blocks sent above.
-  const pageFit: { shortened?: PageShortening | undefined } = {};
-  const pageOptions = env.ATHENA_CONTEXT_SELECTION ? {
+  // Under context selection the document in view gets the page budget left by the page blocks sent above and the
+  // screen images attached to the user's message.
+  const images = hooks.screenImages ?? [];
+  const imageLabels = images.map((img) => `[The screen "${img.label}" from this chat, attached so you can see it — judge its layout and visual design from the picture itself.]`);
+  const pageFit: NonNullable<PageSendOptions['result']> = {};
+  const pageOptions: PageSendOptions = env.ATHENA_CONTEXT_SELECTION ? {
     budget: CONTEXT_LAYER_BUDGETS.page,
     reserved: textTokens([referenceBlock, pageIdentity, peopleBlock, mapBlock, insightsBlock, attachmentsBlock, outputsBlock, screensBlock, sheetsBlock]
-      .filter(block => block !== '').join('\n\n---\n\n')),
+      .filter(block => block !== '').join('\n\n---\n\n')) + (images.length > 0 ? textTokens(imageLabels.join('\n')) : 0) + images.length * IMAGE_TOKENS,
     recordId: pageForPrompt?.id ?? (pageForPrompt?.type === 'note' && noteOpen ? toolContext.noteId : undefined),
     result: pageFit,
   } : {};
   const baseMessages = await assembleMessages(context, writingHistory, userMessage, persona, pageExcluded ? undefined : pageForPrompt,
     systemExtras, chatGuidance, discoverRules, manifest, separateWorking ? workingState : '',
     { budget: env.ATHENA_CONTEXT_SELECTION ? HISTORY_BUDGET : undefined, chatId: sessionId, pinned: pinnedHistory }, pageOptions);
+  // The page layer as the turn starts; tool results get the page budget it leaves (see toolResultBudget below).
+  const startPageTokens = (pageOptions.reserved ?? 0) + (pageFit.tokens ?? 0);
   // A shortened copy of the open note is not a read of it.
   const openNoteRead = openNoteSupplied && pageFit.shortened === undefined;
   if (pageFit.shortened !== undefined && used?.openNoteSupplied !== undefined) used.openNoteSupplied.complete = false;
   hooks.signal?.throwIfAborted();
   const messages: LlmMessage[] = baseMessages.map((m) => ({ role: m.role, content: m.content }) as LlmMessage);
-  const images = hooks.screenImages ?? [];
   const lastUser = messages.map((m) => m.role).lastIndexOf('user');
   if (images.length > 0 && lastUser !== -1) {
     const text = messages[lastUser]!.content as string;
-    const labels = images.map((img) => `[The screen "${img.label}" from this chat, attached so you can see it — judge its layout and visual design from the picture itself.]`);
-    manifest?.add('page', 'screen-images', labels.join('\n'), 'user', { images: images.length });
+    manifest?.add('page', 'screen-images', imageLabels.join('\n'), 'user', { images: images.length });
     messages[lastUser] = {
       role: 'user',
       content: [
         { type: 'text', text },
         ...images.flatMap((img, index) => [
-          { type: 'text' as const, text: labels[index]! },
+          { type: 'text' as const, text: imageLabels[index]! },
           { type: 'image_url' as const, image_url: { url: img.url, detail: 'high' as const } },
         ]),
       ],
@@ -854,8 +860,6 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     .filter((t) => !['read_script_visuals', 'design_script_visuals', 'apply_script_visuals', 'read_freeform_look', 'update_freeform_look'].includes(t.function.name) || noteOpen && !design && (!toolContext.podcastOwner || linkedScript))
     .filter((t) => t.function.name !== 'propose_map_changes' || mapOutlineResult !== null);
   const catalog = new ToolCatalog(permittedTools);
-  // With context selection off every entry reader stays loaded, as before routing chose them.
-  catalog.loadEntryReaders(env.ATHENA_CONTEXT_SELECTION ? guidanceFamilies : undefined);
   if (/\bhttps?:\/\//i.test(userMessage)) catalog.loadPermitted(['fetch_web_page']);
   const taskCommission = requestsTaskCreation(userMessage) && catalog.state('create_task') !== 'prohibited';
   if (taskCommission) catalog.loadPermitted(['create_task']);
@@ -976,8 +980,22 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   if (/^I confirm all editors are saved and closed: [0-9a-f-]{36}$/i.test(userMessage.trim())) {
     catalog.loadPermitted(['hand_off_to_specialist']);
   }
-  const routedFamilies = routing.families && new Set<string>(routing.families);
   const toolUsage = new ToolUsageGuidance(chatGuidance['chat-tool-usage']);
+  const catalogueView = { ...(chatGuidance['chat-capability-catalogue'] && { guidance: chatGuidance['chat-capability-catalogue'] }) };
+  // Entry readers load after everything the turn requires, so only they give way to the tools budget.
+  // With context selection off every entry reader stays loaded, as before routing chose them.
+  const toolsFit = env.ATHENA_CONTEXT_SELECTION
+    ? loadEntryReadersWithin(catalog, toolUsage, routing.families, (trial, usageText) => textTokens([
+      RETRIEVAL_DICTIONARY, trial.describe(catalogueView), ...(usageText === '' ? [] : ['## Tool usage rules', usageText]),
+    ].join('\n')) + textTokens(JSON.stringify(trial.schemas().filter(tool => supportsScope(tool.function.name)))),
+    CONTEXT_LAYER_BUDGETS.tools, routing.familyScores)
+    : undefined;
+  if (toolsFit === undefined) catalog.loadEntryReaders();
+  else if (toolsFit.dropped.length > 0 || toolsFit.before > CONTEXT_LAYER_BUDGETS.tools) {
+    await recordTurnTrace('context.tools', { budget: CONTEXT_LAYER_BUDGETS.tools, before: toolsFit.before, tokens: toolsFit.tokens,
+      dropped: toolsFit.dropped, families: toolsFit.families === undefined ? null : [...toolsFit.families] });
+  }
+  const routedFamilies = toolsFit === undefined ? routing.families && new Set<string>(routing.families) : toolsFit.families;
   const initialToolUsage = toolUsage.initial(catalog, routedFamilies);
   await recordTurnTrace('capability.catalog', {
     capabilities: permittedTools.map(tool => ({ name: tool.function.name, state: catalog.state(tool.function.name), write: WRITE_TOOLS.has(tool.function.name) })),
@@ -1024,9 +1042,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     ...when(design && !pageExcluded ? 'outputs-design' : hooks.noOutputsPanel === true ? 'outputs-hidden' : 'outputs'),
     ...when(localFolders.length > 0 ? 'local-folders' : 'no-local-folders'),
   ];
-  const capabilityCatalogue = catalog.describe({
-    ...(chatGuidance['chat-capability-catalogue'] && { guidance: chatGuidance['chat-capability-catalogue'] }),
-  });
+  const capabilityCatalogue = catalog.describe(catalogueView);
   const toolUsageRules = initialToolUsage === '' ? [] : ['## Tool usage rules', initialToolUsage];
   const runtimeTail = when('schemas');
   const runtimeCapabilities = [...runtimeHead, capabilityCatalogue, ...toolUsageRules, ...runtimeTail].join('\n');
@@ -1498,7 +1514,9 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     const onDelta = !hooks.onDelta || publicCommission || chatDraft || requestedNoteEdit && noteOpen || publicDrafts.size || failures.seen || diagnosticRepair
       ? NOT_FOLLOWED_LIVE : failures.liveDeltas(hooks.onDelta);
     manifest?.setDocumentReview(documentReview);
-    const toolResultTokens = documentReview ? DOCUMENT_REVIEW_PAGE_BUDGET : CONTEXT_LAYER_BUDGETS.page;
+    // Tool results share the page budget with the page layer the turn started with, but keep at least half of it.
+    const pageBudget = documentReview ? DOCUMENT_REVIEW_PAGE_BUDGET : CONTEXT_LAYER_BUDGETS.page;
+    const toolResultTokens = Math.max(Math.floor(pageBudget * MIN_TOOL_RESULT_PAGE_SHARE), pageBudget - startPageTokens);
     const fitted = toolResultBudget?.fit(messages, toolResultTokens);
     if (fitted !== undefined && fitted.replaced.length > 0) {
       await recordTurnTrace('context.tool_results', { round: i, budget: toolResultTokens, before: fitted.before,
