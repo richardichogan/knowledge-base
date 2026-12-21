@@ -101,6 +101,10 @@ Images embedded in this document (described by vision analysis — treat these a
 Entries like "[Linked note: Title (note id …)]" are links in the document: the title is part of its content. When the user asks about what a link covers, read it (read_knowledge_record kind note/project/task, read_diagram for diagrams) rather than asking them to paste it.
 [when: excerpted]
 Note: this document is very long, so the excerpts above were semantically selected as most relevant to the current question rather than sending the full text. If they don't contain what you need to answer, say so and ask the user to point you to the relevant section rather than guessing.
+[when: outline]
+Outline of the whole document (its headings, in order):
+[when: shortened]
+This document is longer than the room for the page in this turn, so only the outline above and the passages most relevant to the user's message were sent; "[...]" marks text left out. Treat text you were not sent as unread, not as absent. When the answer depends on it, or the user wants the whole document reviewed, summarised or checked, read it first with the read named in readWith before answering. When there is no readWith, say which part you could not see and ask the user to point you to it rather than guessing.
 [when: grounding]
 Ground any claim you attribute to this document in the text above. Anything under "Auto-retrieved background context" below is a separate, automatic search result — it is not part of this document and must not be blended into claims about it unless it is independently and clearly relevant, in which case say explicitly that it comes from a different source.$prompt$, 'feature', 'chat-page-document', 'active', 'manual'
 WHERE NOT EXISTS (SELECT 1 FROM athena_memories WHERE kind='instruction' AND scope_type='feature' AND scope_value='chat-page-document')

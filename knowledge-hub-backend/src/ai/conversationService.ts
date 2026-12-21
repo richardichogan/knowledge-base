@@ -61,7 +61,7 @@ import { listDecisionsState } from './chatDecisions.js';
 import { buildScreensBlock } from './chatScreens.js';
 import type { LlmMessage, LlmToolChoice } from './foundryClient.js';
 import type { NoteEditTurnState, ToolImages } from './chatTools.js';
-import { buildAiContext, assembleMessages, assembleSmallTalkMessages, loadChatGuidance, chatGuidanceText, chatGuidanceSections, filledChatGuidance, FULL_DOCUMENT_CHAR_THRESHOLD, type ChatGuidance } from './contextBuilder.js';
+import { buildAiContext, assembleMessages, assembleSmallTalkMessages, loadChatGuidance, chatGuidanceText, chatGuidanceSections, filledChatGuidance, FULL_DOCUMENT_CHAR_THRESHOLD, type ChatGuidance, type PageShortening } from './contextBuilder.js';
 import { HISTORY_BUDGET } from './historyBudget.js';
 import { renderBlocksAsText } from '../services/noteTextService.js';
 import type { Block } from '../utils/noteContent.js';
@@ -766,9 +766,21 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   // Discover's source rules go only to turns about Discover; when routing did not decide, they are kept.
   const discoverRules = !routing.families || routing.families.includes('discover')
     || (!pageExcluded && pageContext?.type?.startsWith('discover') === true) || isDiscoverSourceRequest(userMessage, safeHistory);
+  // Under context selection the document in view gets the page budget left by the page blocks sent above.
+  const pageFit: { shortened?: PageShortening | undefined } = {};
+  const pageOptions = env.ATHENA_CONTEXT_SELECTION ? {
+    budget: CONTEXT_LAYER_BUDGETS.page,
+    reserved: textTokens([referenceBlock, pageIdentity, peopleBlock, mapBlock, insightsBlock, attachmentsBlock, outputsBlock, screensBlock, sheetsBlock]
+      .filter(block => block !== '').join('\n\n---\n\n')),
+    recordId: pageForPrompt?.id ?? (pageForPrompt?.type === 'note' && noteOpen ? toolContext.noteId : undefined),
+    result: pageFit,
+  } : {};
   const baseMessages = await assembleMessages(context, writingHistory, userMessage, persona, pageExcluded ? undefined : pageForPrompt,
     systemExtras, chatGuidance, discoverRules, manifest, separateWorking ? workingState : '',
-    { budget: env.ATHENA_CONTEXT_SELECTION ? HISTORY_BUDGET : undefined, chatId: sessionId, pinned: pinnedHistory });
+    { budget: env.ATHENA_CONTEXT_SELECTION ? HISTORY_BUDGET : undefined, chatId: sessionId, pinned: pinnedHistory }, pageOptions);
+  // A shortened copy of the open note is not a read of it.
+  const openNoteRead = openNoteSupplied && pageFit.shortened === undefined;
+  if (pageFit.shortened !== undefined && used?.openNoteSupplied !== undefined) used.openNoteSupplied.complete = false;
   hooks.signal?.throwIfAborted();
   const messages: LlmMessage[] = baseMessages.map((m) => ({ role: m.role, content: m.content }) as LlmMessage);
   const images = hooks.screenImages ?? [];
@@ -1114,7 +1126,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   const minimumToolRounds = 2;
   const noteEditState: NoteEditTurnState = {
     readRequired: permittedTools.some(tool => ['read_knowledge_record', 'read_note_layout'].includes(tool.function.name)),
-    ...(openNoteSupplied && { noteRead: true }),
+    ...(openNoteRead && { noteRead: true }),
   };
   const noteEditReceipt = (): string => {
     if (noteEditState.receipt?.trim() && !toolContext.noteEdits?.some(edit => edit.delivery === 'preview')) return noteEditState.receipt.trim();

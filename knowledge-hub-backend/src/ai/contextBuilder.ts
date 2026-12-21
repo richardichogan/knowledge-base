@@ -22,6 +22,7 @@ import { excludeUnrelatedWorkstream, type RoutingPrediction } from './decisionRo
 import { embedBatch, cosineSimilarity, isEmbeddingConfigured } from './embeddings.js';
 import { contextTagger, type ContextItemLayer, type ContextManifest, type ContextPlacement } from './contextManifest.js';
 import { fitHistory, type HistoryFitOptions } from './historyBudget.js';
+import { textTokens } from './knowledge/reviewContext.js';
 import { recordTurnTrace } from './turnTrace.js';
 import { conditionedGuidance, selectChatGuidance, selectedAway, whenSections } from './guidanceConditions.js';
 import type { AiContext, ConversationMessage, ChatPageContext } from '../types/aiContext.js';
@@ -572,29 +573,72 @@ function selectExcerptByKeywords(chunks: string[], query: string, maxChunks: num
 }
 
 /**
- * Semantic (embedding-based) selection — embeds every chunk plus the user's
- * question in one batched call, ranks chunks by cosine similarity to the
- * question, and selects as many top-ranked chunks as fit EXCERPT_CHAR_BUDGET.
- * This replaces literal keyword counting so that a question about
- * "commercialisation" can still match a chunk about "pricing" or "how a
- * client would buy this" even without exact word overlap.
+ * Semantic (embedding-based) ranking — embeds the question and any chunk not embedded recently, and ranks chunks by
+ * cosine similarity to the question, the opening chunk first for orientation. This replaces literal keyword counting
+ * so that a question about "commercialisation" can still match a chunk about "pricing" or "how a client would buy
+ * this" even without exact word overlap. A document stays in view across turns, so its chunk vectors are kept.
  */
-async function selectExcerptBySemanticSearch(chunks: string[], query: string, budget = EXCERPT_CHAR_BUDGET): Promise<number[]> {
-  const vectors = await embedBatch([query, ...chunks]);
-  const queryVector = vectors[0]!;
-  const chunkVectors = vectors.slice(1);
-  const scored = chunkVectors.map((v, i) => ({ i, score: cosineSimilarity(queryVector, v) }));
-  scored.sort((a, b) => b.score - a.score);
-
-  const selected: number[] = [0]; // always include the opening chunk for orientation
-  let usedChars = chunks[0]!.length;
-  for (const { i } of scored) {
-    if (selected.includes(i)) continue;
-    if (usedChars + chunks[i]!.length > budget) continue;
-    selected.push(i);
-    usedChars += chunks[i]!.length;
+async function rankChunksBySimilarity(chunks: string[], query: string): Promise<number[]> {
+  const known = new Map<string, number[]>();
+  const missing: string[] = [];
+  for (const chunk of new Set(chunks)) {
+    const vector = chunkVectors.get(chunk);
+    if (vector === undefined) missing.push(chunk);
+    else known.set(chunk, vector);
   }
-  return selected;
+  const vectors = await embedBatch([query, ...missing]);
+  missing.forEach((chunk, index) => known.set(chunk, vectors[index + 1]!));
+  for (const [chunk, vector] of known) rememberChunkVector(chunk, vector);
+  const queryVector = vectors[0]!;
+  const scored = chunks.map((chunk, i) => ({ i, score: cosineSimilarity(queryVector, known.get(chunk)!) }));
+  scored.sort((a, b) => b.score - a.score);
+  return [0, ...scored.map(({ i }) => i).filter(i => i !== 0)];
+}
+
+const CHUNK_VECTOR_CACHE_SIZE = 500;
+const chunkVectors = new Map<string, number[]>();
+
+function rememberChunkVector(chunk: string, vector: number[]): void {
+  chunkVectors.delete(chunk);
+  chunkVectors.set(chunk, vector);
+  while (chunkVectors.size > CHUNK_VECTOR_CACHE_SIZE) chunkVectors.delete(chunkVectors.keys().next().value!);
+}
+
+/** Chunk indices, most relevant first, by meaning when embeddings are available and by keywords otherwise. */
+async function rankChunks(chunks: string[], query: string, maxChunks: number): Promise<number[]> {
+  if (isEmbeddingConfigured()) {
+    try {
+      return await rankChunksBySimilarity(chunks, query);
+    } catch (err) {
+      console.error('[contextBuilder] Semantic excerpt selection failed, falling back to keyword search:', err);
+    }
+  }
+  return selectExcerptByKeywords(chunks, query, maxChunks);
+}
+
+/**
+ * The ranked chunks that fit the character budget, in document order, with "[...]" at each gap; markEnd also marks
+ * an omitted ending. The first ranked chunk is always kept.
+ */
+function joinRanked(chunks: string[], ranked: number[], budget: number, markEnd = false): string {
+  const chosen: number[] = [];
+  let used = 0;
+  for (const index of ranked) {
+    const size = chunks[index]?.length;
+    if (size === undefined || chosen.includes(index) || (chosen.length > 0 && used + size > budget)) continue;
+    chosen.push(index);
+    used += size;
+  }
+  chosen.sort((a, b) => a - b);
+  const parts: string[] = [];
+  let prev = -2;
+  for (const idx of chosen) {
+    if (idx !== prev + 1 && parts.length > 0) parts.push('[...]');
+    parts.push(chunks[idx]!);
+    prev = idx;
+  }
+  if (markEnd && prev < chunks.length - 1) parts.push('[...]');
+  return parts.join('\n\n');
 }
 
 /**
@@ -628,27 +672,47 @@ export async function selectRelevantExcerpt(
     return { excerpt: text, wasExcerpted: false };
   }
 
-  let selectedIndices: number[];
-  if (isEmbeddingConfigured()) {
-    try {
-      selectedIndices = await selectExcerptBySemanticSearch(chunks, query, budget);
-    } catch (err) {
-      console.error('[contextBuilder] Semantic excerpt selection failed, falling back to keyword search:', err);
-      selectedIndices = selectExcerptByKeywords(chunks, query, maxChunksByBudget);
-    }
-  } else {
-    selectedIndices = selectExcerptByKeywords(chunks, query, maxChunksByBudget);
-  }
+  const ranked = await rankChunks(chunks, query, maxChunksByBudget);
+  return { excerpt: joinRanked(chunks, ranked, budget), wasExcerpted: true };
+}
 
-  selectedIndices.sort((a, b) => a - b);
-  const parts: string[] = [];
-  let prev = -2;
-  for (const idx of selectedIndices) {
-    if (idx !== prev + 1 && parts.length > 0) parts.push('[...]');
-    parts.push(chunks[idx]!);
-    prev = idx;
+/** A page block shortened to the room this turn left for it; recorded on the turn trace as context.page. */
+export interface PageShortening {
+  documentTokens: number;
+  sentTokens: number;
+  room: number;
+  headings: number;
+  sentChars: number;
+  totalChars: number;
+}
+
+/** The page layer's budget for this turn; formatPageContext reports a shortened document through result. */
+export interface PageSendOptions {
+  budget?: number | undefined;
+  /** Tokens already sent in the page layer outside assembleMessages (people, outputs, screens and so on). */
+  reserved?: number | undefined;
+  /** The open record's id when the page context carries none (a Think note), for the read that returns the rest. */
+  recordId?: string | undefined;
+  result?: { shortened?: PageShortening | undefined } | undefined;
+}
+
+const OUTLINE_SHARE = 5;
+const MIN_OUTLINE_HEADINGS = 2;
+const MIN_DOCUMENT_PAGE_SHARE = 0.5;
+const PAGE_FIT_ATTEMPTS = 5;
+const PAGE_FIT_MARGIN = 1.1;
+const READABLE_PAGE_TYPES = ['note', 'content-item', 'output'];
+
+/** The document's markdown headings in order, cut to maxTokens ("[...]" marks the cut); empty below two headings. */
+function documentOutline(text: string, maxTokens: number): string {
+  const headings = text.split('\n').map(line => line.trim()).filter(line => /^#{1,6}\s+\S/.test(line));
+  if (headings.length < MIN_OUTLINE_HEADINGS) return '';
+  const kept: string[] = [];
+  for (const heading of headings) {
+    if (textTokens([...kept, heading].join('\n')) > maxTokens) break;
+    kept.push(heading);
   }
-  return { excerpt: parts.join('\n\n'), wasExcerpted: true };
+  return [...kept, ...(kept.length < headings.length ? ['[...]'] : [])].join('\n');
 }
 
 /**
@@ -663,35 +727,80 @@ export async function selectRelevantExcerpt(
  * would drag in unrelated matches (e.g. a different doc sharing keywords)
  * that then got blended into answers about the document in view.
  *
- * Only genuinely oversized documents are excerpted (see
- * selectRelevantExcerpt) — the vast majority of documents are sent in full.
+ * Without a room only genuinely oversized documents are excerpted (see selectRelevantExcerpt). With a room (context
+ * selection on), a document whose block would not fit is sent as its outline plus the passages most relevant to the
+ * user's message, with a partial notice and the read that returns the whole document.
  * This document remains the primary source the answer must be grounded in;
  * the separate auto-RAG block below still supplies broader knowledge-base
  * context as supporting material, exactly as it does for any other message.
  */
-async function formatPageContext(pageContext: ChatPageContext | undefined, userMessage: string, guidance: ChatGuidance): Promise<string> {
-  if (pageContext === undefined) return '';
-  const { excerpt, wasExcerpted } = pageContext.detail
-    ? await selectRelevantExcerpt(pageContext.detail, userMessage)
-    : { excerpt: '', wasExcerpted: false };
+async function formatPageContext(
+  pageContext: ChatPageContext | undefined,
+  userMessage: string,
+  guidance: ChatGuidance,
+  room?: { tokens: number; recordId?: string | undefined },
+): Promise<{ text: string; shortened?: PageShortening }> {
+  if (pageContext === undefined) return { text: '' };
+  const detail = pageContext.detail ?? '';
   const wording = chatGuidanceSections(guidance, 'chat-page-document');
   const imagesLabel = wording.get('images');
-  return [
+  const recordId = room?.recordId ?? pageContext.id;
+  const readWith = recordId && READABLE_PAGE_TYPES.includes(pageContext.type)
+    ? { tool: 'read_knowledge_record', kind: pageContext.type, id: recordId, fullDocument: true }
+    : undefined;
+  const compose = (content: string, extra: { outline?: string; fact?: string; note?: string }): string => [
     `## Document in view (primary source when relevant to the user's request; type: ${pageContext.type})`,
     wording.get('') ?? '',
     `Title: ${pageContext.title}`,
     isCopilotImport(pageContext.title) ? COPILOT_IMPORT_CAUTION : '',
     pageContext.images ? [imagesLabel, pageContext.images].filter(Boolean).join('\n') : '',
-    excerpt ? `Content:\n${excerpt}` : '',
-    // Only the title arrived: name the read that returns the content, so the reply never stops at the title.
-    !excerpt && pageContext.id && ['note', 'content-item', 'output'].includes(pageContext.type)
-      ? JSON.stringify({ contentInContext: false, readWith: { tool: 'read_knowledge_record', kind: pageContext.type, id: pageContext.id, fullDocument: true } })
-      : '',
-    excerpt.includes('[Linked ') ? wording.get('linked') ?? '' : '',
-    wasExcerpted ? wording.get('excerpted') ?? '' : '',
+    extra.outline ? [wording.get('outline'), extra.outline].filter(Boolean).join('\n') : '',
+    content ? `Content:\n${content}` : '',
+    extra.fact ?? '',
+    content.includes('[Linked ') ? wording.get('linked') ?? '' : '',
+    extra.note ?? '',
     wording.get('grounding') ?? '',
     ...editable(guidance, 'chat-page-beyond-document'),
   ].filter(Boolean).join('\n');
+  // Only the title arrived: name the read that returns the content, so the reply never stops at the title.
+  const titleOnly = readWith ? JSON.stringify({ contentInContext: false, readWith }) : '';
+
+  if (room === undefined || !detail) {
+    const { excerpt, wasExcerpted } = detail ? await selectRelevantExcerpt(detail, userMessage) : { excerpt: '', wasExcerpted: false };
+    return { text: compose(excerpt, { fact: excerpt ? '' : titleOnly, note: wasExcerpted ? wording.get('excerpted') ?? '' : '' }) };
+  }
+
+  const whole = compose(detail, {});
+  const documentTokens = textTokens(whole);
+  if (documentTokens <= room.tokens) return { text: whole };
+
+  const outline = documentOutline(detail, Math.floor(room.tokens / OUTLINE_SHARE));
+  const note = wording.get('shortened') ?? '';
+  const chunks = splitIntoChunks(detail);
+  const ranked = await rankChunks(chunks, userMessage, chunks.length);
+  const charsPerToken = detail.length / Math.max(1, documentTokens);
+  const partialFact = (sentChars: number): string =>
+    JSON.stringify({ contentInContext: 'partial', sentChars, totalChars: detail.length, ...(readWith ? { readWith } : {}) });
+  const build = (chars: number): { text: string; sentChars: number } => {
+    const content = joinRanked(chunks, ranked, chars, true);
+    return { text: compose(content, { outline, fact: partialFact(content.length), note }), sentChars: content.length };
+  };
+  const overhead = textTokens(compose('', { outline, fact: partialFact(detail.length), note }));
+  let chars = Math.max(CHUNK_TARGET_CHARS, Math.floor((room.tokens - overhead) * charsPerToken));
+  let attempt = build(chars);
+  let sentTokens = textTokens(attempt.text);
+  for (let tries = 1; sentTokens > room.tokens && tries < PAGE_FIT_ATTEMPTS && chars > CHUNK_TARGET_CHARS; tries++) {
+    chars = Math.max(CHUNK_TARGET_CHARS, chars - Math.max(Math.ceil((sentTokens - room.tokens) * charsPerToken * PAGE_FIT_MARGIN), CHUNK_TARGET_CHARS));
+    attempt = build(chars);
+    sentTokens = textTokens(attempt.text);
+  }
+  return {
+    text: attempt.text,
+    shortened: {
+      documentTokens, sentTokens, room: room.tokens, headings: outline ? outline.split('\n').filter(line => line !== '[...]').length : 0,
+      sentChars: attempt.sentChars, totalChars: detail.length,
+    },
+  };
 }
 
 /** Think's list and filters as shown beside the open item, kept apart so they are never read as its content. */
@@ -754,6 +863,8 @@ export async function assembleMessages(
   workingState = '',
   /** This chat's id, the history budget under context selection, and messages always sent whole (fitHistory). */
   historyOptions: HistorySendOptions = {},
+  /** Under context selection, the page layer's budget; a longer document is sent shortened (formatPageContext). */
+  pageOptions: PageSendOptions = {},
 ): Promise<ConversationMessage[]> {
   const guidance = selectChatGuidance(rawGuidance);
   const tag = contextTagger(manifest);
@@ -803,14 +914,31 @@ export async function assembleMessages(
     ...knowledgeOrchestrationPromptBlocks(guidance).map(part => (part === '---' ? part : core('conflict-authority', part))),
   ].join('\n\n');
 
-  const pageContextBlock = tag('page', 'page-context', await formatPageContext(pageContext, userMessage, guidance), 'user');
-  const thinkNavigationBlock = tag('page', 'think-navigation', formatThinkNavigation(pageContext, guidance), 'user');
-  const definitionsBlock = tag('page', 'definitions', await formatDefinitionsContext(
+  const thinkNavigationText = formatThinkNavigation(pageContext, guidance);
+  const definitionsText = await formatDefinitionsContext(
     [userMessage, pageContext?.title ?? '', pageContext?.detail ?? ''].join('\n'),
     pageContext?.title,
-  ), 'user');
-  const ragBlock = tag('page', 'background-retrieval', formatRagContext(context.ragItems, context.ragQuery), 'user');
-  const memoryBlock = tag('page', 'recalled', formatMemoryContext(context.memoryItems), 'user');
+  );
+  const ragText = formatRagContext(context.ragItems, context.ragQuery);
+  const memoryText = formatMemoryContext(context.memoryItems);
+  // The document gets the page budget left by the rest of the page layer, but never less than half of it.
+  const others = pageOptions.budget === undefined
+    ? 0
+    : textTokens([thinkNavigationText, definitionsText, ragText, memoryText].filter(text => text !== '').join('\n\n---\n\n'));
+  const room = pageOptions.budget === undefined ? undefined : {
+    tokens: Math.max(Math.floor(pageOptions.budget * MIN_DOCUMENT_PAGE_SHARE), pageOptions.budget - (pageOptions.reserved ?? 0) - others),
+    recordId: pageOptions.recordId,
+  };
+  const page = await formatPageContext(pageContext, userMessage, guidance, room);
+  if (page.shortened !== undefined) {
+    if (pageOptions.result !== undefined) pageOptions.result.shortened = page.shortened;
+    void recordTurnTrace('context.page', { budget: pageOptions.budget ?? null, reserved: pageOptions.reserved ?? 0, others, ...page.shortened });
+  }
+  const pageContextBlock = tag('page', 'page-context', page.text, 'user');
+  const thinkNavigationBlock = tag('page', 'think-navigation', thinkNavigationText, 'user');
+  const definitionsBlock = tag('page', 'definitions', definitionsText, 'user');
+  const ragBlock = tag('page', 'background-retrieval', ragText, 'user');
+  const memoryBlock = tag('page', 'recalled', memoryText, 'user');
   // Page context (what the user is actually looking at) comes first and is
   // framed as the primary source; RAG/memory are separate, lower-priority
   // background that must not be blended into claims about it.

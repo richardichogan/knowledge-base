@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
-import { assembleMessages, assembleSmallTalkMessages } from '../src/ai/contextBuilder.js';
+import { assembleMessages, assembleSmallTalkMessages, type PageShortening } from '../src/ai/contextBuilder.js';
 import { CONTEXT_LAYER_BUDGETS, ContextManifest } from '../src/ai/contextManifest.js';
 import { conditionedGuidance, guidanceSelectionCounts, selectChatGuidance, selectGuidance, selectedAway } from '../src/ai/guidanceConditions.js';
 import { readFileSync } from 'node:fs';
@@ -816,4 +816,51 @@ test('migration 265 conditions shipped chat guidance without changing it when se
   assert.ok(situational.some(item => item.source === 'tool-and-reasoning-rules'));
   assert.equal(situational.reduce((total, item) => total + item.chars, 0),
     conditionedGuidance(knowledge).reduce((total, part) => total + part.length, 0), 'every kept section is measured as situational guidance');
+});
+
+test('a document longer than the page budget is sent as its outline and relevant passages, naming the read for the rest', async () => {
+  const filler = 'Ordinary filler describing the section in some detail. '.repeat(6);
+  const section = (heading: string, subject: string): string =>
+    [`## ${heading}`, ...Array.from({ length: 80 }, (_, i) => `Paragraph ${i} about ${subject}. ${filler}`)].join('\n\n');
+  const detail = ['# Launch plan', section('Audience', 'listeners and reach'), section('Pricing', 'subscription pricing tiers'),
+    section('Risks', 'delivery risks')].join('\n\n');
+  const question = 'What does it say about the pricing tiers?';
+  const pageBlock = (messages: ConversationMessage[]): string => {
+    const sent = messages.at(-1)!.content;
+    return sent.slice(0, sent.indexOf('\n\n---\n\n'));
+  };
+  const previousKey = env.AZURE_OPENAI_API_KEY;
+  mutableEnv.AZURE_OPENAI_API_KEY = undefined;
+  try {
+    const result: { shortened?: PageShortening | undefined } = {};
+    const shortened = pageBlock(await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, [], question, 'general',
+      { type: 'note', title: 'Launch plan', detail }, '', chatCoreGuidance(), false, undefined, '', {},
+      { budget: CONTEXT_LAYER_BUDGETS.page, reserved: 0, recordId: 'note-1', result }));
+    assert.ok(textTokens(detail) > CONTEXT_LAYER_BUDGETS.page);
+    assert.ok(result.shortened !== undefined);
+    assert.ok(result.shortened.room >= CONTEXT_LAYER_BUDGETS.page / 2);
+    assert.ok(textTokens(shortened) <= result.shortened.room);
+    assert.match(shortened, /Outline of the whole document[^\n]*\n# Launch plan\n## Audience\n## Pricing\n## Risks\n/);
+    assert.match(shortened, /Paragraph \d+ about subscription pricing tiers/);
+    assert.match(shortened, /\[\.\.\.\]/);
+    assert.match(shortened, /longer than the room for the page/);
+    const fact = JSON.parse(shortened.split('\n').find(line => line.startsWith('{"contentInContext"'))!);
+    assert.equal(fact.contentInContext, 'partial');
+    assert.ok(fact.sentChars < fact.totalChars);
+    assert.deepEqual(fact.readWith, { tool: 'read_knowledge_record', kind: 'note', id: 'note-1', fullDocument: true });
+
+    const short = { type: 'note', title: 'Launch plan', detail: section('Pricing', 'subscription pricing tiers').slice(0, 2_000) };
+    const whole: { shortened?: PageShortening | undefined } = {};
+    const sentWhole = pageBlock(await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, [], question, 'general', short, '', chatCoreGuidance(),
+      false, undefined, '', {}, { budget: CONTEXT_LAYER_BUDGETS.page, reserved: 0, recordId: 'note-1', result: whole }));
+    assert.equal(whole.shortened, undefined);
+    assert.ok(sentWhole.includes(short.detail));
+    assert.doesNotMatch(sentWhole, /contentInContext|Outline of the whole document/);
+
+    const unbudgeted = pageBlock(await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, [], question, 'general',
+      { type: 'note', title: 'Launch plan', detail }, '', chatCoreGuidance(), false));
+    assert.ok(unbudgeted.includes(detail), 'without a page budget the document is sent whole, as before');
+  } finally {
+    mutableEnv.AZURE_OPENAI_API_KEY = previousKey;
+  }
 });
