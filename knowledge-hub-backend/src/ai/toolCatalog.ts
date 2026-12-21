@@ -14,6 +14,13 @@ const UNFAMILIED_DESCRIPTION_CHARS = 120;
 const MAX_TOOLS_PER_LOAD = 8;
 export const LOAD_TOOLS = 'load_tools';
 
+/** A tool that is always loaded or in a routed family (every one while routing is undecided). Permission is not checked. */
+export function routedTool(name: string, families?: ReadonlySet<string>): boolean {
+  if (CORE_TOOLS.has(name) || families === undefined) return true;
+  const family = toolFamily(name);
+  return family !== undefined && families.has(family);
+}
+
 export interface CatalogueView {
   /** Editable direction shown above the entries. */
   guidance?: string;
@@ -39,9 +46,7 @@ export class ToolCatalog {
   inFocus(name: string, families?: ReadonlySet<string>): boolean {
     const permitted = this.lowerNames.get(name.toLowerCase());
     if (permitted === undefined) return false;
-    if (this.loaded.has(permitted)) return true;
-    const family = toolFamily(permitted);
-    return families === undefined || family !== undefined && families.has(family);
+    return this.loaded.has(permitted) || routedTool(permitted, families);
   }
 
   /**

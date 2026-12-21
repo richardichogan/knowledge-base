@@ -14,6 +14,15 @@ export const chatCoreSeeds = new Map([...seeds.matchAll(/\$prompt\$([\s\S]*?)\$p
 for (const match of dialogueSeeds.matchAll(/\('([^']+)', \$prompt\$([\s\S]*?)\$prompt\$\)/g)) {
   chatCoreSeeds.set(match[1]!, match[2]!);
 }
+// Later migrations that rewrite shipped wording in place; each statement must find its seed's shipped text.
+const updates = ['265_chat_guidance_conditions.sql']
+  .map(file => readFileSync(new URL(`../../src/db/migrations/${file}`, import.meta.url), 'utf8')).join('\n');
+const lf = (text: string): string => text.replace(/\r\n/g, '\n');
+for (const match of updates.matchAll(/SET content = \$new\$([\s\S]*?)\$new\$,[\s\S]*?scope_value = '([^']+)'[\s\S]*?AND content = \$old\$([\s\S]*?)\$old\$;/g)) {
+  const [, next, id, old] = match;
+  if (lf(chatCoreSeeds.get(id!) ?? '') !== lf(old!)) throw new Error(`The shipped seed for ${id} no longer matches its update.`);
+  chatCoreSeeds.set(id!, next!);
+}
 
 /** Shipped chat guidance for assembleMessages/buildAiContext. */
 export function chatCoreGuidance(): ChatGuidance {

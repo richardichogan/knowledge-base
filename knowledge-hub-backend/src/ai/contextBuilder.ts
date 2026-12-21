@@ -21,7 +21,8 @@ import { getSessionProjectId } from './chatSessionStore.js';
 import { loadCurrentProjectContext, formatCurrentProjectContext, WORKSTREAM_CONTEXT_GUIDANCE, type CurrentProjectContext } from './projectContext.js';
 import { excludeUnrelatedWorkstream, type RoutingPrediction } from './decisionRouting.js';
 import { embedBatch, cosineSimilarity, isEmbeddingConfigured } from './embeddings.js';
-import { contextTagger, type ContextItemLayer, type ContextManifest } from './contextManifest.js';
+import { contextTagger, type ContextItemLayer, type ContextManifest, type ContextPlacement } from './contextManifest.js';
+import { conditionedGuidance, selectChatGuidance, selectedAway } from './guidanceConditions.js';
 import type { AiContext, ConversationMessage, ChatPageContext } from '../types/aiContext.js';
 
 const STATIC_CONTEXT_BLOB = 'config/static-context.md';
@@ -108,6 +109,14 @@ export function filledChatGuidance(guidance: ChatGuidance, id: ChatPromptId, var
   return editable(guidance, id, vars)[0] ?? '';
 }
 
+/**
+ * A heading with its entry's lines. When the turn's conditions leave the entry out entirely (guidanceConditions.ts),
+ * the heading goes too; an entry that is simply empty keeps its heading as before.
+ */
+function titled(guidance: ChatGuidance, id: ChatPromptId, lines: string[]): string[] {
+  return selectedAway(guidance, id) ? [] : [...lines, ...editable(guidance, id)];
+}
+
 const WHEN_HEADER = /^\[when:\s*([\w-]+)\s*\]$/i;
 
 /**
@@ -146,7 +155,7 @@ function athenaConversationalVoice(guidance: ChatGuidance): string {
 }
 
 function conversationalEngagementBlurb(guidance: ChatGuidance): string {
-  return ['## Conversation and constructive challenge', ...editable(guidance, 'chat-conversational-engagement')].join('\n');
+  return titled(guidance, 'chat-conversational-engagement', ['## Conversation and constructive challenge']).join('\n');
 }
 
 /**
@@ -200,12 +209,9 @@ function evidenceCalibrationBlurb(guidance: ChatGuidance): string {
  */
 function referencesAndRepeatsBlurb(guidance: ChatGuidance): string {
   return [
-    '## Things the user refers to that aren\'t in front of you',
-    ...editable(guidance, 'chat-unseen-references'),
-    '',
-    '## Podcast planning outside Podcast Prep',
-    ...editable(guidance, 'chat-podcast-outside-prep'),
-  ].join('\n');
+    ...titled(guidance, 'chat-unseen-references', ['## Things the user refers to that aren\'t in front of you']),
+    ...titled(guidance, 'chat-podcast-outside-prep', ['', '## Podcast planning outside Podcast Prep']),
+  ].join('\n').trim();
 }
 
 function formattingBlurb(guidance: ChatGuidance): string {
@@ -231,7 +237,7 @@ function formattingBlurb(guidance: ChatGuidance): string {
  * flag it, since the same tool-calling loop handles both either way.
  */
 function responseRegisterBlurb(guidance: ChatGuidance): string {
-  return ['## Matching response register to the kind of message', ...editable(guidance, 'chat-response-register')].join('\n');
+  return titled(guidance, 'chat-response-register', ['## Matching response register to the kind of message']).join('\n');
 }
 
 /**
@@ -239,23 +245,18 @@ function responseRegisterBlurb(guidance: ChatGuidance): string {
  * only with that tool (see ToolUsageGuidance).
  */
 const toolRulesBlurb = (guidance: ChatGuidance): string => [
-  '## Capabilities',
-  ...editable(guidance, 'chat-tool-rules'),
-  '',
-  '## Weighing sources and surfacing connections',
-  ...editable(guidance, 'chat-source-weighing'),
-  '',
-  '## How to actually think, not just retrieve',
-  ...editable(guidance, 'chat-thinking-not-retrieval'),
-].join('\n');
+  ...titled(guidance, 'chat-tool-rules', ['## Capabilities']),
+  ...titled(guidance, 'chat-source-weighing', ['', '## Weighing sources and surfacing connections']),
+  ...titled(guidance, 'chat-thinking-not-retrieval', ['', '## How to actually think, not just retrieve']),
+].join('\n').trim();
 
 /** Sent on every turn, near the top, so a correction outranks an earlier wrong reply. */
 const correctionsBlurb = (guidance: ChatGuidance): string =>
-  ['## Corrections and the latest request', ...editable(guidance, 'chat-corrections')].join('\n');
+  titled(guidance, 'chat-corrections', ['## Corrections and the latest request']).join('\n');
 
 /** Sent only when the turn concerns Discover (see the discoverRules argument of assembleMessages). */
 const discoverSourcesBlurb = (guidance: ChatGuidance): string =>
-  ['## This app: Discover and its sources', ...editable(guidance, 'chat-discover-sources')].join('\n');
+  titled(guidance, 'chat-discover-sources', ['## This app: Discover and its sources']).join('\n');
 
 /**
  * Instructs the model how to handle ambiguous or creative user responses,
@@ -264,7 +265,7 @@ const discoverSourcesBlurb = (guidance: ChatGuidance): string =>
  * mechanically re-ask a question when the intent is reasonably clear.
  */
 function responseInterpretationBlurb(guidance: ChatGuidance): string {
-  return ['## Interpreting ambiguous or creative user responses', ...editable(guidance, 'chat-response-interpretation')].join('\n');
+  return titled(guidance, 'chat-response-interpretation', ['## Interpreting ambiguous or creative user responses']).join('\n');
 }
 
 /**
@@ -782,6 +783,28 @@ export function knowledgeOrchestrationPromptBlocks(): string[] {
   return isKnowledgeOrchestrationEnabled() ? ['---', CONFLICT_AUTHORITY_PROMPT] : [];
 }
 
+/**
+ * Records a core block; each conditioned section the turn selected (guidanceConditions.ts) is measured as situational
+ * guidance instead. The text sent is unchanged. A section whose {{name}} placeholders were filled is not recognised
+ * and is measured with its block.
+ */
+function coreTagger(manifest: ContextManifest | undefined, guidance: ChatGuidance) {
+  const pending = [...conditionedGuidance(guidance)];
+  return (source: string, text: string, placement: ContextPlacement = 'system'): string => {
+    if (manifest === undefined) return text;
+    let rest = text;
+    for (let index = 0; index < pending.length; index++) {
+      const part = pending[index]!;
+      if (!rest.includes(part)) continue;
+      manifest.add('situational', source, part, placement);
+      rest = rest.replace(part, '');
+      pending.splice(index--, 1);
+    }
+    manifest.add('core', source, rest, placement);
+    return text;
+  };
+}
+
 export async function assembleMessages(
   context: AiContext,
   history: ConversationMessage[],
@@ -790,8 +813,11 @@ export async function assembleMessages(
   pageContext?: ChatPageContext,
   /** Learned standing instructions + liked examples (ai/athenaMemory.ts). */
   standingInstructions = '',
-  /** The user's editable chat direction (loadChatGuidance); absent entries leave only the code-owned parts. */
-  guidance: ChatGuidance = {},
+  /**
+   * The user's editable chat direction (loadChatGuidance), selected for the turn by the caller; guidance that is not
+   * selected keeps every conditioned section. Absent entries leave only the code-owned parts.
+   */
+  rawGuidance: ChatGuidance = {},
   /** Whether this turn concerns Discover; its source rules are left out otherwise. */
   discoverRules = true,
   /** Records each block by context layer; the text sent is unchanged. */
@@ -799,24 +825,26 @@ export async function assembleMessages(
   /** This turn's working state (ai/workingState.ts), already recorded; sent as its own system message before the user's. */
   workingState = '',
 ): Promise<ConversationMessage[]> {
+  const guidance = selectChatGuidance(rawGuidance);
   const tag = contextTagger(manifest);
+  const core = coreTagger(manifest, guidance);
   // '---' separators are framing, not content.
   const section = (layer: ContextItemLayer, source: string, parts: string[]): string[] =>
     parts.map(part => (part === '---' ? part : tag(layer, source, part)));
   const systemPrompt = [
-    tag('core', 'identity', assistantIdentity(guidance)),
-    tag('core', 'voice', athenaConversationalVoice(guidance)),
-    tag('core', 'corrections', correctionsBlurb(guidance)),
+    core('identity', assistantIdentity(guidance)),
+    core('voice', athenaConversationalVoice(guidance)),
+    core('corrections', correctionsBlurb(guidance)),
     '---',
     // The user profile (formerly USER_PROFILE_BLURB + static-context.md) is
     // context.staticContext below — editable on the Memory page.
-    tag('core', 'tone-and-intent', toneAndIntentBlurb(guidance)),
+    core('tone-and-intent', toneAndIntentBlurb(guidance)),
     '---',
-    tag('core', 'evidence-calibration', evidenceCalibrationBlurb(guidance)),
+    core('evidence-calibration', evidenceCalibrationBlurb(guidance)),
     '---',
-    tag('core', 'unseen-references', referencesAndRepeatsBlurb(guidance)),
+    core('unseen-references', referencesAndRepeatsBlurb(guidance)),
     '---',
-    tag('core', 'formatting', formattingBlurb(guidance)),
+    core('formatting', formattingBlurb(guidance)),
     '---',
     tag('situational', 'persona', resolvePersonaPrompt(persona, guidance)),
     ...section('situational', 'evening-reflection', pageContext?.type === 'daily reflection' ? [
@@ -878,9 +906,9 @@ export async function assembleMessages(
     '---',
     tag('memory', 'workstreams', context.projectContext),
     '---',
-    tag('core', 'constructive-challenge', conversationalEngagementBlurb(guidance)),
+    core('constructive-challenge', conversationalEngagementBlurb(guidance)),
     '---',
-    tag('core', 'tool-and-reasoning-rules', toolRulesBlurb(guidance)),
+    core('tool-and-reasoning-rules', toolRulesBlurb(guidance)),
     ...section('situational', 'discover-sources', discoverRules ? ['---', discoverSourcesBlurb(guidance)] : []),
     // The caller records the parts of its standing instructions.
     ...(standingInstructions !== '' ? ['---', standingInstructions] : []),
@@ -910,7 +938,7 @@ export async function assembleMessages(
   const messages: ConversationMessage[] = [
     { role: 'system', content: systemPrompt },
     ...sentHistory,
-    { role: 'system', content: tag('core', 'dialogue-contract', buildDialogueTurnPrompt(history, userMessage, undefined, persona, guidance), 'dialogue') },
+    { role: 'system', content: core('dialogue-contract', buildDialogueTurnPrompt(history, userMessage, undefined, persona, guidance), 'dialogue') },
     ...(workingState !== '' ? [{ role: 'system' as const, content: workingState }] : []),
     { role: 'user', content: userMessageWithContext },
   ];
@@ -931,24 +959,27 @@ export function assembleSmallTalkMessages(
   standingInstructions = '',
   /** This turn's working state (ai/workingState.ts), already recorded. */
   workingState = '',
-  guidance: ChatGuidance = {},
+  /** The turn's chat guidance; guidance that is not selected for the turn keeps every conditioned section. */
+  rawGuidance: ChatGuidance = {},
   /** Records each block by context layer; the text sent is unchanged. */
   manifest?: ContextManifest,
   /** Sends the working state as its own system message before the user's instead of inside the system prompt. */
   separateWorking = false,
 ): ConversationMessage[] {
+  const guidance = selectChatGuidance(rawGuidance);
   const tag = contextTagger(manifest);
+  const core = coreTagger(manifest, guidance);
   const systemPrompt = [
-    tag('core', 'identity', assistantIdentity(guidance)),
-    tag('core', 'voice', athenaConversationalVoice(guidance)),
+    core('identity', assistantIdentity(guidance)),
+    core('voice', athenaConversationalVoice(guidance)),
     '---',
-    tag('core', 'tone-and-intent', toneAndIntentBlurb(guidance)),
+    core('tone-and-intent', toneAndIntentBlurb(guidance)),
     '---',
-    tag('core', 'formatting', formattingBlurb(guidance)),
+    core('formatting', formattingBlurb(guidance)),
     '---',
     tag('situational', 'persona', resolvePersonaPrompt(persona, guidance)),
     '---',
-    tag('core', 'constructive-challenge', conversationalEngagementBlurb(guidance)),
+    core('constructive-challenge', conversationalEngagementBlurb(guidance)),
     // The caller records the parts of its standing instructions.
     ...(standingInstructions !== '' ? ['---', standingInstructions] : []),
     ...(workingState !== '' && !separateWorking ? ['---', workingState] : []),

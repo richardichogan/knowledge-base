@@ -67,7 +67,8 @@ import type { ConversationMessage } from '../types/aiContext.js';
 import type { AiModel, BackgroundWorkContext, ChatPageContext } from '../types/aiContext.js';
 import { ConflictError, KnowledgeHubError, ValidationError } from '../types/errors.js';
 import { getNoteLinkedBriefHistory, getSessionProjectId } from './chatSessionStore.js';
-import { ToolCatalog, ToolUsageGuidance, LOAD_TOOLS } from './toolCatalog.js';
+import { ToolCatalog, ToolUsageGuidance, LOAD_TOOLS, routedTool } from './toolCatalog.js';
+import { guidanceSelectionCounts, selectChatGuidance } from './guidanceConditions.js';
 import { getSessionSkill } from './chatSessionStore.js';
 import { listSkills } from './skills.js';
 import { skillInstructions } from './skillConfig.js';
@@ -337,10 +338,12 @@ async function smallTalkTurn(
     ? (await getExcludedSources(db, sessionId)).map((s) => s.id)
     : []);
   const safeHistory = scrubExcludedHistory(history, excluded);
-  const [standingBlock, chatGuidance] = await Promise.all([
+  const [standingBlock, rawGuidance] = await Promise.all([
     buildStandingInstructionsBlock(db, { persona, projectId: activeProjectId, includeExamples: false }),
     loadChatGuidance(db),
   ]);
+  // Small talk has no page, tools or retrieval, so only unconditioned and persona-conditioned guidance applies.
+  const chatGuidance = selectChatGuidance(rawGuidance, env.ATHENA_CONTEXT_SELECTION ? { persona, families: new Set() } : undefined);
   const skills = await resolveSkillContext(db, persona, sessionId, false);
   hooks.signal?.throwIfAborted();
   const excludedHistoryNotice = excluded.size > 0
@@ -491,7 +494,12 @@ async function conversationTurn(
       return null;
     })
     : null;
-  const chatGuidance = await loadChatGuidance(db);
+  // Conditioned guidance (guidanceConditions.ts) is selected once for the turn from its page, persona and routing.
+  const guidanceFamilies = routing.families && new Set<string>(routing.families);
+  const chatGuidance = selectChatGuidance(await loadChatGuidance(db), env.ATHENA_CONTEXT_SELECTION ? {
+    page: pageExcluded ? undefined : pageContext?.type, persona,
+    families: guidanceFamilies, tools: (name: string) => routedTool(name, guidanceFamilies),
+  } : undefined);
   const context = await withTurnSpan('context.build', 'context', () => buildAiContext(db, userMessage, history, sessionId, persona, routing, chatGuidance));
   hooks.signal?.throwIfAborted();
   // "Don't use this" items stay out of auto-retrieval and search results for this chat.
@@ -512,7 +520,7 @@ async function conversationTurn(
     activeProjectId && context.activeProjectName ? { id: activeProjectId, name: context.activeProjectName } : undefined, userMessage);
   await recordTurnTrace('context.selection', { enabled: env.ATHENA_CONTEXT_SELECTION, pageUnrelated: routing.pageUnrelated,
     pageWouldExclude, pageExcluded, workstreamUnrelated: routing.workstreamUnrelated, workstreamWouldExclude,
-    workstreamExcluded: env.ATHENA_CONTEXT_SELECTION && workstreamWouldExclude });
+    workstreamExcluded: env.ATHENA_CONTEXT_SELECTION && workstreamWouldExclude, guidanceSections: guidanceSelectionCounts(chatGuidance) });
   await setTraceProject(activeProjectId);
   let diagramBlock = '';
   if (openDiagram !== null && pageContext !== undefined && !exclusionsFailed && !pageExcluded) {
