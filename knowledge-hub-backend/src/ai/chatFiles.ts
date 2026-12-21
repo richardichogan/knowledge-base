@@ -93,15 +93,14 @@ export async function deleteSessionModelFiles(db: Pool, sessionId: string): Prom
   }
 }
 
-/** Tells Athena the spreadsheets are loaded in her code tool and to calculate, not estimate. */
-export function spreadsheetsBlock(filenames: string[]): string {
+/**
+ * Tells Athena the spreadsheets are loaded in her code tool. The wording (chat-spreadsheets guidance) says to
+ * calculate rather than estimate; {{files}} is filled with the loaded file names.
+ */
+export function spreadsheetsBlock(filenames: string[], wording: string): string {
   if (filenames.length === 0) return '';
   return [
     '## Spreadsheets in this chat — calculator available',
-    `These files are loaded in your Python tool (code_interpreter) under /mnt/data — each file name there starts with a file id: ${filenames.join(', ')}.`,
-    'For any number that comes from them — totals, averages, counts, filters, comparisons, top/bottom N, growth, ' +
-      'anything across more than a handful of cells — load the file with pandas and compute it. Never estimate or ' +
-      'add up in your head. Check the header row and sheet names first. Say briefly what you calculated (e.g. ' +
-      '"sum of column D on Sales, rows 2–481"), and show results as a table when there are several.',
-  ].join('\n');
+    wording.replace(/\{\{files\}\}/g, () => filenames.join(', ')),
+  ].filter(Boolean).join('\n');
 }

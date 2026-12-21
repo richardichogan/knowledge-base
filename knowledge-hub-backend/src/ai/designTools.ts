@@ -18,7 +18,7 @@ import { scheduleGitHubPublish } from '../services/noteGitHubService.js';
 import type { Note } from '../types/index.js';
 import { pageReadiness, readDesignReadiness, readinessHistory, resolveReadinessRepair } from '../designs/designReadiness.js';
 import { handOff } from '../agents/engine.js';
-import { WORKFORCE_DEFINITION_BOUNDARY } from '../designs/workforceDefinitionScope.js';
+import { workforceDefinitionBoundary } from '../designs/workforceDefinitionScope.js';
 import { readImagineHandoff, readImagineMapping, writeImagineHandoff } from '../designs/imagineHandoff.js';
 
 const DESIGN_TOOL_LIMITS = { idChars: 100, reportOffset: 2_000_000 };
@@ -260,7 +260,7 @@ export async function executeDesignTool(db: Pool, name: string, owner: string, a
       FROM design_publications p JOIN design_packages d ON d.id=p.package_id
       WHERE d.design_id=$1 AND p.status='published' ORDER BY p.created_at DESC,p.id DESC LIMIT 10`, [design.id])).rows,
     acceptanceSource: design.selections.reference ?? null,
-    note: design.imagineScope === 'workforce-definition' ? WORKFORCE_DEFINITION_BOUNDARY
+    note: design.imagineScope === 'workforce-definition' ? await workforceDefinitionBoundary(db)
       : 'Read actual documents/Blueprint/report before reasoning over their content. Build completion is not acceptance. Reports are read-only repository claims; no independent runtime or reviewer identity verification is performed.' };
   if (name === 'set_design_acceptance_source') {
     if (access.readOnly) throw new ValidationError('This is a read-only turn. The report link was not changed.');
@@ -409,7 +409,7 @@ export async function executeDesignTool(db: Pool, name: string, owner: string, a
     if (state) state.read = { revision: design.revision, sources };
     return { designId: design.id, parentNoteId: owner, title: design.title, revision: design.revision,
       imagineDemo: design.imagineDemo, imagineScope: design.imagineScope, specificationType: design.specificationType,
-      scopeBoundary: design.imagineScope === 'workforce-definition' ? WORKFORCE_DEFINITION_BOUNDARY : null,
+      scopeBoundary: design.imagineScope === 'workforce-definition' ? await workforceDefinitionBoundary(db) : null,
       selections: design.selections, assets: design.assets.filter(asset => !access.excludedIds?.has(asset.sourceId)), sources,
       visual: visual.artifact ? { id: visual.artifact.id, revision: visual.artifact.revision, stale: visual.stale, sourceError: visual.sourceError } : null,
       blueprintAccess: 'Use read_design_blueprint with visual.id to retrieve the actual saved visual in bounded chunks, not just its title or metadata. Requested changes can be queued with queue_design_blueprint_feedback; the existing user review and Apply boundary remains mandatory.',

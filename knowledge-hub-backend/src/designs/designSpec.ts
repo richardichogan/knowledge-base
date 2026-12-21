@@ -27,7 +27,7 @@ import { reconcileWorkforceDrafts } from './workforceConsistency.js';
 import {
   generateWorkforceSpecification, validateConfirmedDecisions, validateWorkforceSpecificationMarkdown, WORKFORCE_SPECIFICATION_STYLE_VERSION,
 } from './workforceSpecification.js';
-import { WORKFORCE_DEFINITION_BOUNDARY, WORKFORCE_DEFINITION_MARKER, WORKFORCE_DEFINITION_VERSION } from './workforceDefinitionScope.js';
+import { workforceDefinitionBoundary, WORKFORCE_DEFINITION_MARKER, WORKFORCE_DEFINITION_VERSION } from './workforceDefinitionScope.js';
 import { readDesignSaveReceipt, saveDesignReceipt } from './designSaveReceipt.js';
 import { readNoteRecord } from '../services/noteRecords.js';
 import { requiredDesignGuidance } from './designGuidance.js';
@@ -387,7 +387,7 @@ async function writeDesignSpecInner(
       const architectureReasoning = definitionOnly ? 'low' : 'medium';
       architectureMarkdown = await recommendImagineArchitecture({ title: architectureTitle, useCase: useCase.markdown,
         specification: markdown, currentArchitecture: architecture?.markdown ?? null, projectContext, baseline,
-        ...(definitionOnly ? { scope: 'workforce-definition' as const, scopeBoundary: WORKFORCE_DEFINITION_BOUNDARY } : {}) },
+        ...(definitionOnly ? { scope: 'workforce-definition' as const, scopeBoundary: await workforceDefinitionBoundary() } : {}) },
       signal, { ...budget, reasoningEffort: architectureReasoning });
       if (definitionOnly) {
         progress('Checking both drafts and correcting contradictions against the Use Case');

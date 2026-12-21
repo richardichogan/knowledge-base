@@ -12,8 +12,8 @@ import { getDb } from '../db/db.js';
 import { CHAT_PROMPTS, type ChatPromptId } from './promptGuidance/chat.js';
 import { downloadBlobAsText } from '../integrations/cms/blobClient.js';
 import { env } from '../config/env.js';
-import { formatRagContext } from './ragRetriever.js';
-import { isCopilotImport, COPILOT_IMPORT_CAUTION } from './copilotImport.js';
+import { formatRagContext, type RagWording } from './ragRetriever.js';
+import { isCopilotImport } from './copilotImport.js';
 import { formatMemoryContext } from './memoryRetriever.js';
 import { formatDefinitionsContext } from './definitions.js';
 import { getSessionProjectId } from './chatSessionStore.js';
@@ -80,14 +80,21 @@ export async function chatGuidanceText(id: ChatPromptId, db?: Pool): Promise<str
 }
 
 /**
+ * {{name}} placeholders filled from vars; unknown placeholders are left as written.
+ */
+function fillPlaceholders(text: string, vars: Readonly<Record<string, string>>): string {
+  return text.replace(/\{\{(\w+)\}\}/g, (match, key: string) =>
+    Object.prototype.hasOwnProperty.call(vars, key) ? vars[key]! : match);
+}
+
+/**
  * The editable lines for one entry: none when it is empty, so the code-owned lines around it still stand.
  * {{name}} placeholders are filled from vars when given; unknown placeholders are left as written.
  */
 function editable(guidance: ChatGuidance, id: ChatPromptId, vars?: Readonly<Record<string, string>>): string[] {
   const text = guidance[id]?.trim() ?? '';
   if (text === '') return [];
-  return [vars === undefined ? text : text.replace(/\{\{(\w+)\}\}/g, (match, key: string) =>
-    Object.prototype.hasOwnProperty.call(vars, key) ? vars[key]! : match)];
+  return [vars === undefined ? text : fillPlaceholders(text, vars)];
 }
 
 /** An already-loaded entry with its {{name}} placeholders filled, or '' when it is empty. */
@@ -106,6 +113,17 @@ function titled(guidance: ChatGuidance, id: ChatPromptId, lines: string[]): stri
 /** An entry split at "[when: key]" lines (whenSections), for wording that depends on the turn's state. */
 export function chatGuidanceSections(guidance: ChatGuidance, id: ChatPromptId): ReadonlyMap<string, string> {
   return whenSections(guidance[id] ?? '');
+}
+
+/**
+ * One "[when: key]" section of an entry ('' is the text before the first header) with its {{name}} placeholders
+ * filled, or '' when that section is missing or empty.
+ */
+export function chatGuidanceSection(
+  guidance: ChatGuidance, id: ChatPromptId, key = '', vars: Readonly<Record<string, string>> = {},
+): string {
+  const text = chatGuidanceSections(guidance, id).get(key) ?? '';
+  return text === '' ? '' : fillPlaceholders(text, vars);
 }
 
 function athenaConversationalVoice(guidance: ChatGuidance): string {
@@ -339,7 +357,7 @@ function podcastPrepPersona(guidance: ChatGuidance): string {
     '',
     '### Before suggesting or judging any topic — every time',
     ...editable(guidance, 'chat-podcast-prep-topic-checks', { coHostList: coHostList() }),
-    podcastEditorialRules(),
+    ...[podcastEditorialRules(guidance['chat-podcast-editorial-rules'] ?? '')].filter(Boolean),
   ].join('\n');
 }
 
@@ -765,7 +783,7 @@ async function formatPageContext(
     `## Document in view (primary source when relevant to the user's request; type: ${pageContext.type})`,
     wording.get('') ?? '',
     `Title: ${pageContext.title}`,
-    isCopilotImport(pageContext.title) ? COPILOT_IMPORT_CAUTION : '',
+    isCopilotImport(pageContext.title) ? guidance['chat-copilot-import-caution']?.trim() ?? '' : '',
     pageContext.images ? [imagesLabel, pageContext.images].filter(Boolean).join('\n') : '',
     extra.outline ? [wording.get('outline'), extra.outline].filter(Boolean).join('\n') : '',
     content ? `Content:\n${content}` : '',
@@ -877,6 +895,14 @@ function backgroundNotice(guidance: ChatGuidance, withheld: BackgroundWithheld):
   return [...editable(guidance, 'chat-page-budget'), JSON.stringify({ backgroundLeftOut: { ...withheld, searchWith } })].join('\n');
 }
 
+/** The wording around automatically retrieved background matches. */
+export function ragWording(guidance: ChatGuidance): RagWording {
+  return {
+    header: guidance['chat-background-retrieval']?.trim() ?? '',
+    copilotCaution: guidance['chat-copilot-import-caution']?.trim() ?? '',
+  };
+}
+
 /**
  * Background retrieval and recalled chats are the page layer's optional content. They are kept while they fit in what
  * the required page content leaves, recalled chats and then retrieval items left out lowest-ranked first; the notice
@@ -892,7 +918,7 @@ function fitBackground(context: AiContext, full: BackgroundFit, available: numbe
     else rag -= 1;
     const withheld = { knowledgeBase: context.ragItems.length - rag, pastChats: context.memoryItems.length - recalled };
     fit = {
-      rag: withheld.knowledgeBase === 0 ? full.rag : formatRagContext(context.ragItems.slice(0, rag), context.ragQuery),
+      rag: withheld.knowledgeBase === 0 ? full.rag : formatRagContext(context.ragItems.slice(0, rag), context.ragQuery, ragWording(guidance)),
       recalled: formatMemoryContext(context.memoryItems.slice(0, recalled)),
       notice: backgroundNotice(guidance, withheld),
       withheld,
@@ -978,7 +1004,7 @@ export async function assembleMessages(
     [userMessage, pageContext?.title ?? '', pageContext?.detail ?? ''].join('\n'),
     pageContext?.title,
   );
-  const ragText = formatRagContext(context.ragItems, context.ragQuery);
+  const ragText = formatRagContext(context.ragItems, context.ragQuery, ragWording(guidance));
   const memoryText = formatMemoryContext(context.memoryItems);
   const budget = pageOptions.budget;
   const reserved = pageOptions.reserved ?? 0;

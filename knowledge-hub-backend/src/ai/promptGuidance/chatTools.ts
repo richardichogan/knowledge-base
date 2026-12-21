@@ -22,6 +22,8 @@ export const CHAT_TOOLS_PROMPTS = [
   { id: 'social-post-review-criteria', name: 'Social post review criteria', agent: 'momus', defaultGuidance: '' },
   { id: 'content-deep-dive-task', name: 'Content deep dive: task', agent: 'iris', defaultGuidance: '' },
   { id: 'content-deep-dive-criteria', name: 'Content deep dive: decision criteria', agent: 'iris', defaultGuidance: '' },
+  { id: 'content-pick-podcast-scope', name: 'Content deep dive: podcast scope heading', agent: 'iris', defaultGuidance: '' },
+  { id: 'content-deep-dive-evidence', name: 'Content deep dive: limited evidence notes', agent: 'iris', defaultGuidance: '' },
   { id: 'blog-paragraph-review-criteria', name: 'Blog paragraph review: change criteria', agent: 'momus', defaultGuidance: '' },
   { id: 'blog-editorial-review-criteria', name: 'Blog editorial review: criterion checks', agent: 'momus', defaultGuidance: '' },
   { id: 'blog-fact-review-criteria', name: 'Blog fact review: judgement', agent: 'momus', defaultGuidance: '' },

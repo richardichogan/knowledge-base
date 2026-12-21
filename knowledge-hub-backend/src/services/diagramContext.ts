@@ -7,26 +7,12 @@ import type { DiagramDocument } from '../types/diagram.js';
 import { checkAiFlow } from './aiFlow.js';
 import { renderNoteAsText } from './noteTextService.js';
 import { parseNoteContent } from '../utils/noteContent.js';
+import { promptGuidance } from '../ai/operationalGuidance.js';
 
 const MAX_GOVERNANCE_FINDINGS = 25;
 const MAX_PREVIEW_NOTES = 5;
 const MAX_PREVIEW_NOTE_CHARS = 2000;
 const MAX_PREVIEW_NOTE_TITLE_CHARS = 500;
-
-export const DIAGRAM_READING_GUIDANCE = [
-  'These are saved diagram records, not screenshots. Read shapes, labels, descriptions, explicit parent/container IDs and connectors as evidence.',
-  'For arrows=end, direction is source to target; both means bidirectional; none means an undirected connection, not a directed flow.',
-  'Standalone line objects are decorative marks, not connectors. Position, colour, proximity and matching labels do not establish a relationship.',
-  'Text shapes may have calloutType: question, risk, issue, assumption, decision or action. These are annotation categories, not workflow states; a decision callout does not prove approval and an action callout is not a saved Plan task.',
-  'Compare diagrams using search_diagrams and read_diagram. Cite diagram titles and shape labels; distinguish explicit connections from inferred similarities or gaps.',
-  'Footnotes are numbered annotations on a shape or connector (targetId); their text explains that element. The key maps border (stroke) colours to meanings; a shape\'s keyLabel is that meaning. Collapsed containers still contain their child shapes.',
-  'elementNotes are Think notes linked to one specific shape, connector or footnote (elementId).',
-  'diagramType ai-flow is an AI flow / governance diagram: swimlanes are lanes (lane.order top to bottom, lane.owner is the owning team or persona) and a step\'s lane is its parentId. flow.stepType says whether a step is a human task, Digital Steward (orchestrating agent), Digital Worker, Specialist Agent, decision rules, integration, data operation, channel interaction or external party; flow.agent holds autonomy mode, assertion level, tools, knowledge, guardrails and escalation; flow.controls holds data sensitivity, auth, audit logging, human approval and regulatory tags. Connector flow.edgeType distinguishes primary, supporting, conditional, dependency and control flows. governanceFindings are automatic advisory checks of missing controls, not confirmed incidents; an absent field means not recorded, not that the control does not exist.',
-  'Linked notes are supporting context, not diagram shapes. Asset names identify uploaded icons only: their pixels have not been analysed. Full checkpointed reads contain the stored nodes/edges and footnotes; summaries are derived memory, not verbatim source.',
-  'Truncated content is incomplete: do not claim an omitted shape, connector or detail is absent.',
-  'To change a diagram (add shapes, connectors, footnotes or key entries), call update_diagram with its id; to draw a new one, call create_diagram.',
-  'Only the current runtime capability catalogue determines whether editing is available. Use permitted diagram tools for explicitly authorised edits; read-only turns must stay read-only. propose_map_changes is for brainstorm canvases only.',
-].join('\n');
 
 interface DiagramRow {
   id: string; title: string; description: string | null; project: string | null; used_in: string[]; tags: string[];
@@ -177,7 +163,7 @@ export async function findDiagramContext(db: Pool, args: {
     return { id: row.id, title: row.title, project: row.project, url: `/think?mapId=${encodeURIComponent(row.id)}`,
       content, version: createHash('sha256').update(content).digest('hex') };
   }));
-  return { results, resultCount: results.length, guidance: DIAGRAM_READING_GUIDANCE };
+  return { results, resultCount: results.length, guidance: await promptGuidance('diagram-reading', {}, db) };
 }
 
 const DIAGRAM_PAGE_CHARS = 12_000;

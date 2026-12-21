@@ -1,4 +1,4 @@
-import { isCopilotImport, COPILOT_IMPORT_CAUTION } from './copilotImport.js';
+import { isCopilotImport } from './copilotImport.js';
 import type { Pool } from 'pg';
 import { getProjectContextItems, getLibraryRagItems } from '../db/queries.js';
 import { getKnowledgeBaseItems } from './knowledgeMatches.js';
@@ -132,14 +132,22 @@ export function relevantExcerpt(body: string, query: string, maxChars: number): 
     .join(' ');
 }
 
+export interface RagWording {
+  /** The chat-background-retrieval guidance: how to treat these matches. */
+  header: string;
+  /** The chat-copilot-import-caution guidance, added next to each M365 Copilot summary. */
+  copilotCaution: string;
+}
+
 /**
  * Formats RAG items into a text block suitable for injection into a
  * system or user message. Keeps token usage bounded.
  *
  * Explicitly labelled as auto-retrieved background context — the model must
- * never treat this as something the user typed or pasted themselves.
+ * never treat this as something the user typed or pasted themselves. The
+ * heading stays here; the wording under it comes from editable guidance.
  */
-export function formatRagContext(items: ContentItem[], query = ''): string {
+export function formatRagContext(items: ContentItem[], query: string, wording: RagWording): string {
   if (items.length === 0) {
     return '';
   }
@@ -157,7 +165,7 @@ export function formatRagContext(items: ContentItem[], query = ''): string {
       `[${index + 1}] ${item.source.toUpperCase()} — ${date}${url}`,
       `Title: ${item.title}`,
       `Source workstream: ${item.projectContext ?? 'Unassigned'}`,
-      isCopilotImport(item.title) ? COPILOT_IMPORT_CAUTION : '',
+      isCopilotImport(item.title) ? wording.copilotCaution : '',
       `Summary: ${item.summary}`,
       excerpt ? `Relevant content: ${excerpt}` : '',
     ]
@@ -167,16 +175,7 @@ export function formatRagContext(items: ContentItem[], query = ''): string {
 
   return [
     '## Auto-retrieved background context (system-generated, NOT written or pasted by the user)',
-    'This is a best-effort full-text search match against the knowledge hub, run automatically for every ' +
-      'message using only what the user actually typed — it is independent of and separate from any ' +
-      '"Document in view" block above. It may be irrelevant to what the user actually said below — use it ' +
-      'only if it genuinely helps answer their message, and never present it as being part of, or evidence ' +
-      'about, a different document already provided to you. Never claim the user provided, pasted, or ' +
-      'attached this content, and never refer to it in your reply as "snippets", "background context", or ' +
-      'similar meta-language — synthesize it into your actual answer as if you simply knew it.',
-    'It is optional reference, never the subject: do not summarise, review or describe these items unless the user\'s ' +
-      'message asks about them. A word match is not relevance (e.g. "clouds" matching a podcast called "Cloudy"). ' +
-      'If the user\'s message does not need them, ignore them completely and just answer what the user asked.',
+    ...(wording.header === '' ? [] : [wording.header]),
     '',
     lines.join('\n\n---\n\n'),
   ].join('\n');

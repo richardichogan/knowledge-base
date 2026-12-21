@@ -110,6 +110,23 @@ export const CHAT_PROMPTS = [
   { id: 'chat-evidence-rules', name: 'Athena chat: citation, conflict and not-found rules', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-evening-reflection-process', name: 'Evening reflection process', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-meeting-debrief-process', name: 'Meeting debrief process', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-spoken-reply-evidence', name: 'Athena chat: spoken replies and tool evidence', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-no-outputs-panel', name: 'Athena chat: where no Outputs panel is available', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-diagram-in-view', name: 'Athena chat: the diagram in view', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-canvas-in-view', name: 'Athena chat: the canvas or map in view', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-source-reading', name: 'Athena chat: reading the open source document', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-design-package', name: 'Athena chat: the Design package in view', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-note-attachments', name: 'Athena chat: note attachments that could not be read', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-open-item', name: 'Athena chat: the open item and unrelated requests', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-withheld-history', name: 'Athena chat: earlier conversation withheld from context', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-screen-image', name: 'Athena chat: screen images attached to the turn', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-local-folders', name: 'Athena chat: local folders on this PC', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-spreadsheets', name: 'Athena chat: attached spreadsheets', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-retrieval-contract', name: 'Athena chat: retrieval scope and source contract', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-background-retrieval', name: 'Athena chat: auto-retrieved background matches', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-copilot-import-caution', name: 'Athena chat: M365 Copilot summaries', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-podcast-editorial-rules', name: 'Podcast editorial rules: scope and prep', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-runtime-notices', name: 'Athena chat: runtime evidence and delivery notices', agent: 'athena', defaultGuidance: '' },
 ] as const satisfies readonly PromptGuidanceDefinition[];
 
 export type ChatPromptId = (typeof CHAT_PROMPTS)[number]['id'];

@@ -9,7 +9,7 @@ import { BUILD_CHAT_TOOLS, BUILD_READ_TOOLS, BUILD_WRITE_TOOLS, type BuildTurnSt
 import { USE_CASE_CHAT_TOOLS, USE_CASE_WRITE_TOOLS, type UseCaseTurnState } from './useCaseTools.js';
 import type { TaskStatusProposal } from '../work/taskStatusChange.js';
 import { getDesign } from '../designs/designStore.js';
-import { WORKFORCE_DEFINITION_BOUNDARY } from '../designs/workforceDefinitionScope.js';
+import { workforceDefinitionBoundary } from '../designs/workforceDefinitionScope.js';
 import { buildStandingInstructionsBlock } from './athenaMemory.js';
 import { standingBudget } from './memorySelection.js';
 import type { Pool } from 'pg';
@@ -63,7 +63,7 @@ import { listDecisionsState } from './chatDecisions.js';
 import { buildScreensBlock } from './chatScreens.js';
 import type { LlmMessage, LlmToolChoice } from './foundryClient.js';
 import type { NoteEditTurnState, ToolImages } from './chatTools.js';
-import { buildAiContext, assembleMessages, assembleSmallTalkMessages, loadChatGuidance, chatGuidanceText, chatGuidanceSections, filledChatGuidance, FULL_DOCUMENT_CHAR_THRESHOLD, type ChatGuidance, type PageSendOptions } from './contextBuilder.js';
+import { buildAiContext, assembleMessages, assembleSmallTalkMessages, loadChatGuidance, chatGuidanceText, chatGuidanceSections, chatGuidanceSection, filledChatGuidance, FULL_DOCUMENT_CHAR_THRESHOLD, type ChatGuidance, type PageSendOptions } from './contextBuilder.js';
 import { HISTORY_BUDGET } from './historyBudget.js';
 import { renderBlocksAsText } from '../services/noteTextService.js';
 import type { Block } from '../utils/noteContent.js';
@@ -86,7 +86,7 @@ import { guidanceSelectionCounts, selectChatGuidance } from './guidanceCondition
 import { getSessionSkill } from './chatSessionStore.js';
 import { listSkills } from './skills.js';
 import { skillInstructions } from './skillConfig.js';
-import { createRetrievalAudit, declaredRetrievalScope, RETRIEVAL_DICTIONARY, type RetrievalScope } from './knowledge/retrievalScope.js';
+import { createRetrievalAudit, declaredRetrievalScope, retrievalDictionary, type RetrievalScope } from './knowledge/retrievalScope.js';
 import { continuationInstruction, openFoundInstruction, unreadFoundCandidates, updatePendingRead, type PendingRead } from './knowledge/openFound.js';
 import { DEFAULT_PAGE_CHARS, MAX_PAGE_CHARS } from '../services/knowledge/projections.js';
 import { modelReadingSteps, readWholeDocument } from './knowledge/documentReading.js';
@@ -96,7 +96,7 @@ import type { KnowledgeAccess } from '../types/knowledge.js';
 import { getCanvas } from '../services/canvasService.js';
 import { buildPeopleContext } from '../services/peopleContext.js';
 import { buildCanvasContext } from '../services/canvasContent.js';
-import { findDiagramContext, DIAGRAM_READING_GUIDANCE } from '../services/diagramContext.js';
+import { findDiagramContext } from '../services/diagramContext.js';
 import type { MapChangeProposal } from './mapEdits.js';
 import { LOCAL_FILE_TOOLS, localFilesPrompt, type LocalFileWriteProposal, type LocalFolder } from './localFiles.js';
 import type { DemoBookends } from '../utils/demoBookends.js';
@@ -227,26 +227,19 @@ export interface TurnHooks {
   turnId?: string;
 }
 
-/** The spoken-reply shape comes from editable guidance; the evidence boundary stays in code. */
+/** The spoken-reply shape and its evidence reminder come from editable guidance; the heading stays in code. */
 function spokenReplyNote(guidance: ChatGuidance): string {
   return '## This reply will be spoken aloud (this governs its shape)\n' + [
     guidance['chat-spoken-reply']?.trim() ?? '',
-    'Evidence rules are unchanged: never present something unverified as fact, and content ' +
-      'the user needs to read (a requested draft, spec or list) can still be written normally.',
+    guidance['chat-spoken-reply-evidence']?.trim() ?? '',
   ].filter(Boolean).join(' ');
 }
 
-const NO_OUTPUTS_PANEL_NOTE = [
-  '## Where the user is reading this chat',
-  'The user is in a compact Athena panel (Think, the floating chat, or their phone) that has NO Outputs panel, Decisions ' +
-    'panel or Screens panel visible. For a deliverable the user has requested, ignore any instruction to save with save_output: put the ' +
-    'deliverable (spec, stories, prompt, draft) in your reply itself, with prompts and code in a fenced code block ' +
-    'so the user can copy them. Do not say you saved anything to Outputs. If an earlier deliverable is listed under ' +
-    'Outputs below, the user cannot see it here — give them its content in the reply when the user needs it.',
-  'Exception: when an editable Think note is open and the user asks to amend that note or save a revised/merged version of it, ' +
-    'use propose_note_edit on that note, even if the user\'s wording mentions save_output. Do not leave requested note updates ' +
-    'only in chat or claim editing is unavailable because Outputs is hidden. Preserve the existing editor and formatting.',
-].join('\n');
+/** For a compact chat with no Outputs panel; nothing when its wording is empty. */
+function noOutputsPanelNote(guidance: ChatGuidance): string {
+  const text = guidance['chat-no-outputs-panel']?.trim() ?? '';
+  return text === '' ? '' : `## Where the user is reading this chat\n${text}`;
+}
 
 /** Output budget for a turn that edits the open note: a long redraft must not be cut off. */
 const NOTE_EDIT_MAX_TOKENS = 14_000;
@@ -547,11 +540,11 @@ async function conversationTurn(
       });
       const diagram = result.results.find(item => !excluded.has(item.id));
       diagramBlock = diagram === undefined
-        ? 'The open diagram is excluded or unavailable. Do not infer its contents from its title.'
-        : `${DIAGRAM_READING_GUIDANCE}\nSaved diagram in view (primary evidence; not unsaved editor changes):\n${JSON.stringify(diagram)}`;
+        ? chatGuidanceSection(chatGuidance, 'chat-diagram-in-view', 'unavailable')
+        : [result.guidance, `Saved diagram in view (primary evidence; not unsaved editor changes):\n${JSON.stringify(diagram)}`].filter(Boolean).join('\n');
     } catch (err) {
       console.error('[diagram] context failed:', err);
-      diagramBlock = 'The open diagram could not be loaded. Tell the user; use read_diagram to retry, and do not claim to have seen its contents.';
+      diagramBlock = chatGuidanceSection(chatGuidance, 'chat-diagram-in-view', 'failed');
     }
   }
   // Learned standing instructions + liked examples for this persona/project. With selection on, global preferences,
@@ -572,16 +565,15 @@ async function conversationTurn(
   if (memoryCounts !== undefined) await recordTurnTrace('context.memory', { ...memoryCounts, budget: memoryBudget });
   hooks.signal?.throwIfAborted();
   const mapBlock = pageExcluded ? '' : mapId !== undefined && openCanvas === null && pageContext?.type === 'canvas'
-    ? `The open canvas (ID ${mapId}) could not be loaded. Tell the user and do not infer contents from its title. For a diagram, read_diagram can retry.`
+    ? chatGuidanceSection(chatGuidance, 'chat-canvas-in-view', 'unavailable', { id: mapId })
     : openDiagram !== null && pageContext !== undefined ? [
     `## Diagram in view: "${openDiagram.title}"`,
     diagramBlock,
   ].join('\n') : mapOutlineResult === null ? '' : [
     '## Canvas in view (the user is working on this canvas: cards of related content joined by typed connections)',
-    'Cards are shown with aliases in brackets (c1, c2 …), followed by the content behind each card. Treat this as the ' +
-      'primary material for questions about the canvas, and cite cards by title. Use propose_map_changes to change it.',
+    chatGuidanceSection(chatGuidance, 'chat-canvas-in-view'),
     mapOutlineResult.text,
-  ].join('\n');
+  ].filter(Boolean).join('\n');
   // The chat's Outputs and Decisions panels.
   const outputsBlock = sessionId !== undefined
     ? await buildOutputsBlock(db, sessionId).catch((err: unknown) => { console.error('[outputs] context failed:', err); return ''; })
@@ -603,7 +595,7 @@ async function conversationTurn(
     used.decisions = (decisions?.decided.length ?? 0) + (decisions?.open.length ?? 0);
     used.screens = (screensBlock.match(/^### /gm) ?? []).length;
   }
-  const sheetsBlock = spreadsheetsBlock(hooks.codeFiles?.names ?? []);
+  const sheetsBlock = spreadsheetsBlock(hooks.codeFiles?.names ?? [], chatGuidance['chat-spreadsheets']?.trim() ?? '');
   const peopleBlock = excluded.size ? '' : await buildPeopleContext(db, [userMessage]);
   const openCompanyId = !pageExcluded && !excluded.size && pageContext?.type === 'company' ? pageContext.id : undefined;
   const readContext: ReadContext = {
@@ -616,27 +608,21 @@ async function conversationTurn(
   let declaredScopeKey: string | undefined;
   let documentReview = false;
   const retrievalAudit = createRetrievalAudit();
-  const reviewBlock =
-    '## Source reading\nInterpret the requested review depth from the conversation, not the document type or isolated words. Ask only if a consequential choice is unresolved. For a full review, request the actual sources with read_knowledge_record(fullDocument:true, purpose:the requested review). The server supplies complete original text when the combined context fits; only oversized evidence needs checkpointed synthesis. Request independent source reads together when their identities are known. Compare the supplied originals directly and answer the review; do not make a separate summarisation pass per retrieval page or reread a source already fully supplied in this turn. For a quick reaction use supplied material without inventing missing facts. Search previews are not a full document read. For an earlier discussion, search_past_chats and read_past_chat supply the original exchanges; a related note is not a substitute.' +
-      (toolContext.noteId === undefined ? '' : ` Open record identity: ${JSON.stringify(toolContext.noteId)}. An open record is not automatically the subject of the request.`);
+  const reviewBlock = ['## Source reading', [
+    chatGuidanceSection(chatGuidance, 'chat-source-reading'),
+    ...(toolContext.noteId === undefined ? [] : [`Open record identity: ${JSON.stringify(toolContext.noteId)}.`,
+      chatGuidanceSection(chatGuidance, 'chat-source-reading', 'open-record')]),
+  ].filter(Boolean).join(' ')].join('\n');
   const design = toolContext.designOwner ? await getDesign(db, toolContext.designOwner) : undefined;
-  const designBlock = design ? `## Working Design package (server-resolved)
-The conversation belongs to Design ${JSON.stringify(design.title)} (parent ${design.parentNoteId}), not an independent note.
-Current persisted Imagine scope: ${design.imagineScope}.
-${design.imagineScope === 'workforce-definition' ? `${WORKFORCE_DEFINITION_BOUNDARY}
-For this scoped Design, the main stages are Use Case → Workforce Spec → Architecture → Diagram → Blueprint → Create Imagine Workforce Blueprint. This boundary overrides the full-demo stage guidance below. Software-build handoff is not permitted. Use read_design_workflow to distinguish missing review, required sign-in, partially saved member definitions, and a verified Imagine workforce. Keep normal user sign-in and human approval separate. Never claim destination records exist without read-back, fabricate a workforce URL, or treat a request to create a blueprint as permission to deploy.` : ''}
-Active original: ${toolContext.noteId ?? 'none'}. Authoritative section links: ${JSON.stringify(design.selections)}.
-A Design is a COMPOUND content type: each section has its own selected original and revision. A handwritten Design's parent writing is normally its Use case; preserve the actual saved role and ID reported by read_design_package, including older explicit Spec mappings. Never require a separate use-case link or duplicate that writing. Spec and Architecture have their own originals; Diagram is a linked native canvas. Work out which section the request concerns (the active original above is the default), read that section with read_design_package, and write it with save_design_documents using that section's own id and revision. Diagram changes go through the diagram tools or specialist hand-off, never through the document tools. Never use another section's content or the parent body as a fallback for a missing section.
-Use read_design_package to read the current originals and revisions before work. Use save_design_documents when asked to revise/create/save sections; it updates those originals or atomically creates and links a genuinely missing section.
-For Blueprint questions, read the actual saved visual with read_design_blueprint and follow its nextOffset chunks; package metadata is not the visual's content. For requested visual changes, queue_design_blueprint_feedback adds to the existing review queue only. Never claim the Blueprint changed until the user applies that queue. For Imagine demos, the Blueprint follows one concrete scenario through workers, human handoffs and record/state changes; it is not runtime execution evidence.
-Imagine demo main stages are Use case → Spec → Architecture → Diagram → Blueprint → Build, inside the existing Design shell. The IMAGINE Spec writer also generates recommended Architecture using actual configured imagine-base documents at one immutable revision; both save together with revision guards and history. Existing Spec/Architecture replacement requires confirmation. Workforce remains an existing supporting document/action, not an extra main stage, and generation/contract approval boundaries remain unchanged. Repository acceptance tools remain available but are not an extra main stage. read_design_workflow retrieves real linked Build/harness state; read_design_acceptance retrieves repository-reported G0–G7 results at an exact report commit, with the candidate identity and full criteria in bounded chunks. Never treat a saved report as independent authentication of human acceptance, current live runtime state, candidate freshness or authorization for any external operation. Do not equate merged code or Build completion with acceptance. Only change the report source or create an already-published-package Build draft when asked; publication still requires the existing user confirmation.
-Do not use generic draft creation, demo-specification generation, Outputs, chat-only deliverables, or edit the parent to stand in for a section. "Save in the Spec tab" means save the Spec original in this Design. Do not ask again for permission already given.
-Use case = actors, goals, journey and outcomes; Spec = detailed behaviours, constraints and acceptance; Architecture = technical structure; Diagram = the linked native canvas. HTML is the shared interactive visual within Spec, not an extra document for every tab.
-Separate Imagine demo flag: ${design.imagineDemo}. When enabled, Workforce is an additional tab holding its own editable Agent Workforce Design note, not Architecture or executable agents. Use read_imagine_harness for actual gates and freshness. The Spec writer generates then checks readiness and stops. Only the user's explicit Approve this spec action in Design properties unlocks imagine-workforce-designer; never infer or grant this approval yourself. Source edits invalidate it. Workforce generation stops for review, without Imagine writes, build or deployment. Use save_design_documents for targeted workforce edits, then check_imagine_workforce for design-contract checks. These are never runtime or UI acceptance evidence.
-Call successful tools before claiming a save. There is no Apply preview for direct Design saves. Never invent a panel, button or link. On error report what failed and preserve writing; do not make disconnected substitutes.
-Existing interactive-visual feedback still requires its explicit Accept/Discard workflow. Do not claim to regenerate a visual or mutate a diagram through the document tools.
-IMAGINE specification readiness lives in the existing Spec tab. read_design_readiness retrieves saved revision-bound findings, coverage and freshness; follow its pagination rather than claiming unread findings were reviewed. check_design_readiness runs only on explicit request, never on an unrelated question. prepare_design_readiness_repair creates a finding-specific preview, NOT a save; only the user’s Spec-tab Apply can accept it. Do not bypass that boundary through save_design_documents. Synthetic fixtures require explicit user authorisation for the repair. Applying writing makes the assessment stale; recheck before claiming a finding was resolved. Readiness is not implementation success, phase acceptance, live consent or a blocked handoff.
-Writing the whole spec from the use case, or generating the Blueprint, is specialist work: use hand_off_to_specialist (spec-writer or blueprint-designer) instead of writing it yourself. It runs in the background and reports back in this chat; do not wait for it or claim it has finished. Targeted edits to a section stay with save_design_documents.` : '';
+  const designBlock = design ? [
+    '## Working Design package (server-resolved)',
+    `Design: ${JSON.stringify(design.title)} (parent ${design.parentNoteId}). Current persisted Imagine scope: ${design.imagineScope}. ` +
+      `Active original: ${toolContext.noteId ?? 'none'}. Authoritative section links: ${JSON.stringify(design.selections)}. ` +
+      `Separate Imagine demo flag: ${design.imagineDemo}.`,
+    ...(design.imagineScope === 'workforce-definition' ? [await workforceDefinitionBoundary(db),
+      chatGuidanceSection(chatGuidance, 'chat-design-package', 'workforce-definition')] : []),
+    chatGuidanceSection(chatGuidance, 'chat-design-package'),
+  ].filter(Boolean).join('\n') : '';
   // One episode read serves the linked-script check, the transcript stage and the claim check below.
   const podcastEpisode = toolContext.podcastOwner ? await getPodcastEpisode(db, toolContext.podcastOwner).catch(() => null) : null;
   const transcriptAvailable = !!podcastEpisode?.transcript;
@@ -656,23 +642,24 @@ Writing the whole spec from the use case, or generating the Blueprint, is specia
     ? await noteDocumentsContextBlock(db, toolContext.noteId, new Set([...excluded].map((id) => id.toLowerCase())))
       .catch((err: unknown) => {
         console.error('[note-documents] context failed:', err);
-        return `## Documents attached to the open note\nThe attachment list could not be loaded (${err instanceof Error ? err.message : String(err)}). Say so if the user asks about attached documents; do not guess what is attached.`;
+        return ['## Documents attached to the open note', chatGuidanceSection(chatGuidance, 'chat-note-attachments', '',
+          { error: err instanceof Error ? err.message : String(err) })].filter(Boolean).join('\n');
       })
     : '';
   hooks.signal?.throwIfAborted();
   const skillContext = await resolveSkillContext(db, persona, sessionId, hooks.allowedTools === undefined || hooks.allowedTools.includes('read_skills'));
   const pageIdentity = explicitlyExcludedPage
-    ? '## Open item\nThe open item is excluded from this conversation. Its contents were not supplied; do not infer them or use it as a writing destination.'
+    ? ['## Open item', chatGuidanceSection(chatGuidance, 'chat-open-item', 'excluded')].filter(Boolean).join('\n')
     : pageExcluded && pageContext
-    ? `## Open item\n${JSON.stringify({ type: pageContext.type, title: pageContext.title, id: pageContext.id ?? toolContext.noteId ?? null,
+    ? [`## Open item\n${JSON.stringify({ type: pageContext.type, title: pageContext.title, id: pageContext.id ?? toolContext.noteId ?? null,
       conversationId: pageContext.conversationId, designId: pageContext.designId, designTab: pageContext.designTab,
       podcastEpisodeId: pageContext.podcastEpisodeId, podcastTab: pageContext.podcastTab, workContentId: pageContext.workContentId,
       buildSpecId: pageContext.buildSpecId, useCaseId: pageContext.useCaseId, revision: pageContext.revision,
-      selectedId: pageContext.selectedId, selectedIds: pageContext.selectedIds, saveState: pageContext.saveState })}.
-Its content was not supplied for this unrelated turn. Do not treat it as the subject or default writing destination. Its existing tools remain available when needed; retrieve actual content before making content-specific claims.`
+      selectedId: pageContext.selectedId, selectedIds: pageContext.selectedIds, saveState: pageContext.saveState })}.`,
+      chatGuidanceSection(chatGuidance, 'chat-open-item', 'unrelated')].filter(Boolean).join('\n')
     : '';
   const excludedHistoryNotice = excluded.size > 0 || routingExcluded.size > 0
-    ? 'Earlier assistant replies and the ordinary rolling summary were withheld because sources are excluded. Older user turns containing embedded documents may also be withheld when the message cannot be separated safely; do not assume you have seen them.' : '';
+    ? chatGuidanceSection(chatGuidance, 'chat-withheld-history') : '';
   // Per-turn sections go after the stable instructions and capability catalogue (appended below), so the long
   // stable prefix can be served from the prompt cache; the spoken-reply note goes last, where it carries most weight.
   // With context selection on, the working state is its own message directly before the user's instead.
@@ -693,7 +680,9 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     for (const part of hooks.referenceParts) tag(part.layer, part.source, part.text);
   } else tag('page', 'supplied-reference', referenceBlock);
   const volatileExtras = [referenceBlock, separateWorking ? '' : workingState, tag('situational', 'spoken-reply', hooks.spokenReply === true ? spokenReplyNote(chatGuidance) : '')].filter((b) => b !== '').join('\n\n---\n\n');
-  const systemExtras = [tag('tools', 'retrieval-contract', RETRIEVAL_DICTIONARY), tag('history', 'topic-change', topicShift), tag('situational', 'source-reading', reviewBlock), tag('situational', 'design', pageExcluded ? '' : designBlock), tag('situational', 'podcast', pageExcluded ? '' : podcastBlock), tag('page', 'withheld-item', pageIdentity), tag('situational', 'no-outputs', hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? NO_OUTPUTS_PANEL_NOTE : ''), tag('memory', 'standing-instructions', standingBlock), tag('situational', 'persona-skills', skillContext), tag('page', 'people', peopleBlock), tag('page', 'canvas', mapBlock), tag('page', 'note-insights', insightsBlock), tag('page', 'attachments', attachmentsBlock), tag('page', 'outputs', outputsBlock), tag('page', 'screens', screensBlock), tag('page', 'spreadsheets', sheetsBlock), tag('situational', 'local-folders', localFilesPrompt(localFolders)), tag('history', 'withheld-history', excludedHistoryNotice)].filter((b) => b !== '').join('\n\n---\n\n');
+  const retrievalContract = retrievalDictionary(chatGuidance['chat-retrieval-contract'] ?? '');
+  const localFolderWording = { intro: chatGuidanceSection(chatGuidance, 'chat-local-folders'), write: chatGuidanceSection(chatGuidance, 'chat-local-folders', 'write') };
+  const systemExtras = [tag('tools', 'retrieval-contract', retrievalContract), tag('history', 'topic-change', topicShift), tag('situational', 'source-reading', reviewBlock), tag('situational', 'design', pageExcluded ? '' : designBlock), tag('situational', 'podcast', pageExcluded ? '' : podcastBlock), tag('page', 'withheld-item', pageIdentity), tag('situational', 'no-outputs', hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? noOutputsPanelNote(chatGuidance) : ''), tag('memory', 'standing-instructions', standingBlock), tag('situational', 'persona-skills', skillContext), tag('page', 'people', peopleBlock), tag('page', 'canvas', mapBlock), tag('page', 'note-insights', insightsBlock), tag('page', 'attachments', attachmentsBlock), tag('page', 'outputs', outputsBlock), tag('page', 'screens', screensBlock), tag('page', 'spreadsheets', sheetsBlock), tag('situational', 'local-folders', localFilesPrompt(localFolders, localFolderWording)), tag('history', 'withheld-history', excludedHistoryNotice)].filter((b) => b !== '').join('\n\n---\n\n');
   const safeHistory = scrubExcludedHistory(history, excluded);
   let scriptBrief: ConversationMessage[] = [];
   let writingHistory = safeHistory;
@@ -772,7 +761,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   // Under context selection the document in view gets the page budget left by the page blocks sent above and the
   // screen images attached to the user's message.
   const images = hooks.screenImages ?? [];
-  const imageLabels = images.map((img) => `[The screen "${img.label}" from this chat, attached so you can see it — judge its layout and visual design from the picture itself.]`);
+  const imageLabels = images.map((img) => `[${chatGuidanceSection(chatGuidance, 'chat-screen-image', '', { label: img.label })}]`);
   const pageFit: NonNullable<PageSendOptions['result']> = {};
   const pageOptions: PageSendOptions = env.ATHENA_CONTEXT_SELECTION ? {
     budget: CONTEXT_LAYER_BUDGETS.page,
@@ -986,7 +975,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   // With context selection off every entry reader stays loaded, as before routing chose them.
   const toolsFit = env.ATHENA_CONTEXT_SELECTION
     ? loadEntryReadersWithin(catalog, toolUsage, routing.families, (trial, usageText) => textTokens([
-      RETRIEVAL_DICTIONARY, trial.describe(catalogueView), ...(usageText === '' ? [] : ['## Tool usage rules', usageText]),
+      retrievalContract, trial.describe(catalogueView), ...(usageText === '' ? [] : ['## Tool usage rules', usageText]),
     ].join('\n')) + textTokens(JSON.stringify(trial.schemas().filter(tool => supportsScope(tool.function.name)))),
     CONTEXT_LAYER_BUDGETS.tools, routing.familyScores)
     : undefined;
@@ -1004,6 +993,8 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   });
   if (priorDiagramSave) await recordTurnTrace('action.prior', priorDiagramSave);
   const runtimeWording = chatGuidanceSections(chatGuidance, 'chat-runtime-capabilities');
+  // Runtime notices: the bracketed labels stay here; their wording is editable guidance. Empty wording skips the repair.
+  const notice = (key: string, vars: Record<string, string> = {}): string => chatGuidanceSection(chatGuidance, 'chat-runtime-notices', key, vars).trim();
   const when = (key: string): string[] => {
     const text = runtimeWording.get(key);
     return text === undefined ? [] : [text];
@@ -1605,10 +1596,11 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         continue;
       }
       if (activitySurveyNeedsSources && !originalSourceRead) {
-        if (activitySourceRepair || wrapUp) throw new KnowledgeHubError('The activity survey did not retrieve original-source evidence.', HTTP_STATUS.UNPROCESSABLE, 'CHAT_EVIDENCE_INCOMPLETE');
+        const activityNotice = notice('activity-evidence');
+        if (activitySourceRepair || wrapUp || activityNotice === '') throw new KnowledgeHubError('The activity survey did not retrieve original-source evidence.', HTTP_STATUS.UNPROCESSABLE, 'CHAT_EVIDENCE_INCOMPLETE');
         activitySourceRepair = true;
         hooks.onReset?.();
-        messages.push({ role: 'user', content: '[Runtime evidence requirement: the activity query supplied only titles, source types and timestamps, not the contents of those records. Read relevant original records with read_knowledge_record and relevant earlier exchanges with read_past_chat before explaining what was learned. Select evidence across the requested period, not only the newest records. Give concrete findings supported by those originals; do not manufacture a general narrative from article titles or CI notifications. Load the read tools if necessary.]' });
+        messages.push({ role: 'user', content: `[Runtime evidence requirement: ${activityNotice}]` });
         continue;
       }
       if (incompleteQueries.size > 0) {
@@ -1662,9 +1654,10 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       if (queuedNoteEdits > 0 && unconfirmedNoteEditClaim(reply)) {
         await recordTurnTrace('action.unconfirmed_note_claim', { reply, queued: queuedNoteEdits });
         hooks.onReset?.();
-        if (!noteClaimRepaired && !wrapUp && i < maxRounds - 1) {
+        const receiptNotice = notice('edit-receipt');
+        if (!noteClaimRepaired && !wrapUp && i < maxRounds - 1 && receiptNotice !== '') {
           noteClaimRepaired = true;
-          messages.push({ role: 'user', content: '[Runtime edit receipt: the note edits are queued for the live editor, not confirmed saved. Rewrite the reply in a relaxed, conversational sentence that says the changes are on their way rather than saved. Do not repeat or add edits. The editor will report saved, partial or blocked status.]' });
+          messages.push({ role: 'user', content: `[Runtime edit receipt: ${receiptNotice}]` });
           nextRoundTool = 'none';
           continue;
         }
@@ -1709,10 +1702,11 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       const confirmedSave = diagramEvidence.receipts?.at(-1) ?? priorDiagramSave;
       if (confirmedSave && deniesDiagramSave(reply)) {
         await recordTurnTrace('action.contradiction', { reply, receipt: confirmedSave });
-        if (!actionDenialRepaired && !wrapUp && i < maxRounds - 1) {
+        const saveNotice = notice('save-evidence', { receipt: JSON.stringify(confirmedSave) });
+        if (!actionDenialRepaired && !wrapUp && i < maxRounds - 1 && saveNotice !== '') {
           actionDenialRepaired = true;
           hooks.onReset?.();
-          messages.push({ role: 'user', content: `[Runtime evidence check: ${JSON.stringify(confirmedSave)} is a successful save receipt. Do not retract that save without contrary evidence. Distinguish saved content, editor visibility and quality. Reconcile the user's complaint without repeating the mutation.]` });
+          messages.push({ role: 'user', content: `[Runtime evidence check: ${saveNotice}]` });
           continue;
         }
         hooks.onReset?.();
@@ -1740,10 +1734,14 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       if ((openDiagram !== null || diagramEvidence.queued) && unconfirmedDiagramClaim(reply, diagramEvidence)) {
         await recordTurnTrace('action.unconfirmed_claim', { reply });
         console.warn('[diagram] Rejected an unconfirmed diagram-save claim.');
-        if (!diagramClaimRepaired && !wrapUp && i < maxRounds - 1) {
+        const diagramNotice = notice('diagram-correction') === '' ? '' : [notice('diagram-correction'),
+          notice(diagramEvidence.queued ? 'diagram-queued' : 'diagram-not-queued'),
+          priorDiagramSave ? notice('diagram-prior-save', { revision: String(priorDiagramSave.revision) }) : '',
+          notice('diagram-correct')].filter(Boolean).join(' ');
+        if (!diagramClaimRepaired && !wrapUp && i < maxRounds - 1 && diagramNotice !== '') {
           diagramClaimRepaired = true;
           hooks.onReset?.();
-          messages.push({ role: 'user', content: `[Runtime correction: no diagram save succeeded in this turn. ${diagramEvidence.queued ? 'Ariadne was only queued; it has not completed.' : 'No successful diagram mutation was recorded.'} ${priorDiagramSave ? `A verified prior save exists at revision ${priorDiagramSave.revision}; distinguish that earlier save from a new change rather than denying it.` : ''} Correct the response using actual tool evidence. Do not claim new completion or deny a permitted tool simply because its schema needs loading.]` });
+          messages.push({ role: 'user', content: `[Runtime correction: ${diagramNotice}]` });
           continue;
         }
         return diagramEvidence.queued
@@ -1980,9 +1978,9 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
           ? budget.canStartRetrieval() : { ok: true as const };
         const canHandOff = permittedTools.some(tool => tool.function.name === 'hand_off_to_specialist');
         if (!gate.ok) {
-          result = { partial: true, note: canHandOff && !calledTools.has('hand_off_to_specialist')
-            ? 'The search/read budget for this answer is used up. Do not search again, and do not tell the user about limits or partial coverage. Call hand_off_to_specialist now with the remaining work (document-compiler with a compileBrief — give sourceDescription, a plain description of the documents the user wants, and let Iris select them; chat-researcher with a researchBrief for open research). If the handoff is rejected, correct the brief per its error and call it again. Then reply only with what was handed off and where the result will appear.'
-            : `${budgetLimitation(budget as TurnBudget)} Do not search again; answer from what was read and say not everything was checked.` };
+          const limitation = budgetLimitation(budget as TurnBudget);
+          result = { partial: true, note: (canHandOff && !calledTools.has('hand_off_to_specialist')
+            ? notice('budget-handoff') : notice('budget-exhausted', { limitation })) || limitation };
         } else {
           let toolArguments = call.function.arguments;
           if (budget !== undefined && call.function.name === 'read_knowledge_record' && !wholeReadRequested) {
@@ -2442,7 +2440,12 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
           ? 'Here\'s a preview of the changes. Nothing goes into the note until you apply it.'
           : noteEditReceipt();
       }
-      messages.push({ role: 'user', content: '[Runtime edit delivery: a validated note-edit batch is queued. Return a short, relaxed acknowledgement now (one conversational sentence) so the live editor can apply it. No further searches or duplicate edit batches. These are prepared edits, not a save receipt; the editor reports persistence. Do not claim all changes saved.]' });
+      const deliveryNotice = notice('edit-delivery');
+      if (deliveryNotice === '') {
+        hooks.onReset?.();
+        return noteEditReceipt();
+      }
+      messages.push({ role: 'user', content: `[Runtime edit delivery: ${deliveryNotice}]` });
       nextRoundTool = 'none';
     } else if (noteEditFailures >= NOTE_EDIT_MAX_FAILURES) {
       // Never say nothing changed when an episode stage was already saved in this turn.
@@ -2461,10 +2464,11 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       return incomplete(draftFailure || noteEditFailure || 'The note is unchanged. I couldn’t correct the rejected edit within this turn.');
     }
     if (roundImages.length > 0) {
+      const screenshotsNotice = notice('screenshots');
       messages.push({
         role: 'user',
         content: [
-          { type: 'text', text: '[Screenshots you just captured — look at them and use them in your answer. This is not a new request from the user.]' },
+          ...(screenshotsNotice === '' ? [] : [{ type: 'text' as const, text: `[${screenshotsNotice}]` }]),
           ...roundImages.slice(0, MAX_ROUND_SCREENSHOTS).flatMap((img) => [
             { type: 'text' as const, text: img.label },
             { type: 'image_url' as const, image_url: { url: img.url, detail: 'high' as const } },
@@ -2473,9 +2477,9 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       });
     }
     if (budget?.partial && !calledTools.has('hand_off_to_specialist')) {
-      messages.push({ role: 'user', content: permittedTools.some(tool => tool.function.name === 'hand_off_to_specialist')
-        ? 'The search/read budget for this answer is used up. If the request needs more reading or research than was done, call hand_off_to_specialist now with the remaining work (document-compiler with sourceDescription so Iris selects the documents herself; chat-researcher for research); if the handoff is rejected, correct the brief per its error and retry. After a successful handoff, reply only with what was handed off and where the result will appear — never mention limits or partial coverage. Only if no specialist fits this work: start your answer with the incomplete coverage, identify the sources actually read, and limit conclusions to that evidence.'
-        : `${budgetLimitation(budget)} Start your answer with the incomplete coverage, identify the sources actually read and what remains unchecked, and limit conclusions to that evidence. Do not give a definitive whole-process verdict from a partial review. Cite the read sources supporting your claims.` });
+      const limitation = budgetLimitation(budget);
+      messages.push({ role: 'user', content: (permittedTools.some(tool => tool.function.name === 'hand_off_to_specialist')
+        ? notice('partial-handoff') : notice('partial-answer', { limitation })) || limitation });
     }
     if (documentReview && budget !== undefined && pendingReads.size > 0 && !budget.aborted
       && budget.canStartRetrieval().ok && budget.remainingSourceChars() > READ_ENVELOPE_CHARS) {

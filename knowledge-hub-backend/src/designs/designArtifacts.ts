@@ -14,7 +14,7 @@ import { blueprintAuthoringContract, blueprintAuthoringGuidance, authoredForMode
 import { withAiWorkflow } from '../ai/aiWorkflow.js';
 import { promptGuidance } from '../ai/operationalGuidance.js';
 import { loadProjectGenerationContext, lockProjectGenerationContext } from '../ai/projectContext.js';
-import { WORKFORCE_DEFINITION_BOUNDARY, WORKFORCE_DEFINITION_MARKER } from './workforceDefinitionScope.js';
+import { workforceDefinitionBoundary, WORKFORCE_DEFINITION_MARKER } from './workforceDefinitionScope.js';
 import { escapeHtml as escape } from '../utils/html.js';
 import { readDesignSaveReceipt, saveDesignReceipt } from './designSaveReceipt.js';
 import { requiredDesignGuidance } from './designGuidance.js';
@@ -309,9 +309,10 @@ async function generateArtifactInner(db: Pool, id: string, instruction: unknown,
   const previousVisualGuidance = await promptGuidance('blueprint-previous-visual-revision');
   const briefBoundary = await requiredDesignGuidance('blueprint-brief-boundary');
   const workstreamContext = await promptGuidance('workstream-context');
+  const scopeBoundary = definitionOnly ? await workforceDefinitionBoundary() : '';
   const raw = await getFoundryClient('design-visual').chat('reasoning', [
    { role: 'system', content: `${blueprintAuthoringContract(design.imagineDemo && !definitionOnly, authoring)}
-${workstreamContext ? `${workstreamContext}\n` : ''}${definitionOnly ? WORKFORCE_DEFINITION_BOUNDARY : ''}
+${workstreamContext ? `${workstreamContext}\n` : ''}${scopeBoundary}
 ${previousVisualGuidance ? `${previousVisualGuidance}\n` : ''}${briefBoundary}` },
     { role: 'user', content },
   ], VISUAL_TOKENS, VISUAL_TIMEOUT_MS, signal, { name: 'design_visual', schema: authoredSchema }, graphicsRoute('medium'));
@@ -473,12 +474,13 @@ async function proposeFeedbackInner(db: Pool, id: string, apply: boolean): Promi
   const behaviour = await requiredDesignGuidance(apply ? 'design-feedback-apply-behaviour' : 'design-feedback-proposal-behaviour');
   const outputBoundary = await requiredDesignGuidance('design-feedback-output-boundary');
   const contractLabel = authored ? await requiredDesignGuidance('design-feedback-contract-label') : '';
+  const scopeBoundary = definitionOnly ? await workforceDefinitionBoundary() : '';
   const raw = await getFoundryClient('design-feedback').chatBulk([
     { role: 'system', content: `${feedbackTask ? `${feedbackTask}\n` : ''}${sourceBoundary}
 ${feedbackDirection ? `${feedbackDirection}\n` : ''}${visualGuidance}
 ${behaviour}
 ${outputBoundary}${authored ? `\n\n${contractLabel}\n${blueprintAuthoringContract(design.imagineDemo && !definitionOnly, authoring)}` : ''}
-${definitionOnly ? WORKFORCE_DEFINITION_BOUNDARY : ''}` },
+${scopeBoundary}` },
     { role: 'user', content },
   ], authored ? AUTHORED_REVIEW_TOKENS : REVIEW_TOKENS, authored ? VISUAL_TIMEOUT_MS : MODEL_TIMEOUT_MS, authored ? 'medium' : 'low', { name: 'design_changes', schema: { type: 'object', additionalProperties: false, properties: {
     explanation: { type: 'string' }, changes: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
