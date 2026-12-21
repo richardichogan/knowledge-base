@@ -5,6 +5,7 @@ import { FoundryClient } from '../src/ai/foundryClient.js';
 import { mockFoundry } from './fixtures/mockFoundry.js';
 import { runWeeklyMemoryReview } from '../src/ai/memorySuggestions.js';
 import { buildStandingInstructionsBlock } from '../src/ai/athenaMemory.js';
+import { chatCoreGuidanceRows } from './fixtures/chatCoreGuidance.js';
 import { PGlite } from '@electric-sql/pglite';
 import { readFile } from 'node:fs/promises';
 
@@ -15,8 +16,10 @@ const guidanceSeeds = new Map([...(await readFile(new URL('../src/db/migrations/
 test('saved preferences govern relevant work, while liked long replies are optional rather than a conversational template', async () => {
   const db = new Pool();
   const queries: string[] = [];
-  const query = mock.method(db, 'query', async (sql: string) => {
+  const query = mock.method(db, 'query', async (sql: string, values?: unknown[]) => {
     queries.push(sql);
+    const framing = chatCoreGuidanceRows(sql, values);
+    if (framing) return framing;
     return { rows: sql.includes("kind = 'instruction'")
       ? [{ id: 'instruction', content: 'Use a fenced block for a requested coding prompt.', scope_type: 'output', scope_value: 'GHCP prompt' }]
       : sql.includes("kind = 'example'") ? [{ id: 'example', content: 'An old lengthy deliverable.', scope_type: 'persona', scope_value: 'general' }] : [] };

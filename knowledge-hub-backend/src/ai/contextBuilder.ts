@@ -21,7 +21,7 @@ import { loadCurrentProjectContext, formatCurrentProjectContext, type CurrentPro
 import { excludeUnrelatedWorkstream, type RoutingPrediction } from './decisionRouting.js';
 import { embedBatch, cosineSimilarity, isEmbeddingConfigured } from './embeddings.js';
 import { contextTagger, type ContextItemLayer, type ContextManifest, type ContextPlacement } from './contextManifest.js';
-import { conditionedGuidance, selectChatGuidance, selectedAway } from './guidanceConditions.js';
+import { conditionedGuidance, selectChatGuidance, selectedAway, whenSections } from './guidanceConditions.js';
 import type { AiContext, ConversationMessage, ChatPageContext } from '../types/aiContext.js';
 
 const STATIC_CONTEXT_BLOB = 'config/static-context.md';
@@ -100,32 +100,9 @@ function titled(guidance: ChatGuidance, id: ChatPromptId, lines: string[]): stri
   return selectedAway(guidance, id) ? [] : [...lines, ...editable(guidance, id)];
 }
 
-const WHEN_HEADER = /^\[when:\s*([\w-]+)\s*\]$/i;
-
-/**
- * An entry split at "[when: key]" lines, for wording that depends on the turn's state. Text before the first header
- * is returned under ''. A missing or empty section is absent, so its wording is simply not sent.
- */
+/** An entry split at "[when: key]" lines (whenSections), for wording that depends on the turn's state. */
 export function chatGuidanceSections(guidance: ChatGuidance, id: ChatPromptId): ReadonlyMap<string, string> {
-  const sections = new Map<string, string>();
-  let key = '';
-  let lines: string[] = [];
-  const close = (): void => {
-    const text = lines.join('\n').trim();
-    if (text !== '') sections.set(key, sections.has(key) ? `${sections.get(key)!}\n${text}` : text);
-  };
-  for (const line of (guidance[id] ?? '').split('\n')) {
-    const header = WHEN_HEADER.exec(line.trim());
-    if (header === null) {
-      lines.push(line);
-      continue;
-    }
-    close();
-    key = header[1]!.toLowerCase();
-    lines = [];
-  }
-  close();
-  return sections;
+  return whenSections(guidance[id] ?? '');
 }
 
 function athenaConversationalVoice(guidance: ChatGuidance): string {
@@ -224,9 +201,9 @@ const toolRulesBlurb = (guidance: ChatGuidance): string => [
   ...titled(guidance, 'chat-thinking-not-retrieval', ['', '## How to actually think, not just retrieve']),
 ].join('\n').trim();
 
-/** Sent on every turn, near the top, so a correction outranks an earlier wrong reply. */
+/** Sent on every turn, near the top: which instruction wins, so a correction outranks an earlier wrong reply. */
 const correctionsBlurb = (guidance: ChatGuidance): string =>
-  titled(guidance, 'chat-corrections', ['## Corrections and the latest request']).join('\n');
+  titled(guidance, 'chat-corrections', ['## Precedence and corrections']).join('\n');
 
 /** Sent only when the turn concerns Discover (see the discoverRules argument of assembleMessages). */
 const discoverSourcesBlurb = (guidance: ChatGuidance): string =>

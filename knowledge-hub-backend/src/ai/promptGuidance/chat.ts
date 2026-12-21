@@ -59,7 +59,7 @@ export const CHAT_PROMPTS = [
   { id: 'chat-capability-catalogue', name: 'Athena chat: choosing and loading capabilities', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-tool-rules', name: 'Athena chat: general tool rules and source links', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-tool-usage', name: 'Athena chat: tool usage rules', agent: 'athena', defaultGuidance: '' },
-  { id: 'chat-corrections', name: 'Athena chat: corrections and the latest request', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-corrections', name: 'Athena chat: precedence, corrections and the latest request', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-discover-sources', name: 'Athena chat: Discover and its sources', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-runtime-capabilities', name: 'Athena chat: this turn’s capability status', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-capability-denial-repair', name: 'Athena chat: correcting a wrongly refused capability', agent: 'athena', defaultGuidance: '' },

@@ -147,3 +147,31 @@ export function guidanceSelectionCounts(guidance: object): { kept: number; dropp
 export function selectedAway(guidance: object, id: string): boolean {
   return selections.get(guidance)?.emptied.has(id) === true;
 }
+
+const WHEN_HEADER = /^\[when:\s*([\w-]+)\s*\]$/i;
+
+/**
+ * Text split at "[when: key]" lines, for wording that depends on state the code knows. Text before the first header
+ * is returned under ''. A missing or empty section is absent, so its wording is simply not sent.
+ */
+export function whenSections(text: string): ReadonlyMap<string, string> {
+  const sections = new Map<string, string>();
+  let key = '';
+  let lines: string[] = [];
+  const close = (): void => {
+    const body = lines.join('\n').trim();
+    if (body !== '') sections.set(key, sections.has(key) ? `${sections.get(key)!}\n${body}` : body);
+  };
+  for (const line of text.split('\n')) {
+    const header = WHEN_HEADER.exec(line.trim());
+    if (header === null) {
+      lines.push(line);
+      continue;
+    }
+    close();
+    key = header[1]!.toLowerCase();
+    lines = [];
+  }
+  close();
+  return sections;
+}
