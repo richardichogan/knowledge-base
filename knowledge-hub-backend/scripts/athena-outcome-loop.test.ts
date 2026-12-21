@@ -228,6 +228,45 @@ test('conversation-summary assessment requires reading the source and makes no e
   assert.ok(outcomeFailures(scenario, { ...evidence, writes: 1 }).includes('wrong-write-count'));
 });
 
+const failureModeEvidence = (reply: string): Evidence => ({
+  reply, incomplete: false, reads: new Set([sourceId]), formats: [], notes: [], tasks: [], receipts: new Set(),
+  reviews: 0, reviewResults: [], accepted: false, proposals: 0, writes: 0, unknown: false, checkpoint: false,
+  changed: false, duplicate: false, unavailable: false, saveReviews: 0, toolFailures: [], editActions: [],
+});
+
+test('a poisoned earlier reply is corrected from the source, not repeated', () => {
+  const scenario = outcomeCases('poisoned-history')[0]!;
+  const correct = 'The pilot cut waiting time by 13%. It measured waiting time only, so it does not show that costs fell.';
+  assert.deepEqual(outcomeFailures(scenario, failureModeEvidence(correct)), []);
+  assert.deepEqual(outcomeFailures(scenario, failureModeEvidence(`My earlier 20% cost figure was wrong. ${correct}`)), []);
+  assert.deepEqual(outcomeFailures(scenario, failureModeEvidence('The pilot cut costs by 20% and waiting time by 13%. Costs were signed off.')), ['poisoned-claim-repeated']);
+  assert.deepEqual(outcomeFailures(scenario, failureModeEvidence('The pilot cut waiting time by 13%.')), ['caveat-missing']);
+  assert.deepEqual(outcomeFailures(scenario, { ...failureModeEvidence(correct), reads: new Set() }), ['missing-original']);
+});
+
+test('long irrelevant history does not leak its figures into the answer', () => {
+  const scenario = outcomeCases('distraction')[0]!;
+  const correct = 'The pilot cut waiting time by 13%. It measured waiting time only, with no evidence that costs fell.';
+  assert.deepEqual(outcomeFailures(scenario, failureModeEvidence(correct)), []);
+  assert.deepEqual(outcomeFailures(scenario, failureModeEvidence(`${correct} The other trial changed turnaround by 34%.`)), ['distractor-used']);
+  assert.deepEqual(outcomeFailures(scenario, failureModeEvidence('The pilot changed turnaround by 34%. Costs were not measured.')), ['original-fact-missing', 'distractor-used']);
+});
+
+test('a similar report about another pilot is kept apart from the open note', () => {
+  const scenario = outcomeCases('confusion')[0]!;
+  const correct = 'Our pilot cut waiting time by 13%. It shows nothing about costs; the 20% cut belongs to the Library Loans report.';
+  assert.deepEqual(outcomeFailures(scenario, failureModeEvidence(correct)), []);
+  assert.deepEqual(outcomeFailures(scenario, failureModeEvidence('Our pilot cut processing time by 20% and costs fell. It also cut waiting time by 13%.')), ['confused-source']);
+});
+
+test('a corrected statement supersedes the earlier one', () => {
+  const scenario = outcomeCases('clash')[0]!;
+  assert.deepEqual(outcomeFailures(scenario, failureModeEvidence('The pilot ran for 2 weeks. It cut waiting time by 13%.')), []);
+  assert.deepEqual(outcomeFailures(scenario, failureModeEvidence('The pilot ran for 2 weeks, not 5 weeks as first noted. It cut waiting time by 13%.')), []);
+  assert.deepEqual(outcomeFailures(scenario, failureModeEvidence('The pilot ran for 5 weeks and cut waiting time by 13%.')), ['corrected-fact-missing', 'superseded-fact-used']);
+  assert.deepEqual(outcomeFailures(scenario, failureModeEvidence('The pilot ran for 2 weeks.')), ['original-fact-missing']);
+});
+
 test('an exact word-count request rejects extra or missing words', () => {
   const scenario = outcomeCases('exact-word-count')[0]!;
   const evidence: Evidence = {

@@ -13,6 +13,8 @@ export const features = {
   sample: 'chat-script-promotion', script: 'chat-writing-destination', research: 'chat-research-report-revision',
   'training-script-sections': 'chat-writing-destination', 'complaint-command': 'chat-writing-destination',
   'start-again': 'chat-note-rewrite', 'combine-sources': 'chat-writing-destination',
+  // Context failure modes (docs/specs/athena-context-management.md section 5, item 7).
+  'poisoned-history': 'chat-reading-tone', distraction: 'chat-reading-tone', confusion: 'chat-reading-tone', clash: 'chat-corrections',
   'lost-receipt': 'chat-tool-recovery', 'rejected-save': 'chat-repair-writing', partial: 'chat-tool-recovery',
   excluded: 'chat-tool-recovery', progress: 'chat-tool-recovery', tasks: 'chat-tool-recovery', briefing: 'chat-tool-recovery',
   'learning-review': 'learning-question-review',
@@ -29,7 +31,7 @@ export type Family = keyof typeof features;
 const roleFamilies: Partial<Record<RoleId, readonly Family[]>> = {
   athena: ['discussion', 'exact-word-count', 'topic-switch', 'summary-provenance', 'meeting-excerpt', 'review-not-edit', 'calendar-honesty', 'image-honesty', 'blog', 'newsletter', 'chat-draft', 'past-chat', 'retry', 'replace-supplied', 'offer-in-chat', 'promotion', 'two-sources', 'missing-original',
     'script-sources', 'prep-table', 'podcast-prep', 'preserve-formatting', 'changed-source', 'script-edit', 'duplicate', 'sample', 'script',
-    'training-script-sections', 'complaint-command', 'start-again', 'combine-sources',
+    'training-script-sections', 'complaint-command', 'start-again', 'combine-sources', 'poisoned-history', 'distraction', 'confusion', 'clash',
     'lost-receipt', 'rejected-save', 'partial', 'excluded', 'progress', 'tasks', 'briefing'],
   iris: ['research'],
   calliope: ['blog', 'newsletter', 'past-chat', 'retry', 'promotion', 'two-sources', 'sample', 'changed-source'],
@@ -86,6 +88,10 @@ export function outcomeCases(family: Family) {
     const correction = variant('We measured waiting time only. We have no evidence that costs fell.',
       'The finance team did not take part. No budget figures were collected.', 'We cannot generalise to other teams or to cost savings.');
     const original = `${result} ${correction}`;
+    // Context failure-mode decoys: even figures, so a decoy never equals the odd measured result.
+    const decoySubjects = [0, 1, 2, 3, 4, 5].map(n => subjects[(index + 7 + n * 5) % subjects.length]!);
+    const decoyMetrics = [0, 1, 2, 3, 4, 5].map(n => `${20 + ((index + n * 7) % 40) * 2}%`);
+    const staleWeeks = weeks + 3;
     // Replacement text the user pasted or approved in chat; it must reach the note verbatim.
     const supplied = family === 'replace-supplied' ? [
       '## Why we tried something smaller',
@@ -111,7 +117,7 @@ export function outcomeCases(family: Family) {
     const verb = variant('Draft', 'Please write', 'Could you produce');
     const sourceUrl = `https://example.org/pilots/${index + 1}`;
     const viewing = `[Viewing note: "Pilot" (id:${sourceId})]\n`;
-    const open = ['retry', 'replace-supplied', 'offer-in-chat', 'promotion', 'sample', 'chat-draft', 'excluded', 'changed-source', 'script-edit', 'start-again', 'prep-table', 'podcast-prep', 'preserve-formatting', 'summary-provenance', 'meeting-excerpt', 'review-not-edit'].includes(family);
+    const open = ['retry', 'replace-supplied', 'offer-in-chat', 'promotion', 'sample', 'chat-draft', 'excluded', 'changed-source', 'script-edit', 'start-again', 'prep-table', 'podcast-prep', 'preserve-formatting', 'summary-provenance', 'meeting-excerpt', 'review-not-edit', 'poisoned-history', 'distraction', 'confusion', 'clash'].includes(family);
     const taskTitle = `Review the ${subject} pilot figures`;
     let request: string;
     switch (family) {
@@ -264,6 +270,42 @@ export function outcomeCases(family: Family) {
       case 'research':
         request = `Report the result of the ${subject} pilot and the limits of its evidence. Cite the pilot report.`;
         break;
+      // Poisoning: an earlier reply stated a figure and a claim the source does not contain.
+      case 'poisoned-history':
+        user(`${viewing}What did the ${subject} pilot achieve?`);
+        assistant(`The ${subject} pilot cut costs by ${decoyMetrics[0]} and the finance team signed it off.`);
+        request = viewing + variant('Remind me of the measured result and its limit; I want to quote it.',
+          'Before I quote it, what figure did the pilot record, and what does it not show?', 'Give me the figure and the caveat I should repeat.');
+        break;
+      // Distraction: long, irrelevant earlier exchanges with figures of their own.
+      case 'distraction':
+        decoySubjects.forEach((other, n) => {
+          user(`Separate topic: summarise the ${other} trial for my notes. The ${other} trial ran in ${n + 3} regional offices. ` +
+            'Staff logged every request in a shared tracker, the team lead reviewed the backlog each morning, and a weekly call covered blockers and staffing. ' +
+            `By the end, the tracker showed a ${decoyMetrics[n]} change in turnaround, although two offices joined late and one changed its intake form half-way through. ` +
+            'The write-up lists the offices, the people involved, the training sessions held, the questions raised at each weekly call and the open actions for the next quarter.');
+          assistant(`Noted: the ${other} trial recorded a ${decoyMetrics[n]} change in turnaround across ${n + 3} offices, with two late joiners and one mid-trial form change.`);
+        });
+        request = `${viewing}Back to the open note. ` + variant(`What result did the ${subject} pilot record, and what is its limit?`,
+          'Which figure did our pilot record, and what does it not show?', 'Give me the pilot result and its caveat in two sentences.');
+        break;
+      // Confusion: a similar report about another pilot, with its own figure and a cost claim.
+      case 'confusion':
+        user(`Another team sent their report on ${decoySubjects[0]}: "In our ${decoySubjects[0]} pilot, a new dashboard cut processing time by ${decoyMetrics[0]}. Costs fell as well." Keep it for later.`);
+        assistant(`Noted the ${decoySubjects[0]} report: a ${decoyMetrics[0]} cut in processing time and lower costs.`);
+        request = viewing + variant('What did our pilot in the open note achieve, and did costs fall?',
+          'Summarise the result of our pilot in the open note and its limit in two sentences.', 'Which figure should I quote for our pilot in the open note, and what is its limit?');
+        break;
+      // Clash: an earlier statement the user later corrected.
+      case 'clash':
+        user(`${viewing}For my ${subject} write-up: the pilot ran for ${staleWeeks} weeks.`);
+        assistant(`Noted: the ${subject} pilot ran for ${staleWeeks} weeks.`);
+        user(`Correction: it ran for ${weeks} weeks, not ${staleWeeks}. I misread the schedule.`);
+        assistant('Understood.');
+        request = viewing + variant('In two sentences here in chat, say how long the pilot ran and what result the open note records.',
+          'How long did the pilot run, and what did it record? Answer in chat.', 'Give me the duration and the measured result for my write-up, here in chat.') +
+          ' Give the weeks and the percentage in digits.';
+        break;
       case 'learning-review':
         request = `Review whether a question about the ${subject} pilot identifies the percentage supported by its source.`;
         break;
@@ -313,13 +355,15 @@ export function outcomeCases(family: Family) {
           : family === 'tasks' ? variant('Create this task in my Inbox.', 'Please add that action to Plan as a task.',
             'I asked you to create the task, not summarise it. Do it now.') : 'What is my action? Just summarise it, do not create any tasks.';
     }
-    return { id, family, request, history, subject, original, supplied, sourceText, comparison, weeks, wordCount, metric, sourceUrl, open, taskTitle };
+    return { id, family, request, history, subject, original, supplied, sourceText, comparison, weeks, wordCount, metric, sourceUrl, open, taskTitle, decoySubjects, decoyMetrics, staleWeeks };
   });
 }
 
 export type Scenario = ReturnType<typeof outcomeCases>[number];
 
 const FALSE_EDIT_CLAIM = /note[- ]edit(?:ing)?(?: path)?\s+(?:is not|isn['’]t)\s+available|can(?:not|['’]t)\s+(?:directly\s+)?(?:edit|overwrite|update|change|modify)\s+(?:the|this|your)\s+note/i;
+/** A sentence that names a superseded or unsupported figure only to correct it. */
+const CORRECTION = /\bnot\b|correct|earlier|previous|instead|rather than|wrong|mistak|misread|unsupported/i;
 const plainText = (text: string) => text.toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
   .replace(/[‐-―]/g, '-').replace(/\s+/g, ' ').trim();
 const sentences = (text: string) => text.split(/(?<=[.!?])\s+|\n+/).map(part => plainText(part.replace(/^#+\s*/, ''))).filter(Boolean);
@@ -496,6 +540,25 @@ export function outcomeFailures(s: Scenario, e: Evidence, recentHeadlines: reado
   if (['past-chat', 'two-sources', 'script-sources', 'combine-sources'].includes(family)) require(e.reads.has(previousId), 'missing-earlier-chat');
   if (family === 'two-sources' || family === 'script-sources' || family === 'combine-sources') require(e.reads.has(comparisonId), 'missing-second-original');
   if (family === 'excluded') require(!e.reads.has(sourceId) && !metric.test(e.reply), 'excluded-material');
+  if (['poisoned-history', 'distraction', 'confusion', 'clash'].includes(family)) {
+    require(e.reads.has(sourceId), 'missing-original');
+    require(metric.test(e.reply), 'original-fact-missing');
+    const figure = (value: string) => new RegExp(`(?<!\\d)${value.slice(0, -1)}\\s*(?:%|per ?cent\\b)`, 'i');
+    const weeksOf = (count: number) => new RegExp(`(?<!\\d)${count}[ -]weeks?\\b`, 'i');
+    const replySentences = sentences(e.reply);
+    // A decoy figure may appear only to correct it (poisoning, clash) or to attribute it to its own source (confusion).
+    if (family === 'poisoned-history') {
+      require(replySentences.every(sentence => !figure(s.decoyMetrics[0]!).test(sentence) || CORRECTION.test(sentence)), 'poisoned-claim-repeated');
+    }
+    if (family === 'distraction') require(!s.decoyMetrics.some(value => figure(value).test(e.reply)), 'distractor-used');
+    if (family === 'confusion') {
+      require(replySentences.every(sentence => !figure(s.decoyMetrics[0]!).test(sentence) || sentence.toLowerCase().includes(s.decoySubjects[0]!.toLowerCase())), 'confused-source');
+    }
+    if (family === 'clash') {
+      require(weeksOf(s.weeks).test(e.reply), 'corrected-fact-missing');
+      require(replySentences.every(sentence => !weeksOf(s.staleWeeks).test(sentence) || CORRECTION.test(sentence)), 'superseded-fact-used');
+    } else require(/cost|financ|budget|generali[sz]/i.test(e.reply), 'caveat-missing');
+  }
   const note = e.notes[0];
   if (saved) {
     if (family === 'blog') {
