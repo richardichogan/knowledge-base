@@ -20,7 +20,8 @@ import { diagramReceipt, recordDiagramAction, unconfirmedDiagramClaim, previousD
 import type { ModelRoute } from './modelChoices.js';
 import { spreadsheetsBlock } from './chatFiles.js';
 import { getExcludedSources, filterExcluded, recordToolSources, recordToolEvidence, attachEvidence, type ContextUsed } from './contextUsage.js';
-import { findReadRecordEntries, loadReadRecord, recordRead, type ReadContext } from './readRecord.js';
+import { currentReadCollector, findReadRecordEntries, loadReadRecord, recordRead, type ReadContext } from './readRecord.js';
+import { findUnreadPageItems, pageItems, unreadItemFacts, type ItemRead, type UnreadItem } from './unreadClaims.js';
 import { parseRollingSummary, ROLLING_SUMMARY_SCHEMA, serializeRollingSummary, summariserInput, summaryFromModel, summaryLimits, USER_ONLY_SUMMARY_SCHEMA, verifyReadClaims } from './rollingSummary.js';
 import { createLedger, ledgerCounts } from './knowledge/evidence.js';
 import { recordTurnAudit, looksAbstained, type TurnAuditRow } from './knowledge/turnAudit.js';
@@ -102,6 +103,7 @@ import { effectiveOperationalGuidance, promptGuidance } from './operationalGuida
 import { scriptKind, scriptKindShows, type ScriptSectionBlock } from '../utils/scriptSections.js';
 import { coHostList, ownerHostName } from '../podcasts/podcastHosts.js';
 import { getEpisode as getPodcastEpisode } from '../podcasts/podcastEpisodeStore.js';
+import { latestArtifactIdentity } from '../designs/designArtifacts.js';
 
 const RAG_USED_LIMIT = 10;
 const TOOL_ERROR_LOG_CHARS = 400;
@@ -1044,7 +1046,25 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   let noteEditRetryable = false;
   let noteEditBlocker: string | undefined;
   let noteClaimRepaired = false;
-  let transcriptClaimRepaired = false;
+  let unreadItemRepaired = false;
+  // The open page's items with their own reader that a reply discusses without having read them (§11.8).
+  const unreadPageItemsIn = async (reply: string): Promise<UnreadItem[]> => {
+    const items = (await pageItems(reply, {
+      podcast: toolContext.podcastOwner && podcastEpisode ? {
+        owner: toolContext.podcastOwner, transcriptAvailable,
+        scriptReadable: !linkedScript && (podcastEpisode.scriptNoteId !== null || podcastEpisode.scriptCards.length > 0 || podcastEpisode.scriptIntro.trim() !== ''),
+        scriptNoteId: podcastEpisode.scriptNoteId, showNotesNoteId: podcastEpisode.showNotesNoteId,
+      } : undefined,
+      design: design ? { latestArtifact: () => latestArtifactIdentity(db, design.id) } : undefined,
+      company: openCompanyId !== undefined && retrievalScope === undefined ? { id: openCompanyId, name: pageContext?.title } : undefined,
+      excluded,
+    })).filter(item => catalog.state(item.reader) !== 'prohibited' && supportsScope(item.reader));
+    if (items.length === 0) return [];
+    const collector = currentReadCollector();
+    const turnReads: ItemRead[] = collector ? collector.observations()
+      : items.filter(item => succeededTools.has(item.reader)).map(item => ({ kind: item.kind, id: item.id, completeness: 'partial' as const }));
+    return findUnreadPageItems(db, sessionId, reply, items, turnReads);
+  };
   // A reply the user set an exact length for is recounted mechanically, because the writer miscounts short pieces.
   const requiredWords = exactWordRequest(editRequest);
   let wordCountRepairs = 0;
@@ -1540,18 +1560,24 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       const replyGate = chatDraft || requestedNoteEdit && noteOpen ? null : await replyContentGate(reply, i, wrapUp);
       if (replyGate === 'continue') continue;
       if (replyGate !== null) reply = replyGate;
-      // A reply about an uploaded recording transcript must come from reading it, never from the script or memory.
-      if (!pageExcluded && transcriptAvailable && !transcriptClaimRepaired && !wrapUp && i < maxRounds - 1
-        && !succeededTools.has('read_podcast_transcript') && /\btranscripts?\b/i.test(reply)
-        && chatGuidance['chat-unread-transcript-repair'] && catalog.loadPermitted(['read_podcast_transcript']).length > 0) {
-        transcriptClaimRepaired = true;
-        await recordTurnTrace('evidence.unread_transcript', { round: i, reply });
-        hooks.onReset?.();
-        messages.push({ role: 'assistant', content: reply });
-        messages.push({ role: 'user', content: JSON.stringify({ guidance: chatGuidance['chat-unread-transcript-repair'], heldReply: true,
-          request: userMessage, facts: { episodeId: toolContext.podcastOwner, transcriptAvailable: true, transcriptRead: false } }) });
-        nextRoundTool = { type: 'function', function: { name: 'read_podcast_transcript' } };
-        continue;
+      // A reply that discusses an item of the open page with its own reader must rest on reading it, in this turn or
+      // in an earlier one when the item has not changed since. Turns that saved or started work are not re-run.
+      if (!pageExcluded && !unreadItemRepaired && !wrapUp && i < maxRounds - 1 && chatGuidance['chat-unread-item-repair']
+        && ![...succeededTools].some(name => WRITE_TOOLS.has(name) || BACKGROUND_WORK_TOOLS.has(name))) {
+        const unread = await unreadPageItemsIn(reply);
+        const readers = catalog.loadPermitted([...new Set(unread.map(({ item }) => item.reader))]);
+        const first = unread.find(({ item }) => readers.includes(item.reader));
+        if (first) {
+          unreadItemRepaired = true;
+          const items = unreadItemFacts(unread.filter(({ item }) => readers.includes(item.reader)));
+          await recordTurnTrace('evidence.unread_item', { round: i, items });
+          hooks.onReset?.();
+          messages.push({ role: 'assistant', content: reply });
+          messages.push({ role: 'user', content: JSON.stringify({ guidance: chatGuidance['chat-unread-item-repair'], heldReply: true,
+            request: userMessage, facts: { items } }) });
+          nextRoundTool = { type: 'function', function: { name: first.item.reader } };
+          continue;
+        }
       }
       const queuedNoteEdits = toolContext.noteEdits?.length ?? 0;
       if (queuedNoteEdits > 0 && unconfirmedNoteEditClaim(reply)) {

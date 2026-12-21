@@ -137,6 +137,11 @@ export async function assertCurrent(db: Pool, design: DesignDetail, artifact: Ar
 export async function latestArtifact(db: Pool, designId: string): Promise<Artifact | null> {
   return (await db.query<Artifact>('SELECT id,revision,sources,blueprint,html FROM design_artifacts WHERE design_id=$1 ORDER BY revision DESC LIMIT 1', [designId])).rows[0] ?? null;
 }
+/** The newest visual artifact's identity and source ids, without loading its blueprint or HTML. */
+export async function latestArtifactIdentity(db: Pool, designId: string): Promise<{ id: string; sourceIds: string[] } | null> {
+  const row = (await db.query<{ id: string; sources: DesignSource[] | null }>('SELECT id,sources FROM design_artifacts WHERE design_id=$1 ORDER BY revision DESC LIMIT 1', [designId])).rows[0];
+  return row ? { id: row.id, sourceIds: (row.sources ?? []).map(source => source.id) } : null;
+}
 export interface ThreadEntry {
   id: string; status: Proposal['status']; explanation: string; created_at: string;
   changes: { noteId: string; title: string; markdown: string }[];

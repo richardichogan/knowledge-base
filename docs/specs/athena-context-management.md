@@ -81,7 +81,7 @@ Ids match the session tracker. `[x]` means code, settings and documentation are 
 - [x] `p1-read-record` Server-written per-chat read record from the evidence ledger and the dedicated read tools.
 - [x] `p1-inject` Working-state block placed last in the request; wording in settings.
 - [x] `p1-summary` Rolling summary keeps decisions, open questions and read-versus-claimed provenance; summariser instructions in settings.
-- [ ] `p1-claim-check` Unread-artifact claim check consults the persisted read record across turns.
+- [x] `p1-claim-check` Unread-artifact claim check consults the persisted read record across turns.
 
 ### Phase 2: guidance and tools
 
@@ -135,6 +135,7 @@ Ids match the session tracker. `[x]` means code, settings and documentation are 
 | 21 Dec 2026 | Rolling summary provenance | Structured summary: the summariser returns the goal, decisions, open questions, a narrative and the items it says were read. The server checks each read claim against the read record and marks it verified or unverified. Summariser instructions, payload labels and the history prefix are in settings. |
 | 21 Dec 2026 | Unread-content claim check | Generalised from the transcript to every current-page item with a dedicated reader. When a reply discusses such an item that was never read, or has changed since it was read, the reply is repaired by forcing that reader. Repair wording is in settings. |
 | 21 Dec 2026 | Rolling summary format | Stored as versioned JSON (`goal`, `decisions`, `openQuestions`, `narrative`, `reads`) in the existing summary columns; a summary written before this is kept whole as the narrative until its next rollup. Caps keep the newest 12 decisions, 12 open questions and 30 read claims, 400 characters per item and 3,000 for the narrative. A read claim is verified when the read record holds the item by kind and id, or by a title matching exactly one entry (case and spacing ignored); it then carries the record's identity, title and completeness. An unverified claim keeps only its title. Claims are rechecked at every rollup, so an item excluded later becomes unverified. The user-only summary never sees the read record and holds no claims. Summariser wording: `chat-rolling-summary` (sections `read-record`, `user-only`). History wording: `chat-history-summary` (sections `reads`, `conversation`, `user-only`), followed by the summary as one JSON object with empty fields left out. Migration 263 replaces the shipped summariser seed only when unchanged, otherwise appends once. |
+| 21 Dec 2026 | Unread-item check details (decided in autopilot on the owner's instruction) | **Items:** the open episode's transcript (`read_podcast_transcript`, when uploaded), script (`read_podcast_script`, when it has content and is not itself the open note), campaign and teaser (`read_podcast_campaign` with `kind`), the open Design's latest Blueprint (`read_design_blueprint` with `artifactId`, looked up only when the reply mentions a Blueprint) and the open company (`read_open_company`). Each is recognised by whole-word mentions (transcript, script, campaign, teaser, Blueprint, company or the company's name). Open notes and drafts are already on the page and are not checked. **Read:** a read beyond a preview, either this turn (the turn's read collector) or earlier in the chat (the read record) when the item's stamp has not changed. If the record cannot be checked, only this turn's reads count. **Skipped:** excluded items and items whose reader is prohibited, outside the retrieval scope or not loadable; the company when a retrieval scope is declared; turns that saved or started background work; the final round. One repair per turn, naming every unread item with its state (`never-read`, `preview-only`, `changed-since-read`) and forcing the first item's reader; trace event `evidence.unread_item`. **Setting:** `chat-unread-item-repair` (migration 264) replaces `chat-unread-transcript-repair`, whose shipped row is dismissed only when unchanged; this supersedes the earlier note to keep the old id. **Known limit:** under a strict project scope a forced podcast or Blueprint read can fail; the repair wording then has Athena say plainly what it could not read. |
 
 ## 9. Earlier fixes this design builds on
 
@@ -144,7 +145,7 @@ Ids match the session tracker. `[x]` means code, settings and documentation are 
 | `[tools:]` per-tool rules and runtime wording in settings (migrations 257, 259) | Situational guidance |
 | Discover rules only on Discover turns (migration 258) | Situational guidance |
 | Tab-correct podcast context; Think navigation separated from page content (migration 260) | Page and retrieved content |
-| `read_podcast_transcript` and the unread-transcript claim check (migration 255) | Feed the read record |
+| `read_podcast_transcript` and the unread-transcript claim check (migration 255; generalised to every page item by `p1-claim-check`, migration 264) | Feed the read record |
 
 ## 10. Sources
 
@@ -156,7 +157,7 @@ Ids match the session tracker. `[x]` means code, settings and documentation are 
 
 ## 11. Handoff: resume here
 
-**State on 21 December 2026.** The earlier fixes (migrations 255–260) and Phase 0 are complete. `p1-read-record` is implemented as described in 11.1–11.7: migration 261, `src/ai/readRecord.ts`, the two `conversationService` hooks, the `chatTurn` collector and upsert, and the `read_chat_read_record` tool. `p1-inject` is implemented: `src/ai/workingState.ts` builds the working state from server facts (`listDecisionsState`, `backgroundWorkContext`, `runningBackgroundJobs`, the prior diagram save and `loadReadRecordFact`), migration 262 seeds `chat-working-state`, and `assembleMessages` / `assembleSmallTalkMessages` send it as its own system message before the user's when `ATHENA_CONTEXT_SELECTION` is on. Its proofs are in `scripts/athena-dialogue.test.ts` (written, not run). `p1-summary` is implemented (see 11.8; migration 263). Continue from `p1-claim-check` in 11.8. Line numbers are approximate, so search for the named symbol.
+**State on 21 December 2026.** The earlier fixes (migrations 255–260) and Phase 0 are complete. `p1-read-record` is implemented as described in 11.1–11.7: migration 261, `src/ai/readRecord.ts`, the two `conversationService` hooks, the `chatTurn` collector and upsert, and the `read_chat_read_record` tool. `p1-inject` is implemented: `src/ai/workingState.ts` builds the working state from server facts (`listDecisionsState`, `backgroundWorkContext`, `runningBackgroundJobs`, the prior diagram save and `loadReadRecordFact`), migration 262 seeds `chat-working-state`, and `assembleMessages` / `assembleSmallTalkMessages` send it as its own system message before the user's when `ATHENA_CONTEXT_SELECTION` is on. Its proofs are in `scripts/athena-dialogue.test.ts` (written, not run). `p1-summary` is implemented (see 11.8; migration 263). `p1-claim-check` is implemented (see 11.8; migration 264), completing Phase 1. Continue from Phase 2. Line numbers are approximate, so search for the named symbol.
 
 ### 11.1 Migration `261_chat_read_record.sql` (table only)
 
@@ -291,9 +292,7 @@ These are not recorded:
   - **Provenance:** the server marks each read claim verified or unverified against the record.
   - **Hard-coded prefixes:** move the two in `getModelHistory` (`chatSessionStore.ts` ~783–850) and the `splitSummary` / `joinSummary` ones (~262) to settings.
   - **Excluded users:** that path must not use the record.
-- **`p1-claim-check`:**
-  - **Generalise:** extend the transcript check (`conversationService.ts` ~1528–1541; `chat-unread-transcript-repair`, `evidence.unread_transcript`, `nextRoundTool`) to every current-page item that has a dedicated reader, using the persisted record plus the turn's collector.
-  - **Wording:** seed the repair wording as `chat-unread-item-repair`.
+- **`p1-claim-check`:** done. `src/ai/unreadClaims.ts` lists the open page's items (`pageItems`), decides which a reply discusses without a read behind it (`unreadPageItems`, `findUnreadPageItems` using the turn's collector, `findReadRecordEntries` and `changedReadItems`) and shapes the repair facts. `conversationService.ts` (`unreadPageItemsIn`, and the check after `replyContentGate`) holds the reply once, sends `chat-unread-item-repair` with the items and forces the first item's reader. `latestArtifactIdentity` (`designArtifacts.ts`) gives the Blueprint's id and sources. Proofs are in `scripts/unread-claims.test.ts` (written, not run).
 
 ### 11.9 Checks
 

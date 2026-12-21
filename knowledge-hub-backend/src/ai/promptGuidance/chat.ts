@@ -55,7 +55,7 @@ export const CHAT_PROMPTS = [
   { id: 'chat-unseen-references', name: 'Athena chat: references to unseen material', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-podcast-outside-prep', name: 'Athena chat: podcast planning outside Podcast Prep', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-podcast-episode', name: 'Athena chat: working on a Podcast episode', agent: 'athena', defaultGuidance: '' },
-  { id: 'chat-unread-transcript-repair', name: 'Athena chat: discussing an unread podcast transcript', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-unread-item-repair', name: 'Athena chat: discussing an unread page item', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-capability-catalogue', name: 'Athena chat: choosing and loading capabilities', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-tool-rules', name: 'Athena chat: general tool rules and source links', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-tool-usage', name: 'Athena chat: tool usage rules', agent: 'athena', defaultGuidance: '' },

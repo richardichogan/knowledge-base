@@ -163,6 +163,11 @@ const identity = (value: unknown): string | undefined => {
   const id = typeof value === 'number' && Number.isFinite(value) ? String(value) : text(value);
   return id !== undefined && UUID.test(id) ? id.toLowerCase() : id;
 };
+/** The key an item is recorded under (`kind:id`), normalised as the record normalises it. */
+export const readItemKey = (kind: string, id: unknown): string | undefined => {
+  const key = identity(id);
+  return key === undefined ? undefined : `${kind}:${key}`;
+};
 const rows = (value: unknown): Record<string, unknown>[] =>
   Array.isArray(value) ? value.map(record).filter((row): row is Record<string, unknown> => row !== undefined) : [];
 const size = (value: unknown): number => typeof value === 'string' || Array.isArray(value) ? value.length : 0;
