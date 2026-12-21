@@ -10,7 +10,8 @@ const ROUTING_METRICS = { historyMessages: 4, percentScale: 100 };
 
 /**
  * Microsoft Decision-1.1 predicts edit intent, long work and topic changes.
- * Capability family scores are recorded for review only.
+ * Capability family scores choose which families' entry readers and usage rules load,
+ * highest score first within the tools budget (loadEntryReadersWithin).
  */
 const ROUTING_VERSION = 'decision-1.1-v6';
 // Normally answers in under a second; a stalled call falls back to the defaults rather than delaying the reply.
