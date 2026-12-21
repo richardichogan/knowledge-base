@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Pool } from 'pg';
 import { PGlite } from '@electric-sql/pglite';
-import { DISCOVER_APP_GUIDANCE, getDiscoverSources, inspectDiscoverFeed, isDiscoverSourceRequest } from '../src/ai/discoveryContext.js';
+import { getDiscoverSources, inspectDiscoverFeed, isDiscoverSourceRequest } from '../src/ai/discoveryContext.js';
+import { chatCoreSeeds } from './fixtures/chatCoreGuidance.js';
 
 test('actual failed conversation routes to app configuration, not project retrieval', () => {
   for (const message of [
@@ -18,9 +19,10 @@ test('actual failed conversation routes to app configuration, not project retrie
   assert.equal(isDiscoverSourceRequest('Describe IMAGINE architecture'), false);
   assert.equal(isDiscoverSourceRequest('write a claims demo', history), false);
   assert.equal(isDiscoverSourceRequest('ok, try it', [{ role: 'assistant', content: 'Discover sources' }]), false);
-  assert.match(DISCOVER_APP_GUIDANCE, /not a workstream document library/);
-  assert.match(DISCOVER_APP_GUIDANCE, /exclude ALL configured sources/);
-  assert.match(DISCOVER_APP_GUIDANCE, /Do not ask the user to paste/);
+  const discoverRules = chatCoreSeeds.get('chat-discover-sources') ?? '';
+  assert.match(discoverRules, /not a workstream document library/);
+  assert.match(discoverRules, /exclude ALL configured sources/);
+  assert.match(discoverRules, /Do not ask the user to paste/);
 });
 
 test('source lookup and candidate checks are read-only and exclude disabled/URL-variant duplicates', async () => {
@@ -75,12 +77,19 @@ test('tool dispatch exposes current sources even in project-scoped chat', async 
   assert.deepEqual(await executeToolCall(db, 'inspect_discover_feed', '{}'), { error: 'Provide a public RSS/Atom feed, blog listing or YouTube channel URL.' });
   const { assembleMessages } = await import('../src/ai/contextBuilder.js');
   const { chatCoreGuidance } = await import('./fixtures/chatCoreGuidance.js');
-  const messages = await assembleMessages({
+  const assembled = (discoverRules?: boolean) => assembleMessages({
     staticContext: 'Alex works on IMAGINE',
     projectContext: 'Current Discover subscriptions: https://example.com/feed',
     projectReferences: [], activeProjectName: null, ragItems: [], ragQuery: '', memoryItems: [],
   }, [{ role: 'assistant', content: 'Discover is an IMAGINE onboarding collection' }],
-  'Suggest additional Discover feed URLs', 'general', undefined, '', chatCoreGuidance());
-  assert.ok(messages[0]?.content.includes(DISCOVER_APP_GUIDANCE), 'App definition and correction rules are system instructions, above bad previous replies');
+  'Suggest additional Discover feed URLs', 'general', undefined, '', chatCoreGuidance(), discoverRules);
+  const messages = await assembled();
+  const discover = chatCoreSeeds.get('chat-discover-sources')!;
+  const corrections = chatCoreSeeds.get('chat-corrections')!;
+  assert.ok(messages[0]?.content.includes(discover), 'App definition is a system instruction, above bad previous replies');
+  assert.ok(messages[0]?.content.includes(corrections), 'Correction rules are system instructions, above bad previous replies');
   assert.ok(messages[0]?.content.includes('https://example.com/feed'), 'Live configured URLs are visible in the assembled prompt');
+  const elsewhere = (await assembled(false))[0]?.content ?? '';
+  assert.ok(!elsewhere.includes(discover) && !elsewhere.includes('## This app: Discover'), 'Discover rules are left out of turns about something else');
+  assert.ok(elsewhere.includes(corrections), 'Correction rules are kept on every turn');
 });

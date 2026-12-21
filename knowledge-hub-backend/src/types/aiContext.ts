@@ -56,6 +56,10 @@ export interface ChatPageContext {
   images?: string;
   /** Mind map: the id of the selected idea (the map outline marks it). */
   selectedId?: string;
+  /** Think's filters, tag folders and listed notes beside the open item; never part of `detail`. */
+  thinkNavigation?: Readonly<Record<string, unknown>>;
+  /** The open note's saved tag filing in Think. */
+  noteFiling?: Readonly<Record<string, unknown>>;
 }
 
 export interface BackgroundWorkContext {

@@ -4,7 +4,8 @@ import type { Pool } from 'pg';
 import type { ChatGuidance } from '../../src/ai/contextBuilder.js';
 
 // Read the shipped seeds as fixture data, without executing migration SQL.
-const seeds = ['212_chat_recovery_guidance.sql', '221_chat_core_prompt_guidance.sql', '223_editorial_rewrites_and_headlines.sql', '224_chat_delivery.sql']
+const seeds = ['212_chat_recovery_guidance.sql', '221_chat_core_prompt_guidance.sql', '223_editorial_rewrites_and_headlines.sql', '224_chat_delivery.sql',
+  '258_discover_and_correction_guidance.sql', '259_runtime_capability_guidance.sql', '260_think_navigation_guidance.sql']
   .map(file => readFileSync(new URL(`../../src/db/migrations/${file}`, import.meta.url), 'utf8')).join('\n');
 const dialogueSeeds = readFileSync(new URL('../../src/db/migrations/248_dialogue_prompt_guidance.sql', import.meta.url), 'utf8');
 export const chatCoreSeeds = new Map([...seeds.matchAll(/\$prompt\$([\s\S]*?)\$prompt\$, 'feature', '([^']+)', 'active'/g)]

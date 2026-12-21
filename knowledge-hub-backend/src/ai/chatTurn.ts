@@ -23,6 +23,7 @@ import { listChatFiles, ensureModelFiles } from './chatFiles.js';
 import { isTrackingDecisions, updateDecisionsFromExchange } from './chatDecisions.js';
 import { waitForNoteTasks, describeBackgroundJobs } from './turnJobs.js';
 import { chatGuidanceText } from './contextBuilder.js';
+import type { ContextPart } from './contextManifest.js';
 import type { NoteEditReceipt } from './chatSessionStore.js';
 import { memoriesCreatedSince } from './athenaMemory.js';
 import { beginMemoryTurn, releaseMemoryLease, renewMemoryLease } from './memoryLeases.js';
@@ -286,11 +287,18 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     message,
   ], referenceExclusions);
   const runningTasks = describeBackgroundJobs(effectiveSessionId, hooks.turnId);
+  const referenceParts: ContextPart[] = [
+    { layer: 'page', source: 'supplied-reference', text: hooks.referenceBlock ?? '' },
+    { layer: 'page', source: 'referenced-records', text: referenced.block },
+    { layer: 'working', source: 'background-work', text: backgroundWorkContextBlock(reqBody['backgroundWork']) },
+    { layer: 'working', source: 'running-tasks', text: runningTasks && await chatGuidanceText('chat-background-tasks', db) },
+    { layer: 'working', source: 'running-tasks', text: runningTasks },
+  ];
+  const suppliedParts = referenceParts.filter(part => part.text !== '');
   hooks = { ...hooks, referencedSourceIds: referenced.sources.map(source => source.id),
     referenceExclusionIds: [...referenceExclusions],
     hasExplicitReferenceContext: !!hooks.referenceBlock || !!referenced.block,
-    referenceBlock: [hooks.referenceBlock, referenced.block, backgroundWorkContextBlock(reqBody['backgroundWork']),
-    runningTasks && await chatGuidanceText('chat-background-tasks', db), runningTasks].filter(Boolean).join('\n\n') };
+    referenceBlock: suppliedParts.map(part => part.text).join('\n\n'), referenceParts: suppliedParts };
   const editTarget = openNoteId !== undefined && /^[0-9a-f-]{36}$/i.test(openNoteId) ? openNoteId : undefined;
   const beforeNoteEdit = async (): Promise<boolean> => {
     if (editTarget === undefined) return false;

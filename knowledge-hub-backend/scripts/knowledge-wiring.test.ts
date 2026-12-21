@@ -117,6 +117,25 @@ test('wiring: meeting-action response guidance reaches the assembled system prom
   assert.match(prompt, /not in a generic opening disclaimer/);
 });
 
+test('wiring: Think navigation reaches the prompt as its own section, never inside the open note body', async () => {
+  const context: AiContext = {
+    staticContext: '', projectContext: '', projectReferences: [], activeProjectName: null,
+    ragItems: [], ragQuery: '', memoryItems: [],
+  };
+  const guidance = chatCoreGuidance();
+  const messages = await assembleMessages(context, [], 'Which folder is this note in?', 'general', {
+    type: 'note', id: 'note-1', title: 'Open note', detail: 'Actual note body',
+    thinkNavigation: { folders: ['Research', 'Research / AI'], notes: [{ id: 'note-2', title: 'Listed only' }] },
+    noteFiling: { noteId: 'note-1', status: 'ready', tags: [{ id: 'tag-ai', path: 'Research / AI' }] },
+  }, '', guidance);
+  const [document = '', navigation = ''] = (messages.at(-1)?.content ?? '').split('## Think navigation');
+  assert.match(document, /Content:\nActual note body\n/);
+  assert.ok(!document.includes('Research / AI') && !document.includes('Listed only'), 'Navigation is not part of the document in view');
+  assert.ok(navigation.includes(guidance['chat-think-navigation']!), 'Navigation wording comes from settings');
+  assert.match(navigation, /"folders":\["Research","Research \/ AI"\]/);
+  assert.match(navigation, /Saved note filing: .*"noteId":"note-1"/);
+});
+
 test('wiring: search previews reserve source budget for reading records and preserve legacy limits', () => {
   const text = 'x'.repeat(60_000);
   assert.equal(withFlag('true', () => searchContentPreview(text)).length, 1_000);

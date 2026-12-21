@@ -1,0 +1,302 @@
+# Athena context management
+
+**Status:** Approved by the owner on 21 December 2026 for implementation of all phases (0–5). In progress: Phase 0 complete; Phase 1 has no code yet. **Resume from section 11.**
+**Scope:** What Athena's chat sends to the model on every turn, how it is selected, measured, budgeted and compressed, and what she remembers she has actually read.
+**Tracking:** This document is the durable tracker. The phase checklist in section 7 is updated as each item lands; an item is ticked only when its code, settings migration and documentation are complete. Decisions taken during implementation are recorded in section 8.
+
+## 1. Problem
+
+In the podcast chat "Rewriting intro and synopses" Athena discussed a recording transcript that no tool had returned to her. The request she was working from was overloaded rather than missing information:
+
+| Measure (production) | Size |
+|---|---|
+| System prompt, median turn | about 130,000 characters |
+| Whole request, median / 75th / 95th percentile | about 198,000 / 252,000 / 295,000 characters |
+| Turn #3811 system prompt | 143,757 characters, of which the capability catalogue was 41,800 |
+| Always-loaded tool schemas | about 36,000 characters |
+
+The December context-selection work only turns three blocks on or off (page, workstream background, project memories) and clears history on a topic shift. When routing is undecided, everything is sent. Nothing measures the whole request, nothing enforces a limit, and the record of what was actually read is discarded at the end of each turn.
+
+## 2. Failure modes
+
+From the owner's note "Context Engineering Explained" and the sources in section 10.
+
+| Failure | How it appears in Athena today |
+|---|---|
+| Poisoning | A claim from an earlier reply ("I've read the transcript") is replayed as history and believed; the per-turn evidence ledger is discarded, so nothing contradicts it. |
+| Distraction | 130,000+ characters of instructions and catalogue bury the user's actual request and the page content. |
+| Confusion | Guidance, catalogue descriptions and tool rules for features unrelated to the turn are always present. |
+| Clash | Standing preferences, feature guidance and hard-coded wording overlap and sometimes disagree, with no precedence rule. |
+
+## 3. Principle
+
+Curate the smallest set of high-signal context for each turn instead of continuously adding instructions. Content the user is asking about is never dropped silently: when it cannot be sent in full, Athena is told what she has (outline, excerpt or digest), what she does not have, and the tool that reads the rest.
+
+## 4. Layers and budgets
+
+Budgets are initial values in tokens (o200k encoding). They are reported from Phase 0 and enforced from Phase 3. Typical turns should use 15–20K tokens against today's median of about 50K.
+
+| Layer | Budget | Contents |
+|---|---|---|
+| 1. Core instructions and guardrails | ≤ 4K | Identity, voice, evidence rules, safety, precedence rule. Stable; placed first so it can be served from the prompt cache. |
+| 2. Situational guidance | ≤ 3K | Page, persona, tool or task rules selected by conditions. Generalises `[when:]` and `[tools:]`. |
+| 3. Tools | ≤ 6K | Small core tool set, a name-only index of other families, and `load_tools` for just-in-time definitions. |
+| 4. Long-term memory | ≤ 2K | About-you and standing preferences, selected by scope and relevance. |
+| 5. Working state | ≤ 1K | Read record (what was actually read, and how completely), date, the chat's Decisions panel, background work and running tasks, a verified prior diagram save and the loaded web build. A separate system message directly before the user message. Written by the server from tool results and stored state, never from model claims. |
+| 6. History | ≤ 8K | Recent turns verbatim, older turns summarised with the conversation's goal, decisions, open questions and read-versus-claimed provenance. |
+| 7. Page and retrieved content | ≤ 12K (≈ 30K for document reviews) | Over budget becomes outline plus relevant excerpts, a partial notice and a read tool, or a reader digest (Phase 4). |
+
+## 5. Mechanisms
+
+1. **Request builder with a manifest.** Every part of the request is a typed item recording its layer, source, size in characters and tokens, priority and the reason it was included. The manifest is saved per turn, shown in the trace explorer and checked by a deterministic over-budget check.
+2. **Read record across turns.** The per-turn evidence ledger (Found → Read → Cited) is persisted per chat, with completeness (full, partial, preview, digest). The unread-artifact claim check uses it.
+3. **Core versus situational guidance.** Every guidance section declares when it applies. The capability catalogue becomes a name-only index. Done together with the guidance consolidation and a precedence rule held in settings: the current user message, then standing preferences, then feature guidance.
+4. **Compression.** Size-based history; the summariser keeps decisions, open questions and read-versus-claimed provenance; earlier tool results within a turn are replaced by restorable placeholders (record id and the tool to re-read it) once the turn is over budget.
+5. **Reader isolation.** A document over budget is read in a separate model call that returns a cited digest of 1–2K tokens. The read record marks it as a digest, so exact quotes still require the paged reader.
+6. **Cache-stable ordering.** Stable text first, volatile content last; tool definitions are not swapped part-way through a turn.
+7. **Failure-mode evaluations.** Cases for poisoning, distraction, confusion and clash.
+
+## 6. Rules that apply to every phase
+
+- No model wording in code. All instructions, notices and summariser prompts are feature guidance in `athena_memories`, registered in `operationalGuidance.ts` with `defaultGuidance: ''` and seeded by migration. Code holds only mechanics.
+- Content the user is asking about is never removed without a placeholder naming it and the tool that reads it.
+- Everything stays behind the existing `KNOWLEDGE_ORCHESTRATION` and `ATHENA_CONTEXT_SELECTION` flags. Budgets are report-only until Phase 3.
+- Design decisions are asked one at a time and recorded in section 8 before implementation.
+- Evaluations that call models are run only with the owner's approval.
+
+## 7. Phase checklist
+
+Ids match the session tracker. `[x]` means code, settings and documentation are complete.
+
+### Phase 0: measure everything
+
+- [x] `p0-manifest` Typed context items assembled for every model call; existing blocks wrapped without changing their text.
+- [x] `p0-measure` Tokens per layer including the rolling summary, dialogue turn contract, tool schemas, page and turn blocks, and growth per tool round.
+- [x] `p0-budgets-report` Layer budgets evaluated report-only; over-budget layers flagged in the manifest.
+- [x] `p0-trace-check` Deterministic `context_budget` check in `health/traceReview.ts`.
+- [x] `p0-ui` Per-turn context breakdown visible in the application, and readable by Athena through `read_chat_trace_context`.
+
+### Phase 1: remember what was read
+
+- [ ] `p1-read-record` Server-written per-chat read record from the evidence ledger and the dedicated read tools.
+- [ ] `p1-inject` Working-state block placed last in the request; wording in settings.
+- [ ] `p1-summary` Rolling summary keeps decisions, open questions and read-versus-claimed provenance; summariser instructions in settings.
+- [ ] `p1-claim-check` Unread-artifact claim check consults the persisted read record across turns.
+
+### Phase 2: guidance and tools
+
+- [ ] `p2-conditions` Every guidance section declares page, persona, family or tool conditions and is selected per turn.
+- [ ] `p2-core` Core instruction layer within budget; remaining hard-coded prompt text moved to settings.
+- [ ] `p2-consolidation` Production guidance re-read; duplicates and conflicts resolved row by row with the owner; applied by a migration that only updates unchanged rows.
+- [ ] `p2-precedence` Precedence rule in settings.
+- [ ] `p2-catalogue` Name-only tool index replaces the described catalogue.
+- [ ] `p2-core-tools` Smaller always-loaded tool set.
+- [ ] `p2-standing` Standing preferences selected by scope and relevance within the memory budget.
+
+### Phase 3: compression and enforcement
+
+- [ ] `p3-history` Size-based history budget and summary trigger.
+- [ ] `p3-tool-results` Restorable placeholders for earlier tool results within a turn.
+- [ ] `p3-page` Page and retrieved content budgets with partial notices in settings.
+- [ ] `p3-enforce` Budgets enforced: lowest-priority optional items dropped first; requested content never dropped silently.
+
+### Phase 4: reader isolation
+
+- [ ] `p4-reader` Over-budget documents read in a separate call returning a cited digest; recorded as a digest.
+
+### Phase 5: evaluations
+
+- [ ] `p5-evals` Cases for poisoning, distraction, confusion and clash (run only with approval).
+
+### Completion
+
+- [ ] `docs-update` `docs/athena-spec.md` and `docs/specs/athena-ai-knowledge-coverage.md` updated.
+- [ ] `verify-static` `tsc --noEmit` in both packages, `scripts/check-prompt-guidance.mjs`, `scripts/check-source-boundaries.mjs`.
+- [ ] `commit-work` Committed after checking `origin/main` for migration-number collisions.
+
+## 8. Decision log
+
+| Date | Decision | Choice |
+|---|---|---|
+| 21 Dec 2026 | Context budget fix | Narrow options (flag only, flag plus cap, defer) rejected; layered context management designed from the owner's note and approved for all phases. |
+| 21 Dec 2026 | Phase 0 display | A Context section in the Health trace explorer: per-layer tokens against budget, an expandable item list, one row per model round (our count against the provider's prompt and cached tokens) and the check verdict. Aggregates in Health > Turn measurements. Athena reads the same data through `read_knowledge_health` (measurements), `read_chat_turn_trace` (`context.manifest` event) and the trace evaluation tools. The "no new tools" part is superseded by the Athena access decision below. |
+| 21 Dec 2026 | Budget storage | Code constants. Each turn's manifest records the budgets it was measured against; changing a budget needs a release. |
+| 21 Dec 2026 | `context_budget` verdict | Uncertain while budgets are report-only (Phases 0–2), naming each over-budget layer with its tokens and budget; fail once Phase 3 enforces budgets. Pass when every layer is within budget. |
+| 21 Dec 2026 | Layer mapping | **Core:** identity, voice, corrections, tone, evidence calibration, unseen references, formatting, constructive challenge, general tool and reasoning rules, conflict and authority rules, dialogue turn contract. **Situational:** persona prompt, evening reflection, meeting debrief, Discover sources, source reading, Design package, Podcast episode, persona skills, no-Outputs note, local folders, runtime guidance, spoken-reply note, runtime notices added during tool rounds. **Tools:** capability catalogue, per-tool usage rules, tool schemas, retrieval contract. **Memory:** about you, standing instructions and liked examples, mandatory rules and agent lessons, workstream background and the saved workstreams list. **Working state:** date, Decisions, background work and running tasks, verified prior diagram save, loaded web build (Phase 1 adds the read record). **History:** rolling summary, earlier messages, linked script brief, topic-change and withheld-history notices. **Page and retrieved:** page context, Think navigation, definitions, background retrieval and recalled chats, canvas or diagram, note insights and attachments, Outputs, screens and screen images, spreadsheets, referenced records and supplied reference material, mentioned people and companies, withheld-item notice, tool calls and results within the turn. |
+| 21 Dec 2026 | Manifest storage and scope | Every chat turn is measured, independent of the context flags, because measuring never changes the request. The summary is saved as a `context.manifest` trace event plus turn-measurement signals, not in `context_used`. A trace can hold more than one manifest (for example a retried turn); measurements keep the largest request. Replies held back during tool rounds count as History; screen images are counted in the round that sent them. |
+| 21 Dec 2026 | Turn measurements aggregates | Full: measured, over-budget and incompletely measured turn counts; a table per layer with its budget, median and 95th-percentile tokens and turns over budget, plus a whole-request row; and a comparison of our median estimate with the provider's median prompt and cached tokens. |
+| 21 Dec 2026 | Context section placement | Directly under the trace selection bar, before Span waterfall. |
+| 21 Dec 2026 | Athena access to a turn's context | A new read-only tool, `read_chat_trace_context`, beside `read_chat_trace_spans` and `read_chat_trace_evaluations`. It returns what the Context section shows (the turn's manifests and the `context_budget` check) from the same `readTraceContext` service, under the same scope and exclusion restrictions. Like the other trace tools it has no routing family, so it is listed by name and loaded on demand. |
+| 21 Dec 2026 | Read record sources | Every content reader writes to the read record: the 12 tools the evidence ledger already records, plus one declared adapter per dedicated reader (podcast, Design, build, Think, files and media, companies, people, Discover and similar readers). Status and diagnostic reads are excluded, for example Health, traces, activity, agents, integrations, skills, analytics, the Today schedule, the content pipeline and Podcast Prep status. |
+| 21 Dec 2026 | Read record storage | A new table, `ai_chat_read_record`: one row per chat and item, upserted at the end of each turn from that turn's ledger and deleted with the chat. Items excluded from Athena are withheld whenever the record is read. Items that were only found, never read, are not stored. |
+| 21 Dec 2026 | Read completeness and staleness | Each entry is full, partial (characters read out of the total), preview (an excerpt only) or digest (Phase 4). Pages of one version read on different turns combine. At the start of each turn the shown items' current versions are checked with one query per kind; a changed item is marked as changed since it was read and must be re-read before Athena relies on it. Kinds without a version show only when they were read. |
+| 21 Dec 2026 | Working-state block | A separate system message directly before the user message, after history and the turn contract, so the stable system prompt stays cacheable. Server facts only: the read record, date, the chat's Decisions panel, background work and running tasks, a verified prior diagram save and the loaded web build. The conversation's goal and open questions stay in the rolling summary because they are the model's interpretation. When the read record exceeds the budget, the most recent entries that fit are shown with a count of the rest, and a new read-only tool, `read_chat_read_record`, pages through the whole record. Framing wording is in settings; the record is sent as structured data. |
+| 21 Dec 2026 | Rolling summary provenance | Structured summary: the summariser returns the goal, decisions, open questions, a narrative and the items it says were read. The server checks each read claim against the read record and marks it verified or unverified. Summariser instructions, payload labels and the history prefix are in settings. |
+| 21 Dec 2026 | Unread-content claim check | Generalised from the transcript to every current-page item with a dedicated reader. When a reply discusses such an item that was never read, or has changed since it was read, the reply is repaired by forcing that reader. Repair wording is in settings. |
+
+## 9. Earlier fixes this design builds on
+
+| Fix | Layer |
+|---|---|
+| Catalogue scoped to routed families (migration 256) | Tools |
+| `[tools:]` per-tool rules and runtime wording in settings (migrations 257, 259) | Situational guidance |
+| Discover rules only on Discover turns (migration 258) | Situational guidance |
+| Tab-correct podcast context; Think navigation separated from page content (migration 260) | Page and retrieved content |
+| `read_podcast_transcript` and the unread-transcript claim check (migration 255) | Feed the read record |
+
+## 10. Sources
+
+- The owner's Athena note "Context Engineering Explained".
+- LangChain, "Context Engineering" (write, select, compress, isolate).
+- Anthropic, "Effective context engineering for AI agents" (smallest high-signal set, context rot, compaction, tool-result clearing, structured notes, sub-agent digests).
+- Drew Breunig, "How to Fix Your Context" (tool loadout, quarantine, pruning, summarisation, offloading).
+- Manus, "Context Engineering for AI Agents" (stable prefix for caching, mask rather than remove tools, restorable compression, recitation at the end of context, keep errors in).
+
+## 11. Handoff: resume here
+
+**State on 21 December 2026.** The earlier fixes (migrations 255–260) and Phase 0 are complete. No Phase 1 code exists yet. Everything below was verified against the code: implement `p1-read-record` directly from it, without surveying the readers again. Line numbers are approximate, so search for the named symbol.
+
+### 11.1 Migration `261_chat_read_record.sql` (table only)
+
+`ai_chat_read_record`: `session_id UUID NOT NULL REFERENCES ai_chat_sessions(id) ON DELETE CASCADE`, `item_kind TEXT NOT NULL`, `item_id TEXT NOT NULL`, `title TEXT`, `project_id TEXT`, `completeness TEXT NOT NULL CHECK (completeness IN ('full','partial','preview','digest'))`, `unit TEXT NOT NULL CHECK (unit IN ('chars','items'))`, `amount_read BIGINT`, `total BIGINT`, `ranges JSONB NOT NULL DEFAULT '[]'`, `version TEXT`, `stamp_source TEXT`, `stamp_key TEXT`, `stamp TEXT`, `tool TEXT NOT NULL`, `first_read_at TIMESTAMPTZ NOT NULL DEFAULT now()`, `last_read_at TIMESTAMPTZ NOT NULL DEFAULT now()`, `last_turn_id TEXT`. Primary key `(session_id, item_kind, item_id)`; index `(session_id, last_read_at DESC)`.
+
+Guidance seeds for later items go in migrations 262 onwards, alongside the code that reads them. Register an id in `promptGuidance/chat.ts` only once its seed exists, because `check-prompt-guidance` fails on an unseeded id.
+
+### 11.2 Module `src/ai/readRecord.ts`
+
+- `ReadObservation { kind, id, title, projectId, tool, completeness, unit, ranges: [number, number][], total, version, stampSource, stampKey }`.
+- `ReadCollector` merges observations by `kind:id`. `withReadCollector(fn)` and `currentReadCollector()` use AsyncLocalStorage, copying `activeManifest.run` / `getStore` in `contextManifest.ts`.
+- `recordRead(tool, args, result, ctx)` is a no-op without a collector and does not depend on the orchestration flag. `ctx = { noteId, podcastOwner, designOwner, buildSpecId, useCaseId, openCompanyId, openWatchlistId }`, derived from `toolContext` and `pageContext`.
+- `upsertReadRecord(db, sessionId, turnId, observations)` stamps with one query per source, then in one transaction runs `SELECT … FOR UPDATE`, merges, and runs `INSERT … ON CONFLICT DO UPDATE`.
+- `loadReadRecord(db, sessionId, { limit, offset })` withholds ids returned by `getExcludedSources` (`contextUsage.ts`) and returns the total.
+- `changedReadItems(db, rows)` compares stamps per source at the start of a turn.
+- It is a domain module, so it may call `db.query`; routers may not.
+
+### 11.3 Merge and persistence rules
+
+- `version` is the identity the reader reports. A different version resets the ranges. Within one version, ranges are combined and completeness is never downgraded (full > partial > digest > preview). An entry becomes full when its combined ranges cover `[0, total]`.
+- `stamp` always comes from the per-source stamp query: at upsert for items observed this turn, and at turn start for stored items.
+  - A null stamp source means there is no staleness check.
+  - A stored non-null stamp whose item no longer returns a row counts as changed.
+  - Athena's own edits in the same turn count as current.
+- Never record budget-exhausted results: `{ partial: true, note }`, and `observeResult` with `code: 'budget_exhausted'` (`conversationService.ts` ~1859–1877).
+- Persist only from `chatTurn`, after `appendTurn`. Log a failure with `console.warn`; never throw. Alternates (`chatPanel.ts`) and non-chat callers (`taskAssistance.ts`, `chatResearch.ts`) have no collector, so they record nothing.
+
+### 11.4 Stamp queries (one per source)
+
+The epoch form is `(extract(epoch FROM x)*1000000)::bigint::text`. For UUID sources, filter ids with a UUID regex, lowercase them and use `= ANY($1::uuid[])`. For text-id sources, use `$1::text[]`.
+
+| Source | Stamp | Keyed by |
+|---|---|---|
+| note | `notes.updated_at` | `id` (uuid) |
+| task | `tasks.updated_at` | `id` (text) |
+| content-item | `content_items.updated_at` | `id` (uuid) |
+| project | `projects.updated_at` | `id` (text) |
+| output | `'v' \|\| max(version)` from `chat_output_versions`, grouped by `output_id` | `output_id` (uuid) |
+| chat | `max(id)::text` from `ai_chat_messages`, grouped by `session_id` | `session_id` (uuid) |
+| podcast-transcript | `COALESCE(epoch(transcript_uploaded_at), 'none')` from `podcast_episodes` | `note_id` |
+| podcast-script | `COALESCE(epoch(n.updated_at), 'r' \|\| e.revision)` from `podcast_episodes e LEFT JOIN notes n ON n.id = e.script_note_id` | `e.note_id` |
+| podcast-campaign | `revision::text` from `podcast_campaigns` | `note_id` |
+| use-case | `use_cases.updated_at` | `id` |
+| build-spec | `build_specs.updated_at` | `id` |
+| build-task | `build_tasks.updated_at` | `id` |
+| diagram | `revision::text` from `canvas_diagrams` | `canvas_id` |
+
+The note-part kinds (script-demo, script-directions, script-visuals, freeform-look, note-layout) and work-content use the note source, keyed by the note id. Local files use content-item, keyed by `contentItemId`.
+
+These have no stamp: sparks, watchlist drafts, watchlists, companies, people, Design artefacts, images, web pages, ledger records, progress reviews, diagram versions, build task lists and source packages.
+
+### 11.5 Reader adapters
+
+Skip a result that is not an object. Also skip a result that has any of these:
+- `error`, `failedToolResult`, `available: false` or `found: false`;
+- a `status` of not_found, unavailable or excluded;
+- `partial: true` with a `code`;
+- `{ partial: true, note }` without content.
+
+| Tool | Result shape | Record |
+|---|---|---|
+| `read_knowledge_record`; `read_diagram` with `fullDocument` | `{ status, coverage: { totalChars, returnedChars, complete }, record: { ref: { kind, id }, title, projectId, fields, version, content, startOffset, endOffset, totalChars, nextCursor } }`; review form `{ status, review: { ref, title, version, complete, excerpts } }` | Kind from `ref.kind`: `item`, `content_item`, `content-item` and `source` become content-item, with a `content_item:` id prefix stripped. For `read_diagram` the id is `args.diagramId`. Version `record.version` (outputs: `v${fields.version}`). Chars `[startOffset, endOffset]` of `totalChars`; full when `coverage.complete`; skip when 0 characters were returned of a non-zero total. Review form: full if `complete`, otherwise partial with no range. |
+| `read_diagram` (plain) | `{ results: [{ id, title, project, url, content, version }] }` | diagram. Full when the content contains `"omittedShapes":0,"omittedConnectors":0,"truncatedDetails":false`; otherwise preview. |
+| `read_output` | `{ id, title, format, version, content, totalChars, offset, nextOffset }` | output; version `v${version}`; chars `[offset, offset + content.length]` of `totalChars`. |
+| `read_past_chat` | `{ title, fromThink, messages[], href }` | chat, id `args.sessionId` lowercased; items, amount `messages.length`, total null. Full only when there is no `args.query`, fewer than 40 messages (`PAST_CHAT_READ_DEFAULT_MESSAGES`) and none `truncated`; otherwise partial. |
+| `fetch_web_page` | `{ success, url, title, content, truncated }` | web, id url; full unless truncated, in which case preview. |
+| `list_tasks` / `find_files` | `tasks[]` / `files[]` | task / content-item per row, preview. |
+| `get_project_details` | `{ project: { id, name } }` | project, full. |
+| `knowledge_list_tasks` | `items[]` (`id`, `title`, `projectId`) | task per row, preview; only when `status` is absent or `ok`. |
+| `read_podcast_transcript` | `{ noteId, available, filename, uploadedAt, offset, text, nextOffset, totalCharacters }` | podcast-transcript, id `noteId`; version `uploadedAt ?? filename:total`; chars. |
+| `read_podcast_script` (linked document) | `{ noteId, scriptNoteId, revision, noteRevision, offset, content, nextOffset, totalCharacters }` | podcast-script, id `noteId`; version `revision:noteRevision`; chars. |
+| `read_podcast_script` (legacy cards) | `{ noteId, revision, cards[], nextOffset, totalCards }` | podcast-script; items from `args.offset ?? 0`; with `args.cardId`, partial with no range. |
+| `read_podcast_campaign` | args `{ kind: 'teaser' \| 'campaign', offset? }`; result `{ ...campaign (revision), plan: { posts } \| null, totalPosts, nextOffset, workers }` | podcast-campaign, id `${args.kind}:${noteId}`, with stamp key noteId. For a teaser, noteId is `ctx.podcastOwner`; for a campaign it is `result.noteId` when that is a string, otherwise skip. Items `[offset, offset + posts.length]` of `totalPosts`; version `String(revision)`. |
+| `read_build_spec` | `{ specId, revision, offset, markdown, nextOffset, markdownChars, title? }` | build-spec; chars of `markdownChars`. |
+| `read_build_tasks` | `{ specId, tasks[], total, offset, nextOffset }` | build-task-list; items `[offset, offset + tasks.length]` of `total`. |
+| `read_build_task` | `{ id, title, bodyMarkdown, offset, totalChars, nextOffset, updatedAt }` | build-task; version `updatedAt`; chars. |
+| `read_build_source_package` | `{ specId, json, nextOffset }`; skip `{ sourcePackage: null }` | build-source-package; chars from `args.offset ?? 0`; the total is known when `nextOffset` is null. |
+| `read_design_workflow` / `read_design_package` / `read_imagine_harness` | `{ designId, revision }` / `{ designId, parentNoteId, title, revision }` / — | design-workflow / design-package / imagine-harness, id `ctx.designOwner`, full. |
+| `read_design_acceptance` | `{ sourceCommit, json, nextOffset }` | design-acceptance; version `sourceCommit ?? 'none'`; chars from `args.offset`. |
+| `read_design_blueprint` | `{ artifactId, revision, offset, content, totalCharacters, nextOffset }` | design-blueprint, id `artifactId`; chars. |
+| `read_design_readiness_repair` | `{ proposalId, changeIndex, markdown, nextOffset }` | design-readiness-repair, id `${proposalId}:${changeIndex}`; chars from `args.offset ?? 0`. |
+| `read_imagine_blueprint_mapping` | `{ binding, content, nextOffset }` | imagine-mapping; version `binding`; chars from `args.offset`. |
+| `read_work_content` | `{ ...current (revision, noteRevision, title, type), body, offset, nextOffset, totalChars }` | work-content, id `args.noteId`; version `revision:noteRevision`; chars; note stamp. |
+| `read_use_case` | `{ ...useCase (id, title?, summary, updatedAt, projectId) }` | use-case, id `useCase.id ?? ctx.useCaseId`; version `updatedAt`; full. |
+| `read_open_watchlist_draft` | `{ content, offset, totalChars, nextOffset, baseRevision, savedRevision }` | watchlist-draft, id `ctx.openWatchlistId ?? 'new'`; version `b${base}:s${saved}`; chars. |
+| `read_shared_watchlist_draft` | `{ found, content, offset, totalChars, nextOffset, version, revision? }` | watchlist-draft, id `args.watchlistId ?? 'new'`; version `String(version)`; chars. |
+| `get_discover_watchlist_records` with `args.watchlistId` | `{ watchlist, runs, companies }` | watchlist, preview; list mode skipped. |
+| `read_project_progress_reviews` with `args.reviewId` | `{ id, projectId, createdAt, … }` | progress-review, full; list mode skipped. |
+| `read_diagram_versions` with `versionId` | `{ diagramId, versionId, name, revision, content, totalChars, offset, nextOffset }` | diagram-version, id `versionId`; chars; list mode skipped. |
+| `read_image` | `{ imageId, title, whatItShows }` | image, full; skip when `status` is set. |
+| `read_script_demo`, `read_script_directions`, `read_script_visuals`, `read_freeform_look` | whole content on success | own kind, id `ctx.noteId`, full; note stamp. |
+| `read_note_layout` | — | note-layout, id `ctx.noteId`, preview; note stamp. |
+| `read_sparks` | `{ sparks: [{ id, body, totalChars, version, nextOffset, title? }] }` | spark per row; chars `[args.offset ?? 0, + body.length]` of `totalChars`. |
+| `read_people` with `personId` | `{ person: { id, name? }, relationships }` | person, full; search mode skipped. |
+| `read_open_company` | `{ company: { name, … }, people[], nextOffset }` | company, id `ctx.openCompanyId`; items `[args.offset ?? 0, + people.length]`; the total is known when `nextOffset` is null. |
+| `read_local_file` | `{ path, title, contentItemId, text, truncated }` | local-file, id `contentItemId`. Full when not truncated (total `text.length`); otherwise partial with a null total. content-item stamp. |
+| `read_ai_ledger_record` | `{ found, id, type, totalChars, offset, nextOffset, content }` | ledger-record, id `${type}:${id}`; chars. |
+
+These are not recorded:
+- `review_decisions`, `knowledge_count_tasks`, `knowledge_list_changes`, `read_discover_picks` and every search;
+- status reads: `read_design_readiness`, `read_design_readiness_history`, `read_note_tags`, `read_open_register`, `read_note_blog_publication`, `read_task_activity` and the trace tools.
+
+### 11.6 Hook points
+
+- **`conversationService.ts`:**
+  - **Main point:** at the end of the per-call loop, beside `if (used !== undefined) recordToolSources(...)` (~2280), call `recordRead(call.function.name, requestedArgs ?? parseToolArgs(call.function.arguments), result, ctx)`.
+  - **Recovery read:** beside `observeResult(read.name, read.args, admitted.result)` (~1997), call `recordRead(read.name, read.args, admitted.result, ctx)`.
+  - **Context:** the `toolContext` type is at ~411–436 and `openCompanyId` at ~571. Use `openWatchlistId = pageContext?.type === 'watchlist' ? pageContext.id : undefined`.
+- **`chatTurn.ts`:**
+  - Wrap the `handleConversationTurn` call (~325) in `withReadCollector`.
+  - `appendTurn` (~390) returns `{ assistantMessageId, userMessageId }`. Immediately after it, call `upsertReadRecord(db, sessionId, String(assistantMessageId), observations)` inside try/catch, logging failures with `console.warn`.
+
+### 11.7 `read_chat_read_record` tool
+
+- Define it in `chatToolDefinitions.ts` with args `{ offset? }`.
+- Execute it in `chatTools.ts` `executeTool`, beside the `TRACE_TOOL_NAMES` dispatch (~263), using `turn.sessionId`.
+- Give it no routing family in `toolCatalog.ts`.
+- Block it under scope (`supportsScope`, `conversationService.ts` ~799–807).
+- It never records itself in the read record.
+
+### 11.8 Remaining Phase 1 items
+
+- **`p1-inject`:**
+  - **Insertion:** `assembleMessages` (`contextBuilder.ts` ~785–910) returns `[system, ...history, dialogue-contract, user]` and calls `setBaseMessages`. Insert the working-state system message before the last user message and tag it with a new `'working'` `ContextPlacement` (`contextManifest.ts` line 18). It must be part of the base messages, because `addMessage` labels unlabelled system messages as runtime notices.
+  - **Adjustments:** update `lastUser` (~707–722) and `initialSize` (~971).
+  - **Working-state blocks to move:** `dateBlock` (~533), `decisionsBlock` (~553), `actionBlock` (~559), the working-state parts of `volatileExtras` / `systemExtras` (~644) and of `chatTurn` `referenceParts` (~288–301).
+  - **Turn start:** run `changedReadItems`.
+  - **Wording:** seed the framing as `chat-working-state`.
+- **`p1-summary`:**
+  - **Summariser:** `rollUpConversationSummary` (`conversationService.ts` ~2456–2481, `client.chat('light', msgs, 400)`). Move its wording to settings, request structured output through the sixth parameter (`jsonSchema`) and raise the token limit.
+  - **Provenance:** the server marks each read claim verified or unverified against the record.
+  - **Hard-coded prefixes:** move the two in `getModelHistory` (`chatSessionStore.ts` ~783–850) and the `splitSummary` / `joinSummary` ones (~262) to settings.
+  - **Excluded users:** that path must not use the record.
+- **`p1-claim-check`:**
+  - **Generalise:** extend the transcript check (`conversationService.ts` ~1528–1541; `chat-unread-transcript-repair`, `evidence.unread_transcript`, `nextRoundTool`) to every current-page item that has a dedicated reader, using the persisted record plus the turn's collector.
+  - **Wording:** seed the repair wording as `chat-unread-item-repair`.
+
+### 11.9 Checks
+
+During development, run typechecks only:
+- `npx tsc --noEmit` in `knowledge-hub-backend`, followed by `npx --no-install tsc --noEmit -p tsconfig.proofs.json`;
+- `npx tsc --noEmit` in `knowledge-hub-web`;
+- from the repository root, `node scripts/check-prompt-guidance.mjs` and `node scripts/check-source-boundaries.mjs`.
+
+The Phase 0 trace test has been written but not run. Before the final commit, check `origin/main` for migration-number collisions from 255 upwards.

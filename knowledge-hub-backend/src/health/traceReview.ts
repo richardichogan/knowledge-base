@@ -17,7 +17,7 @@ const EVAL_OUTPUT_TOKENS = 4000;
 const EVAL_TIMEOUT_MS = 120_000;
 const MAX_PAGE_OFFSET = 100_000;
 const MAX_CHECK_REASON_CHARS = 2000;
-export const EVALUATOR_VERSION = 'saved-trace-v2';
+export const EVALUATOR_VERSION = 'saved-trace-v3';
 const VERDICTS = ['pass', 'fail', 'uncertain'] as const;
 const CRITERIA = ['relevance', 'groundedness', 'context_selection', 'action_claims'] as const;
 export function reviewActionEvidence(events: Array<{ sequence: number; kind: string; payload: unknown }>): EvaluationCheck[] {
@@ -79,6 +79,42 @@ export function reviewActionEvidence(events: Array<{ sequence: number; kind: str
 export interface EvaluationCheck {
   criterion: string; verdict: (typeof VERDICTS)[number]; reason: string; evidenceSequences: number[];
 }
+
+/** Budgets are report-only until Phase 3 of docs/specs/athena-context-management.md: over budget is uncertain, not a failure. */
+export function reviewContextBudget(events: Array<{ sequence: number; payload: unknown }>): EvaluationCheck {
+  const record = (value: unknown): Record<string, unknown> =>
+    value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : {};
+  const sequences = events.map(event => event.sequence);
+  if (events.length === 0) {
+    return { criterion: 'context_budget', verdict: 'uncertain', evidenceSequences: [],
+      reason: 'No context manifest was recorded, so the size of each part of the request is unknown.' };
+  }
+  const over = new Map<string, { tokens: number; budget: number }>();
+  let incomplete = false;
+  let largest = 0;
+  for (const event of events) {
+    const payload = record(event.payload);
+    if (payload.complete !== true) incomplete = true;
+    if (typeof payload.totalTokens === 'number') largest = Math.max(largest, payload.totalTokens);
+    for (const [layer, value] of Object.entries(record(payload.layers))) {
+      const size = record(value);
+      if (size.over !== true || typeof size.tokens !== 'number' || typeof size.budget !== 'number') continue;
+      if ((over.get(layer)?.tokens ?? -1) < size.tokens) over.set(layer, { tokens: size.tokens, budget: size.budget });
+    }
+  }
+  const tokens = (value: number): string => value.toLocaleString('en-GB');
+  const largestRequest = `Largest request: ${tokens(largest)} tokens (o200k estimate).`;
+  if (over.size > 0) {
+    return { criterion: 'context_budget', verdict: 'uncertain', evidenceSequences: sequences,
+      reason: `Over budget: ${[...over].map(([layer, size]) => `${layer} ${tokens(size.tokens)} of ${tokens(size.budget)} tokens`).join('; ')}. ${largestRequest} Budgets are reported, not yet enforced.` };
+  }
+  if (incomplete) {
+    return { criterion: 'context_budget', verdict: 'uncertain', evidenceSequences: sequences,
+      reason: `Every counted layer was within budget, but part of the request could not be counted or labelled. ${largestRequest}` };
+  }
+  return { criterion: 'context_budget', verdict: 'pass', evidenceSequences: sequences,
+    reason: `Every context layer was within its budget. ${largestRequest} This measures size only, not whether the right content was sent.` };
+}
 export interface TraceEvaluation {
   id: string; method: 'deterministic' | 'model'; version: string; model: string | null;
   environment: string; status: string; created_at: string; report: { checks: EvaluationCheck[]; note: string } | null;
@@ -137,6 +173,17 @@ export async function listTraceEvaluations(db: Pool, sessionId: unknown, traceId
     checks: row.report.checks.map(check => ({ ...check, reason: String(redactTrace(check.reason)) })),
     note: String(redactTrace(row.report.note)),
   } : null }));
+}
+
+/** The context manifests saved on a turn, with the size check computed from the same events. */
+export async function readTraceContext(db: Pool, sessionId: unknown, traceId: unknown): Promise<{
+  manifests: Array<{ sequence: number; manifest: unknown }>; check: EvaluationCheck;
+}> {
+  await readTurnTrace(db, sessionId, traceId);
+  // A trace holds one manifest per conversation pass (a retry adds another), so this is a handful of rows.
+  const { rows } = await db.query<{ sequence: number; payload: unknown }>(
+    "SELECT sequence,payload FROM ai_turn_trace_events WHERE trace_id=$1 AND kind='context.manifest' ORDER BY sequence LIMIT 20", [traceId]);
+  return { manifests: rows.map(row => ({ sequence: row.sequence, manifest: redactTrace(row.payload) })), check: reviewContextBudget(rows) };
 }
 
 function validateModelChecks(value: unknown, sequences: Set<number>): EvaluationCheck[] {
@@ -208,6 +255,9 @@ export async function evaluateSavedTrace(
         reason: citation ? 'Recorded citation-validator signals only. Repairs alone are uncertain, not proof the final answer is wrong; zero flags do not prove factual correctness or sufficient evidence.'
           : 'No linked citation-validator audit was recorded. Missing audit is unknown, not a pass.',
         evidenceSequences: evidence('reply.saved') });
+      const manifests = await db.query<{ sequence: number; payload: unknown }>(
+        "SELECT sequence,payload FROM ai_turn_trace_events WHERE trace_id=$1 AND kind='context.manifest' ORDER BY sequence", [traceId]);
+      checks.push(reviewContextBudget(manifests.rows));
       if (Number(size[0]?.chars) <= MAX_EVAL_CHARS && Number(size[0]?.events) <= MAX_EVAL_EVENTS) {
         const captured = await db.query<{ sequence: number; kind: string; payload: unknown }>(
           `SELECT sequence,kind,payload FROM ai_turn_trace_events

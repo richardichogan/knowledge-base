@@ -6,7 +6,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { getDb } from '../src/db/db.js';
 import { redactTrace, withTurnTrace, recordTurnTrace, traceModelCall, listTurnTraces, readTurnTrace, pruneTurnTraces, linkTraceMessage } from '../src/ai/turnTrace.js';
 import { executeTraceTool } from '../src/ai/traceTools.js';
-import { evaluateSavedTrace, readTraceSpans, reviewActionEvidence } from '../src/health/traceReview.js';
+import { evaluateSavedTrace, readTraceSpans, reviewActionEvidence, reviewContextBudget } from '../src/health/traceReview.js';
 import { diagramReceipt, recordDiagramAction, previousDiagramReceipt, deniesEditingCapability, deniedWriteTools, type DiagramActionEvidence } from '../src/ai/diagramActionEvidence.js';
 import { newTurnMeasurement, observeTurnMeasurement } from '../src/ai/turnMeasurement.js';
 import { FoundryClient } from '../src/ai/foundryClient.js';
@@ -248,4 +248,28 @@ test('reliability counters separate measurement coverage, attempted corrections 
   assert.equal(signals.actionReceipts, 1);
   assert.equal(signals.actionWarnings, 1);
   assert.equal(signals.replySaved, false);
+});
+
+test('context manifests measure the largest request and report over-budget layers without failing the turn', () => {
+  const manifest = (totalTokens: number, complete: boolean, page: number, provider: unknown) => ({ complete, totalTokens,
+    layers: { core: { tokens: 3000, budget: 4000, over: false }, page: { tokens: page, budget: 12000, over: page > 12000 } },
+    rounds: [{ round: 1, provider }] });
+  const signals = newTurnMeasurement();
+  observeTurnMeasurement(signals, 'context.manifest', manifest(20000, true, 14000, { promptTokens: 21000, cachedTokens: 9000 }));
+  observeTurnMeasurement(signals, 'context.manifest', manifest(5000, false, 1000, null));
+  observeTurnMeasurement(signals, 'context.manifest', 'not a manifest');
+  assert.equal(signals.contextMeasured, true);
+  assert.equal(signals.contextComplete, false, 'one partly unlabelled request makes the turn incomplete');
+  assert.equal(signals.contextTokens, 20000, 'the largest request is the one measured');
+  assert.equal(signals.contextLayerTokens.page, 14000);
+  assert.equal(signals.contextLayerTokens.history, 0);
+  assert.deepEqual(signals.contextOverBudget, ['page']);
+  assert.equal(signals.providerPromptTokens, 21000);
+  assert.equal(signals.providerCachedTokens, 9000);
+  const over = reviewContextBudget([{ sequence: 4, payload: manifest(20000, true, 14000, null) }]);
+  assert.equal(over.verdict, 'uncertain', 'budgets are reported, not enforced');
+  assert.match(over.reason, /page 14,000 of 12,000 tokens/);
+  assert.equal(reviewContextBudget([]).verdict, 'uncertain');
+  assert.equal(reviewContextBudget([{ sequence: 1, payload: manifest(5000, false, 1000, null) }]).verdict, 'uncertain');
+  assert.equal(reviewContextBudget([{ sequence: 1, payload: manifest(5000, true, 1000, null) }]).verdict, 'pass');
 });

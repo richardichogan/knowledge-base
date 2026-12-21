@@ -72,21 +72,23 @@ test('explicit folder filters reach every summary page, without reviving old hid
 
 test('Think filing context preserves the active Design identity, body and revision and clears outside Think', () => {
   const navigation: ThinkNavigationContext = {
-    selectedTag: { id: childTag.id, path: 'Research / AI', filterTagIds: [childTag.id] },
-    folders: [parentTag, childTag], totalFolders: 2, foldersHasMore: false, folderStatus: 'ready',
+    selectedTag: { id: childTag.id, path: 'Research / AI' },
+    folders: ['Research', 'Research / AI'], folderStatus: 'ready',
     selectedContentType: null,
     listCollapsed: false, filtersCollapsed: false,
     search: '', sort: 'modified', notes: [{ id: 'note-0', title: 'Evidence' }],
     loadedNotes: 1, totalNotes: 20, hasMore: true, listStatus: 'ready',
   };
   const page = { type: 'note', id: 'note-0', title: 'Design', designId: 'design-1', revision: 7, detail: 'Actual source body' };
-  const context = withThinkContext(page, navigation, { noteId: 'note-0', status: 'ready',
-    tags: [{ id: childTag.id, path: 'Research / AI', parentId: parentTag.id }] });
+  const filing = { noteId: 'note-0', status: 'ready' as const,
+    tags: [{ id: childTag.id, path: 'Research / AI', parentId: parentTag.id }] };
+  const context = withThinkContext(page, navigation, filing);
   assert.equal(context?.designId, page.designId);
   assert.equal(context?.revision, 7);
-  assert.match(context!.detail!, /Actual source body/);
-  assert.match(context!.detail!, /Saved note filing/);
-  assert.match(context!.detail!, /"hasMore":true/);
+  assert.equal(context?.detail, 'Actual source body', 'Navigation never becomes part of the open item\'s body');
+  assert.deepEqual(context?.thinkNavigation, navigation);
+  assert.deepEqual(context?.noteFiling, filing);
+  assert.equal(withThinkContext(page, navigation, { ...filing, noteId: 'other-note' })?.noteFiling, undefined);
   assert.equal(withThinkContext(page, null, null), page);
   assert.equal(withThinkContext(null, navigation, null)?.title, 'Think');
 });

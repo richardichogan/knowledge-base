@@ -2,6 +2,7 @@ import React from 'react';
 import { Button } from '@carbon/react';
 import type { HealthTurnMeasurements, KnowledgeHealth } from '../../services/api';
 import { HealthDataTable } from './HealthDataTable';
+import { ContextSizeData } from './HealthContext';
 
 const number = new Intl.NumberFormat('en-GB');
 const rate = (part: number | undefined, total: number | undefined): string =>
@@ -58,7 +59,13 @@ export const MeasurementData: React.FC<{ data: HealthTurnMeasurements }> = ({ da
             'Action contradictions detected': data.actionReliability.contradictions,
             'Unconfirmed action claims detected': data.actionReliability.unconfirmedClaims,
           } : {}),
+          ...(data.context ? {
+            'Context measured turns': data.context.measuredTurns,
+            'Turns over a context budget': data.context.overBudgetTurns,
+            'Incompletely measured context': data.context.incompleteTurns,
+          } : {}),
         }).map(([label, count]) => <tr key={label}><td>{label}</td><td>{number.format(count)}</td></tr>)} />
+    {data.context && <ContextSizeData context={data.context} />}
   </section>
 );
 

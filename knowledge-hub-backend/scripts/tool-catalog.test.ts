@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { Pool } from 'pg';
-import { ToolCatalog } from '../src/ai/toolCatalog.js';
+import { ToolCatalog, ToolUsageGuidance } from '../src/ai/toolCatalog.js';
 import type { LlmToolDefinition } from '../src/ai/foundryClient.js';
 import { mockFoundry } from './fixtures/mockFoundry.js';
 import { mockChatQuery } from './fixtures/chatCoreGuidance.js';
@@ -31,6 +31,42 @@ test('capabilities stay discoverable without keywords; loading does not execute 
   assert.ok(catalog.schemas().includes(definitions[1]!));
   const anotherTurn = new ToolCatalog(definitions);
   assert.equal(anotherTurn.schemas().length, 2, 'loaded state is not persisted across user turns');
+});
+
+test('the catalogue describes routed capability areas in full and keeps every other capability loadable', () => {
+  const long = 'x'.repeat(400);
+  const catalog = new ToolCatalog([...definitions,
+    { type: 'function', function: { name: 'create_task', description: `Create a task. ${long}`, parameters: { type: 'object' } } },
+    { type: 'function', function: { name: 'manage_goals', description: `Manage goals. ${long}`, parameters: { type: 'object' } } }]);
+  const lines = catalog.describe({ guidance: 'Choose from meaning.', families: new Set(['diagrams']) }).split('\n');
+  assert.ok(lines.includes('Choose from meaning.'));
+  assert.ok(lines.includes('search_knowledge_base [loaded]'), 'a loaded schema already carries the description');
+  assert.ok(lines.includes('create_diagram: Create an editable diagram.'));
+  assert.ok(lines.includes('create_task'), 'an unrouted family is listed by name');
+  assert.equal(lines.find(line => line.startsWith('manage_goals:'))?.length, 'manage_goals: '.length + 120 + '...'.length);
+  assert.match(catalog.describe(), /create_task: Create a task\. x{300}/, 'undecided routing keeps every description');
+  assert.deepEqual(catalog.load(['create_task']).loaded, ['create_task']);
+});
+
+test('tool usage rules are sent only with the permitted tools they name, once a turn', () => {
+  const catalog = new ToolCatalog([...definitions,
+    { type: 'function', function: { name: 'create_task', description: 'Create a task.', parameters: { type: 'object' } } }]);
+  const usage = new ToolUsageGuidance([
+    'Always say what changed.',
+    '[tools: Search_Knowledge_Base]', '- Search rules.',
+    '[tools: create_diagram]', '- Diagram rules.',
+    '[tools: create_task, search_ica]', '- Task rules.',
+    '[tools: search_ica]', '- ICA rules.',
+    '[tools: ]', '- Unparsed header rules.',
+  ].join('\n'));
+  assert.equal(usage.initial(catalog, new Set(['diagrams'])),
+    ['Always say what changed.', '- Search rules.', '- Diagram rules.', '[tools: ]', '- Unparsed header rules.'].join('\n'),
+    'loaded and routed tools bring their rules; an unparsed header is never silently dropped');
+  assert.equal(usage.loaded(['create_task']), '- Task rules.');
+  assert.equal(usage.loaded(['create_task', 'create_diagram']), '', 'each section is sent once a turn');
+  assert.equal(new ToolUsageGuidance('[tools: create_task]\n- Task rules.').initial(catalog), '- Task rules.',
+    'undecided routing sends the rules for every permitted tool');
+  assert.equal(new ToolUsageGuidance('[tools: search_ica]\n- ICA rules.').initial(catalog), '', 'an unpermitted tool never brings its rules');
 });
 
 test('structured scope validates and enforces explicit filters without reading user words', () => {

@@ -122,24 +122,33 @@ export const PodcastEpisodeParent: React.FC<{
   useEffect(() => {
     if (!document.data || !episode) return;
     const note = document.data;
+    // Only these tabs display the loaded document's body; Transcript, Campaign and Show Notes before creation show stage panels.
+    const bodyOnScreen = tab === 'prep' || tab === 'script' || (tab === 'show_notes' && !!showNotesId);
     let detail = '';
-    try {
+    if (bodyOnScreen) try {
       const blocks: unknown = JSON.parse(note.contentJson);
       if (Array.isArray(blocks)) detail = extractNoteBlockText(blocks as NoteContentBlock[], athenaLinkText);
     } catch { /* an unreadable body stays out of the context */ }
+    const stageOnScreen = tab === 'transcript'
+      ? (episode.transcript
+        ? `Transcript on screen: ${episode.transcriptFilename ?? 'uploaded file'}${episode.transcriptUploadedAt ? `, uploaded ${episode.transcriptUploadedAt}` : ''}, ${episode.transcript.length} characters. Its text is not included here.\n`
+        : 'Transcript on screen: none uploaded.\n')
+      : tab === 'show_notes' && !showNotesId ? 'Show Notes on screen: not created yet.\n'
+      : tab === 'campaign' ? 'Campaign on screen: recording teaser and launch campaign panels. Their posts are not included here.\n'
+      : '';
     const scriptContext = `Podcast episode: ${episode.title}\nActive stage: ${tab}\nEpisode ID: ${id}\nScript revision: ${episode.revision}\n`
       + (episode.scriptNoteId
         ? `Script: linked Script document ${episode.scriptNoteId}${note.id === episode.scriptNoteId ? ' (the open note; its body below is the script)' : ''}.\n`
-        : `Intro:\n${episode.scriptIntro}\nTopic cards (IDs and titles):\n${episode.scriptCards.map(card => `${card.id}: ${card.title}`).join('\n')}\n`
-          + `Use read_podcast_script for current complete card text and duration estimates; the parent note body is not the script.\n`)
+        : `Intro:\n${episode.scriptIntro}\nTopic cards (IDs and titles):\n${episode.scriptCards.map(card => `${card.id}: ${card.title}`).join('\n')}\n`)
       + `Script worker: ${activeScriptJob ? `${activeScriptJob.status}: ${activeScriptJob.progress.at(-1) ?? 'Waiting for a worker'}` : 'No active script worker'}\n`
       + `Recording teaser: ${teaser.data?.state ?? 'Not loaded'}, revision ${teaser.data?.revision ?? 'unknown'}.\n`
       + `Teaser worker: ${latestTeaserJob ? `${latestTeaserJob.status}: ${latestTeaserJob.progress.at(-1) ?? latestTeaserJob.error ?? ''}` : 'No teaser worker'}.\n`
       + `Episode campaign: ${showNotesId ? `${campaign.data?.state ?? 'Not loaded'}, revision ${campaign.data?.revision ?? 'unknown'}` : 'No Show Notes yet'}.\n`
       + `Campaign creation worker: ${campaign.data?.creation ? `${campaign.data.creation.status}: ${campaign.data.creation.error ?? campaign.data.creation.progress.at(-1) ?? 'Waiting for a worker'}` : 'No campaign creation job'}.\n`
-      + `Use read_podcast_campaign to retrieve actual full posts, dates, approvals and receipts. Use update_podcast_recording_teaser for requested draft-copy edits; it does not approve or publish.\n`;
+      + stageOnScreen;
     setAthenaContext({ type: 'note', id: note.id, conversationId: id, podcastEpisodeId: id, podcastTab: tab,
-      title: note.title, detail: `${scriptContext}\nActive document body:\n${detail}`, ...(note.projectId ? { projectId: note.projectId } : {}) });
+      title: note.title, detail: bodyOnScreen ? `${scriptContext}\nActive document body:\n${detail}` : scriptContext,
+      ...(note.projectId ? { projectId: note.projectId } : {}) });
   }, [document.data, episode, tab, id, activeScriptJob, teaser.data, latestTeaserJob, showNotesId, campaign.data, setAthenaContext]);
   useEffect(() => () => { setAthenaContext(null); }, [setAthenaContext]);
 

@@ -26,6 +26,7 @@ import { RECORD_TOOLS } from './knowledge/toolRecords.js';
 import { collectIds, resolveAnswer, stripUnseenIds } from './knowledge/citations.js';
 import { BUDGET_LIMITS, TurnBudget, TRANSCRIPT_REVIEW_BUDGET, RESEARCH_TURN_BUDGET, DETERMINISTIC_TOOLS, budgetLimitation, finalizeEvidenceAnswer, isDeterministicResultComplete, isKnowledgeOrchestrationEnabled } from './knowledge/budgets.js';
 import { STRUCTURED_MAX_PAGE } from '../services/knowledge/structuredQuery.js';
+import { ContextManifest, contextTagger, currentContextManifest, withContextManifest, type ContextPart } from './contextManifest.js';
 
 const DISCOVERY_TOOLS = new Set(['search_diagrams', 'search_knowledge_base', 'search_library', 'search_past_chats', 'search_knowledge_graph']);
 const RETRIEVAL_TOOLS = new Set([...DISCOVERY_TOOLS, 'read_diagram', 'read_diagram_versions', 'read_past_chat',
@@ -46,7 +47,7 @@ import { buildDecisionsBlock } from './chatDecisions.js';
 import { buildScreensBlock } from './chatScreens.js';
 import type { LlmMessage, LlmToolChoice } from './foundryClient.js';
 import type { NoteEditTurnState, ToolImages } from './chatTools.js';
-import { buildAiContext, assembleMessages, assembleSmallTalkMessages, loadChatGuidance, chatGuidanceText, FULL_DOCUMENT_CHAR_THRESHOLD, type ChatGuidance } from './contextBuilder.js';
+import { buildAiContext, assembleMessages, assembleSmallTalkMessages, loadChatGuidance, chatGuidanceText, chatGuidanceSections, filledChatGuidance, FULL_DOCUMENT_CHAR_THRESHOLD, type ChatGuidance } from './contextBuilder.js';
 import { renderBlocksAsText } from '../services/noteTextService.js';
 import type { Block } from '../utils/noteContent.js';
 import type { ChatPromptId } from './promptGuidance/chat.js';
@@ -63,7 +64,7 @@ import type { ConversationMessage } from '../types/aiContext.js';
 import type { AiModel, ChatPageContext } from '../types/aiContext.js';
 import { ConflictError, KnowledgeHubError, ValidationError } from '../types/errors.js';
 import { getNoteLinkedBriefHistory, getSessionProjectId } from './chatSessionStore.js';
-import { ToolCatalog, LOAD_TOOLS } from './toolCatalog.js';
+import { ToolCatalog, ToolUsageGuidance, LOAD_TOOLS } from './toolCatalog.js';
 import { getSessionSkill } from './chatSessionStore.js';
 import { listSkills } from './skills.js';
 import { skillInstructions } from './skillConfig.js';
@@ -87,6 +88,7 @@ import { ukClock } from '../sync/ukClock.js';
 import { deferredTurnTraceRecorder, recordTurnTrace, setTraceProject, withTurnTrace, withTurnSpan } from './turnTrace.js';
 import { guardArgumentLinks, guardLinks, linkBlockedMessage, linkFixNote, linkRepairInstruction, toolEvidence, type LinkFix } from './linkFinder.js';
 import { activeTopicHistory, excludeUnrelatedPage, excludeUnrelatedWorkstream, startDecisionRouting, type RoutingPrediction } from './decisionRouting.js';
+import { isDiscoverSourceRequest } from './discoveryContext.js';
 import { readStructuredResult } from './knowledge/structuredReading.js';
 import { type QualityVerdict, qualityFindingsText, reviewContentQuality, hasWrittenContent, scriptReviewFacts } from './contentQuality.js';
 import { scriptSectionsProblem } from './chatDraftTools.js';
@@ -190,6 +192,8 @@ export interface TurnHooks {
   spokenReply?: boolean;
   /** Saved documents resolved from explicit @mentions, independently of automatic retrieval. */
   referenceBlock?: string;
+  /** How referenceBlock divides into context layers, for the turn's context manifest. */
+  referenceParts?: readonly ContextPart[];
   /** Moves this turn to the background (it looks like a long job); the chat carries on. */
   promoteToBackground?: () => void;
   /** Registers where to record the turn moving to the background (timer fallback or predicted long task). */
@@ -296,9 +300,16 @@ export async function handleConversationTurn(...args: Parameters<typeof conversa
     target: excludedPage ? undefined : { noteId: toolContext?.noteId, designOwner: toolContext?.designOwner, podcastOwner: toolContext?.podcastOwner },
     readOnly: hooks?.readOnlyTools === true }, hooks?.signal,
     async () => {
-      const reply = await conversationTurn(...args);
-      const currentExcluded = new Set(sessionId ? (await getExcludedSources(db, sessionId)).map(source => source.id) : []);
-      return finalLinkCheck(reply, userMessage, scrubExcludedHistory(safeHistory, currentExcluded), hooks);
+      // What each model call is sent, by context layer; saved with the trace even when the turn fails.
+      const manifest = new ContextManifest();
+      try {
+        const reply = await withContextManifest(manifest, () => conversationTurn(...args));
+        const currentExcluded = new Set(sessionId ? (await getExcludedSources(db, sessionId)).map(source => source.id) : []);
+        return await finalLinkCheck(reply, userMessage, scrubExcludedHistory(safeHistory, currentExcluded), hooks);
+      } finally {
+        await manifest.settled();
+        if (manifest.modelCalls > 0) await recordTurnTrace('context.manifest', manifest.summary());
+      }
     });
 }
 
@@ -329,15 +340,19 @@ async function smallTalkTurn(
     ? 'Earlier assistant replies and the ordinary rolling summary were withheld because sources are excluded. Older user turns containing embedded documents may also be withheld when the message cannot be separated safely; do not assume you have seen them.' : '';
   const clientBuildContext = hooks.loadedWebBuild === undefined ? undefined
     : `The browser reports its loaded Athena web build as ${hooks.loadedWebBuild}. This identifies the loaded frontend, not the latest deployment or the backend.`;
-  const messages: LlmMessage[] = assembleSmallTalkMessages(safeHistory, userMessage, persona, [standingBlock, skills, excludedHistoryNotice, clientBuildContext, hooks.spokenReply === true ? spokenReplyNote(chatGuidance) : ''].filter(Boolean).join('\n\n'), `Current UK date: ${ukClock().day}.`, chatGuidance)
+  const manifest = currentContextManifest();
+  const tag = contextTagger(manifest);
+  const messages: LlmMessage[] = assembleSmallTalkMessages(safeHistory, userMessage, persona, [tag('memory', 'standing-instructions', standingBlock), tag('situational', 'persona-skills', skills), tag('history', 'withheld-history', excludedHistoryNotice), tag('working', 'web-build', clientBuildContext), tag('situational', 'spoken-reply', hooks.spokenReply === true ? spokenReplyNote(chatGuidance) : '')].filter(Boolean).join('\n\n'), `Current UK date: ${ukClock().day}.`, chatGuidance, manifest)
     .map((m) => ({ role: m.role, content: m.content }) as LlmMessage);
   const client = getFoundryClient('chat').scoped({ persona, sessionId });
   const maxTokens = model === 'reasoning' ? AI_REASONING_MODEL_MAX_TOKENS : AI_CHAT_MAX_TOKENS;
   const timeoutMs = Math.max(hooks.budgetMs ?? AI_CONVERSATION_TURN_BUDGET_MS, AI_MIN_TOOL_ROUND_BUDGET_MS);
   const failures = new ChatToolFailures();
+  manifest?.snapshotRound(messages, []);
   const response = hooks.onDelta !== undefined || hooks.modelRoute !== undefined
     ? await client.chatWithToolsStream(model, messages, [], maxTokens, 'auto', timeoutMs, hooks.onDelta ? failures.liveDeltas(hooks.onDelta) : NOT_FOLLOWED_LIVE, hooks.signal, hooks.modelRoute)
     : await client.chatWithTools(model, messages, [], maxTokens, 'auto', timeoutMs, hooks.signal);
+  manifest?.recordUsage(response.usage);
   if (response.finishReason !== 'stop' || !response.content?.trim() || failures.exposesDiagnostic(response.content)) {
     hooks.onReset?.();
     if (hooks.contextUsed) hooks.contextUsed.turnIncomplete = true;
@@ -580,32 +595,18 @@ Call successful tools before claiming a save. There is no Apply preview for dire
 Existing interactive-visual feedback still requires its explicit Accept/Discard workflow. Do not claim to regenerate a visual or mutate a diagram through the document tools.
 IMAGINE specification readiness lives in the existing Spec tab. read_design_readiness retrieves saved revision-bound findings, coverage and freshness; follow its pagination rather than claiming unread findings were reviewed. check_design_readiness runs only on explicit request, never on an unrelated question. prepare_design_readiness_repair creates a finding-specific preview, NOT a save; only the user’s Spec-tab Apply can accept it. Do not bypass that boundary through save_design_documents. Synthetic fixtures require explicit user authorisation for the repair. Applying writing makes the assessment stale; recheck before claiming a finding was resolved. Readiness is not implementation success, phase acceptance, live consent or a blocked handoff.
 Writing the whole spec from the use case, or generating the Blueprint, is specialist work: use hand_off_to_specialist (spec-writer or blueprint-designer) instead of writing it yourself. It runs in the background and reports back in this chat; do not wait for it or claim it has finished. Targeted edits to a section stay with save_design_documents.` : '';
-  const linkedScript = !!toolContext.podcastOwner && toolContext.noteId !== undefined && toolContext.noteId !== toolContext.podcastOwner
-    && await getPodcastEpisode(db, toolContext.podcastOwner).then(episode => episode.scriptNoteId === toolContext.noteId).catch(() => false);
+  // One episode read serves the linked-script check, the transcript stage and the claim check below.
+  const podcastEpisode = toolContext.podcastOwner ? await getPodcastEpisode(db, toolContext.podcastOwner).catch(() => null) : null;
+  const transcriptAvailable = !!podcastEpisode?.transcript;
+  const linkedScript = !!podcastEpisode && toolContext.noteId !== undefined && toolContext.noteId !== toolContext.podcastOwner
+    && podcastEpisode.scriptNoteId === toolContext.noteId;
   const linkedScriptGuidance = linkedScript ? await effectiveOperationalGuidance(db, 'podcast-linked-script-chat') : '';
-  const podcastBlock = toolContext.podcastOwner ? `## Working Podcast episode (server-resolved)
-Episode identity: ${toolContext.podcastOwner}. Active stage: ${pageContext?.podcastTab ?? 'unspecified'}.
-A Podcast episode is a COMPOUND content type: one parent Think note whose five stages each live in a different place. Always work out which stage the request concerns (the active stage above is the default) and use that stage's own tool:
-- Prep = the parent note's body, which is the open note. Read it from the supplied note context; edit it with propose_note_edit.
-- Script = the intro and topic cards held in episode data, outside the note body. read_podcast_script / update_podcast_script only.
-- Transcript = the uploaded recording transcript, stored on the episode. read_podcast_script reports only whether one exists (transcriptAvailable); there is no edit tool here, so never claim to have read or changed it.
-- Show Notes = a separate linked Think note written by the Show Notes persona from the transcript (id in read_podcast_script stages.showNotesNoteId). It is not the parent body and not edited from this chat.
-- Campaign = the launch, quote and blog posts, recording teaser and images, with their approvals and schedule. read_podcast_campaign, update_podcast_recording_teaser, update_podcast_campaign_image, replace_podcast_youtube_link.
-Never put content for one stage into another (prep material into script cards, script text into the prep note). "The note" or "the prep" means the Prep stage; "the script" or "the cards" means Script. If the stage is ambiguous for a write, ask one short question; for reads, say which stage you read.
-The intro and script cards are structured episode data, NOT the parent note body. The parent note body is the episode's prep note: when asked to add, write or change prep-note content, edit it directly with propose_note_edit (it saves through the live editor; do not tell the user to paste it, and never put prep material into the script cards unless the user asks for script content). Use read_podcast_script to retrieve their actual current text, revision, card identities, worker state and duration estimates.
-Use supplied word counts and the stated speaking-rate assumptions for reading-time questions; distinguish synopsis reading from bullets and live discussion. Do not ask the user to paste text that this tool can retrieve.
-Read remaining pages before claiming a complete script review. For explicit script edits, use update_podcast_script with the current revision and exact card IDs; preserve all other fields. This directly saves to the Script tab, with no Apply preview.
-Do not use new notes or Outputs as a substitute for script edits or prep-note edits. Never claim a change without a successful save result.
-${coHostList()} supply their own contributions: draft only ${ownerHostName()}'s own material. For complete regeneration use the podcast-script-writer specialist with the revision just read and the normal replacement confirmation; it works in the background.
-The script writer does not read this chat. It reads only the Prep document, the Prep conversation and the instruction you pass. So whenever the user gives direction with a script or regeneration request (framing, emphasis, length, what to mention, earlier coverage they refer to), put it in the hand-off's instruction in their words. If they refer to earlier coverage, retrieve it first and state what was said and where in that instruction. Never tell them a brief was included unless you passed it in instruction.
-Targeted edits stay with the script tools. Do not run full generation for a small change, and do not write while a script worker is queued/running.
-Only operate on the script when the request concerns it; unrelated questions remain unrelated. Transcript, Show Notes and Campaign are separate stages, not parts of a script-field update.
-For Campaign requests, read_podcast_campaign retrieves saved full posts and their approvals, dates, receipts and worker state, without regenerating copy. The separate recording teaser needs no episode URLs.
-Creating or refreshing the full campaign is specialist work: read_podcast_campaign (kind campaign), then hand_off_to_specialist with podcast-campaign-writer, this episode's identity and the campaign revision just read. It runs in the background, builds every post including all weekday Bluesky posts, saves one draft for the user's single approval and never publishes. Do not claim it finished until it reports back.
-For explicitly requested teaser-copy changes, read its current revision then use update_podcast_recording_teaser. It saves the draft in Campaign but never approves or publishes. Never substitute chat prose for a successful save.
-Generated image specifications, exact text, presenter attribution, dimensions and image identifiers are included in read_podcast_campaign. For a requested artwork-text correction use update_podcast_campaign_image; it renders only that image from saved source and refreshes Campaign without altering other posts or scheduling.
-The Monday launch and weekday quote posts over two weeks are authored in Show Notes; campaign creation writes only missing weekday Bluesky posts from the transcript, each with a verbatim presenter quote. Scheduling must not rewrite them or let other bookings, spacing or daily caps displace them.
-For newly prepared campaigns the publication order is Teaser, Launch, Blog Post, then Quotes and fuller/generic posts. Stages may span different days. A campaign requires the user's approval once; after approval it must not require another. Flag conflicting authored dates before approval instead of silently shifting them. Existing scheduled campaigns retain their schedule.${linkedScriptGuidance ? `\n${linkedScriptGuidance}` : ''}` : '';
+  const podcastBlock = toolContext.podcastOwner ? [
+    '## Working Podcast episode (server-resolved)',
+    `Episode identity: ${toolContext.podcastOwner}. Active stage: ${pageContext?.podcastTab ?? 'unspecified'}. Transcript uploaded: ${transcriptAvailable ? 'yes' : 'no'}.`,
+    filledChatGuidance(chatGuidance, 'chat-podcast-episode', { coHosts: coHostList(), owner: ownerHostName() }),
+    linkedScriptGuidance,
+  ].filter(line => line !== '').join('\n') : '';
   const insightsBlock = !pageExcluded && toolContext.noteId !== undefined && (pageContext?.type === 'note' || pageContext?.type === 'document')
     ? await noteInsightsContextBlock(db, toolContext.noteId).catch((err: unknown) => { console.error('[note-insights] context failed:', err); return ''; })
     : '';
@@ -634,8 +635,14 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   // stable prefix can be served from the prompt cache; the spoken-reply note goes last, where it carries most weight.
   const clientBuildContext = hooks.loadedWebBuild === undefined ? undefined
     : `The browser reports its loaded Athena web build as ${hooks.loadedWebBuild}. This identifies the loaded frontend, not the latest deployment or the backend.`;
-  const volatileExtras = [hooks.referenceBlock ?? '', clientBuildContext, dateBlock, decisionsBlock, hooks.spokenReply === true ? spokenReplyNote(chatGuidance) : ''].filter((b) => b !== '').join('\n\n---\n\n');
-  const systemExtras = [RETRIEVAL_DICTIONARY, topicShift, reviewBlock, pageExcluded ? '' : designBlock, pageExcluded ? '' : podcastBlock, pageExcluded ? '' : actionBlock, pageIdentity, hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? NO_OUTPUTS_PANEL_NOTE : '', standingBlock, skillContext, peopleBlock, mapBlock, insightsBlock, attachmentsBlock, outputsBlock, screensBlock, sheetsBlock, localFilesPrompt(localFolders), excludedHistoryNotice].filter((b) => b !== '').join('\n\n---\n\n');
+  const manifest = currentContextManifest();
+  const tag = contextTagger(manifest);
+  const referenceBlock = hooks.referenceBlock ?? '';
+  if (hooks.referenceParts !== undefined && hooks.referenceParts.map(part => part.text).join('\n\n') === referenceBlock) {
+    for (const part of hooks.referenceParts) tag(part.layer, part.source, part.text);
+  } else tag('page', 'supplied-reference', referenceBlock);
+  const volatileExtras = [referenceBlock, tag('working', 'web-build', clientBuildContext), tag('working', 'date', dateBlock), tag('working', 'decisions', decisionsBlock), tag('situational', 'spoken-reply', hooks.spokenReply === true ? spokenReplyNote(chatGuidance) : '')].filter((b) => b !== '').join('\n\n---\n\n');
+  const systemExtras = [tag('tools', 'retrieval-contract', RETRIEVAL_DICTIONARY), tag('history', 'topic-change', topicShift), tag('situational', 'source-reading', reviewBlock), tag('situational', 'design', pageExcluded ? '' : designBlock), tag('situational', 'podcast', pageExcluded ? '' : podcastBlock), tag('working', 'prior-diagram-save', pageExcluded ? '' : actionBlock), tag('page', 'withheld-item', pageIdentity), tag('situational', 'no-outputs', hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? NO_OUTPUTS_PANEL_NOTE : ''), tag('memory', 'standing-instructions', standingBlock), tag('situational', 'persona-skills', skillContext), tag('page', 'people', peopleBlock), tag('page', 'canvas', mapBlock), tag('page', 'note-insights', insightsBlock), tag('page', 'attachments', attachmentsBlock), tag('page', 'outputs', outputsBlock), tag('page', 'screens', screensBlock), tag('page', 'spreadsheets', sheetsBlock), tag('situational', 'local-folders', localFilesPrompt(localFolders)), tag('history', 'withheld-history', excludedHistoryNotice)].filter((b) => b !== '').join('\n\n---\n\n');
   const safeHistory = scrubExcludedHistory(history, excluded);
   let scriptBrief: ConversationMessage[] = [];
   let writingHistory = safeHistory;
@@ -695,7 +702,9 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
         matchInStore ? undefined : sessionId, matchInStore ? [] : safeHistory);
       scriptBrief = scrubExcludedHistory(brief, new Set([...routingExcluded, ...excluded]));
       const recent = new Set(safeHistory.filter(turn => turn.role === 'user').map(turn => turn.content));
-      writingHistory = [...scriptBrief.filter(turn => !recent.has(turn.content)), ...safeHistory];
+      const briefTurns = scriptBrief.filter(turn => !recent.has(turn.content));
+      manifest?.labelHistory(briefTurns, 'script-brief');
+      writingHistory = [...briefTurns, ...safeHistory];
       toolContext.scriptDuration = requestedScriptDuration(scriptBrief, userMessage);
       toolContext.scriptRewrite = parseScriptDuration(userMessage) !== null || toolContext.allowFullNoteRewrite;
     }
@@ -703,19 +712,25 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       || (routing.decided ? routing.authorisesEdit && routing.noteEdit : allowsStructuralNoteEdits(editRequest));
     toolContext.allowDeleteScriptSection = allowsScriptSectionDeletion(userMessage);
   }
-  const baseMessages = await assembleMessages(context, writingHistory, userMessage, persona, pageExcluded ? undefined : pageForPrompt, systemExtras, chatGuidance);
+  // Discover's source rules go only to turns about Discover; when routing did not decide, they are kept.
+  const discoverRules = !routing.families || routing.families.includes('discover')
+    || (!pageExcluded && pageContext?.type?.startsWith('discover') === true) || isDiscoverSourceRequest(userMessage, safeHistory);
+  const baseMessages = await assembleMessages(context, writingHistory, userMessage, persona, pageExcluded ? undefined : pageForPrompt,
+    systemExtras, chatGuidance, discoverRules, manifest);
   hooks.signal?.throwIfAborted();
   const messages: LlmMessage[] = baseMessages.map((m) => ({ role: m.role, content: m.content }) as LlmMessage);
   const images = hooks.screenImages ?? [];
   const lastUser = messages.map((m) => m.role).lastIndexOf('user');
   if (images.length > 0 && lastUser !== -1) {
     const text = messages[lastUser]!.content as string;
+    const labels = images.map((img) => `[The screen "${img.label}" from this chat, attached so you can see it — judge its layout and visual design from the picture itself.]`);
+    manifest?.add('page', 'screen-images', labels.join('\n'), 'user', { images: images.length });
     messages[lastUser] = {
       role: 'user',
       content: [
         { type: 'text', text },
-        ...images.flatMap((img) => [
-          { type: 'text' as const, text: `[The screen "${img.label}" from this chat, attached so you can see it — judge its layout and visual design from the picture itself.]` },
+        ...images.flatMap((img, index) => [
+          { type: 'text' as const, text: labels[index]! },
           { type: 'image_url' as const, image_url: { url: img.url, detail: 'high' as const } },
         ]),
       ],
@@ -789,11 +804,13 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     if (name === 'fetch_web_page') return filtered && projectId === null;
     // Other readers do not enforce content filters. Structured queries and Design reads enforce project IDs only.
     return !filtered && (BUILD_READ_TOOLS.includes(name as typeof BUILD_READ_TOOLS[number]) || name === 'read_use_case'
-      || STRUCTURED_TOOL_NAMES.has(name) || name === 'read_project_progress_reviews' || name === 'read_design_package' || name === 'read_design_blueprint' || name === 'read_design_workflow' || name === 'read_design_build' || name === 'read_design_acceptance' || name === 'read_podcast_script' || name === 'read_work_content' || name === 'list_drafts');
+      || STRUCTURED_TOOL_NAMES.has(name) || name === 'read_project_progress_reviews' || name === 'read_design_package' || name === 'read_design_blueprint' || name === 'read_design_workflow' || name === 'read_design_build' || name === 'read_design_acceptance' || name === 'read_podcast_script' || name === 'read_podcast_transcript' || name === 'read_work_content' || name === 'list_drafts');
   };
   // Restricted turns (allowedTools, read-only) may not permit these readers; preloading must never end the turn.
   if (design) catalog.loadPermitted(['read_design_package']);
-  if (toolContext.podcastOwner) catalog.loadPermitted(['read_podcast_script', 'read_podcast_campaign']);
+  if (toolContext.podcastOwner) {
+    catalog.loadPermitted(['read_podcast_script', 'read_podcast_campaign', ...(transcriptAvailable ? ['read_podcast_transcript'] : [])]);
+  }
   if (openDiagram && permittedTools.some(tool => tool.function.name === 'hand_off_to_specialist')) catalog.load(['hand_off_to_specialist']);
   const contextCapabilities = catalog.loadPermitted([
     ...(openCompanyId ? ['read_open_company'] : []),
@@ -892,22 +909,32 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   if (/^I confirm all editors are saved and closed: [0-9a-f-]{36}$/i.test(userMessage.trim())) {
     catalog.loadPermitted(['hand_off_to_specialist']);
   }
+  const routedFamilies = routing.families && new Set<string>(routing.families);
+  const toolUsage = new ToolUsageGuidance(chatGuidance['chat-tool-usage']);
+  const initialToolUsage = toolUsage.initial(catalog, routedFamilies);
   await recordTurnTrace('capability.catalog', {
     capabilities: permittedTools.map(tool => ({ name: tool.function.name, state: catalog.state(tool.function.name), write: WRITE_TOOLS.has(tool.function.name) })),
-    contextCapabilities, readOnly: hooks.readOnlyTools === true,
+    contextCapabilities, readOnly: hooks.readOnlyTools === true, describedFamilies: routing.families ?? null,
+    toolUsageChars: initialToolUsage.length,
   });
   if (priorDiagramSave) await recordTurnTrace('action.prior', priorDiagramSave);
-  const runtimeCapabilities = [
+  const runtimeWording = chatGuidanceSections(chatGuidance, 'chat-runtime-capabilities');
+  const when = (key: string): string[] => {
+    const text = runtimeWording.get(key);
+    return text === undefined ? [] : [text];
+  };
+  const runtimeHead = [
     '## Current chat runtime capabilities (authoritative for this turn)',
+    ...when(''),
     ...(canDraft && chatGuidance['chat-public-draft'] ? [chatGuidance['chat-public-draft']] : []),
     ...(chatGuidance['chat-tool-recovery'] ? [chatGuidance['chat-tool-recovery']] : []),
-    `Persona: ${persona ?? 'general'}. ${hooks.readOnlyTools === true ? 'Read-only turn: mutation tools are withheld.' : 'Only the supplied tools can perform actions. Every capability listed in the tool catalogue is available: a "loadable" tool is not missing or disabled. Load it with load_tools and use it; never tell the user you cannot do something, or cannot do it from this turn, because its schema is not loaded yet.'}`,
+    [`Persona: ${persona ?? 'general'}.`, ...when(hooks.readOnlyTools === true ? 'read-only' : 'actions')].join(' '),
     chatGuidance['chat-note-editing'],
     JSON.stringify({ noteEditing: permittedTools.some(tool => tool.function.name === 'propose_note_edit') ? 'available'
       : !noteOpen || pageExcluded || hooks.readOnlyTools === true ? 'unavailable'
       : inChat ? 'show-in-chat' : discussionOnly ? 'discussion' : 'elsewhere' }),
     chatGuidance['chat-draft-research'],
-    `Canvas change preview: ${permittedTools.some(tool => tool.function.name === 'propose_map_changes') ? 'available; requires user application' : 'unavailable in this turn'}.`,
+    ...when(permittedTools.some(tool => tool.function.name === 'propose_map_changes') ? 'canvas-preview' : 'no-canvas-preview'),
     researchReport ? '' : promotion
       ? [chatGuidance['chat-script-promotion'], JSON.stringify({ sourceNoteId: toolContext.noteId, format: promotion.format,
         destination: inChat ? 'chat' : 'create_note_draft' })].filter(Boolean).join('\n')
@@ -920,18 +947,27 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     ...(openScript ? [openScript]
       : scriptDraft || spokenScript ? [await scriptWritingRules(db)]
       : !promotion && requestsScript(userMessage) ? [await effectiveOperationalGuidance(db, 'script-advice')] : []),
-    `Diagram design: ${permittedTools.some(tool => tool.function.name === 'hand_off_to_specialist') ? 'Ariadne is available through hand_off_to_specialist (load the schema if needed). For creating/redrawing diagrams, matching reference images or substantial layout work, hand off to Ariadne (specialist id "daedalus") with the full instruction, source revision and selected screen/reference IDs. It creates a separate editable candidate and reports back here. A queued handoff is not a completed drawing. Only apply_diagram_candidate after explicit user approval of that candidate. Minor shape edits may use update_diagram.' : 'specialist handoff unavailable in this turn'}`,
-    'A permitted capability may need load_tools; not being loaded is not being unavailable. Never claim editing is unavailable just because the schema has not been loaded. Report diagram changes only from successful save results, not proposed specifications or earlier conversation claims.',
+    ...when(permittedTools.some(tool => tool.function.name === 'hand_off_to_specialist') ? 'diagram-handoff' : 'no-diagram-handoff'),
+    ...when('loading'),
     visualGuidance({
       ariadne: permittedTools.some(tool => tool.function.name === 'hand_off_to_specialist'),
       createDiagram: permittedTools.some(tool => tool.function.name === 'create_diagram'),
       createImage: permittedTools.some(tool => tool.function.name === 'create_image'),
     }),
-    `Outputs panel: ${design && !pageExcluded ? 'Design documents belong in their Design tabs, using save_design_documents' : hooks.noOutputsPanel === true ? 'not visible here; deliver content in the reply' : 'use supplied output tools if available'}.`,
-    `Connected local folders: ${localFolders.length > 0 ? 'user-selected folders only, through supplied local-file tools' : 'none supplied; no local filesystem access'}.`,
-    catalog.describe(hooks.spokenReply === true ? SPOKEN_CATALOGUE_DESCRIPTION_CHARS : undefined),
-    'The loaded function schemas describe exact inputs. No external search is needed to explain this runtime context.',
-  ].join('\n');
+    ...when(design && !pageExcluded ? 'outputs-design' : hooks.noOutputsPanel === true ? 'outputs-hidden' : 'outputs'),
+    ...when(localFolders.length > 0 ? 'local-folders' : 'no-local-folders'),
+  ];
+  const capabilityCatalogue = catalog.describe({
+    ...(chatGuidance['chat-capability-catalogue'] && { guidance: chatGuidance['chat-capability-catalogue'] }),
+    ...(hooks.spokenReply === true && { descriptionChars: SPOKEN_CATALOGUE_DESCRIPTION_CHARS }),
+    ...(routedFamilies && { families: routedFamilies }),
+  });
+  const toolUsageRules = initialToolUsage === '' ? [] : ['## Tool usage rules', initialToolUsage];
+  const runtimeTail = when('schemas');
+  const runtimeCapabilities = [...runtimeHead, capabilityCatalogue, ...toolUsageRules, ...runtimeTail].join('\n');
+  tag('situational', 'runtime-guidance', [...runtimeHead, ...runtimeTail].join('\n'));
+  tag('tools', 'capability-catalogue', capabilityCatalogue);
+  tag('tools', 'tool-usage', toolUsageRules.join('\n'));
   const systemMessage = messages.find(message => message.role === 'system');
   if (systemMessage !== undefined && typeof systemMessage.content === 'string') {
     systemMessage.content += `\n\n${runtimeCapabilities}${volatileExtras === '' ? '' : `\n\n---\n\n${volatileExtras}`}`;
@@ -947,6 +983,9 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     ? { type: 'function' as const, function: { name: 'read_design_package' } }
     : !pageExcluded && toolContext.podcastOwner && pageContext?.podcastTab === 'campaign' && permittedTools.some(tool => tool.function.name === 'read_podcast_campaign')
       ? { type: 'function' as const, function: { name: 'read_podcast_campaign' } }
+    : !pageExcluded && toolContext.podcastOwner && transcriptAvailable && permittedTools.some(tool => tool.function.name === 'read_podcast_transcript')
+      && (pageContext?.podcastTab === 'transcript' || /\btranscripts?\b/i.test(userMessage))
+      ? { type: 'function' as const, function: { name: 'read_podcast_transcript' } }
     : !pageExcluded && toolContext.podcastOwner && permittedTools.some(tool => tool.function.name === 'read_podcast_script')
       ? { type: 'function' as const, function: { name: 'read_podcast_script' } }
     : undefined;
@@ -989,6 +1028,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   let noteEditRetryable = false;
   let noteEditBlocker: string | undefined;
   let noteClaimRepaired = false;
+  let transcriptClaimRepaired = false;
   // A reply the user set an exact length for is recounted mechanically, because the writer miscounts short pieces.
   const requiredWords = exactWordRequest(editRequest);
   let wordCountRepairs = 0;
@@ -1367,6 +1407,8 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     // Streams when someone is following live, or when a specific deployment is chosen (only the streaming call takes one).
     const onDelta = !hooks.onDelta || publicCommission || chatDraft || requestedNoteEdit && noteOpen || publicDrafts.size || failures.seen || diagnosticRepair
       ? NOT_FOLLOWED_LIVE : failures.liveDeltas(hooks.onDelta);
+    manifest?.setDocumentReview(documentReview);
+    manifest?.snapshotRound(messages, tools);
     let response;
     try {
       response = hooks.onDelta !== undefined || hooks.modelRoute !== undefined
@@ -1382,6 +1424,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       console.warn('[ai] Could not finish reporting the turn:', error);
       return incomplete(failures.report(draftFailure || chatFailureMessage(error)));
     }
+    manifest?.recordUsage(response.usage);
 
     if (response.finishReason !== (response.toolCalls.length ? 'tool_calls' : 'stop')) {
       return incomplete(failures.report(draftFailure || (response.finishReason === 'length'
@@ -1481,6 +1524,19 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       const replyGate = chatDraft || requestedNoteEdit && noteOpen ? null : await replyContentGate(reply, i, wrapUp);
       if (replyGate === 'continue') continue;
       if (replyGate !== null) reply = replyGate;
+      // A reply about an uploaded recording transcript must come from reading it, never from the script or memory.
+      if (!pageExcluded && transcriptAvailable && !transcriptClaimRepaired && !wrapUp && i < maxRounds - 1
+        && !succeededTools.has('read_podcast_transcript') && /\btranscripts?\b/i.test(reply)
+        && chatGuidance['chat-unread-transcript-repair'] && catalog.loadPermitted(['read_podcast_transcript']).length > 0) {
+        transcriptClaimRepaired = true;
+        await recordTurnTrace('evidence.unread_transcript', { round: i, reply });
+        hooks.onReset?.();
+        messages.push({ role: 'assistant', content: reply });
+        messages.push({ role: 'user', content: JSON.stringify({ guidance: chatGuidance['chat-unread-transcript-repair'], heldReply: true,
+          request: userMessage, facts: { episodeId: toolContext.podcastOwner, transcriptAvailable: true, transcriptRead: false } }) });
+        nextRoundTool = { type: 'function', function: { name: 'read_podcast_transcript' } };
+        continue;
+      }
       const queuedNoteEdits = toolContext.noteEdits?.length ?? 0;
       if (queuedNoteEdits > 0 && unconfirmedNoteEditClaim(reply)) {
         await recordTurnTrace('action.unconfirmed_note_claim', { reply, queued: queuedNoteEdits });
@@ -1544,13 +1600,16 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       if (acceptedLimitation !== reply && deniesEditingCapability(reply) && permittedTools.some(tool => WRITE_TOOLS.has(tool.function.name))) {
         await recordTurnTrace('capability.denial', { reply, contextCapabilities, correctionAttempted: capabilityClaimRepaired,
           note: 'Possible capability mismatch; permitted writes do not establish that this particular request is authorised.' });
-        if (!capabilityClaimRepaired && !wrapUp && i < maxRounds - 1) {
+        const denialRepair = chatGuidance['chat-capability-denial-repair']?.trim() ?? '';
+        if (!capabilityClaimRepaired && !wrapUp && i < maxRounds - 1 && denialRepair !== '') {
           capabilityClaimRepaired = true;
           hooks.onReset?.();
           const permittedNames = new Set(permittedTools.map(tool => tool.function.name));
           const denied = deniedWriteTools(reply).filter(name => permittedNames.has(name));
           if (denied.length > 0) catalog.load(denied);
-          messages.push({ role: 'user', content: `[Runtime capability check: permitted write capabilities exist in the catalogue.${denied.length > 0 ? ` ${denied.join(', ')} ${denied.length === 1 ? 'is' : 'are'} now loaded for this round.` : ''} Never tell the user a permitted or loadable tool is unavailable, or that you cannot do it "from this turn": load it with load_tools and do what the user asked. Check the actual capability and constraints relevant to this request. Do not infer authorisation or execute an unrelated write. If truly blocked, name the specific restriction.]` });
+          const deniedUsage = toolUsage.loaded(denied);
+          messages.push({ role: 'user', content: [denialRepair,
+            denied.length > 0 ? JSON.stringify({ loadedForThisRound: denied }) : '', deniedUsage].filter(Boolean).join('\n\n') });
           continue;
         }
         if (contextCapabilities.length > 0) {
@@ -1782,7 +1841,9 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
             retrievalAudit.dateField = scope?.filter.dateField ?? null;
             retrievalAudit.temporal = scope?.filter.within !== undefined;
           }
-          result = { ...catalog.load(names), ...(retrievalScope !== undefined && { enforcedScope: retrievalScope, projectId: strictProjectId }) };
+          const loadedTools = catalog.load(names);
+          const usageRules = toolUsage.loaded(loadedTools.loaded);
+          result = { ...loadedTools, ...(usageRules !== '' && { usageRules }), ...(retrievalScope !== undefined && { enforcedScope: retrievalScope, projectId: strictProjectId }) };
           hooks.onToolResult?.(LOAD_TOOLS, result);
           await recordTurnTrace('tool.result', { callId: call.id, name: call.function.name, content: JSON.stringify(result) });
           messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
