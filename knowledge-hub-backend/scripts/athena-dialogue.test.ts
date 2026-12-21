@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { assembleMessages, assembleSmallTalkMessages } from '../src/ai/contextBuilder.js';
+import { CONTEXT_LAYER_BUDGETS } from '../src/ai/contextManifest.js';
+import { textTokens } from '../src/ai/knowledge/reviewContext.js';
+import { buildWorkingState, type ReadRecordFactItem } from '../src/ai/workingState.js';
 import { activeTopicHistory, excludeUnrelatedPage, excludeUnrelatedWorkstream, startDecisionRouting, topicShiftInstruction as routingTopicShiftInstruction } from '../src/ai/decisionRouting.js';
 import { ROUTING_PROMPTS } from '../src/ai/promptGuidance/routing.js';
 import pg from 'pg';
@@ -541,6 +544,63 @@ for (const persona of personas) {
     }
   });
 }
+
+const workingFacts = (text: string) => JSON.parse(text.slice(text.lastIndexOf('\n\n') + 2)) as Record<string, unknown>;
+
+test('working state sends only the facts present, each with its own wording', () => {
+  const text = buildWorkingState({ date: '2026-12-21', decisions: { decided: ['Use the synthetic schema'], open: [], dismissed: [] } },
+    chatCoreGuidance(), undefined, 'working');
+  assert.deepEqual(workingFacts(text), { date: '2026-12-21', decisions: { decided: ['Use the synthetic schema'] } });
+  assert.match(text, /^## Working state for this turn/);
+  assert.match(text, /date is the current UK date/);
+  assert.match(text, /decided — agreed with the user/);
+  for (const absent of [/open — still need/, /dismissed — the user removed/, /loadedWebBuild is/, /backgroundWork is/, /readRecord lists/]) {
+    assert.doesNotMatch(text, absent);
+  }
+});
+
+test('working state keeps the newest read-record entries that fit its budget and counts the rest', () => {
+  const items: ReadRecordFactItem[] = Array.from({ length: 60 }, (_, index) => ({
+    kind: 'note', id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`, title: `Synthetic note ${index}`,
+    completeness: 'partial', unit: 'chars', amountRead: 4_000, total: 12_000, lastReadAt: '2026-12-21T10:00:00.000Z',
+  }));
+  const text = buildWorkingState({ date: '2026-12-21', readRecord: { total: 75, items } }, chatCoreGuidance(), undefined, 'working');
+  const record = workingFacts(text).readRecord as { total: number; items: ReadRecordFactItem[]; notShown: number };
+  assert.ok(record.items.length > 0 && record.items.length < items.length, `${record.items.length} entries shown`);
+  assert.deepEqual(record.items, items.slice(0, record.items.length), 'the newest entries, unchanged');
+  assert.equal(record.total, 75);
+  assert.equal(record.notShown, 75 - record.items.length);
+  assert.ok(textTokens(text) <= CONTEXT_LAYER_BUDGETS.working);
+  assert.match(text, /readRecord lists what you have read/);
+  assert.doesNotMatch(text, /could not be loaded/);
+});
+
+test('an unavailable read record is reported as unavailable, never as empty', () => {
+  const text = buildWorkingState({ date: '2026-12-21', readRecord: { unavailable: true } }, chatCoreGuidance(), undefined, 'working');
+  assert.deepEqual(workingFacts(text).readRecord, { unavailable: true });
+  assert.match(text, /The read record could not be loaded for this turn/);
+  assert.doesNotMatch(text, /readRecord lists/);
+});
+
+test('the working state is its own system message directly before the user message', async () => {
+  const guidance = chatCoreGuidance();
+  const history: ConversationMessage[] = [{ role: 'user', content: 'Earlier synthetic question.' }, { role: 'assistant', content: 'Earlier answer.' }];
+  const working = buildWorkingState({ date: '2026-12-21', loadedWebBuild: 'synthetic-build' }, guidance, undefined, 'working');
+  const messages = await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, history, 'What did we decide?', 'general', undefined, '', guidance,
+    true, undefined, working);
+  assert.deepEqual(messages.slice(1, 3), history);
+  assert.match(messages.at(-3)!.content, /## Dialogue turn contract/);
+  assert.deepEqual(messages.at(-2), { role: 'system', content: working });
+  assert.equal(messages.at(-1)?.role, 'user');
+  assert.ok(!messages[0]!.content.includes(working), 'the stable system prompt stays free of per-turn facts');
+
+  const separate = assembleSmallTalkMessages(history, 'hello', 'general', '', working, guidance, undefined, true);
+  assert.deepEqual(separate.at(-2), { role: 'system', content: working });
+  assert.ok(!separate[0]!.content.includes(working));
+  const inline = assembleSmallTalkMessages(history, 'hello', 'general', '', working, guidance, undefined, false);
+  assert.ok(inline[0]!.content.includes(working), 'with the flag off the facts stay in the system prompt');
+  assert.equal(inline.length, separate.length - 1);
+});
 
 test('policy encourages a natural, varied conversation without imposing a fixed reply length', () => {
   const policy = buildDialogueTurnPrompt([], '', undefined, 'general', chatCoreGuidance());

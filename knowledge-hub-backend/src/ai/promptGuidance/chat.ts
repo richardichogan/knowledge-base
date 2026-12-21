@@ -80,6 +80,7 @@ export const CHAT_PROMPTS = [
   { id: 'chat-workstream-catalog', name: 'Athena chat: workstream catalogue', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-page-beyond-document', name: 'Athena chat: looking beyond the open document', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-think-navigation', name: 'Athena chat: Think list, filters and tag folders', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-working-state', name: 'Athena chat: working state', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-spoken-reply', name: 'Athena chat: spoken replies', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-note-summary-role', name: 'Note summary: role', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-session-title', name: 'Chat session title', agent: 'athena', defaultGuidance: '' },

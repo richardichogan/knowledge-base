@@ -15,7 +15,7 @@ export type ContextLayer = typeof CONTEXT_LAYERS[number];
 /** The user's own message is measured but has no budget. */
 export type ContextItemLayer = ContextLayer | 'message';
 /** Where a block sits in the request. */
-export type ContextPlacement = 'system' | 'lessons' | 'history' | 'dialogue' | 'user' | 'turn' | 'tools';
+export type ContextPlacement = 'system' | 'lessons' | 'history' | 'dialogue' | 'working' | 'user' | 'turn' | 'tools';
 
 /** Initial layer budgets in o200k tokens: reported from Phase 0, enforced from Phase 3. */
 export const CONTEXT_LAYER_BUDGETS: Readonly<Record<ContextLayer, number>> = {

@@ -79,7 +79,7 @@ Ids match the session tracker. `[x]` means code, settings and documentation are 
 ### Phase 1: remember what was read
 
 - [x] `p1-read-record` Server-written per-chat read record from the evidence ledger and the dedicated read tools.
-- [ ] `p1-inject` Working-state block placed last in the request; wording in settings.
+- [x] `p1-inject` Working-state block placed last in the request; wording in settings.
 - [ ] `p1-summary` Rolling summary keeps decisions, open questions and read-versus-claimed provenance; summariser instructions in settings.
 - [ ] `p1-claim-check` Unread-artifact claim check consults the persisted read record across turns.
 
@@ -131,6 +131,7 @@ Ids match the session tracker. `[x]` means code, settings and documentation are 
 | 21 Dec 2026 | Read record storage | A new table, `ai_chat_read_record`: one row per chat and item, upserted at the end of each turn from that turn's ledger and deleted with the chat. Items excluded from Athena are withheld whenever the record is read. Items that were only found, never read, are not stored. |
 | 21 Dec 2026 | Read completeness and staleness | Each entry is full, partial (characters read out of the total), preview (an excerpt only) or digest (Phase 4). Pages of one version read on different turns combine. At the start of each turn the shown items' current versions are checked with one query per kind; a changed item is marked as changed since it was read and must be re-read before Athena relies on it. Kinds without a version show only when they were read. |
 | 21 Dec 2026 | Working-state block | A separate system message directly before the user message, after history and the turn contract, so the stable system prompt stays cacheable. Server facts only: the read record, date, the chat's Decisions panel, background work and running tasks, a verified prior diagram save and the loaded web build. The conversation's goal and open questions stay in the rolling summary because they are the model's interpretation. When the read record exceeds the budget, the most recent entries that fit are shown with a count of the rest, and a new read-only tool, `read_chat_read_record`, pages through the whole record. Framing wording is in settings; the record is sent as structured data. |
+| 21 Dec 2026 | Working-state format and flag | The message is the `chat-working-state` settings wording followed by one JSON object of server facts: date, loaded web build, Decisions (decided, open and dismissed lists), background work, running tasks, a verified prior diagram save and the read record. The wording is split into `[when: …]` sections, each sent only when its fact is present. The previously hard-coded wording of those blocks moves into that entry with its existing text. `chat-background-tasks` is unchanged and is sent with the running tasks. Small-talk turns send the same block with only the date and web build. Behind `ATHENA_CONTEXT_SELECTION`: when it is off, the same facts and wording go at the end of the system prompt as before, without the read record. |
 | 21 Dec 2026 | Rolling summary provenance | Structured summary: the summariser returns the goal, decisions, open questions, a narrative and the items it says were read. The server checks each read claim against the read record and marks it verified or unverified. Summariser instructions, payload labels and the history prefix are in settings. |
 | 21 Dec 2026 | Unread-content claim check | Generalised from the transcript to every current-page item with a dedicated reader. When a reply discusses such an item that was never read, or has changed since it was read, the reply is repaired by forcing that reader. Repair wording is in settings. |
 
@@ -154,7 +155,7 @@ Ids match the session tracker. `[x]` means code, settings and documentation are 
 
 ## 11. Handoff: resume here
 
-**State on 21 December 2026.** The earlier fixes (migrations 255–260) and Phase 0 are complete. `p1-read-record` is implemented as described in 11.1–11.7: migration 261, `src/ai/readRecord.ts`, the two `conversationService` hooks, the `chatTurn` collector and upsert, and the `read_chat_read_record` tool. Continue from 11.8. Line numbers are approximate, so search for the named symbol.
+**State on 21 December 2026.** The earlier fixes (migrations 255–260) and Phase 0 are complete. `p1-read-record` is implemented as described in 11.1–11.7: migration 261, `src/ai/readRecord.ts`, the two `conversationService` hooks, the `chatTurn` collector and upsert, and the `read_chat_read_record` tool. `p1-inject` is implemented: `src/ai/workingState.ts` builds the working state from server facts (`listDecisionsState`, `backgroundWorkContext`, `runningBackgroundJobs`, the prior diagram save and `loadReadRecordFact`), migration 262 seeds `chat-working-state`, and `assembleMessages` / `assembleSmallTalkMessages` send it as its own system message before the user's when `ATHENA_CONTEXT_SELECTION` is on. Its proofs are in `scripts/athena-dialogue.test.ts` (written, not run). Continue from `p1-summary` in 11.8. Line numbers are approximate, so search for the named symbol.
 
 ### 11.1 Migration `261_chat_read_record.sql` (table only)
 

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { backgroundWorkContextBlock } from './agentTools.js';
+import { backgroundWorkContext } from './agentTools.js';
 import { markSharedLink } from '../integrations/discovery/projectFit.js';
 import { getDb } from '../db/db.js';
 import { handleConversationTurn, type TurnHooks, rollUpConversationSummary, generateSessionTitle } from './conversationService.js';
@@ -21,8 +21,7 @@ import { selectChatModel } from './modelChoices.js';
 import { reviewScreens, screensToShow } from './chatScreens.js';
 import { listChatFiles, ensureModelFiles } from './chatFiles.js';
 import { isTrackingDecisions, updateDecisionsFromExchange } from './chatDecisions.js';
-import { waitForNoteTasks, describeBackgroundJobs } from './turnJobs.js';
-import { chatGuidanceText } from './contextBuilder.js';
+import { waitForNoteTasks, runningBackgroundJobs } from './turnJobs.js';
 import type { ContextPart } from './contextManifest.js';
 import type { NoteEditReceipt } from './chatSessionStore.js';
 import { memoriesCreatedSince } from './athenaMemory.js';
@@ -287,19 +286,18 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     ...modelHistory.filter(item => item.role === 'user').map(item => item.content),
     message,
   ], referenceExclusions);
-  const runningTasks = describeBackgroundJobs(effectiveSessionId, hooks.turnId);
+  const backgroundWork = backgroundWorkContext(reqBody['backgroundWork']);
+  const runningTasks = runningBackgroundJobs(effectiveSessionId, hooks.turnId);
   const referenceParts: ContextPart[] = [
     { layer: 'page', source: 'supplied-reference', text: hooks.referenceBlock ?? '' },
     { layer: 'page', source: 'referenced-records', text: referenced.block },
-    { layer: 'working', source: 'background-work', text: backgroundWorkContextBlock(reqBody['backgroundWork']) },
-    { layer: 'working', source: 'running-tasks', text: runningTasks && await chatGuidanceText('chat-background-tasks', db) },
-    { layer: 'working', source: 'running-tasks', text: runningTasks },
   ];
   const suppliedParts = referenceParts.filter(part => part.text !== '');
   hooks = { ...hooks, referencedSourceIds: referenced.sources.map(source => source.id),
     referenceExclusionIds: [...referenceExclusions],
     hasExplicitReferenceContext: !!hooks.referenceBlock || !!referenced.block,
-    referenceBlock: suppliedParts.map(part => part.text).join('\n\n'), referenceParts: suppliedParts };
+    referenceBlock: suppliedParts.map(part => part.text).join('\n\n'), referenceParts: suppliedParts,
+    workingFacts: { ...(backgroundWork !== undefined && { backgroundWork }), ...(runningTasks.length > 0 && { runningTasks }) } };
   const editTarget = openNoteId !== undefined && /^[0-9a-f-]{36}$/i.test(openNoteId) ? openNoteId : undefined;
   const beforeNoteEdit = async (): Promise<boolean> => {
     if (editTarget === undefined) return false;

@@ -44,7 +44,7 @@ function isRetrievalTool(name: string, researchMode = false): boolean {
 }
 import { STRUCTURED_TOOL_NAMES } from './knowledge/structuredTools.js';
 import { buildOutputsBlock } from './chatOutputs.js';
-import { buildDecisionsBlock } from './chatDecisions.js';
+import { listDecisionsState } from './chatDecisions.js';
 import { buildScreensBlock } from './chatScreens.js';
 import type { LlmMessage, LlmToolChoice } from './foundryClient.js';
 import type { NoteEditTurnState, ToolImages } from './chatTools.js';
@@ -62,7 +62,7 @@ import { pageHasExcludedSource } from '../services/knowledge/pageExclusions.js';
 import { AI_MAX_TOOL_ITERATIONS, AI_WRAP_UP_ROUND_MIN_MS, SHOW_NOTES_MAX_TOOL_ITERATIONS, AI_CHAT_MAX_TOKENS, AI_REASONING_MODEL_MAX_TOKENS, AI_CONVERSATION_TURN_BUDGET_MS, AI_MIN_TOOL_ROUND_BUDGET_MS, HTTP_STATUS } from '../config/constants.js';
 import { env } from '../config/env.js';
 import type { ConversationMessage } from '../types/aiContext.js';
-import type { AiModel, ChatPageContext } from '../types/aiContext.js';
+import type { AiModel, BackgroundWorkContext, ChatPageContext } from '../types/aiContext.js';
 import { ConflictError, KnowledgeHubError, ValidationError } from '../types/errors.js';
 import { getNoteLinkedBriefHistory, getSessionProjectId } from './chatSessionStore.js';
 import { ToolCatalog, ToolUsageGuidance, LOAD_TOOLS } from './toolCatalog.js';
@@ -95,7 +95,8 @@ import { type QualityVerdict, qualityFindingsText, reviewContentQuality, hasWrit
 import { scriptSectionsProblem } from './chatDraftTools.js';
 import { type ScriptDuration, describeDuration, parseScriptDuration, requestedScriptDuration, scriptTooShort } from './scriptLength.js';
 import { acceptsChatOffer, additionalDraftWork, asksAboutFailedNoteEdit, asksForClarification, chatDraftNoteAction, commissionsSpokenScript, continuesChatDraft, dialogueRequestText, draftRequestedInChat, episodeStageSaved, exactWordRequest, excludesNewResearch, excludesTaskCreation, executionFollowThroughRepair, isConversationalTurn, meetsExactWordCount, requestsOpenNoteEdit, requestsScript, requestsTaskCreation, retryNoteRequest, requestsWrittenContent, unconfirmedNoteEditClaim, wordCount, workingDraftNoteId } from './dialoguePolicy.js';
-import { describeBackgroundJobs, hasBackgroundNoteEdit } from './turnJobs.js';
+import { hasRunningBackgroundJobs, hasBackgroundNoteEdit, type RunningTask } from './turnJobs.js';
+import { buildWorkingState, loadReadRecordFact, type WorkingFacts } from './workingState.js';
 import { effectiveOperationalGuidance, promptGuidance } from './operationalGuidance.js';
 import { scriptKind, scriptKindShows, type ScriptSectionBlock } from '../utils/scriptSections.js';
 import { coHostList, ownerHostName } from '../podcasts/podcastHosts.js';
@@ -195,6 +196,8 @@ export interface TurnHooks {
   referenceBlock?: string;
   /** How referenceBlock divides into context layers, for the turn's context manifest. */
   referenceParts?: readonly ContextPart[];
+  /** Client-reported and in-process facts for the turn's working state (Background work toolbar, running tasks). */
+  workingFacts?: { backgroundWork?: BackgroundWorkContext; runningTasks?: readonly RunningTask[] };
   /** Moves this turn to the background (it looks like a long job); the chat carries on. */
   promoteToBackground?: () => void;
   /** Registers where to record the turn moving to the background (timer fallback or predicted long task). */
@@ -339,11 +342,12 @@ async function smallTalkTurn(
   hooks.signal?.throwIfAborted();
   const excludedHistoryNotice = excluded.size > 0
     ? 'Earlier assistant replies and the ordinary rolling summary were withheld because sources are excluded. Older user turns containing embedded documents may also be withheld when the message cannot be separated safely; do not assume you have seen them.' : '';
-  const clientBuildContext = hooks.loadedWebBuild === undefined ? undefined
-    : `The browser reports its loaded Athena web build as ${hooks.loadedWebBuild}. This identifies the loaded frontend, not the latest deployment or the backend.`;
   const manifest = currentContextManifest();
   const tag = contextTagger(manifest);
-  const messages: LlmMessage[] = assembleSmallTalkMessages(safeHistory, userMessage, persona, [tag('memory', 'standing-instructions', standingBlock), tag('situational', 'persona-skills', skills), tag('history', 'withheld-history', excludedHistoryNotice), tag('working', 'web-build', clientBuildContext), tag('situational', 'spoken-reply', hooks.spokenReply === true ? spokenReplyNote(chatGuidance) : '')].filter(Boolean).join('\n\n'), `Current UK date: ${ukClock().day}.`, chatGuidance, manifest)
+  const separateWorking = env.ATHENA_CONTEXT_SELECTION;
+  const workingState = buildWorkingState({ date: ukClock().day, loadedWebBuild: hooks.loadedWebBuild }, chatGuidance, manifest,
+    separateWorking ? 'working' : 'system');
+  const messages: LlmMessage[] = assembleSmallTalkMessages(safeHistory, userMessage, persona, [tag('memory', 'standing-instructions', standingBlock), tag('situational', 'persona-skills', skills), tag('history', 'withheld-history', excludedHistoryNotice), tag('situational', 'spoken-reply', hooks.spokenReply === true ? spokenReplyNote(chatGuidance) : '')].filter(Boolean).join('\n\n'), workingState, chatGuidance, manifest, separateWorking)
     .map((m) => ({ role: m.role, content: m.content }) as LlmMessage);
   const client = getFoundryClient('chat').scoped({ persona, sessionId });
   const maxTokens = model === 'reasoning' ? AI_REASONING_MODEL_MAX_TOKENS : AI_CHAT_MAX_TOKENS;
@@ -460,7 +464,7 @@ async function conversationTurn(
   history = activeTopicHistory(history, topicShift);
   const previous = history.at(-1);
   const failedEditStatus = previous?.incompleteDraft === 'not-queued' && asksAboutFailedNoteEdit(userMessage)
-    && (!sessionId || !describeBackgroundJobs(sessionId, hooks.turnId));
+    && (!sessionId || !hasRunningBackgroundJobs(sessionId, hooks.turnId));
   if (previous?.role === 'assistant' && previous.incompleteDraft && (asksForClarification(userMessage) || failedEditStatus)) {
     hooks.signal?.throwIfAborted();
     await recordTurnTrace('draft.clarification', { retried: false });
@@ -530,8 +534,6 @@ async function conversationTurn(
     excludeProjectMemories: env.ATHENA_CONTEXT_SELECTION && workstreamWouldExclude,
   });
   hooks.signal?.throwIfAborted();
-  const clock = ukClock();
-  const dateBlock = `Current UK date: ${clock.day}. Use get_today_schedule to read today's meetings when needed.`;
   const mapBlock = pageExcluded ? '' : mapId !== undefined && openCanvas === null && pageContext?.type === 'canvas'
     ? `The open canvas (ID ${mapId}) could not be loaded. Tell the user and do not infer contents from its title. For a diagram, read_diagram can retry.`
     : openDiagram !== null && pageContext !== undefined ? [
@@ -547,24 +549,21 @@ async function conversationTurn(
   const outputsBlock = sessionId !== undefined
     ? await buildOutputsBlock(db, sessionId).catch((err: unknown) => { console.error('[outputs] context failed:', err); return ''; })
     : '';
-  const decisionsBlock = sessionId !== undefined
-    ? await buildDecisionsBlock(db, sessionId).catch((err: unknown) => { console.error('[decisions] context failed:', err); return ''; })
-    : '';
+  const decisions = sessionId !== undefined
+    ? await listDecisionsState(db, sessionId).catch((err: unknown) => { console.error('[decisions] context failed:', err); return undefined; })
+    : undefined;
   const screensBlock = sessionId !== undefined
     ? await buildScreensBlock(db, sessionId).catch((err: unknown) => { console.error('[screens] context failed:', err); return ''; })
     : '';
   const priorDiagramSave = await previousDiagramReceipt(db, sessionId, openDiagram && !exclusionsFailed && excluded.size === 0 ? mapId : undefined)
     .catch((error: unknown) => { console.error('[diagram] Previous action evidence unavailable:', error); return null; });
-  const actionBlock = priorDiagramSave ? `## Verified prior diagram save
-The following server receipt belongs to this chat and still matches the current saved revision: ${JSON.stringify(priorDiagramSave)}.
-It proves persistence of that revision, not visual correctness or that the open editor displayed it. On a correction, reconcile this evidence and the current content; do not deny the save, repeat the mutation, or assume the user's complaint is wrong. Later changes require their own successful result.` : '';
   if (used !== undefined) {
     used.project = context.activeProjectName;
     used.instructions = (standingBlock.match(/^- /gm) ?? []).length;
     used.inView = pageExcluded ? null : pageContext?.title ?? null;
     used.auto = context.ragItems.slice(0, RAG_USED_LIMIT).map((item) => ({ id: item.id, kind: item.source === 'note' ? 'note' : 'item', title: item.title, url: item.url ?? null }));
     used.outputs = (outputsBlock.match(/^### /gm) ?? []).length;
-    used.decisions = (decisionsBlock.match(/^- /gm) ?? []).length;
+    used.decisions = (decisions?.decided.length ?? 0) + (decisions?.open.length ?? 0);
     used.screens = (screensBlock.match(/^### /gm) ?? []).length;
   }
   const sheetsBlock = spreadsheetsBlock(hooks.codeFiles?.names ?? []);
@@ -639,16 +638,25 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     ? 'Earlier assistant replies and the ordinary rolling summary were withheld because sources are excluded. Older user turns containing embedded documents may also be withheld when the message cannot be separated safely; do not assume you have seen them.' : '';
   // Per-turn sections go after the stable instructions and capability catalogue (appended below), so the long
   // stable prefix can be served from the prompt cache; the spoken-reply note goes last, where it carries most weight.
-  const clientBuildContext = hooks.loadedWebBuild === undefined ? undefined
-    : `The browser reports its loaded Athena web build as ${hooks.loadedWebBuild}. This identifies the loaded frontend, not the latest deployment or the backend.`;
+  // With context selection on, the working state is its own message directly before the user's instead.
+  const separateWorking = env.ATHENA_CONTEXT_SELECTION;
+  const workingFacts: WorkingFacts = {
+    date: ukClock().day,
+    loadedWebBuild: hooks.loadedWebBuild,
+    decisions,
+    ...hooks.workingFacts,
+    priorDiagramSave: pageExcluded ? null : priorDiagramSave,
+    readRecord: separateWorking && sessionId !== undefined ? await loadReadRecordFact(db, sessionId) : undefined,
+  };
   const manifest = currentContextManifest();
   const tag = contextTagger(manifest);
+  const workingState = buildWorkingState(workingFacts, chatGuidance, manifest, separateWorking ? 'working' : 'system');
   const referenceBlock = hooks.referenceBlock ?? '';
   if (hooks.referenceParts !== undefined && hooks.referenceParts.map(part => part.text).join('\n\n') === referenceBlock) {
     for (const part of hooks.referenceParts) tag(part.layer, part.source, part.text);
   } else tag('page', 'supplied-reference', referenceBlock);
-  const volatileExtras = [referenceBlock, tag('working', 'web-build', clientBuildContext), tag('working', 'date', dateBlock), tag('working', 'decisions', decisionsBlock), tag('situational', 'spoken-reply', hooks.spokenReply === true ? spokenReplyNote(chatGuidance) : '')].filter((b) => b !== '').join('\n\n---\n\n');
-  const systemExtras = [tag('tools', 'retrieval-contract', RETRIEVAL_DICTIONARY), tag('history', 'topic-change', topicShift), tag('situational', 'source-reading', reviewBlock), tag('situational', 'design', pageExcluded ? '' : designBlock), tag('situational', 'podcast', pageExcluded ? '' : podcastBlock), tag('working', 'prior-diagram-save', pageExcluded ? '' : actionBlock), tag('page', 'withheld-item', pageIdentity), tag('situational', 'no-outputs', hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? NO_OUTPUTS_PANEL_NOTE : ''), tag('memory', 'standing-instructions', standingBlock), tag('situational', 'persona-skills', skillContext), tag('page', 'people', peopleBlock), tag('page', 'canvas', mapBlock), tag('page', 'note-insights', insightsBlock), tag('page', 'attachments', attachmentsBlock), tag('page', 'outputs', outputsBlock), tag('page', 'screens', screensBlock), tag('page', 'spreadsheets', sheetsBlock), tag('situational', 'local-folders', localFilesPrompt(localFolders)), tag('history', 'withheld-history', excludedHistoryNotice)].filter((b) => b !== '').join('\n\n---\n\n');
+  const volatileExtras = [referenceBlock, separateWorking ? '' : workingState, tag('situational', 'spoken-reply', hooks.spokenReply === true ? spokenReplyNote(chatGuidance) : '')].filter((b) => b !== '').join('\n\n---\n\n');
+  const systemExtras = [tag('tools', 'retrieval-contract', RETRIEVAL_DICTIONARY), tag('history', 'topic-change', topicShift), tag('situational', 'source-reading', reviewBlock), tag('situational', 'design', pageExcluded ? '' : designBlock), tag('situational', 'podcast', pageExcluded ? '' : podcastBlock), tag('page', 'withheld-item', pageIdentity), tag('situational', 'no-outputs', hooks.noOutputsPanel === true && !design && !toolContext.podcastOwner ? NO_OUTPUTS_PANEL_NOTE : ''), tag('memory', 'standing-instructions', standingBlock), tag('situational', 'persona-skills', skillContext), tag('page', 'people', peopleBlock), tag('page', 'canvas', mapBlock), tag('page', 'note-insights', insightsBlock), tag('page', 'attachments', attachmentsBlock), tag('page', 'outputs', outputsBlock), tag('page', 'screens', screensBlock), tag('page', 'spreadsheets', sheetsBlock), tag('situational', 'local-folders', localFilesPrompt(localFolders)), tag('history', 'withheld-history', excludedHistoryNotice)].filter((b) => b !== '').join('\n\n---\n\n');
   const safeHistory = scrubExcludedHistory(history, excluded);
   let scriptBrief: ConversationMessage[] = [];
   let writingHistory = safeHistory;
@@ -722,7 +730,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   const discoverRules = !routing.families || routing.families.includes('discover')
     || (!pageExcluded && pageContext?.type?.startsWith('discover') === true) || isDiscoverSourceRequest(userMessage, safeHistory);
   const baseMessages = await assembleMessages(context, writingHistory, userMessage, persona, pageExcluded ? undefined : pageForPrompt,
-    systemExtras, chatGuidance, discoverRules, manifest);
+    systemExtras, chatGuidance, discoverRules, manifest, separateWorking ? workingState : '');
   hooks.signal?.throwIfAborted();
   const messages: LlmMessage[] = baseMessages.map((m) => ({ role: m.role, content: m.content }) as LlmMessage);
   const images = hooks.screenImages ?? [];
@@ -982,6 +990,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
     systemChars: typeof systemMessage?.content === 'string' ? systemMessage.content.length : 0,
     historyChars: baseMessages.slice(1, -1).filter(message => message.role !== 'system').reduce((total, message) => total + message.content.length, 0),
     turnChars: baseMessages.at(-1)?.content.length ?? 0,
+    workingChars: separateWorking ? workingState.length : 0,
     toolSchemaChars: JSON.stringify(catalog.schemas()).length,
     outputsIndexChars: outputsBlock.length,
   };

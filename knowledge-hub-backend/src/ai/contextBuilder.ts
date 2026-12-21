@@ -796,6 +796,8 @@ export async function assembleMessages(
   discoverRules = true,
   /** Records each block by context layer; the text sent is unchanged. */
   manifest?: ContextManifest,
+  /** This turn's working state (ai/workingState.ts), already recorded; sent as its own system message before the user's. */
+  workingState = '',
 ): Promise<ConversationMessage[]> {
   const tag = contextTagger(manifest);
   // '---' separators are framing, not content.
@@ -909,6 +911,7 @@ export async function assembleMessages(
     { role: 'system', content: systemPrompt },
     ...sentHistory,
     { role: 'system', content: tag('core', 'dialogue-contract', buildDialogueTurnPrompt(history, userMessage, undefined, persona, guidance), 'dialogue') },
+    ...(workingState !== '' ? [{ role: 'system' as const, content: workingState }] : []),
     { role: 'user', content: userMessageWithContext },
   ];
   manifest?.setBaseMessages(messages.length);
@@ -926,10 +929,13 @@ export function assembleSmallTalkMessages(
   userMessage: string,
   persona?: string,
   standingInstructions = '',
-  dateLine = '',
+  /** This turn's working state (ai/workingState.ts), already recorded. */
+  workingState = '',
   guidance: ChatGuidance = {},
   /** Records each block by context layer; the text sent is unchanged. */
   manifest?: ContextManifest,
+  /** Sends the working state as its own system message before the user's instead of inside the system prompt. */
+  separateWorking = false,
 ): ConversationMessage[] {
   const tag = contextTagger(manifest);
   const systemPrompt = [
@@ -945,7 +951,7 @@ export function assembleSmallTalkMessages(
     tag('core', 'constructive-challenge', conversationalEngagementBlurb(guidance)),
     // The caller records the parts of its standing instructions.
     ...(standingInstructions !== '' ? ['---', standingInstructions] : []),
-    ...(dateLine !== '' ? ['---', tag('working', 'date', dateLine)] : []),
+    ...(workingState !== '' && !separateWorking ? ['---', workingState] : []),
     '---',
     tag('situational', 'small-talk', SMALL_TALK_NOTE),
   ].join('\n\n');
@@ -955,6 +961,7 @@ export function assembleSmallTalkMessages(
   const messages: ConversationMessage[] = [
     { role: 'system', content: systemPrompt },
     ...sentHistory,
+    ...(workingState !== '' && separateWorking ? [{ role: 'system' as const, content: workingState }] : []),
     { role: 'user', content: tag('message', 'user-message', userMessage, 'user') },
   ];
   manifest?.setBaseMessages(messages.length);

@@ -9,7 +9,7 @@ import { errorHandler } from '../src/middleware/errorHandler.js';
 import { getKnowledgeHealth, parseHealthQuery, semanticStatus } from '../src/health/knowledgeHealth.js';
 import { CONTENT_SOURCE_DISPOSITIONS, KNOWLEDGE_FAMILIES } from '../src/ai/knowledge/manifest.js';
 import { aiFailureCode, withAiStage, withAiWorkflow } from '../src/ai/aiWorkflow.js';
-import { backgroundWorkContextBlock } from '../src/ai/agentTools.js';
+import { backgroundWorkContext } from '../src/ai/agentTools.js';
 import type { Pool } from 'pg';
 
 async function fixtureDb(): Promise<PGlite> {
@@ -156,17 +156,16 @@ test('background work context is bounded and keeps stable retrieval identities w
   const context = { panelOpen: true, activeCount: 1, unreadCount: 1, incomplete: false, truncated: false,
     items: [{ id: 'one', jobId: '00000000-0000-4000-8000-000000000045', subjectId: 'import-source',
       title: 'Import', status: 'Completed', unread: true, summary: 'Saved', secret: 'NOT_ALLOWED' }] };
-  const block = backgroundWorkContextBlock(context);
-  assert.match(block, /check_specialist_jobs/);
-  assert.match(block, /00000000-0000-4000-8000-000000000045/);
-  assert.equal(block.includes('NOT_ALLOWED'), false);
-  assert.equal(backgroundWorkContextBlock(undefined), '');
-  assert.match(backgroundWorkContextBlock({ ...context, activeFilter: 'information' }), /"activeFilter":"information"/);
-  assert.match(backgroundWorkContextBlock({ ...context, activeFilter: 'running', items: [{ ...context.items[0], status: 'Working' }] }), /"activeFilter":"running"/);
-  assert.throws(() => backgroundWorkContextBlock({ ...context, activeFilter: 'unknown' }), /Invalid updates filter/);
-  assert.throws(() => backgroundWorkContextBlock({ ...context, unreadCount: -1 }), /Invalid background work/);
-  assert.throws(() => backgroundWorkContextBlock({ ...context, items: Array(11).fill(context.items[0]) }), /Invalid background work/);
-  assert.throws(() => backgroundWorkContextBlock({ ...context, items: [{ ...context.items[0], jobId: 'bad-id' }] }), /identifier/);
+  const state = backgroundWorkContext(context);
+  assert.equal(state?.items[0]?.jobId, '00000000-0000-4000-8000-000000000045');
+  assert.equal(JSON.stringify(state).includes('NOT_ALLOWED'), false);
+  assert.equal(backgroundWorkContext(undefined), undefined);
+  assert.equal(backgroundWorkContext({ ...context, activeFilter: 'information' })?.activeFilter, 'information');
+  assert.equal(backgroundWorkContext({ ...context, activeFilter: 'running', items: [{ ...context.items[0], status: 'Working' }] })?.activeFilter, 'running');
+  assert.throws(() => backgroundWorkContext({ ...context, activeFilter: 'unknown' }), /Invalid updates filter/);
+  assert.throws(() => backgroundWorkContext({ ...context, unreadCount: -1 }), /Invalid background work/);
+  assert.throws(() => backgroundWorkContext({ ...context, items: Array(11).fill(context.items[0]) }), /Invalid background work/);
+  assert.throws(() => backgroundWorkContext({ ...context, items: [{ ...context.items[0], jobId: 'bad-id' }] }), /identifier/);
 });
 
 test('measurement coverage separates missing capture, unfinished work, runtime and unreviewed content', async () => {
