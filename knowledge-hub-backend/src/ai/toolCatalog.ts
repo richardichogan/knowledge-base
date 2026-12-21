@@ -1,6 +1,6 @@
 import type { LlmToolDefinition } from './foundryClient.js';
 import { RETRIEVAL_SCOPE_PARAMETERS } from './knowledge/retrievalScope.js';
-import { toolFamily } from './decisionRouting.js';
+import { ROUTING_FAMILIES, toolFamily } from './decisionRouting.js';
 
 const CORE_TOOLS = new Set([
   'search_knowledge_base', 'read_knowledge_record', 'search_library',
@@ -8,9 +8,10 @@ const CORE_TOOLS = new Set([
   'get_today_schedule', 'get_podcast_prep', 'list_tasks', 'get_discover_sources', 'get_discover_watchlist_records',
   'fetch_web_page', 'read_output', 'knowledge_count_tasks', 'knowledge_list_tasks', 'knowledge_list_changes',
 ]);
-const DESCRIPTION_CHARS = 320;
-/** Tools outside every routing family are never routed, so they always keep a short description. */
-const UNFAMILIED_DESCRIPTION_CHARS = 120;
+const CATALOGUE_HEADING = '## Available capability catalogue';
+const OTHER_GROUP = 'other';
+/** Catalogue groups follow the routing families' fixed order, then the tools no family covers. */
+const CATALOGUE_GROUPS: readonly string[] = [...Object.keys(ROUTING_FAMILIES), OTHER_GROUP];
 const MAX_TOOLS_PER_LOAD = 8;
 export const LOAD_TOOLS = 'load_tools';
 
@@ -24,10 +25,20 @@ export function routedTool(name: string, families?: ReadonlySet<string>): boolea
 export interface CatalogueView {
   /** Editable direction shown above the entries. */
   guidance?: string;
-  /** Description length for routed entries; spoken turns use less. */
-  descriptionChars?: number;
-  /** Capability families routed for this turn. Without them every entry keeps its description. */
-  families?: ReadonlySet<string>;
+}
+
+/**
+ * Whether a captured system prompt's catalogue lists a tool. Reads the grouped name index and the earlier
+ * one-entry-per-line format, so traces recorded before the change still review correctly.
+ */
+export function catalogueListsTool(system: string, name: string): boolean {
+  return system.split('\n').some(line => {
+    const entry = line.trim();
+    if (entry === name || entry.startsWith(`${name}:`) || entry.startsWith(`${name} [loaded]`)) return true;
+    const separator = entry.indexOf(': ');
+    return separator > 0 && CATALOGUE_GROUPS.includes(entry.slice(0, separator))
+      && entry.slice(separator + 2).split(', ').some(item => item.replace(/ \[loaded\]$/, '') === name);
+  });
 }
 
 /** A turn-local catalogue of already-permitted capabilities, not generated tags or saved classifications. */
@@ -50,24 +61,18 @@ export class ToolCatalog {
   }
 
   /**
-   * Every permitted capability stays listed and loadable. Loaded entries omit the description their schema already
-   * carries; outside the routed families an entry shows only its name, or a short description when no family covers it.
+   * Every permitted capability stays listed by name and loadable, grouped by routing family in a fixed order so the
+   * catalogue stays cacheable. load_tools supplies the full schema, including the description, for the next round.
    */
   describe(view: CatalogueView = {}): string {
-    const chars = view.descriptionChars ?? DESCRIPTION_CHARS;
-    const entry = (tool: LlmToolDefinition): string => {
-      const name = tool.function.name;
-      if (this.loaded.has(name)) return `${name} [loaded]`;
-      const limit = this.inFocus(name, view.families) ? chars
-        : toolFamily(name) === undefined ? Math.min(chars, UNFAMILIED_DESCRIPTION_CHARS) : 0;
-      if (limit === 0) return name;
-      const description = tool.function.description.replace(/\s+/g, ' ');
-      return `${name}: ${description.slice(0, limit)}${description.length > limit ? '...' : ''}`;
-    };
+    const groups = new Map(CATALOGUE_GROUPS.map(group => [group, [] as string[]]));
+    for (const name of this.available.keys()) {
+      groups.get(toolFamily(name) ?? OTHER_GROUP)?.push(this.loaded.has(name) ? `${name} [loaded]` : name);
+    }
     return [
-      '## Available capability catalogue',
+      CATALOGUE_HEADING,
       ...(view.guidance?.trim() ? [view.guidance.trim()] : []),
-      ...[...this.available.values()].map(entry),
+      ...[...groups].filter(([, names]) => names.length > 0).map(([group, names]) => `${group}: ${names.join(', ')}`),
     ].join('\n');
   }
 

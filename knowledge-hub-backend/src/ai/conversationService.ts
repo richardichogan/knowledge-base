@@ -222,8 +222,6 @@ function spokenReplyNote(guidance: ChatGuidance): string {
   ].filter(Boolean).join(' ');
 }
 
-const SPOKEN_CATALOGUE_DESCRIPTION_CHARS = 90;
-
 const NO_OUTPUTS_PANEL_NOTE = [
   '## Where the user is reading this chat',
   'The user is in a compact Athena panel (Think, the floating chat, or their phone) that has NO Outputs panel, Decisions ' +
@@ -973,7 +971,7 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
       : scriptDraft || spokenScript ? [await scriptWritingRules(db)]
       : !promotion && requestsScript(userMessage) ? [await effectiveOperationalGuidance(db, 'script-advice')] : []),
     ...when(permittedTools.some(tool => tool.function.name === 'hand_off_to_specialist') ? 'diagram-handoff' : 'no-diagram-handoff'),
-    ...when('loading'),
+    ...when('save-reports'),
     visualGuidance({
       ariadne: permittedTools.some(tool => tool.function.name === 'hand_off_to_specialist'),
       createDiagram: permittedTools.some(tool => tool.function.name === 'create_diagram'),
@@ -984,8 +982,6 @@ Its content was not supplied for this unrelated turn. Do not treat it as the sub
   ];
   const capabilityCatalogue = catalog.describe({
     ...(chatGuidance['chat-capability-catalogue'] && { guidance: chatGuidance['chat-capability-catalogue'] }),
-    ...(hooks.spokenReply === true && { descriptionChars: SPOKEN_CATALOGUE_DESCRIPTION_CHARS }),
-    ...(routedFamilies && { families: routedFamilies }),
   });
   const toolUsageRules = initialToolUsage === '' ? [] : ['## Tool usage rules', initialToolUsage];
   const runtimeTail = when('schemas');

@@ -1,10 +1,10 @@
 -- The wording of the per-turn runtime capability block and of the wrongly-refused-capability correction moves out of
 -- code into settings. Each "[when: key]" section is sent only when that state applies to the turn (for example
--- canvas-preview or no-canvas-preview); the code still decides which state applies. The seeded text is the previous
--- wording. The correction now receives the names of any tools it loaded as a separate loadedForThisRound data line.
+-- canvas-preview or no-canvas-preview); the code still decides which state applies. Availability of unloaded catalogue
+-- entries is stated once, in chat-capability-catalogue. The correction now receives the names of any tools it loaded as a separate loadedForThisRound data line.
 INSERT INTO athena_memories (id, kind, content, scope_type, scope_value, status, origin)
 SELECT 'aa77440c-8538-4723-a6dc-6e396434506b'::uuid, 'instruction', $prompt$[when: actions]
-Only the supplied tools can perform actions. Every capability listed in the tool catalogue is available: a "loadable" tool is not missing or disabled. Load it with load_tools and use it; never tell the user you cannot do something, or cannot do it from this turn, because its schema is not loaded yet.
+Only the supplied tools can perform actions.
 [when: read-only]
 Read-only turn: mutation tools are withheld.
 [when: canvas-preview]
@@ -15,8 +15,8 @@ Canvas change preview: unavailable in this turn.
 Diagram design: Ariadne is available through hand_off_to_specialist (load the schema if needed). For creating/redrawing diagrams, matching reference images or substantial layout work, hand off to Ariadne (specialist id "daedalus") with the full instruction, source revision and selected screen/reference IDs. It creates a separate editable candidate and reports back here. A queued handoff is not a completed drawing. Only apply_diagram_candidate after explicit user approval of that candidate. Minor shape edits may use update_diagram.
 [when: no-diagram-handoff]
 Diagram design: specialist handoff unavailable in this turn
-[when: loading]
-A permitted capability may need load_tools; not being loaded is not being unavailable. Never claim editing is unavailable just because the schema has not been loaded. Report diagram changes only from successful save results, not proposed specifications or earlier conversation claims.
+[when: save-reports]
+Report diagram changes only from successful save results, not proposed specifications or earlier conversation claims.
 [when: outputs-design]
 Outputs panel: Design documents belong in their Design tabs, using save_design_documents.
 [when: outputs-hidden]

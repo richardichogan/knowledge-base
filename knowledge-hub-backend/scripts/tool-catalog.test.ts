@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { Pool } from 'pg';
-import { ToolCatalog, ToolUsageGuidance } from '../src/ai/toolCatalog.js';
+import { ToolCatalog, ToolUsageGuidance, catalogueListsTool } from '../src/ai/toolCatalog.js';
 import type { LlmToolDefinition } from '../src/ai/foundryClient.js';
 import { mockFoundry } from './fixtures/mockFoundry.js';
 import { mockChatQuery } from './fixtures/chatCoreGuidance.js';
@@ -22,7 +22,7 @@ test('capabilities stay discoverable without keywords; loading does not execute 
   assert.equal(catalog.state('create_diagram'), 'loadable');
   assert.equal(catalog.state('invented_tool'), 'prohibited');
   assert.deepEqual(catalog.loadPermitted(['invented_tool']), []);
-  assert.match(catalog.describe(), /create_diagram: Create an editable diagram/);
+  assert.match(catalog.describe(), /^diagrams: create_diagram$/m);
   assert.deepEqual(catalog.schemas().map(tool => tool.function.name), ['load_tools', 'search_knowledge_base']);
   assert.throws(() => catalog.load(['create_diagram', 'invented_tool']), /permitted capability/);
   assert.deepEqual(catalog.schemas().map(tool => tool.function.name), ['load_tools', 'search_knowledge_base'], 'failed loads are atomic');
@@ -33,19 +33,18 @@ test('capabilities stay discoverable without keywords; loading does not execute 
   assert.equal(anotherTurn.schemas().length, 2, 'loaded state is not persisted across user turns');
 });
 
-test('the catalogue describes routed capability areas in full and keeps every other capability loadable', () => {
-  const long = 'x'.repeat(400);
-  const catalog = new ToolCatalog([...definitions,
-    { type: 'function', function: { name: 'create_task', description: `Create a task. ${long}`, parameters: { type: 'object' } } },
-    { type: 'function', function: { name: 'manage_goals', description: `Manage goals. ${long}`, parameters: { type: 'object' } } }]);
-  const lines = catalog.describe({ guidance: 'Choose from meaning.', families: new Set(['diagrams']) }).split('\n');
-  assert.ok(lines.includes('Choose from meaning.'));
-  assert.ok(lines.includes('search_knowledge_base [loaded]'), 'a loaded schema already carries the description');
-  assert.ok(lines.includes('create_diagram: Create an editable diagram.'));
-  assert.ok(lines.includes('create_task'), 'an unrouted family is listed by name');
-  assert.equal(lines.find(line => line.startsWith('manage_goals:'))?.length, 'manage_goals: '.length + 120 + '...'.length);
-  assert.match(catalog.describe(), /create_task: Create a task\. x{300}/, 'undecided routing keeps every description');
+test('the catalogue lists every permitted capability by name, grouped by area in a fixed order', () => {
+  const catalog = new ToolCatalog([
+    { type: 'function', function: { name: 'manage_goals', description: 'Manage goals.', parameters: { type: 'object' } } },
+    { type: 'function', function: { name: 'create_task', description: 'Create a task.', parameters: { type: 'object' } } },
+    ...definitions]);
+  const text = catalog.describe({ guidance: 'Choose from meaning.' });
+  assert.deepEqual(text.split('\n'), ['## Available capability catalogue', 'Choose from meaning.',
+    'knowledge: search_knowledge_base [loaded]', 'diagrams: create_diagram', 'tasks: create_task', 'other: manage_goals']);
+  assert.doesNotMatch(text, /Create an editable diagram|Manage goals/, 'load_tools supplies descriptions with the schema');
   assert.deepEqual(catalog.load(['create_task']).loaded, ['create_task']);
+  assert.ok(catalogueListsTool(text, 'create_task') && !catalogueListsTool(text, 'create'));
+  assert.ok(catalogueListsTool('update_diagram: Change a saved diagram.', 'update_diagram'), 'earlier traces still read');
 });
 
 test('tool usage rules are sent only with the permitted tools they name, once a turn', () => {

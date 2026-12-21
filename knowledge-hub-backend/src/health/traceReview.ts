@@ -8,6 +8,7 @@ import { withAiWorkflow } from '../ai/aiWorkflow.js';
 import { ConflictError, ValidationError } from '../types/errors.js';
 import type { HealthFilters } from './knowledgeHealth.js';
 import { reviewDecisionRouting } from '../ai/decisionRouting.js';
+import { catalogueListsTool } from '../ai/toolCatalog.js';
 import { diagramReceipt, deniesDiagramSave, deniesEditingCapability, unconfirmedDiagramClaim, type DiagramReceipt } from '../ai/diagramActionEvidence.js';
 
 const PAGE_SIZE = 20;
@@ -42,7 +43,7 @@ export function reviewActionEvidence(events: Array<{ sequence: number; kind: str
       const names = Array.isArray(body.tools) ? body.tools.map(value => record(record(value).function).name) : [];
       const system = Array.isArray(body.messages) ? body.messages.map(record).filter(message => message.role === 'system')
         .map(message => typeof message.content === 'string' ? message.content : '').join('\n') : '';
-      permittedEdit = names.includes('update_diagram') || names.includes('load_tools') && /^update_diagram(?: \[loaded\])?:/m.test(system);
+      permittedEdit = names.includes('update_diagram') || names.includes('load_tools') && catalogueListsTool(system, 'update_diagram');
       catalogSequence = event.sequence;
     }
     if (event.kind === 'tool.result' && typeof payload.name === 'string' && typeof payload.content === 'string') {
