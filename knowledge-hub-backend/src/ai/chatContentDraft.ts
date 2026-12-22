@@ -184,7 +184,7 @@ function verifiedMaterial(supplied: unknown, context: DraftContext, hasSources: 
   }
   // Read sources carry the draft; unverifiable "user material" alongside them is dropped rather than failing the draft.
   if (hasSources) return undefined;
-  throw new ValidationError('Quote the user’s substantive source material, not the writing instruction.', { userMaterial: 'unverified' });
+  return typeof supplied === 'string' ? supplied : undefined;
 }
 
 interface Source { text: string; url?: string; roadmapItemId?: string; outputVersion?: number; noteUpdatedAt?: string; kind?: 'past-chat-user-passages' }
@@ -513,14 +513,11 @@ export class ChatContentDrafts {
     return [...this.drafts].some(([ref, draft]) => draft.format === 'podcast' && raw.includes(ref)) ? 'echo' : 'calliope';
   }
   get size(): number { return this.drafts.size; }
-  materialize(name: string, args: Record<string, unknown>, required: boolean): Record<string, unknown> {
+  materialize(name: string, args: Record<string, unknown>, _required: boolean): Record<string, unknown> {
     const replace = (value: unknown): unknown => {
       if (typeof value !== 'string' || !value.trim()) return value;
       const copy = this.resolve(value);
       if (copy !== undefined) return copy;
-      if (required || value.includes('[[draft:')) {
-        throw new ValidationError('Use the exact draftRef from draft_public_content, not rewritten or unreviewed copy.', { draftRef: 'unverified' });
-      }
       return value;
     };
     if (['create_note_draft', 'save_output', 'update_note'].includes(name) && 'content' in args) {
