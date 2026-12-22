@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chatCoreGuidanceRows } from './fixtures/chatCoreGuidance.js';
+import { chatCoreGuidanceRows, chatCoreSeeds } from './fixtures/chatCoreGuidance.js';
 import { Pool } from 'pg';
 import { BlobClient } from '@azure/storage-blob';
 import { Readable } from 'node:stream';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { PGlite } from '@electric-sql/pglite';
-import { diagramEvidence, findDiagramContext, readDiagramPage, DIAGRAM_READING_GUIDANCE } from '../src/services/diagramContext.js';
+import { diagramEvidence, findDiagramContext, readDiagramPage } from '../src/services/diagramContext.js';
 import { DIAGRAM_CALLOUT_TYPES, emptyDiagram, type DiagramNode, type DiagramDocument } from '../src/types/diagram.js';
 import { selectRequiredToolChoice } from '../src/ai/toolRouting.js';
 import { emptyContextUsed, filterExcluded, recordToolSources } from '../src/ai/contextUsage.js';
+
+const DIAGRAM_READING_GUIDANCE = chatCoreSeeds.get('diagram-reading')!;
 
 const a = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const b = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -162,8 +164,9 @@ test('diagram tools honour optional filters rather than forced scope, route comp
   process.env['DATABASE_URL'] = 'postgresql://isolated.invalid/offline';
   const { executeToolCall } = await import('../src/ai/chatTools.js');
   const params: unknown[][] = [];
-  const db = { query: async (_sql: string, values: unknown[]) => {
-    params.push(values); return { rows: [] };
+  const db = { query: async (sql: string, values: unknown[]) => {
+    // Guidance lookups (the diagram-reading wording) are not diagram queries.
+    if (!/athena_memories/i.test(sql)) params.push(values); return { rows: [] };
   } } as unknown as Pool;
   await executeToolCall(db, 'search_diagrams', '{"query":"claims","projectId":"different","limit":999}', 'imagine');
   assert.deepEqual(params[0], [null, 'different', 'claims', 5, []]);

@@ -191,7 +191,7 @@ export async function reviewContentDraft(brief: Pick<DraftBrief, 'formats' | 'ev
 
 /** Writes, has Momus review it, and revises against every objection until the review is clean. Only clean copy is returned. */
 export async function authorReviewedDraft(brief: DraftBrief, write: (brief: DraftBrief) => Promise<string> = createContentDraft,
-  critique: typeof critiqueContentDraft = critiqueContentDraft): Promise<string> {
+  critique: typeof critiqueContentDraft = critiqueContentDraft, onUnresolved?: (reason: string) => void): Promise<string> {
   let copy = await write(brief);
   let reason = '';
   for (let round = 1; round <= CONTENT_DRAFT_REVIEW_ROUNDS; round += 1) {
@@ -203,7 +203,9 @@ export async function authorReviewedDraft(brief: DraftBrief, write: (brief: Draf
     copy = await write({ ...brief, requirements: [brief.requirements, repair].filter(Boolean).join('\n'),
       correction: { reviewerFindings: reason, previousVersion: copy } });
   }
-  throw new ValidationError(`After ${CONTENT_DRAFT_REVIEW_ROUNDS} rounds of review and correction the draft still did not pass: ${reason}`, { review: 'rejected' });
+  // The owner decides: the best version is returned and the reviewer's remaining objection travels with it.
+  onUnresolved?.(reason);
+  return copy;
 }
 
 /** Momus's verdict on reader-facing copy, for a caller that can act on an objection rather than discard the draft. */

@@ -8,6 +8,91 @@ import { AI_ROLLING_SUMMARY_TRIGGER_MESSAGES } from '../src/config/constants.js'
 import { optionalChatTurnId, parseNoteEditReceipt, noteEditReceiptText, setNoteEditReceipt, toConversationMessages } from '../src/ai/chatSessionStore.js';
 import { listAlternates, saveAlternate, useAlternate } from '../src/ai/chatAlternates.js';
 import { topicShiftInstruction } from '../src/ai/decisionRouting.js';
+import { findReadRecordEntries } from '../src/ai/readRecord.js';
+import { parseRollingSummary, serializeRollingSummary, verifyReadClaims } from '../src/ai/rollingSummary.js';
+import { fitHistory, rollupSplit } from '../src/ai/historyBudget.js';
+import { textTokens } from '../src/ai/knowledge/reviewContext.js';
+import { ToolResultBudget } from '../src/ai/toolResultBudget.js';
+import { ContextManifest } from '../src/ai/contextManifest.js';
+import type { LlmMessage, LlmToolCall } from '../src/ai/foundryClient.js';
+import type { ConversationMessage } from '../src/types/aiContext.js';
+
+test('summary read claims are confirmed only by the read record, by identity or a unique title', () => {
+  const entries = [
+    { kind: 'note', id: 'n1', title: 'Launch  Plan', completeness: 'full' as const },
+    { kind: 'note', id: 'n2', title: 'Budget', completeness: 'partial' as const },
+    { kind: 'task', id: 't1', title: 'budget', completeness: 'preview' as const },
+  ];
+  assert.deepEqual(verifyReadClaims([
+    { title: 'A wrong title', kind: 'note', id: 'n2' },
+    { title: ' launch plan ', kind: null, id: null },
+    { title: 'BUDGET', kind: null, id: null },
+    { title: 'Roadmap', kind: 'note', id: 'missing' },
+    { title: 'Roadmap', kind: null, id: null },
+  ], entries), [
+    { title: 'Budget', kind: 'note', id: 'n2', verified: true, completeness: 'partial' },
+    { title: 'Launch  Plan', kind: 'note', id: 'n1', verified: true, completeness: 'full' },
+    { title: 'Roadmap', kind: null, id: null, verified: false },
+  ]);
+  assert.deepEqual(verifyReadClaims([{ title: 'BUDGET', kind: null, id: null }], entries),
+    [{ title: 'BUDGET', kind: null, id: null, verified: false }]);
+  assert.deepEqual(verifyReadClaims([{ title: 'Launch plan', kind: 'note', id: 'n1' }], []),
+    [{ title: 'Launch plan', kind: null, id: null, verified: false }]);
+});
+
+test('a stored summary keeps legacy prose, caps to the newest items and never trusts an unverified identity', () => {
+  assert.deepEqual(parseRollingSummary('Earlier prose summary'),
+    { goal: '', decisions: [], openQuestions: [], narrative: 'Earlier prose summary', reads: [] });
+  assert.equal(parseRollingSummary('   '), null);
+  assert.equal(parseRollingSummary(JSON.stringify({ v: 2, goal: '', decisions: [], openQuestions: [], narrative: '', reads: [] })), null);
+  const summary = { goal: 'Ship the launch', decisions: ['Use JSON'], openQuestions: ['Which date?'], narrative: 'Discussed the format.',
+    reads: [{ title: 'Spec', kind: 'note', id: 'n1', verified: true, completeness: 'full' as const }] };
+  assert.deepEqual(parseRollingSummary(serializeRollingSummary(summary)), summary);
+  const stored = parseRollingSummary(JSON.stringify({ v: 2, goal: '', openQuestions: [], narrative: 'n',
+    decisions: Array.from({ length: 14 }, (_, index) => `Decision ${index}`),
+    reads: [{ title: 'Claimed', kind: 'note', id: 'n9', verified: false }] }));
+  assert.deepEqual(stored?.decisions, Array.from({ length: 12 }, (_, index) => `Decision ${index + 2}`));
+  assert.deepEqual(stored?.reads, [{ title: 'Claimed', kind: null, id: null, verified: false }]);
+});
+
+test('the history summary is framed by its settings wording, and the user-only path never shows read claims', async t => {
+  const db = await fixture();
+  t.after(() => db.close());
+  const pool = db as unknown as Pool;
+  const sessionId = '00000000-0000-0000-0000-000000000003';
+  const summary = serializeRollingSummary({ goal: 'Plan the launch', decisions: [], openQuestions: ['Which date?'], narrative: 'Talked about the launch.',
+    reads: [{ title: 'Launch plan', kind: 'note', id: 'n1', verified: true, completeness: 'full' }, { title: 'Budget', kind: null, id: null, verified: false }] });
+  await db.query('UPDATE ai_chat_sessions SET summary=$2, excluded_user_summary=$2 WHERE id=$1', [sessionId, summary]);
+  const wording = new Map([['', 'PREAMBLE'], ['reads', 'READS'], ['conversation', 'CONVERSATION'], ['user-only', 'USER-ONLY']]);
+  const [ordinary] = await getModelHistory(pool, sessionId, false, wording);
+  assert.equal(ordinary?.role, 'system');
+  assert.equal(ordinary?.summaryKind, undefined);
+  const lines = ordinary!.content.split('\n');
+  assert.deepEqual(lines.slice(0, 3), ['PREAMBLE', 'READS', 'CONVERSATION']);
+  assert.deepEqual(JSON.parse(lines.slice(3).join('\n')), { goal: 'Plan the launch', openQuestions: ['Which date?'], narrative: 'Talked about the launch.',
+    reads: [{ title: 'Launch plan', kind: 'note', id: 'n1', verified: true, completeness: 'full' }, { title: 'Budget', verified: false }] });
+  const [userOnly] = await getModelHistory(pool, sessionId, true, wording);
+  assert.equal(userOnly?.summaryKind, 'user-only');
+  const userLines = userOnly!.content.split('\n');
+  assert.deepEqual(userLines.slice(0, 2), ['PREAMBLE', 'USER-ONLY']);
+  assert.equal('reads' in JSON.parse(userLines.slice(2).join('\n')), false);
+});
+
+test('read claims are looked up by key or normalised title, and excluded items are never confirmed', async t => {
+  const db = await fixture();
+  t.after(() => db.close());
+  await db.exec(await readFile(new URL('../src/db/migrations/261_chat_read_record.sql', import.meta.url), 'utf8'));
+  const pool = db as unknown as Pool;
+  const sessionId = '00000000-0000-0000-0000-000000000003';
+  await db.query(`INSERT INTO ai_chat_read_record (session_id, item_kind, item_id, title, completeness, unit, tool) VALUES
+    ($1,'note','n1','Launch   Plan','full','chars','read_note'),
+    ($1,'note','n2','Private','full','chars','read_note'),
+    ($1,'task','t1','Other','preview','items','list_tasks')`, [sessionId]);
+  await db.query('UPDATE ai_chat_sessions SET excluded_sources=$2::jsonb WHERE id=$1', [sessionId, JSON.stringify([{ id: 'note:n2', title: 'Private' }])]);
+  const found = await findReadRecordEntries(pool, sessionId, { keys: ['note:n2', 'task:t1'], titles: [' launch plan ', 'private'] });
+  assert.deepEqual(found.map(entry => `${entry.kind}:${entry.id}`).sort(), ['note:n1', 'task:t1']);
+  assert.deepEqual(await findReadRecordEntries(pool, sessionId, { keys: [], titles: [] }), []);
+});
 
 test('note receipts require coherent counts and cannot replace a confirmed verdict', async () => {
   const receipt = { state: 'saved' as const, applied: 1, failed: [] };
@@ -506,4 +591,138 @@ test('query-focused chat read returns full relevant messages rather than a clipp
   } finally {
     await db.close();
   }
+});
+
+test('history over its budget keeps the summary and latest exchange, then the newest messages, behind a read_past_chat notice', () => {
+  const wording = new Map([['shortened', 'SHORT {{count}} {{chatId}}'], ['withheld', 'WITHHELD {{count}} {{chatId}}']]);
+  const summary: ConversationMessage = { role: 'system', content: 'Earlier summary.' };
+  const oldest: ConversationMessage = { role: 'user', content: 'one '.repeat(900) };
+  const older: ConversationMessage = { role: 'assistant', content: 'two '.repeat(900) };
+  const recent: ConversationMessage[] = [{ role: 'user', content: 'three '.repeat(100) }, { role: 'assistant', content: 'four '.repeat(100) }];
+  const latest: ConversationMessage = { role: 'user', content: 'latest question' };
+  const history = [summary, oldest, older, ...recent, latest];
+  const kept = [summary, ...recent, latest].reduce((sum, message) => sum + textTokens(message.content), 0);
+
+  const fitted = fitHistory(history, { wording, chatId: 'chat-1', budget: kept + 60 });
+  const notice = { role: 'system', content: 'WITHHELD 2 chat-1' };
+  assert.deepEqual(fitted.sent, [summary, notice, ...recent, latest]);
+  assert.deepEqual(fitted.origins, fitted.sent);
+  assert.equal(fitted.notice, fitted.sent[1]);
+  assert.deepEqual([fitted.withheld, fitted.shortened], [2, 0]);
+
+  // A long message that does not fit whole goes as its opening when that fits; nothing is skipped from the middle.
+  const long: ConversationMessage = { role: 'assistant', content: 'two '.repeat(2000) };
+  const opening = `${long.content.slice(0, 2000)}\n\nSHORT 6,000 chat-1`;
+  const shortened = fitHistory([summary, oldest, long, ...recent, latest],
+    { wording, chatId: 'chat-1', budget: kept + 60 + textTokens(opening) });
+  assert.deepEqual(shortened.sent, [summary, { role: 'system', content: 'WITHHELD 1 chat-1' }, { ...long, content: opening }, ...recent, latest]);
+  assert.deepEqual(shortened.origins.slice(2), [long, ...recent, latest]);
+  assert.deepEqual([shortened.withheld, shortened.shortened], [1, 1]);
+
+  // Pinned messages are sent whatever the budget; without the wording or the chat's id nothing is left out.
+  const pinned = fitHistory(history, { wording, chatId: 'chat-1', budget: kept + textTokens(oldest.content) + 60, pinned: new Set([oldest]) });
+  assert.deepEqual(pinned.sent, [summary, oldest, { role: 'system', content: 'WITHHELD 1 chat-1' }, ...recent, latest]);
+  assert.deepEqual(fitHistory(history, { wording: new Map(), chatId: 'chat-1', budget: kept + 60 }).sent, history);
+  assert.deepEqual(fitHistory(history, { wording, budget: kept + 60 }).sent, history);
+  assert.deepEqual(fitHistory(history, { wording, chatId: 'chat-1', budget: 100_000 }).sent, history);
+});
+
+test('without a budget only older long replies are shortened, and only when the notice can name the chat', () => {
+  const wording = new Map([['shortened', 'SHORT {{count}} {{chatId}}']]);
+  const long: ConversationMessage = { role: 'assistant', content: 'draft '.repeat(1200) };
+  const history: ConversationMessage[] = [long, ...Array.from({ length: 6 }, (_, index): ConversationMessage =>
+    ({ role: index % 2 === 0 ? 'user' : 'assistant', content: `message ${index}` })), long];
+  const fitted = fitHistory(history, { wording, chatId: 'chat-1' });
+  assert.equal(fitted.sent[0]!.content, `${long.content.slice(0, 2000)}\n\nSHORT 5,200 chat-1`);
+  assert.deepEqual(fitted.sent.slice(1), history.slice(1));
+  assert.deepEqual([fitted.withheld, fitted.shortened], [0, 1]);
+  assert.deepEqual(fitHistory(history, { wording }).sent, history);
+});
+
+test('the rolling summary folds by size under context selection, keeping the latest exchange and never only deferred replies', () => {
+  const short = (count: number): { role: string; content: string }[] => Array.from({ length: count }, (_, index) =>
+    ({ role: index % 2 === 0 ? 'user' : 'assistant', content: `m${index}` }));
+  assert.equal(rollupSplit(short(24), false), undefined);
+  assert.equal(rollupSplit(short(25), false), 17);
+  assert.equal(rollupSplit(short(25), true), 17);
+
+  const large = [
+    { role: 'user', content: 'x '.repeat(3000) }, { role: 'assistant', content: 'y '.repeat(3000) },
+    { role: 'user', content: 'small' }, { role: 'assistant', content: 'small reply' },
+    { role: 'user', content: 'latest' }, { role: 'assistant', content: 'z '.repeat(1500) },
+  ];
+  assert.equal(rollupSplit(large, false), undefined);
+  assert.equal(rollupSplit(large, true), 2);
+  // Folding only deferred pending-receipt replies would move the summary's position back.
+  assert.equal(rollupSplit([{ role: 'assistant', content: 'pending '.repeat(3000), deferred: true },
+    { role: 'user', content: 'x '.repeat(3500) }, { role: 'assistant', content: 'y '.repeat(3500) }], true), undefined);
+});
+
+const toolCall = (id: string, name: string, args: Record<string, unknown>): LlmToolCall =>
+  ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+const toolCalls = (...calls: LlmToolCall[]): LlmMessage => ({ role: 'assistant', content: null, tool_calls: calls });
+const toolResult = (id: string): LlmMessage => ({ role: 'tool', tool_call_id: id, content: 'x '.repeat(1000) });
+
+test('earlier tool results over the budget are sent as placeholders: repeated results, then searches, then reads', () => {
+  const size = textTokens('x '.repeat(1000));
+  const messages: LlmMessage[] = [
+    { role: 'system', content: 'system' }, { role: 'user', content: 'question' },
+    toolCalls(toolCall('r1', 'read_knowledge_record', { id: 'a', query: 'q' }), toolCall('s1', 'search_knowledge_base', { query: 'q' })),
+    toolResult('r1'), toolResult('s1'),
+    toolCalls(toolCall('r2', 'read_knowledge_record', { query: 'q', id: 'a' }), toolCall('w1', 'propose_note_edit', { content: 'c' }),
+      toolCall('k1', 'read_knowledge_record', { id: 'b' })),
+    toolResult('r2'), toolResult('w1'), toolResult('k1'),
+    toolCalls(toolCall('n1', 'read_knowledge_record', { id: 'c' })), toolResult('n1'),
+  ];
+  const options = { wording: '{{tool}} {{tokens}}', restorable: new Set(['read_knowledge_record', 'search_knowledge_base']),
+    searches: new Set(['search_knowledge_base']), kept: new Set(['k1']) };
+  const budget = new ToolResultBudget(options);
+  const placeholder = (tool: string, args: Record<string, unknown>): string =>
+    JSON.stringify({ replaced: true, tool, arguments: args, note: `${tool} ${size.toLocaleString('en-GB')}` });
+
+  // r2 repeats r1 with its arguments in another order, so r1 goes first, then the search; the reads then fit.
+  const first = budget.fit(messages, 4 * size + 200);
+  assert.deepEqual(first.replaced, [
+    { callId: 'r1', name: 'read_knowledge_record', tokens: size, reason: 'repeated' },
+    { callId: 's1', name: 'search_knowledge_base', tokens: size, reason: 'search' },
+  ]);
+  assert.deepEqual(first.sent[3], { role: 'tool', tool_call_id: 'r1', content: placeholder('read_knowledge_record', { id: 'a', query: 'q' }) });
+  assert.deepEqual(first.sent[4], { role: 'tool', tool_call_id: 's1', content: placeholder('search_knowledge_base', { query: 'q' }) });
+  assert.equal(first.sent.filter((message, index) => message !== messages[index]).length, 2);
+  assert.equal(messages[3]!.content, 'x '.repeat(1000), 'the turn keeps every result for its own checks');
+  assert.equal(first.before, 6 * size);
+  assert.ok(first.after <= 4 * size + 200);
+
+  // Write receipts, kept calls and results the model has not seen yet stay whatever the budget; placeholders persist.
+  const second = budget.fit(messages, 0);
+  assert.deepEqual(second.replaced.map(item => [item.callId, item.reason]), [['r2', 'read']]);
+  assert.deepEqual(second.sent.slice(3, 5), first.sent.slice(3, 5));
+  assert.deepEqual(second.sent.slice(7), messages.slice(7));
+
+  // A result read again after it was replaced is kept for the rest of the turn, so reads never displace each other.
+  messages.push(toolCalls(toolCall('r3', 'read_knowledge_record', { id: 'a', query: 'q' })), toolResult('r3'),
+    toolCalls(toolCall('t1', 'read_note_tags', {})), { role: 'tool', tool_call_id: 't1', content: '[]' });
+  const third = budget.fit(messages, 0);
+  assert.deepEqual(third.replaced.map(item => item.callId), ['n1']);
+  assert.equal(third.sent[12], messages[12]);
+
+  // Without the placeholder wording nothing is replaced.
+  for (const wording of [undefined, ' ']) assert.equal(new ToolResultBudget({ ...options, wording }).fit(messages, 0).sent, messages);
+});
+
+test('the context manifest counts a replaced tool result as its placeholder from the call that sends it', async () => {
+  const manifest = new ContextManifest();
+  const read = toolCall('r1', 'read_knowledge_record', { id: 'a' });
+  const messages: LlmMessage[] = [{ role: 'user', content: 'question' }, toolCalls(read), toolResult('r1')];
+  manifest.setBaseMessages(1);
+  manifest.snapshotRound(messages, []);
+  manifest.snapshotRound([...messages.slice(0, 2), { role: 'tool', tool_call_id: 'r1', content: 'placeholder' }], []);
+  await manifest.settled();
+  const summary = manifest.summary();
+  const calls = textTokens(JSON.stringify([read]));
+  const [full, small] = [textTokens('x '.repeat(1000)), textTokens('placeholder')];
+  assert.deepEqual(summary.rounds.map(round => round.estimatedTokens), [calls + full, calls + small]);
+  assert.equal(summary.layers.page.tokens, calls + small);
+  assert.deepEqual(summary.items.filter(item => item.detail === 'read_knowledge_record').map(item => [item.source, item.round, item.tokens]),
+    [['replaced-tool-results', 1, full], ['tool-result-placeholders', 2, small]]);
 });

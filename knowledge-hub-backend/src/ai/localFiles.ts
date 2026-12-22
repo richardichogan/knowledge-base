@@ -75,17 +75,17 @@ export function folderFor(filePath: string, folders: LocalFolder[]): LocalFolder
   return null;
 }
 
-export function localFilesPrompt(folders: LocalFolder[]): string {
+/** The local-folder wording: its main text and its "write" section (chat-local-folders guidance). */
+export interface LocalFilesWording { intro: string; write: string }
+
+export function localFilesPrompt(folders: LocalFolder[], wording: LocalFilesWording): string {
   if (folders.length === 0) return '';
   return [
     '## Folders on the user\'s PC (Athena Desktop)',
-    'The user is using Athena Desktop, which has access to these folders on their PC. Their supported files are indexed into the ' +
-      'knowledge base (search_knowledge_base finds them), and read_local_file reads one by its full path.',
+    wording.intro,
     ...folders.map((f) => `- ${f.name}: ${f.path}`),
-    'To create or change a file in these folders, call propose_local_file_write with its full path and the COMPLETE new ' +
-      'contents. The user sees a diff and the file is only written when the user applies it, so never say a file was written or changed ' +
-      'until the user has applied it. Only text files can be written. Read an existing file first so unchanged parts are kept.',
-  ].join('\n');
+    wording.write,
+  ].filter(Boolean).join('\n');
 }
 
 export const LOCAL_FILE_TOOLS: LlmToolDefinition[] = [

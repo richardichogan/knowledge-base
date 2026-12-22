@@ -4,7 +4,6 @@ import type { Pool } from 'pg';
 import { assembleMessages, knowledgeOrchestrationPromptBlocks } from '../src/ai/contextBuilder.js';
 import { chatCoreGuidance } from './fixtures/chatCoreGuidance.js';
 import type { AiContext } from '../src/types/aiContext.js';
-import { CONFLICT_AUTHORITY_PROMPT } from '../src/ai/knowledge/evidenceAuthority.js';
 import { createEdgeLoader, createTargetResolver, executeTraverseRelationships, INFERRED_EDGE_TYPES } from '../src/ai/knowledge/traversalLoader.js';
 import { focusTools, selectKnowledgeRetrievalChoice } from '../src/ai/toolRouting.js';
 import { unreadFoundCandidates, openFoundInstruction, updatePendingRead, continuationInstruction, type PendingRead } from '../src/ai/knowledge/openFound.js';
@@ -28,9 +27,14 @@ function fakeDb(handler: (sql: string, params: unknown[]) => unknown[]): Pool {
   return { query: async (sql: string, params: unknown[]) => ({ rows: handler(sql, params) }) } as unknown as Pool;
 }
 
-test('wiring: conflict/authority prompt is injected only when the flag is on', () => {
-  assert.deepEqual(withFlag(undefined, () => knowledgeOrchestrationPromptBlocks()), []);
-  assert.deepEqual(withFlag('1', () => knowledgeOrchestrationPromptBlocks()), ['---', CONFLICT_AUTHORITY_PROMPT]);
+test('wiring: the evidence rules are injected only when the flag is on and the turn keeps them', () => {
+  const guidance = chatCoreGuidance();
+  assert.deepEqual(withFlag(undefined, () => knowledgeOrchestrationPromptBlocks(guidance)), []);
+  const blocks = withFlag('1', () => knowledgeOrchestrationPromptBlocks(guidance));
+  assert.equal(blocks[0], '---');
+  assert.match(blocks[1]!, /^Evidence rules:/);
+  assert.doesNotMatch(blocks[1]!, /\[family:/);
+  assert.deepEqual(withFlag('1', () => knowledgeOrchestrationPromptBlocks({ ...guidance, 'chat-evidence-rules': '' })), []);
 });
 
 test('wiring: edge loader labels explicit vs inferred and records provenance', async () => {
@@ -115,6 +119,25 @@ test('wiring: meeting-action response guidance reaches the assembled system prom
   assert.match(prompt, /Never invent owners or dates/);
   assert.match(prompt, /Keep inferred follow-ups separate from explicit assignments/);
   assert.match(prompt, /not in a generic opening disclaimer/);
+});
+
+test('wiring: Think navigation reaches the prompt as its own section, never inside the open note body', async () => {
+  const context: AiContext = {
+    staticContext: '', projectContext: '', projectReferences: [], activeProjectName: null,
+    ragItems: [], ragQuery: '', memoryItems: [],
+  };
+  const guidance = chatCoreGuidance();
+  const messages = await assembleMessages(context, [], 'Which folder is this note in?', 'general', {
+    type: 'note', id: 'note-1', title: 'Open note', detail: 'Actual note body',
+    thinkNavigation: { folders: ['Research', 'Research / AI'], notes: [{ id: 'note-2', title: 'Listed only' }] },
+    noteFiling: { noteId: 'note-1', status: 'ready', tags: [{ id: 'tag-ai', path: 'Research / AI' }] },
+  }, '', guidance);
+  const [document = '', navigation = ''] = (messages.at(-1)?.content ?? '').split('## Think navigation');
+  assert.match(document, /Content:\nActual note body\n/);
+  assert.ok(!document.includes('Research / AI') && !document.includes('Listed only'), 'Navigation is not part of the document in view');
+  assert.ok(navigation.includes(guidance['chat-think-navigation']!), 'Navigation wording comes from settings');
+  assert.match(navigation, /"folders":\["Research","Research \/ AI"\]/);
+  assert.match(navigation, /Saved note filing: .*"noteId":"note-1"/);
 });
 
 test('wiring: search previews reserve source budget for reading records and preserve legacy limits', () => {
@@ -452,7 +475,7 @@ test('wiring: a retrieval turn that found nothing says so; evidence rule forbids
   assert.match(none, /did not find any matching record/);
   const some = finalizeKnowledgeAnswer('Find Robert feedback.md', 'Here.', { budget, counts: { found: 1, read: 1 }, retrievalUsed: true, deterministicPath: false });
   assert.equal(some, 'Here.');
-  assert.match(CONFLICT_AUTHORITY_PROMPT, /no tool returned a matching record/);
+  assert.match(chatCoreGuidance()['chat-evidence-rules']!, /no tool returned a matching record/);
 });
 
 test('fix: knowledge questions force retrieval; writes and structured counts do not', () => {

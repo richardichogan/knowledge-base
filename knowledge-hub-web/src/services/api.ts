@@ -315,13 +315,50 @@ export interface HealthTurnMeasurements {
   transportRetries: number; modelErrors: number; toolErrors: number; correctness: 'unreviewed';
   actionReliability?: { measuredTurns: number; capabilityLoads: number; capabilityDenials: number; blockedCapabilities: number;
     receipts: number; warnings: number; contradictions: number; unconfirmedClaims: number };
+  context?: HealthContextSizes;
   evaluated: { deterministic: number; deterministicFailed: number; model: number; human: { up: number; down: number }; unreviewed: number };
   daily: Array<{ day: string; accepted: number; complete: number; failed: number }>; note: string;
+}
+export type HealthContextLayer = 'core' | 'situational' | 'tools' | 'memory' | 'working' | 'history' | 'page';
+export interface HealthContextSizes {
+  measuredTurns: number; overBudgetTurns: number; incompleteTurns: number;
+  whole: { medianTokens: number | null; p95Tokens: number | null };
+  layers: Array<{ layer: HealthContextLayer; budget: number; medianTokens: number | null; p95Tokens: number | null; overBudgetTurns: number }>;
+  documentReviewPageBudget: number;
+  provider: { reportedTurns: number; medianEstimateTokens: number | null; medianPromptTokens: number | null; medianCachedTokens: number | null };
+}
+export interface HealthContextManifest {
+  version: number; complete: boolean; enforced: boolean; documentReview: boolean;
+  budgets: Partial<Record<HealthContextLayer, number>>;
+  layers: Partial<Record<HealthContextLayer, { tokens: number; budget: number; over: boolean }>>;
+  overBudget: HealthContextLayer[]; messageTokens: number; totalTokens: number;
+  items: Array<{ layer: HealthContextLayer | 'message'; source: string; placement: string; round: number; detail?: string;
+    count: number; chars: number; images: number; tokens: number }>;
+  rounds: Array<{ round: number; messages: number; added: number; tools: number; schemaTokens: number; estimatedTokens: number;
+    provider: { promptTokens: number; cachedTokens: number; completionTokens: number; reasoningTokens: number } | null }>;
+}
+export interface HealthGuidanceSectionChoice { entry: string; when: string; kept: boolean; preview: string }
+export interface HealthStandingChoice {
+  id: string; kind: string; section: 'rules' | 'memory' | 'preferences' | 'examples'; scope: string;
+  kept: boolean; reason: string; preview: string; tokens: number;
+}
+/** Selection events of a turn; older turns lack the per-item lists. */
+export type HealthSelectionEvent =
+  | { sequence: number; kind: 'context.selection'; payload: { enabled: boolean; pageUnrelated?: boolean; pageWouldExclude?: boolean; pageExcluded?: boolean;
+      workstreamUnrelated?: boolean; workstreamWouldExclude?: boolean; workstreamExcluded?: boolean;
+      guidanceSections?: { kept: number; dropped: number; sections?: HealthGuidanceSectionChoice[] } } }
+  | { sequence: number; kind: 'context.memory'; payload: { kept: number; withheld: number; budget: number; items?: HealthStandingChoice[] } }
+  | { sequence: number; kind: 'context.tools'; payload: { budget: number; before: number; tokens: number; dropped: string[]; families: string[] | null } };
+export interface HealthTraceContext {
+  manifests: Array<{ sequence: number; manifest: HealthContextManifest }>;
+  check: { criterion: string; verdict: 'pass' | 'fail' | 'uncertain'; reason: string; evidenceSequences: number[] };
+  selection?: HealthSelectionEvent[];
 }
 export interface HealthTrace {
   id: string; session_id: string; environment: string; started_at: string; finished_at: string | null;
   status: string; capture_complete: boolean;
 }
+export interface HealthBlockedAction { trace_id: string; session_id: string; created_at: string; tool: string; reason: string }
 export interface HealthSpan {
   id: string; parent_id: string | null; name: string; kind: string; started_at: string;
   finished_at: string | null; status: string; duration_ms: number | null; attributes: unknown;
@@ -1112,9 +1149,16 @@ export class KnowledgeHubApi {
   async listHealthTraces(params: KnowledgeHealthParams, offset = 0): Promise<ApiResponse<{ items: HealthTrace[]; nextOffset: number | null }>> {
     return (await this.client.get<ApiResponse<{ items: HealthTrace[]; nextOffset: number | null }>>('/api/health/traces', { params: { ...params, offset } })).data;
   }
+  async listHealthBlockedActions(params: KnowledgeHealthParams): Promise<ApiResponse<{ items: HealthBlockedAction[] }>> {
+    return (await this.client.get<ApiResponse<{ items: HealthBlockedAction[] }>>('/api/health/blocked-actions', { params })).data;
+  }
   async getHealthTraceSpans(trace: HealthTrace, offset = 0): Promise<ApiResponse<{ items: HealthSpan[]; nextOffset: number | null }>> {
     return (await this.client.get<ApiResponse<{ items: HealthSpan[]; nextOffset: number | null }>>(
       `/api/health/traces/${encodeURIComponent(trace.id)}/spans`, { params: { sessionId: trace.session_id, offset } })).data;
+  }
+  async getHealthTraceContext(trace: HealthTrace): Promise<ApiResponse<HealthTraceContext>> {
+    return (await this.client.get<ApiResponse<HealthTraceContext>>(`/api/health/traces/${encodeURIComponent(trace.id)}/context`,
+      { params: { sessionId: trace.session_id } })).data;
   }
   async getHealthTraceEvaluations(trace: HealthTrace): Promise<ApiResponse<HealthEvaluation[]>> {
     return (await this.client.get<ApiResponse<HealthEvaluation[]>>(`/api/health/traces/${encodeURIComponent(trace.id)}/evaluations`,

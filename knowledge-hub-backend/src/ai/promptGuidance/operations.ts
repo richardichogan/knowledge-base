@@ -43,4 +43,5 @@ export const OPERATIONS_PROMPTS = [
   { id: 'daily-insights-reading', name: 'Daily briefing reading rules', agent: 'metis', defaultGuidance: '' },
   { id: 'daily-insights-duplicate-review', name: 'Daily briefing duplicate task review', agent: 'metis', defaultGuidance: '' },
   { id: 'trace-evidence-review', name: 'Saved trace evidence review', agent: 'themis', defaultGuidance: '' },
+  { id: 'saved-guidance-framing', name: 'Saved rules, memory, preferences, liked replies and agent lessons: how each is applied', agent: 'athena', defaultGuidance: '' },
 ] as const satisfies readonly PromptGuidanceDefinition[];

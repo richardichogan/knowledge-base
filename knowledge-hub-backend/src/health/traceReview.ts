@@ -8,6 +8,7 @@ import { withAiWorkflow } from '../ai/aiWorkflow.js';
 import { ConflictError, ValidationError } from '../types/errors.js';
 import type { HealthFilters } from './knowledgeHealth.js';
 import { reviewDecisionRouting } from '../ai/decisionRouting.js';
+import { catalogueListsTool } from '../ai/toolCatalog.js';
 import { diagramReceipt, deniesDiagramSave, deniesEditingCapability, unconfirmedDiagramClaim, type DiagramReceipt } from '../ai/diagramActionEvidence.js';
 
 const PAGE_SIZE = 20;
@@ -17,7 +18,7 @@ const EVAL_OUTPUT_TOKENS = 4000;
 const EVAL_TIMEOUT_MS = 120_000;
 const MAX_PAGE_OFFSET = 100_000;
 const MAX_CHECK_REASON_CHARS = 2000;
-export const EVALUATOR_VERSION = 'saved-trace-v2';
+export const EVALUATOR_VERSION = 'saved-trace-v3';
 const VERDICTS = ['pass', 'fail', 'uncertain'] as const;
 const CRITERIA = ['relevance', 'groundedness', 'context_selection', 'action_claims'] as const;
 export function reviewActionEvidence(events: Array<{ sequence: number; kind: string; payload: unknown }>): EvaluationCheck[] {
@@ -42,7 +43,7 @@ export function reviewActionEvidence(events: Array<{ sequence: number; kind: str
       const names = Array.isArray(body.tools) ? body.tools.map(value => record(record(value).function).name) : [];
       const system = Array.isArray(body.messages) ? body.messages.map(record).filter(message => message.role === 'system')
         .map(message => typeof message.content === 'string' ? message.content : '').join('\n') : '';
-      permittedEdit = names.includes('update_diagram') || names.includes('load_tools') && /^update_diagram(?: \[loaded\])?:/m.test(system);
+      permittedEdit = names.includes('update_diagram') || names.includes('load_tools') && catalogueListsTool(system, 'update_diagram');
       catalogSequence = event.sequence;
     }
     if (event.kind === 'tool.result' && typeof payload.name === 'string' && typeof payload.content === 'string') {
@@ -78,6 +79,73 @@ export function reviewActionEvidence(events: Array<{ sequence: number; kind: str
 }
 export interface EvaluationCheck {
   criterion: string; verdict: (typeof VERDICTS)[number]; reason: string; evidenceSequences: number[];
+}
+
+const PAGE_COUNTING_TOLERANCE = 0.01;
+
+/**
+ * Before context selection enforces the budgets (docs/specs/athena-context-management.md), over budget is uncertain. Under it,
+ * the start of the page layer over budget while optional background was still sent is a failure; other overages are content
+ * that is never left out, so they stay uncertain. The fit measures joined text and the manifest each block on its own, so
+ * an overage within the counting tolerance is not a failure.
+ */
+export function reviewContextBudget(events: Array<{ sequence: number; payload: unknown }>): EvaluationCheck {
+  const record = (value: unknown): Record<string, unknown> =>
+    value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : {};
+  const sequences = events.map(event => event.sequence);
+  if (events.length === 0) {
+    return { criterion: 'context_budget', verdict: 'uncertain', evidenceSequences: [],
+      reason: 'No context manifest was recorded, so the size of each part of the request is unknown.' };
+  }
+  const over = new Map<string, { tokens: number; budget: number }>();
+  const unfitted: Array<{ sequence: number; tokens: number; budget: number; optional: number }> = [];
+  let incomplete = false;
+  let enforced = true;
+  let largest = 0;
+  for (const event of events) {
+    const payload = record(event.payload);
+    if (payload.complete !== true) incomplete = true;
+    if (payload.enforced !== true) enforced = false;
+    if (typeof payload.totalTokens === 'number') largest = Math.max(largest, payload.totalTokens);
+    for (const [layer, value] of Object.entries(record(payload.layers))) {
+      const size = record(value);
+      if (size.over !== true || typeof size.tokens !== 'number' || typeof size.budget !== 'number') continue;
+      if ((over.get(layer)?.tokens ?? -1) < size.tokens) over.set(layer, { tokens: size.tokens, budget: size.budget });
+    }
+    const pageBudget = record(payload.budgets).page;
+    if (payload.enforced !== true || typeof pageBudget !== 'number' || !Array.isArray(payload.items)) continue;
+    let start = 0;
+    let optional = 0;
+    for (const value of payload.items) {
+      const item = record(value);
+      if (item.layer !== 'page' || item.placement === 'turn' || typeof item.tokens !== 'number') continue;
+      start += item.tokens;
+      if (item.source === 'background-retrieval' || item.source === 'recalled') optional += item.tokens;
+    }
+    if (start > pageBudget * (1 + PAGE_COUNTING_TOLERANCE) && optional > 0) {
+      unfitted.push({ sequence: event.sequence, tokens: start, budget: pageBudget, optional });
+    }
+  }
+  const tokens = (value: number): string => value.toLocaleString('en-GB');
+  const largestRequest = `Largest request: ${tokens(largest)} tokens (o200k estimate).`;
+  if (unfitted.length > 0) {
+    const worst = unfitted.reduce((a, b) => (b.tokens > a.tokens ? b : a));
+    return { criterion: 'context_budget', verdict: 'fail', evidenceSequences: unfitted.map(item => item.sequence),
+      reason: `The page blocks sent at the start of the turn came to ${tokens(worst.tokens)} of ${tokens(worst.budget)} tokens while ${tokens(worst.optional)} tokens of optional background retrieval or recalled chats were still sent; context selection should have left them out. ${largestRequest}` };
+  }
+  if (over.size > 0) {
+    const sizes = [...over].map(([layer, size]) => `${layer} ${tokens(size.tokens)} of ${tokens(size.budget)} tokens`).join('; ');
+    return { criterion: 'context_budget', verdict: 'uncertain', evidenceSequences: sequences,
+      reason: `Over budget: ${sizes}. ${largestRequest} ${enforced
+        ? 'Optional context was left out to fit the budgets; what remains over is content that is never left out.'
+        : 'Budgets are reported, not yet enforced.'}` };
+  }
+  if (incomplete) {
+    return { criterion: 'context_budget', verdict: 'uncertain', evidenceSequences: sequences,
+      reason: `Every counted layer was within budget, but part of the request could not be counted or labelled. ${largestRequest}` };
+  }
+  return { criterion: 'context_budget', verdict: 'pass', evidenceSequences: sequences,
+    reason: `Every context layer was within its budget. ${largestRequest} This measures size only, not whether the right content was sent.` };
 }
 export interface TraceEvaluation {
   id: string; method: 'deterministic' | 'model'; version: string; model: string | null;
@@ -116,6 +184,20 @@ export async function listHealthTraces(db: Pool, filters: HealthFilters, offset?
   return { items: rows.slice(0, PAGE_SIZE), nextOffset: rows.length > PAGE_SIZE ? from + PAGE_SIZE : null };
 }
 
+export interface BlockedAction { trace_id: string; session_id: string; created_at: string; tool: string; reason: string }
+
+/** Tool calls that came back as errors in retained chat traces, newest first, so refusals and failures are visible rather than silent. */
+export async function listBlockedActions(db: Pool, filters: HealthFilters): Promise<{ items: BlockedAction[] }> {
+  const { rows } = await db.query<BlockedAction>(`SELECT e.trace_id, t.session_id, e.created_at, e.payload->>'name' AS tool,
+      LEFT(COALESCE(e.payload->>'content', ''), 400) AS reason
+    FROM ai_turn_trace_events e JOIN ai_turn_traces t ON t.id=e.trace_id
+    WHERE e.kind='tool.result' AND t.expires_at>NOW() AND t.session_id IS NOT NULL AND t.environment=$1
+      AND e.created_at >= ($2::date::timestamp AT TIME ZONE 'UTC') AND e.created_at < (($3::date + INTERVAL '1 day') AT TIME ZONE 'UTC')
+      AND e.payload->>'content' LIKE '{"error"%'
+    ORDER BY e.created_at DESC LIMIT 50`, [filters.environment, filters.from, filters.to]);
+  return { items: rows };
+}
+
 export async function readTraceSpans(db: Pool, sessionId: unknown, traceId: unknown, offset?: unknown): Promise<{
   items: Array<{ id: string; parent_id: string | null; name: string; kind: string; started_at: string; finished_at: string | null; status: string; duration_ms: number | null; attributes: unknown }>;
   nextOffset: number | null;
@@ -137,6 +219,25 @@ export async function listTraceEvaluations(db: Pool, sessionId: unknown, traceId
     checks: row.report.checks.map(check => ({ ...check, reason: String(redactTrace(check.reason)) })),
     note: String(redactTrace(row.report.note)),
   } : null }));
+}
+
+/** The context manifests saved on a turn, its selection decisions, and the size check computed from the same events. */
+export async function readTraceContext(db: Pool, sessionId: unknown, traceId: unknown): Promise<{
+  manifests: Array<{ sequence: number; manifest: unknown }>; check: EvaluationCheck;
+  selection: Array<{ sequence: number; kind: string; payload: unknown }>;
+}> {
+  await readTurnTrace(db, sessionId, traceId);
+  // A trace holds one manifest per conversation pass (a retry adds another), so this is a handful of rows.
+  const { rows } = await db.query<{ sequence: number; payload: unknown }>(
+    "SELECT sequence,payload FROM ai_turn_trace_events WHERE trace_id=$1 AND kind='context.manifest' ORDER BY sequence LIMIT 20", [traceId]);
+  // What selection kept and left out for each pass: guidance sections, page/workstream, saved records and tools.
+  const selection = await db.query<{ sequence: number; kind: string; payload: unknown }>(
+    `SELECT sequence,kind,payload FROM ai_turn_trace_events WHERE trace_id=$1
+      AND kind IN ('context.selection','context.memory','context.tools') ORDER BY sequence LIMIT 60`, [traceId]);
+  return {
+    manifests: rows.map(row => ({ sequence: row.sequence, manifest: redactTrace(row.payload) })), check: reviewContextBudget(rows),
+    selection: selection.rows.map(row => ({ sequence: row.sequence, kind: row.kind, payload: redactTrace(row.payload) })),
+  };
 }
 
 function validateModelChecks(value: unknown, sequences: Set<number>): EvaluationCheck[] {
@@ -208,6 +309,9 @@ export async function evaluateSavedTrace(
         reason: citation ? 'Recorded citation-validator signals only. Repairs alone are uncertain, not proof the final answer is wrong; zero flags do not prove factual correctness or sufficient evidence.'
           : 'No linked citation-validator audit was recorded. Missing audit is unknown, not a pass.',
         evidenceSequences: evidence('reply.saved') });
+      const manifests = await db.query<{ sequence: number; payload: unknown }>(
+        "SELECT sequence,payload FROM ai_turn_trace_events WHERE trace_id=$1 AND kind='context.manifest' ORDER BY sequence", [traceId]);
+      checks.push(reviewContextBudget(manifests.rows));
       if (Number(size[0]?.chars) <= MAX_EVAL_CHARS && Number(size[0]?.events) <= MAX_EVAL_EVENTS) {
         const captured = await db.query<{ sequence: number; kind: string; payload: unknown }>(
           `SELECT sequence,kind,payload FROM ai_turn_trace_events

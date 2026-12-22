@@ -210,14 +210,14 @@ export const NotesPage: React.FC = () => {
     if (mode !== 'notes') { setThinkNavigation(null); return; }
     const listedDefinitions = definitionsVisible ? definitions : NO_NOTES;
     const listed = [...notes, ...listedDefinitions];
-    const folders = (taxonomy.data ?? []).flatMap(parent => [parent, ...(parent.children ?? [])]);
+    const tree = taxonomy.data ?? [];
+    const folders = tree.flatMap(parent => [parent, ...(parent.children ?? [])]);
     const error = listError ?? definitionsQuery.error;
     setThinkNavigation({
-      selectedTag: selectedTagId ? { id: selectedTagId, path: selectedTagPath, filterTagIds: filterTagIds?.split(',') ?? [] } : null,
+      selectedTag: selectedTagId ? { id: selectedTagId, path: selectedTagPath } : null,
       selectedContentType: selectedContentType ? { id: selectedContentType,
         label: CONTENT_TYPE_OPTIONS.find(option => option.id === selectedContentType)?.label ?? selectedContentType } : null,
-      folders: folders.slice(0, 100).map(tag => ({ id: tag.id, name: tag.name, parentId: tag.parentId ?? null })),
-      totalFolders: folders.length, foldersHasMore: folders.length > 100,
+      folders: folders.map(tag => tagFolderPath(tag, tree)),
       listCollapsed, filtersCollapsed,
       folderStatus: taxonomy.isError ? 'error' : taxonomy.isPending ? 'loading' : 'ready',
       ...(taxonomy.error ? { folderError: describeApiError(taxonomy.error) } : {}),
@@ -228,7 +228,7 @@ export const NotesPage: React.FC = () => {
       listStatus: error ? 'error' : isLoading || definitionsQuery.isPending ? 'loading' : 'ready',
       ...(error ? { listError: describeApiError(error) } : {}),
     });
-  }, [mode, selectedTagId, selectedTagPath, filterTagIds, selectedContentType, definitionsVisible,
+  }, [mode, selectedTagId, selectedTagPath, selectedContentType, definitionsVisible,
     taxonomy.data, taxonomy.isError, taxonomy.isPending, taxonomy.error,
     listQuery, notes, definitions, noteTotal, definitionsQuery.data, definitionsQuery.hasNextPage, definitionsQuery.isPending,
     definitionsQuery.error, hasNextPage, isLoading, listError, listCollapsed, filtersCollapsed, setThinkNavigation]);

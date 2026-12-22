@@ -7,7 +7,7 @@ import { getKnowledgeHealth, parseHealthQuery, type KnowledgeHealth } from '../h
 import type { ApiSuccess } from '../types/apiResponse.js';
 import { getSemanticStatus, type SemanticStatus } from '../services/semantic/status.js';
 import { readMonitoringConfig } from '../services/semantic/monitoring.js';
-import { evaluateSavedTrace, listHealthTraces, listTraceEvaluations, readTraceSpans } from '../health/traceReview.js';
+import { evaluateSavedTrace, listBlockedActions, listHealthTraces, listTraceEvaluations, readTraceContext, readTraceSpans } from '../health/traceReview.js';
 import { ValidationError } from '../types/errors.js';
 
 export const knowledgeHealthRouter = Router();
@@ -27,8 +27,19 @@ knowledgeHealthRouter.get('/traces', (req, res, next): void => {
   }), req.query['offset']));
 });
 
+knowledgeHealthRouter.get('/blocked-actions', (req, res, next): void => {
+  diagnosticResponse(res, next, () => listBlockedActions(getDb(), parseHealthQuery({
+    from: queryText(req.query['from']), to: queryText(req.query['to']), environment: queryText(req.query['environment']),
+    feature: queryText(req.query['feature']), persona: queryText(req.query['persona']), deployment: queryText(req.query['deployment']),
+  })));
+});
+
 knowledgeHealthRouter.get('/traces/:traceId/spans', (req, res, next): void => {
   diagnosticResponse(res, next, () => readTraceSpans(getDb(), req.query['sessionId'], req.params['traceId'], req.query['offset']));
+});
+
+knowledgeHealthRouter.get('/traces/:traceId/context', (req, res, next): void => {
+  diagnosticResponse(res, next, () => readTraceContext(getDb(), req.query['sessionId'], req.params['traceId']));
 });
 
 knowledgeHealthRouter.get('/traces/:traceId/evaluations', (req, res, next): void => {

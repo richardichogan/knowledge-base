@@ -4,7 +4,7 @@ import { PGlite } from '@electric-sql/pglite';
 import type { Pool } from 'pg';
 import { FoundryClient } from '../src/ai/foundryClient.js';
 import { mockFoundry } from './fixtures/mockFoundry.js';
-import { addDecision, buildDecisionsBlock, deleteDecision, listDecisions, updateDecision, updateDecisionsFromExchange } from '../src/ai/chatDecisions.js';
+import { addDecision, deleteDecision, listDecisions, listDecisionsState, updateDecision, updateDecisionsFromExchange } from '../src/ai/chatDecisions.js';
 import { decideAction, openChatDecisionsSql } from '../src/goals/decide.js';
 
 const first = '00000000-0000-4000-8000-000000000001';
@@ -68,7 +68,7 @@ test('panel removal retains dismissal history in both the panel and Today, inclu
     await deleteDecision(pool, decision.id);
     assert.deepEqual(await listDecisions(pool, first), []);
     assert.deepEqual((await db.query(openChatDecisionsSql)).rows, []);
-    assert.match(await buildDecisionsBlock(pool, first), /Dismissed.*\n\["Which vendor\?"\]/);
+    assert.deepEqual((await listDecisionsState(pool, first)).dismissed, ['Which vendor?']);
     await assert.rejects(updateDecision(pool, decision.id, { status: 'open', text: 'Which supplier?' }), /removed/);
     t.mock.method(FoundryClient.prototype, 'chat', async () =>
       JSON.stringify({ ops: [{ op: 'add', status: 'open', text: 'Which vendor?' }] }));
@@ -103,7 +103,7 @@ test('an explicitly dropped automatic log entry retains its dismissal instead of
     assert.equal(await updateDecisionsFromExchange(pool, first, 'Drop that question', 'Dropped'), true);
     const retained = await db.query<{ status: string }>('SELECT status FROM chat_decisions WHERE id=$1', [decision.id]);
     assert.equal(retained.rows[0]?.status, 'dropped');
-    assert.match(await buildDecisionsBlock(pool, first), /Which vendor/);
+    assert.ok((await listDecisionsState(pool, first)).dismissed.includes('Which vendor?'));
   } finally { await db.close(); }
 });
 

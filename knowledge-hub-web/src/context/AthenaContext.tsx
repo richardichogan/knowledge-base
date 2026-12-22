@@ -53,14 +53,17 @@ export interface AthenaPageContext {
   images?: string;
   /** Mind map: the selected idea (Athena's map outline marks it). */
   selectedId?: string;
+  /** Think's filters, tag folders and listed notes beside the open item; sent apart from `detail`, never inside it. */
+  thinkNavigation?: ThinkNavigationContext;
+  /** The open note's saved tag filing, when Think has loaded it for that note. */
+  noteFiling?: NoteFilingContext;
 }
 
 export interface ThinkNavigationContext {
-  selectedTag: { id: string; path: string; filterTagIds: string[] } | null;
+  selectedTag: { id: string; path: string } | null;
   selectedContentType: { id: string; label: string } | null;
-  folders: Array<{ id: string; name: string; parentId: string | null }>;
-  totalFolders: number;
-  foldersHasMore: boolean;
+  /** Every tag folder by path ("Parent / Child"); ids come from read_note_tags when needed. */
+  folders: string[];
   listCollapsed: boolean;
   filtersCollapsed: boolean;
   folderStatus: 'loading' | 'error' | 'ready';
@@ -86,13 +89,7 @@ export function withThinkContext(page: AthenaPageContext | null, navigation: Thi
   filing: NoteFilingContext | null): AthenaPageContext | null {
   if (!navigation) return page;
   const active = page ?? { type: 'notes', title: 'Think' };
-  const detail = [
-    'Think navigation: the Filters section combines a content-type filter and tag folders; both apply to the list together. Tag folders are filters over existing tags, not physical folders. Parent folders include child tags. selectedContentType restricts the list to one content type. Listed notes are summaries, not evidence that their bodies were read. Read saved records before making content-specific claims. Use read_note_tags for current filing and paginated folder retrieval, and set_note_tags for requested filing changes. Documents attached to the open note are listed in the system context; read one with read_knowledge_record (kind content-item) only when relevant, and use attach_document_to_note / detach_document_from_note when asked (detaching never deletes the document).',
-    JSON.stringify(navigation),
-    filing?.noteId === active.id ? `Saved note filing: ${JSON.stringify(filing)}` : undefined,
-    active.detail,
-  ].filter(Boolean).join('\n\n');
-  return { ...active, detail };
+  return { ...active, thinkNavigation: navigation, ...(filing && filing.noteId === active.id ? { noteFiling: filing } : {}) };
 }
 
 interface AthenaContextValue {

@@ -5,6 +5,7 @@ import { FoundryClient } from '../src/ai/foundryClient.js';
 import { mockFoundry } from './fixtures/mockFoundry.js';
 import { runWeeklyMemoryReview } from '../src/ai/memorySuggestions.js';
 import { buildStandingInstructionsBlock } from '../src/ai/athenaMemory.js';
+import { chatCoreGuidanceRows } from './fixtures/chatCoreGuidance.js';
 import { PGlite } from '@electric-sql/pglite';
 import { readFile } from 'node:fs/promises';
 
@@ -15,8 +16,10 @@ const guidanceSeeds = new Map([...(await readFile(new URL('../src/db/migrations/
 test('saved preferences govern relevant work, while liked long replies are optional rather than a conversational template', async () => {
   const db = new Pool();
   const queries: string[] = [];
-  const query = mock.method(db, 'query', async (sql: string) => {
+  const query = mock.method(db, 'query', async (sql: string, values?: unknown[]) => {
     queries.push(sql);
+    const framing = chatCoreGuidanceRows(sql, values);
+    if (framing) return framing;
     return { rows: sql.includes("kind = 'instruction'")
       ? [{ id: 'instruction', content: 'Use a fenced block for a requested coding prompt.', scope_type: 'output', scope_value: 'GHCP prompt' }]
       : sql.includes("kind = 'example'") ? [{ id: 'example', content: 'An old lengthy deliverable.', scope_type: 'persona', scope_value: 'general' }] : [] };
@@ -56,6 +59,48 @@ test('an unrelated workstream withholds only its saved facts, not user rules or 
     const retained = await buildStandingInstructionsBlock(pool, { projectId: 'project-a', includeExamples: false });
     assert.match(retained, /Project background fact/);
   } finally { await db.close(); }
+});
+
+test('memory selection keeps rules and scoped preferences, fills the budget by relevance and names what it left out', async () => {
+  const db = new Pool();
+  const applied: string[][] = [];
+  const query = mock.method(db, 'query', async (sql: string, values?: unknown[]) => {
+    const framing = chatCoreGuidanceRows(sql, values);
+    if (framing) return framing;
+    if (sql.includes('last_applied_at = NOW()')) applied.push(values?.[0] as string[]);
+    if (sql.includes("kind = 'instruction'")) return { rows: [
+      { id: 'podcast', kind: 'instruction', content: 'Podcast show notes list every guest before the topics. '.repeat(30), scope_type: 'global', scope_value: null },
+      { id: 'blog', kind: 'instruction', content: 'Blog posts use British English and short paragraphs. '.repeat(30), scope_type: 'global', scope_value: null },
+      { id: 'persona', kind: 'instruction', content: 'Keep replies playful.', scope_type: 'persona', scope_value: 'general' },
+    ] };
+    if (sql.includes("kind = 'example'")) return { rows: [{ id: 'liked', kind: 'example', content: 'A liked reply. '.repeat(400), scope_type: 'persona', scope_value: 'general' }] };
+    if (sql.includes("kind IN ('memory', 'rule')")) return { rows: [{ id: 'rule', kind: 'rule', content: 'Never publish without approval.', scope_type: 'global', scope_value: null }] };
+    return { rows: [] };
+  });
+  try {
+    let counts: { kept: number; withheld: number; items: Array<{ id: string; kept: boolean; reason: string }> } | undefined;
+    const selected = await buildStandingInstructionsBlock(db, { persona: 'general', includeExamples: true,
+      selection: { budget: 600, query: 'Draft the blog post about Fabric', onSelected: c => { counts = c; } } });
+    assert.match(selected, /Never publish without approval/);
+    assert.match(selected, /Keep replies playful/);
+    assert.match(selected, /British English/);
+    assert.doesNotMatch(selected, /Podcast show notes|A liked reply/);
+    assert.match(selected, /2 other saved items[\s\S]*list_memories/);
+    assert.equal(counts?.kept, 3);
+    assert.equal(counts?.withheld, 2);
+    assert.deepEqual(counts?.items.map(({ id, kept, reason }) => ({ id, kept, reason })), [
+      { id: 'rule', kept: true, reason: 'always: rule' },
+      { id: 'persona', kept: true, reason: 'always: persona scope' },
+      { id: 'blog', kept: true, reason: 'relevance rank 1' },
+      { id: 'podcast', kept: false, reason: 'over budget (relevance rank 2)' },
+      { id: 'liked', kept: false, reason: 'over budget (liked reply 1)' },
+    ], 'each record is listed with why it was sent or withheld');
+    assert.deepEqual(applied.at(-1)?.slice().sort(), ['blog', 'persona', 'rule']);
+
+    const everything = await buildStandingInstructionsBlock(db, { persona: 'general', includeExamples: true });
+    assert.match(everything, /Podcast show notes[\s\S]*British English[\s\S]*A liked reply/);
+    assert.doesNotMatch(everything, /other saved items/);
+  } finally { query.mock.restore(); await db.end(); }
 });
 
 test('the profile migration replaces only the exact active legacy delivery preference and is idempotent', async () => {

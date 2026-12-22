@@ -47,6 +47,8 @@ export const WORK_PROMPTS = [
   { id: 'chat-research-draft-readiness', name: 'Research-based draft readiness', agent: 'momus', defaultGuidance: '' },
   { id: 'document-compiler-source-condensing', name: 'Compiled document source condensing', agent: 'iris', defaultGuidance: '' },
   { id: 'document-compiler-section-check', name: 'Compiled document section check', agent: 'iris', defaultGuidance: '' },
+  { id: 'document-reader-checkpoint', name: 'Document reader checkpoints', agent: 'iris', defaultGuidance: '' },
+  { id: 'document-reader-digest', name: 'Document reader digest', agent: 'iris', defaultGuidance: '' },
   { id: 'task-import-podcast-extraction', name: 'Podcast task extraction', agent: 'athena', defaultGuidance: '' },
   { id: 'task-import-meeting-extraction', name: 'Meeting task extraction', agent: 'athena', defaultGuidance: '' },
   { id: 'task-import-general-extraction', name: 'Task extraction from text', agent: 'athena', defaultGuidance: '' },

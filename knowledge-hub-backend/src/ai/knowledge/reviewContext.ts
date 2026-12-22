@@ -20,7 +20,7 @@ export function reviewContextTokens(deployment: string): number {
 }
 
 /** Allowance for one attached image; the model bills an image by its tiles, never by the size of its encoded data. */
-const IMAGE_TOKENS = 3_000;
+export const IMAGE_TOKENS = 3_000;
 const INLINE_DATA = /^data:[\w.+-]+\/[\w.+-]+;base64,/;
 
 /** The request as the model counts it: text is tokenised, and each attached image is a fixed allowance. */

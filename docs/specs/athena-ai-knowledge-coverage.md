@@ -543,7 +543,10 @@ Change them only with recorded fixture/benchmark evidence and owner agreement.
 The 48,000-character source budget is an additional hard ceiling, not a target.
 Preserve existing smaller source-bound contexts. Count the serialised source text
 actually sent on each model request; track cumulative provider tokens separately
-because conversation history is resent across rounds.
+because conversation history is resent across rounds. Chat context layers are
+also fitted to the token budgets in `docs/specs/athena-context-management.md`; a
+whole read that does not fit the remaining context returns a cited digest,
+recorded as `digest`, never a silently truncated original.
 
 For budget exhaustion, return supported partial results with clear scope. For
 an exact named item that was not read, do not manufacture an answer from its title.

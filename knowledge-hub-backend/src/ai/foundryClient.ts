@@ -17,6 +17,7 @@ import { beginAssignmentModelCall, type AssignmentModelCall } from '../agents/wo
 import { recordTurnTrace, traceModelCall, withTurnSpan } from './turnTrace.js';
 import { agentLessonsBlock } from './agentContext.js';
 import { currentAgent } from './aiLedger.js';
+import { currentContextManifest } from './contextManifest.js';
 
 const DEFAULT_CHAT_TEMPERATURE = 0.7;
 /** Athena chat's tool rounds think before answering; without an explicit effort these models barely reason. */
@@ -355,9 +356,10 @@ export class FoundryClient {
     timeoutMs?: number,
     signal?: AbortSignal,
     route?: ModelRoute,
-  ): Promise<{ content: string | null; toolCalls: LlmToolCall[]; finishReason: string | undefined }> {
+  ): Promise<{ content: string | null; toolCalls: LlmToolCall[]; finishReason: string | undefined; usage?: TokenUsage | undefined }> {
     const data = await this.request(model, messages, tools, maxTokens, toolChoice, timeoutMs, undefined, signal, route);
     const message = data.choices[0]?.message;
+    const usage = tokenUsageFrom(data.usage);
 
     if (!message) {
       throw new AiError('Empty response from AI model');
@@ -367,9 +369,9 @@ export class FoundryClient {
     const finishReason = data.choices[0]?.finish_reason;
     if (!completeToolBatch(toolCalls) || toolCalls.length && finishReason !== 'tool_calls') {
       await recordTurnTrace('model.partial', { feature: this.feature, toolCalls, incomplete: true });
-      return { content: null, toolCalls: [], finishReason: finishReason === 'length' ? 'length' : 'error' };
+      return { content: null, toolCalls: [], finishReason: finishReason === 'length' ? 'length' : 'error', usage };
     }
-    return { content: message.content ?? null, toolCalls, finishReason };
+    return { content: message.content ?? null, toolCalls, finishReason, usage };
   }
 
   /**
@@ -390,7 +392,7 @@ export class FoundryClient {
     route?: ModelRoute,
     /** Responses API only: built-in tools (e.g. code_interpreter) and progress lines for them. */
     extras: { builtInTools?: Array<Record<string, unknown>>; onActivity?: (line: string) => void } = {},
-  ): Promise<{ content: string | null; toolCalls: LlmToolCall[]; finishReason: string | undefined }> {
+  ): Promise<{ content: string | null; toolCalls: LlmToolCall[]; finishReason: string | undefined; usage?: TokenUsage | undefined }> {
     const startedAt = Date.now();
     signal = attemptSignal(signal);
     const deployment = route?.deployment ?? this.getDeployment(model);
@@ -398,7 +400,7 @@ export class FoundryClient {
     try {
       const { usage, ...result } = await this.streamRound(model, messages, tools, maxTokens, toolChoice, timeoutMs, onDelta, signal, route, extras);
       this.logCall(model, deployment, api, startedAt, usage);
-      return result;
+      return { ...result, usage };
     } catch (err) {
       this.logCall(model, deployment, api, startedAt, undefined, err);
       throw err;
@@ -781,6 +783,7 @@ function streamError(model: AiModel, err: unknown, timeoutMs: number, signal: Ab
 /** Adds the agent's approved lessons after its leading system instructions. */
 async function withAgentLessons<T extends ConversationMessage[] | LlmMessage[]>(feature: string, messages: T): Promise<T> {
   const block = await agentLessonsBlock(currentAgent(feature));
+  currentContextManifest()?.recordLessons(feature, block);
   if (block === '') return messages;
   const list = messages as Array<{ role: string }>;
   let at = 0;

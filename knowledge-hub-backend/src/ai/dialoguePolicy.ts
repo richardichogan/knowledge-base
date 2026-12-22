@@ -1,5 +1,6 @@
 import type { ChatPageContext, ConversationMessage } from '../types/aiContext.js';
 import { AiError } from '../types/errors.js';
+import { selectChatGuidance } from './guidanceConditions.js';
 import type { DialoguePromptId } from './promptGuidance/dialogue.js';
 
 export type DialogueTurnMode = 'explore' | 'follow-up' | 'deliver' | 'correction' | 'unspecified';
@@ -542,8 +543,10 @@ export function isDialogueOnlyTurn(history: ConversationMessage[], message: stri
 
 export function buildDialogueTurnPrompt(
   _history: ConversationMessage[], _userMessage: string, modeOverride?: DialogueTurnMode, persona?: string,
-  guidance: Readonly<Record<string, string | undefined>> = {},
+  raw: Readonly<Record<string, string | undefined>> = {},
 ): string {
+  // Guidance the caller has not selected for the turn keeps every conditioned section; its headers are removed.
+  const guidance = selectChatGuidance(raw);
   const required = (id: DialoguePromptId): string => {
     const text = guidance[id]?.trim();
     if (!text) throw new AiError(`Required dialogue guidance "${id}" is unavailable. No reply was generated.`);

@@ -258,13 +258,17 @@ export function listBackgroundJobs(sessionId: string): Array<{ id: string; messa
     .map(job => ({ id: job.id, message: job.message, startedAt: job.startedAt, activity: job.activity }));
 }
 
-/** Background tasks for a chat, for Athena's own context. */
-export function describeBackgroundJobs(sessionId: string, exceptId?: string): string {
-  const running = listBackgroundJobs(sessionId).filter(job => job.id !== exceptId);
-  if (running.length === 0) return '';
-  return JSON.stringify({ runningBackgroundTasks: running.map(job => ({
-    ...job, message: job.message.slice(0, TASK_CONTEXT_CHARS),
-  })) });
+export type RunningTask = ReturnType<typeof listBackgroundJobs>[number];
+
+/** Background tasks for a chat, for Athena's own context, with each request shortened. */
+export function runningBackgroundJobs(sessionId: string, exceptId?: string): RunningTask[] {
+  return listBackgroundJobs(sessionId).filter(job => job.id !== exceptId)
+    .map(job => ({ ...job, message: job.message.slice(0, TASK_CONTEXT_CHARS) }));
+}
+
+/** Whether the chat has a background task running other than `exceptId`. */
+export function hasRunningBackgroundJobs(sessionId: string, exceptId?: string): boolean {
+  return runningBackgroundJobs(sessionId, exceptId).length > 0;
 }
 
 /** Stops a running job (the Stop button). */

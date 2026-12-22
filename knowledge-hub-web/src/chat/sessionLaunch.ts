@@ -19,7 +19,8 @@ export function turnPageContext(page: AthenaPageContext | undefined, options: {
   dismissed: boolean; first: boolean; linkedPanel: boolean; lastKey: string | null;
 }): { pageContext: AthenaPageContext; key: string } | undefined {
   if (!page || options.dismissed) return undefined;
-  const key = `${page.type}:${page.id ?? ''}:${page.title}:${page.detail ?? ''}:${page.images ?? ''}`;
+  const key = `${page.type}:${page.id ?? ''}:${page.title}:${page.detail ?? ''}:${page.images ?? ''}:`
+    + `${JSON.stringify(page.thinkNavigation ?? null)}:${JSON.stringify(page.noteFiling ?? null)}`;
   if (options.first || options.lastKey !== key || options.linkedPanel || page.type === 'daily reflection'
       || page.type === 'company' || page.type === 'person' || page.watchlistDraft !== undefined) {
     return { pageContext: page, key };

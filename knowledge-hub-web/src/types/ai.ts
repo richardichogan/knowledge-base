@@ -181,6 +181,8 @@ export interface ContextUsedApi {
     systemChars: number;
     historyChars: number;
     turnChars: number;
+    /** The working-state message sent separately before the user's message; 0 when it is part of the system message. */
+    workingChars?: number;
     toolSchemaChars: number;
     outputsIndexChars: number;
   };

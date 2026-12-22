@@ -1,9 +1,9 @@
 import type { PromptGuidanceDefinition } from './types.js';
 
 /**
- * Athena chat's editable voice, persona and task direction. Only natural-language direction lives in guidance;
- * tool use, retrieval, safety and approval rules, required note sections and output formats stay in code and are
- * appended after it, so an empty or deleted entry simply drops that direction.
+ * Athena chat's editable wording: voice, persona and task direction, and the rules and framing sent with each turn.
+ * Code keeps only headings and mechanics (tool schemas, output contracts, conditions and control flow), so an empty or
+ * deleted entry simply drops that wording.
  */
 export const CHAT_PROMPTS = [
   { id: 'chat-athena-voice', name: 'Athena chat: conversational voice', agent: 'athena', defaultGuidance: '' },
@@ -23,6 +23,7 @@ export const CHAT_PROMPTS = [
   { id: 'chat-writing-destination', name: 'Athena chat: writing destination', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-repair-writing', name: 'Athena chat: correcting a rejected save or reply', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-execution-repair', name: 'Athena chat: completing an agreed action', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-act-on-request', name: 'Athena chat: acting on every request, owner edits and voice', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-note-edit-opinion', name: 'Athena chat: giving a requested view after editing the note', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-draft-research', name: 'Athena chat: research for a requested draft', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-draft-tool', name: 'Athena chat: public draft tool and source references', agent: 'athena', defaultGuidance: '' },
@@ -54,6 +55,15 @@ export const CHAT_PROMPTS = [
   { id: 'chat-evidence-calibration', name: 'Athena chat: calibrating claims to evidence', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-unseen-references', name: 'Athena chat: references to unseen material', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-podcast-outside-prep', name: 'Athena chat: podcast planning outside Podcast Prep', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-podcast-episode', name: 'Athena chat: working on a Podcast episode', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-unread-item-repair', name: 'Athena chat: discussing an unread page item', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-capability-catalogue', name: 'Athena chat: choosing and loading capabilities', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-tool-rules', name: 'Athena chat: general tool rules and source links', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-tool-usage', name: 'Athena chat: tool usage rules', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-corrections', name: 'Athena chat: precedence, corrections and the latest request', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-discover-sources', name: 'Athena chat: Discover and its sources', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-runtime-capabilities', name: 'Athena chat: this turn’s capability status', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-capability-denial-repair', name: 'Athena chat: correcting a wrongly refused capability', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-response-register', name: 'Athena chat: response register', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-response-interpretation', name: 'Athena chat: interpreting the request', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-source-weighing', name: 'Athena chat: weighing sources and surfacing connections', agent: 'athena', defaultGuidance: '' },
@@ -70,12 +80,54 @@ export const CHAT_PROMPTS = [
   { id: 'chat-workstream-development', name: 'Athena chat: developing workstream ideas', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-workstream-catalog', name: 'Athena chat: workstream catalogue', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-page-beyond-document', name: 'Athena chat: looking beyond the open document', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-think-navigation', name: 'Athena chat: Think list, filters and tag folders', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-working-state', name: 'Athena chat: working state', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-spoken-reply', name: 'Athena chat: spoken replies', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-note-summary-role', name: 'Note summary: role', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-session-title', name: 'Chat session title', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-session-summary-role', name: 'Chat session summary: role', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-rolling-summary', name: 'Chat rolling summary', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-history-summary', name: 'Athena chat: earlier conversation summary', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-tool-result-placeholder', name: 'Athena chat: earlier tool results left out', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-page-budget', name: 'Athena chat: background matches left out', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-export-role', name: 'Export to Think: role', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-runtime-identity', name: 'Athena chat: identity and capabilities as runtime context', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-outstanding-work', name: 'Athena chat: outstanding work', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-persona-boundaries', name: 'Athena chat: what a persona can change', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-sarcasm-consent', name: 'Athena chat: sarcasm is never consent', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-colleague-exactness', name: 'Athena chat: where a colleague register stays exact', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-formatting-renderer', name: 'Athena chat: what the reply renderer supports', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-html-source', name: 'Athena chat: HTML requested in chat', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-small-talk', name: 'Athena chat: small-talk turns', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-mockup-output', name: 'Mock-ups: how a requested design is shown', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-web-designer-output', name: 'Web designer persona: mock-ups and GHCP prompts', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-demo-designer-handling', name: 'Demo designer persona: confidentiality and GHCP prompts', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-demo-designer-saving', name: 'Demo designer persona: saving deliverables', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-demo-designer-github', name: 'Demo designer persona: GitHub', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-podcast-prep-deliverable', name: 'Podcast prep persona: segment prep and show notes', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-page-document', name: 'Athena chat: framing the document in view', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-workstream-frame', name: 'Athena chat: the assigned workstream line', agent: 'athena', defaultGuidance: '' },
+  { id: 'workstream-context', name: 'Workstream background: how saved workstream records are used (chat and design generation)', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-evidence-rules', name: 'Athena chat: citation, conflict and not-found rules', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-evening-reflection-process', name: 'Evening reflection process', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-meeting-debrief-process', name: 'Meeting debrief process', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-spoken-reply-evidence', name: 'Athena chat: spoken replies and tool evidence', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-no-outputs-panel', name: 'Athena chat: where no Outputs panel is available', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-diagram-in-view', name: 'Athena chat: the diagram in view', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-canvas-in-view', name: 'Athena chat: the canvas or map in view', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-source-reading', name: 'Athena chat: reading the open source document', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-design-package', name: 'Athena chat: the Design package in view', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-note-attachments', name: 'Athena chat: note attachments that could not be read', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-open-item', name: 'Athena chat: the open item and unrelated requests', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-withheld-history', name: 'Athena chat: earlier conversation withheld from context', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-screen-image', name: 'Athena chat: screen images attached to the turn', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-local-folders', name: 'Athena chat: local folders on this PC', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-spreadsheets', name: 'Athena chat: attached spreadsheets', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-retrieval-contract', name: 'Athena chat: retrieval scope and source contract', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-background-retrieval', name: 'Athena chat: auto-retrieved background matches', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-copilot-import-caution', name: 'Athena chat: M365 Copilot summaries', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-podcast-editorial-rules', name: 'Podcast editorial rules: scope and prep', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-runtime-notices', name: 'Athena chat: runtime evidence and delivery notices', agent: 'athena', defaultGuidance: '' },
 ] as const satisfies readonly PromptGuidanceDefinition[];
 
 export type ChatPromptId = (typeof CHAT_PROMPTS)[number]['id'];

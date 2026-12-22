@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { Pool } from 'pg';
-import { ToolCatalog } from '../src/ai/toolCatalog.js';
+import { ToolCatalog, ToolUsageGuidance, catalogueListsTool, loadEntryReadersWithin } from '../src/ai/toolCatalog.js';
 import type { LlmToolDefinition } from '../src/ai/foundryClient.js';
 import { mockFoundry } from './fixtures/mockFoundry.js';
 import { mockChatQuery } from './fixtures/chatCoreGuidance.js';
@@ -22,7 +22,7 @@ test('capabilities stay discoverable without keywords; loading does not execute 
   assert.equal(catalog.state('create_diagram'), 'loadable');
   assert.equal(catalog.state('invented_tool'), 'prohibited');
   assert.deepEqual(catalog.loadPermitted(['invented_tool']), []);
-  assert.match(catalog.describe(), /create_diagram: Create an editable diagram/);
+  assert.match(catalog.describe(), /^diagrams: create_diagram$/m);
   assert.deepEqual(catalog.schemas().map(tool => tool.function.name), ['load_tools', 'search_knowledge_base']);
   assert.throws(() => catalog.load(['create_diagram', 'invented_tool']), /permitted capability/);
   assert.deepEqual(catalog.schemas().map(tool => tool.function.name), ['load_tools', 'search_knowledge_base'], 'failed loads are atomic');
@@ -31,6 +31,91 @@ test('capabilities stay discoverable without keywords; loading does not execute 
   assert.ok(catalog.schemas().includes(definitions[1]!));
   const anotherTurn = new ToolCatalog(definitions);
   assert.equal(anotherTurn.schemas().length, 2, 'loaded state is not persisted across user turns');
+});
+
+test('the catalogue lists every permitted capability by name, grouped by area in a fixed order', () => {
+  const catalog = new ToolCatalog([
+    { type: 'function', function: { name: 'manage_goals', description: 'Manage goals.', parameters: { type: 'object' } } },
+    { type: 'function', function: { name: 'create_task', description: 'Create a task.', parameters: { type: 'object' } } },
+    ...definitions]);
+  const text = catalog.describe({ guidance: 'Choose from meaning.' });
+  assert.deepEqual(text.split('\n'), ['## Available capability catalogue', 'Choose from meaning.',
+    'knowledge: search_knowledge_base [loaded]', 'diagrams: create_diagram', 'tasks: create_task', 'other: manage_goals']);
+  assert.doesNotMatch(text, /Create an editable diagram|Manage goals/, 'load_tools supplies descriptions with the schema');
+  assert.deepEqual(catalog.load(['create_task']).loaded, ['create_task']);
+  assert.ok(catalogueListsTool(text, 'create_task') && !catalogueListsTool(text, 'create'));
+  assert.ok(catalogueListsTool('update_diagram: Change a saved diagram.', 'update_diagram'), 'earlier traces still read');
+});
+
+test('family entry readers load with their routed family, and for every family while routing is undecided', () => {
+  const tools: LlmToolDefinition[] = ['search_knowledge_base', 'search_library', 'list_tasks', 'get_today_schedule', 'create_task']
+    .map(name => ({ type: 'function', function: { name, description: name, parameters: { type: 'object' } } }));
+  const none = new ToolCatalog(tools);
+  assert.deepEqual(none.loadEntryReaders(new Set()), []);
+  assert.deepEqual(none.schemas().map(tool => tool.function.name), ['load_tools', 'search_knowledge_base', 'search_library'],
+    'the retrieval readers are always loaded');
+  const tasks = new ToolCatalog(tools);
+  assert.deepEqual(tasks.loadEntryReaders(new Set(['tasks'])), ['list_tasks'], 'a write tool is never an entry reader');
+  assert.equal(tasks.state('get_today_schedule'), 'loadable');
+  assert.deepEqual(new ToolCatalog(tools).loadEntryReaders(), ['get_today_schedule', 'list_tasks']);
+});
+
+test('over the tools budget, routed families are left out lowest score first and stay loadable with their rules', () => {
+  const tools: LlmToolDefinition[] = ['search_knowledge_base', 'list_tasks', 'get_today_schedule', 'search_diagrams', 'manage_goals']
+    .map(name => ({ type: 'function', function: { name, description: name, parameters: { type: 'object' } } }));
+  const rules = ['Always say what changed.', '[tools: list_tasks]', '- Task rules.', '[tools: get_today_schedule]', '- Calendar rules.',
+    '[tools: search_diagrams]', '- Diagram rules.', '[tools: manage_goals]', '- Goal rules.'].join('\n');
+  // One hundred per schema sent and one per usage line, so each choice has a distinct size.
+  const measure = (trial: ToolCatalog, usageText: string): number => trial.schemas().length * 100 + usageText.split('\n').length;
+  const routed = ['tasks', 'calendar', 'diagrams'];
+
+  const roomy = new ToolCatalog(tools);
+  const roomyFit = loadEntryReadersWithin(roomy, new ToolUsageGuidance(rules), routed, measure, 1_000);
+  assert.deepEqual(roomyFit.dropped, []);
+  assert.equal(roomyFit.tokens, roomyFit.before);
+  assert.deepEqual(['list_tasks', 'get_today_schedule', 'search_diagrams'].map(name => roomy.state(name)), ['loaded', 'loaded', 'loaded']);
+
+  const catalog = new ToolCatalog(tools);
+  const usage = new ToolUsageGuidance(rules);
+  const fit = loadEntryReadersWithin(catalog, usage, routed, measure, 450, { tasks: 0.9, calendar: 0.2, diagrams: 0.6 });
+  assert.deepEqual(fit.dropped, ['calendar'], 'the lowest-scored family goes first');
+  assert.equal(fit.before, 504);
+  assert.equal(fit.tokens, 403);
+  assert.deepEqual([...fit.families!].sort(), ['diagrams', 'tasks']);
+  assert.equal(catalog.state('get_today_schedule'), 'loadable', 'a left-out family stays listed and loadable');
+  assert.equal(catalog.state('list_tasks'), 'loaded');
+  assert.equal(usage.initial(catalog, fit.families), ['Always say what changed.', '- Task rules.', '- Diagram rules.'].join('\n'),
+    'measuring does not mark rules sent, and the left-out family brings none');
+  assert.equal(usage.loaded(['get_today_schedule']), '- Calendar rules.', 'its rules arrive when load_tools supplies the schema');
+
+  const undecided = new ToolCatalog(tools);
+  const undecidedFit = loadEntryReadersWithin(undecided, new ToolUsageGuidance(rules), undefined, measure, 503);
+  assert.equal(undecidedFit.before, 505, 'undecided routing puts every rule in focus');
+  assert.deepEqual(undecidedFit.dropped, ['calendar'], 'rules outside every family go first, then the last family in the fixed order');
+  assert.deepEqual([...undecidedFit.families!].sort(), ['diagrams', 'knowledge', 'tasks'],
+    'only families with a permitted capability are ranked');
+  assert.equal(undecided.state('get_today_schedule'), 'loadable');
+});
+
+test('tool usage rules are sent only with the permitted tools they name, once a turn', () => {
+  const catalog = new ToolCatalog([...definitions,
+    { type: 'function', function: { name: 'create_task', description: 'Create a task.', parameters: { type: 'object' } } }]);
+  const usage = new ToolUsageGuidance([
+    'Always say what changed.',
+    '[tools: Search_Knowledge_Base]', '- Search rules.',
+    '[tools: create_diagram]', '- Diagram rules.',
+    '[tools: create_task, search_ica]', '- Task rules.',
+    '[tools: search_ica]', '- ICA rules.',
+    '[tools: ]', '- Unparsed header rules.',
+  ].join('\n'));
+  assert.equal(usage.initial(catalog, new Set(['diagrams'])),
+    ['Always say what changed.', '- Search rules.', '- Diagram rules.', '[tools: ]', '- Unparsed header rules.'].join('\n'),
+    'loaded and routed tools bring their rules; an unparsed header is never silently dropped');
+  assert.equal(usage.loaded(['create_task']), '- Task rules.');
+  assert.equal(usage.loaded(['create_task', 'create_diagram']), '', 'each section is sent once a turn');
+  assert.equal(new ToolUsageGuidance('[tools: create_task]\n- Task rules.').initial(catalog), '- Task rules.',
+    'undecided routing sends the rules for every permitted tool');
+  assert.equal(new ToolUsageGuidance('[tools: search_ica]\n- ICA rules.').initial(catalog), '', 'an unpermitted tool never brings its rules');
 });
 
 test('structured scope validates and enforces explicit filters without reading user words', () => {
@@ -89,7 +174,7 @@ for (const boundary of [
   } finally { completion.mock.restore(); query.mock.restore(); await db.end(); }
 });
 
-test('meeting imports reject invented input and note edits default to preserving formatting', async () => {
+test('meeting imports reject invented input and a requested note rewrite is attempted', async () => {
   const db = new Pool();
   const query = mockChatQuery(mock, db, async () => { throw new Error('Invalid input must not reach storage'); });
   try {
@@ -99,8 +184,7 @@ test('meeting imports reject invented input and note edits default to preserving
     const edited = await executeToolCall(db, 'propose_note_edit',
       JSON.stringify({ edits: [{ action: 'replace_all', markdown: 'Unrequested replacement', summary: 'Rewrite' }] }),
       undefined, { noteId: '11111111-1111-4111-8111-111111111111', noteEdits: [] });
-    assert.match(JSON.stringify(edited), /not permission to rewrite or reformat/);
-    assert.equal(query.mock.callCount(), 0);
+    assert.match(JSON.stringify(edited), /could not be loaded/);
   } finally { query.mock.restore(); await db.end(); }
 });
 

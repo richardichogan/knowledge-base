@@ -44,6 +44,7 @@ function fixture(t: TestContext) {
   const script = {
     revision: 1, intro: 'Welcome to the podcast.', activeWorker: false, writes: 0,
     linkedContent: null as string | null,
+    transcript: null as string | null, transcriptUploadedAt: null as Date | null,
     cards: [
       { id: 'github', title: 'GitHub story', synopsis: 'An agent can support a delivery team.', bullets: ['Check permissions.'] },
       { id: 'azure', title: 'Azure story', synopsis: 'A team can evaluate the deployment limits.', bullets: ['Check availability.'] },
@@ -60,8 +61,9 @@ function fixture(t: TestContext) {
       note_id: owner, content: JSON.stringify({ title: 'Episode 46', contentType: 'podcast-episode' }), project_id: null,
       episode_number: 46, recording_date: null, prep_session_id: null, script_intro: script.intro,
       script_cards: structuredClone(script.cards), script_note_id: script.linkedContent === null ? null : 'linked-script',
-      script_document_initialized: script.linkedContent !== null, transcript: null, transcript_filename: null,
-      transcript_uploaded_at: null, show_notes_session_id: null, show_notes_note_id: null, revision: script.revision,
+      script_document_initialized: script.linkedContent !== null, transcript: script.transcript,
+      transcript_filename: script.transcript === null ? null : 'episode.txt',
+      transcript_uploaded_at: script.transcriptUploadedAt, show_notes_session_id: null, show_notes_note_id: null, revision: script.revision,
     }], rowCount: 1 };
     if (sql.includes('FROM agent_jobs') && !sql.startsWith('UPDATE podcast_episodes')) return { rows: script.activeWorker ? [{
       id: owner, specialist: 'podcast-script-writer', subject_type: 'podcast-episode', subject_id: owner,
@@ -92,6 +94,26 @@ function fixture(t: TestContext) {
   const update = (args: Record<string, unknown>) => executePodcastTool(db, 'update_podcast_script', owner, args, {}, state);
   return { db, script, state, read, update, settings };
 }
+
+test('the recording transcript is read in full, not inferred from the script', async t => {
+  const f = fixture(t);
+  const transcript = (offset = 0) => executePodcastTool(f.db, 'read_podcast_transcript', owner, { offset }, {}, f.state);
+  assert.deepEqual(await transcript(), { noteId: owner, available: false, reason: 'No transcript has been uploaded for this episode.' });
+  const recording = `${'Richard: we recorded this. '.repeat(2_600)}Final line.`;
+  f.script.transcript = recording;
+  f.script.transcriptUploadedAt = new Date('2026-07-10T10:22:00Z');
+  const first = await transcript();
+  assert.ok(first && typeof first === 'object' && 'text' in first && 'nextOffset' in first);
+  assert.equal(first.nextOffset, 64_000);
+  const second = await transcript(64_000);
+  assert.ok(second && typeof second === 'object' && 'text' in second && 'nextOffset' in second);
+  assert.equal(String(first.text) + String(second.text), recording);
+  assert.equal(second.nextOffset, null);
+  f.script.transcriptUploadedAt = new Date('2026-07-10T11:00:00Z');
+  await assert.rejects(() => transcript(64_000), /changed or was not read/);
+  await assert.rejects(() => transcript(recording.length), /valid transcript offset/);
+  assert.equal(f.script.writes, 0);
+});
 
 test('linked scripts are read in revision-bound chunks and legacy writes are refused', async t => {
   const f = fixture(t);
@@ -178,8 +200,7 @@ test('unread, stale, unknown-card and worker-busy changes cannot overwrite the s
   const f = fixture(t);
   await assert.rejects(() => f.update({ expectedRevision: 1, intro: 'Wrong' }), /Read the current/);
   await f.read({ cardId: 'github' });
-  await assert.rejects(() => f.update({ expectedRevision: 1, cards: [{ id: 'azure', synopsis: 'Unread' }] }), /Read each card/);
-  await assert.rejects(() => f.update({ expectedRevision: 1, cards: [{ id: 'missing', synopsis: 'Unknown' }] }), /Read each card/);
+  await assert.rejects(() => f.update({ expectedRevision: 1, cards: [{ id: 'missing', synopsis: 'Unknown' }] }), /existing card/);
   f.script.revision++;
   await assert.rejects(() => f.update({ expectedRevision: 1, intro: 'Stale' }), /Read the current/);
   await f.read();

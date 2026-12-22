@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
-import { assembleMessages, assembleSmallTalkMessages } from '../src/ai/contextBuilder.js';
+import { assembleMessages, assembleSmallTalkMessages, type ChatGuidance, type PageSendOptions, type PageShortening } from '../src/ai/contextBuilder.js';
+import { CONTEXT_LAYER_BUDGETS, ContextManifest } from '../src/ai/contextManifest.js';
+import { conditionedGuidance, guidanceSelectionRecord, selectChatGuidance, selectGuidance, selectedAway } from '../src/ai/guidanceConditions.js';
+import { readFileSync } from 'node:fs';
+import { textTokens } from '../src/ai/knowledge/reviewContext.js';
+import { buildWorkingState, type ReadRecordFactItem } from '../src/ai/workingState.js';
 import { activeTopicHistory, excludeUnrelatedPage, excludeUnrelatedWorkstream, startDecisionRouting, topicShiftInstruction as routingTopicShiftInstruction } from '../src/ai/decisionRouting.js';
 import { ROUTING_PROMPTS } from '../src/ai/promptGuidance/routing.js';
 import pg from 'pg';
@@ -12,6 +17,8 @@ import { additionalDraftWork, exactWordRequest, excludesNewResearch, excludesTas
 import { blogSkill } from './skill-test-fixture.js';
 import { skillInstructions } from '../src/ai/skillConfig.js';
 import type { AthenaPersona, ConversationMessage } from '../src/types/aiContext.js';
+import type { ContentItem } from '../src/types/contentItem.js';
+import type { MemoryItem } from '../src/ai/memoryRetriever.js';
 
 const mutableEnv: { -readonly [K in keyof typeof env]: (typeof env)[K] } = env;
 const routingDb = new pg.Pool();
@@ -542,6 +549,63 @@ for (const persona of personas) {
   });
 }
 
+const workingFacts = (text: string) => JSON.parse(text.slice(text.lastIndexOf('\n\n') + 2)) as Record<string, unknown>;
+
+test('working state sends only the facts present, each with its own wording', () => {
+  const text = buildWorkingState({ date: '2026-12-21', decisions: { decided: ['Use the synthetic schema'], open: [], dismissed: [] } },
+    chatCoreGuidance(), undefined, 'working');
+  assert.deepEqual(workingFacts(text), { date: '2026-12-21', decisions: { decided: ['Use the synthetic schema'] } });
+  assert.match(text, /^## Working state for this turn/);
+  assert.match(text, /date is the current UK date/);
+  assert.match(text, /decided — agreed with the user/);
+  for (const absent of [/open — still need/, /dismissed — the user removed/, /loadedWebBuild is/, /backgroundWork is/, /readRecord lists/]) {
+    assert.doesNotMatch(text, absent);
+  }
+});
+
+test('working state keeps the newest read-record entries that fit its budget and counts the rest', () => {
+  const items: ReadRecordFactItem[] = Array.from({ length: 60 }, (_, index) => ({
+    kind: 'note', id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`, title: `Synthetic note ${index}`,
+    completeness: 'partial', unit: 'chars', amountRead: 4_000, total: 12_000, lastReadAt: '2026-12-21T10:00:00.000Z',
+  }));
+  const text = buildWorkingState({ date: '2026-12-21', readRecord: { total: 75, items } }, chatCoreGuidance(), undefined, 'working');
+  const record = workingFacts(text).readRecord as { total: number; items: ReadRecordFactItem[]; notShown: number };
+  assert.ok(record.items.length > 0 && record.items.length < items.length, `${record.items.length} entries shown`);
+  assert.deepEqual(record.items, items.slice(0, record.items.length), 'the newest entries, unchanged');
+  assert.equal(record.total, 75);
+  assert.equal(record.notShown, 75 - record.items.length);
+  assert.ok(textTokens(text) <= CONTEXT_LAYER_BUDGETS.working);
+  assert.match(text, /readRecord lists what you have read/);
+  assert.doesNotMatch(text, /could not be loaded/);
+});
+
+test('an unavailable read record is reported as unavailable, never as empty', () => {
+  const text = buildWorkingState({ date: '2026-12-21', readRecord: { unavailable: true } }, chatCoreGuidance(), undefined, 'working');
+  assert.deepEqual(workingFacts(text).readRecord, { unavailable: true });
+  assert.match(text, /The read record could not be loaded for this turn/);
+  assert.doesNotMatch(text, /readRecord lists/);
+});
+
+test('the working state is its own system message directly before the user message', async () => {
+  const guidance = chatCoreGuidance();
+  const history: ConversationMessage[] = [{ role: 'user', content: 'Earlier synthetic question.' }, { role: 'assistant', content: 'Earlier answer.' }];
+  const working = buildWorkingState({ date: '2026-12-21', loadedWebBuild: 'synthetic-build' }, guidance, undefined, 'working');
+  const messages = await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, history, 'What did we decide?', 'general', undefined, '', guidance,
+    true, undefined, working);
+  assert.deepEqual(messages.slice(1, 3), history);
+  assert.match(messages.at(-3)!.content, /## Dialogue turn contract/);
+  assert.deepEqual(messages.at(-2), { role: 'system', content: working });
+  assert.equal(messages.at(-1)?.role, 'user');
+  assert.ok(!messages[0]!.content.includes(working), 'the stable system prompt stays free of per-turn facts');
+
+  const separate = assembleSmallTalkMessages(history, 'hello', 'general', '', working, guidance, undefined, true);
+  assert.deepEqual(separate.at(-2), { role: 'system', content: working });
+  assert.ok(!separate[0]!.content.includes(working));
+  const inline = assembleSmallTalkMessages(history, 'hello', 'general', '', working, guidance, undefined, false);
+  assert.ok(inline[0]!.content.includes(working), 'with the flag off the facts stay in the system prompt');
+  assert.equal(inline.length, separate.length - 1);
+});
+
 test('policy encourages a natural, varied conversation without imposing a fixed reply length', () => {
   const policy = buildDialogueTurnPrompt([], '', undefined, 'general', chatCoreGuidance());
   assert.match(policy, /ask when the user's answer would change what you recommend/i);
@@ -552,7 +616,7 @@ test('policy encourages a natural, varied conversation without imposing a fixed 
   assert.match(policy, /Do not manufacture an endless interview/);
   assert.match(policy, /never ask a question merely to prove you are conversational/);
   assert.match(policy, /material ambiguity or risk/);
-  assert.match(policy, /does not override safety, evidence requirements, tool permissions/);
+  assert.match(policy, /does not relax evidence requirements or tool permissions/);
 });
 
 test('brainstorming replaces interview pacing with a two-way session that holds the thread', () => {
@@ -661,5 +725,208 @@ test('regression corpus covers multi-turn narrowing, delivery, short answers, sa
   assert.ok(DIALOGUE_SCENARIOS.some(s => s.id === 'short-answer' && s.history?.length === 2));
   for (const id of ['direct-edit', 'clear-comparison', 'playful-sarcasm', 'frustrated-correction', 'complete-context']) {
     assert.ok(DIALOGUE_SCENARIOS.some(s => s.id === id), `missing ${id}`);
+  }
+});
+
+test('a conditioned guidance section is sent only on turns its header matches, and other bracketed lines stay text', () => {
+  const text = 'Always first.\n[family: podcast; page: note]\nPodcast or note.\n[always]\nAlways last.';
+  const without = 'Always first.\nAlways last.';
+  const withSection = 'Always first.\nPodcast or note.\nAlways last.';
+  assert.deepEqual(selectGuidance(text, { families: new Set(['web']) }), { text: without, conditioned: [], dropped: 1,
+    sections: [{ when: 'family: podcast; page: note', kept: false, preview: 'Podcast or note.' }] });
+  assert.deepEqual(selectGuidance(text, { families: new Set(['podcast']) }), { text: withSection, conditioned: ['Podcast or note.'], dropped: 0,
+    sections: [{ when: 'family: podcast; page: note', kept: true, preview: 'Podcast or note.' }] });
+  assert.equal(selectGuidance(text, { page: ' Note ', families: new Set() }).text, withSection, 'the conditions in one header are alternatives');
+  assert.equal(selectGuidance(text, { persona: 'general' }).text, withSection, 'every family matches while routing is undecided');
+  assert.deepEqual(selectGuidance(text), { text: withSection, conditioned: [], dropped: 0, sections: [] }, 'without a turn every section is kept');
+  assert.equal(selectGuidance('A\r\n[family: podcast]\r\nB\r\n[always]\r\nC', { families: new Set() }).text, 'A\r\nC');
+
+  const personas = '[persona: brainstorming]\nBrainstorm.\n[persona: general]\nGeneral.';
+  assert.equal(selectGuidance(personas, { persona: 'brainstorming' }).text, 'Brainstorm.');
+  assert.equal(selectGuidance(personas, {}).text, 'General.', 'no persona is general');
+  const tools = '[tools: create_task]\nTasks.';
+  assert.equal(selectGuidance(tools, { families: new Set(), tools: name => name === 'create_task' }).text, 'Tasks.');
+  assert.equal(selectGuidance(tools, { families: new Set() }).text, '');
+  assert.equal(selectGuidance(tools, {}).text, 'Tasks.');
+
+  for (const line of ['[when: workstream]', '[family:]', '[family: ,]', '[family: knowledge; colour: blue]', '[Note]', '- [family: podcast]']) {
+    const plain = `${line}\nKept.`;
+    assert.equal(selectGuidance(plain, { families: new Set() }).text, plain, `${line} is ordinary text`);
+  }
+  const untouched = '  Leading and trailing space.  \n\n\n\nGap kept.\n';
+  assert.equal(selectGuidance(untouched, { families: new Set() }).text, untouched, 'text without a header is returned unchanged');
+});
+
+test('selecting chat guidance is idempotent, leaves chat-tool-usage to its own grammar and reports emptied entries', () => {
+  const raw = {
+    'chat-podcast-outside-prep': '[family: podcast]\nPodcast rule.',
+    'chat-tool-usage': '[tools: create_task]\nTask rule.',
+    'chat-corrections': 'Plain rule.',
+    'chat-unseen-references': '',
+  };
+  const selected = selectChatGuidance(raw, { families: new Set(['knowledge']) });
+  assert.equal(selected['chat-podcast-outside-prep'], '');
+  assert.equal(selected['chat-tool-usage'], raw['chat-tool-usage']);
+  assert.equal(selected['chat-corrections'], 'Plain rule.');
+  assert.equal(selectedAway(selected, 'chat-podcast-outside-prep'), true);
+  assert.equal(selectedAway(selected, 'chat-unseen-references'), false, 'an entry that is simply empty keeps its heading');
+  assert.deepEqual(guidanceSelectionRecord(selected), { kept: 0, dropped: 1,
+    sections: [{ entry: 'chat-podcast-outside-prep', when: 'family: podcast', kept: false, preview: 'Podcast rule.' }] });
+  assert.equal(selectChatGuidance(selected, { families: new Set(['podcast']) }), selected, 'selected guidance is not selected again');
+  assert.equal(selectChatGuidance(selected), selected);
+  assert.deepEqual(guidanceSelectionRecord(raw), { kept: 0, dropped: 0, sections: [] });
+});
+
+test('migration 265 conditions shipped chat guidance without changing it when selection is off', async () => {
+  const migration = readFileSync(new URL('../src/db/migrations/265_chat_guidance_conditions.sql', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const statements = [...migration.matchAll(/SET content = \$new\$([\s\S]*?)\$new\$,[\s\S]*?scope_value = '([^']+)'[\s\S]*?AND content = \$old\$([\s\S]*?)\$old\$;/g)];
+  assert.equal(statements.length, 6);
+  const words = (text: string): string[] => text.split(/\s+/).filter(Boolean).sort();
+  for (const [, next, id, old] of statements) {
+    const sent = selectGuidance(next!).text;
+    if (id === 'dialogue-policy-template') assert.deepEqual(words(sent), words(old!), 'the template only moves the note-edit sentences');
+    else assert.equal(sent, old, `${id} is sent as shipped when selection is off`);
+  }
+
+  const raw = chatCoreGuidance();
+  const message = 'What do you make of this?';
+  const plain = await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, [], message, 'general', undefined, '', raw, false);
+  const dialogueGuidance = selectChatGuidance(raw, { persona: 'general', families: new Set() });
+  const dialogue = await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, [], message, 'general', undefined, '', dialogueGuidance, false);
+  const header = /^\[(?:always|page|persona|family|tools)\b/im;
+  for (const messages of [plain, dialogue]) assert.ok(messages.every(m => !header.test(m.content)), 'no header line is sent');
+  assert.match(plain[0]!.content, /## Podcast planning outside Podcast Prep/);
+  assert.doesNotMatch(dialogue[0]!.content, /## Podcast planning outside Podcast Prep/, 'an entry the turn leaves out loses its heading');
+  assert.doesNotMatch(dialogue[0]!.content, /## Weighing sources and surfacing connections/);
+  assert.doesNotMatch(dialogue[0]!.content, /## How to actually think, not just retrieve/, 'migration 266 sends it only when a record-returning family is routed');
+  assert.equal(guidanceSelectionRecord(dialogueGuidance).kept, 0);
+  assert.ok(guidanceSelectionRecord(dialogueGuidance).dropped > 0);
+
+  const contract = (messages: ConversationMessage[]): string => messages.at(-2)!.content;
+  assert.match(contract(plain), /An accepted note-edit batch is queued/);
+  assert.match(contract(plain), /An editorial Spark is private/);
+  assert.doesNotMatch(contract(dialogue), /An accepted note-edit batch is queued|An editorial Spark is private/);
+  assert.match(contract(dialogue), /Execution follow-through/);
+  const noteEdit = buildDialogueTurnPrompt([], 'Tighten the intro.', undefined, 'general',
+    selectChatGuidance(raw, { page: 'note', families: new Set(['note_edit']) }));
+  assert.match(noteEdit, /An accepted note-edit batch is queued[\s\S]*An editorial Spark is private/);
+  for (const text of [contract(plain), contract(dialogue), noteEdit]) assert.doesNotMatch(text, /\{\{(?:pacing|example)\}\}/);
+
+  const manifest = new ContextManifest();
+  const knowledge = selectChatGuidance(raw, { persona: 'general', families: new Set(['knowledge']) });
+  const knowledgeMessages = await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, [], 'What do my notes say about pricing?', 'general', undefined, '', knowledge, false, manifest);
+  assert.match(knowledgeMessages[0]!.content, /## How to actually think, not just retrieve\n[\s\S]*Use the conversation history/);
+  const guidanceBlocks = new Set(['identity', 'voice', 'corrections', 'tone-and-intent', 'evidence-calibration', 'unseen-references',
+    'formatting', 'constructive-challenge', 'tool-and-reasoning-rules', 'conflict-authority', 'dialogue-contract']);
+  const situational = manifest.summary().items.filter(item => item.layer === 'situational' && guidanceBlocks.has(item.source));
+  assert.ok(situational.some(item => item.source === 'tool-and-reasoning-rules'));
+  const sentText = knowledgeMessages.map(m => m.content).join('\n');
+  assert.equal(situational.reduce((total, item) => total + item.chars, 0),
+    conditionedGuidance(knowledge).filter(part => sentText.includes(part)).reduce((total, part) => total + part.length, 0),
+    'every kept section that is sent is measured as situational guidance');
+});
+
+test('a document longer than the page budget is sent as its outline and relevant passages, naming the read for the rest', async () => {
+  const filler = 'Ordinary filler describing the section in some detail. '.repeat(6);
+  const section = (heading: string, subject: string): string =>
+    [`## ${heading}`, ...Array.from({ length: 80 }, (_, i) => `Paragraph ${i} about ${subject}. ${filler}`)].join('\n\n');
+  const detail = ['# Launch plan', section('Audience', 'listeners and reach'), section('Pricing', 'subscription pricing tiers'),
+    section('Risks', 'delivery risks')].join('\n\n');
+  const question = 'What does it say about the pricing tiers?';
+  const pageBlock = (messages: ConversationMessage[]): string => {
+    const sent = messages.at(-1)!.content;
+    return sent.slice(0, sent.indexOf('\n\n---\n\n'));
+  };
+  const keyDescriptor = Object.getOwnPropertyDescriptor(env, 'AZURE_OPENAI_API_KEY')!;
+  Object.defineProperty(env, 'AZURE_OPENAI_API_KEY', { value: undefined, configurable: true });
+  try {
+    const result: { shortened?: PageShortening | undefined } = {};
+    const shortened = pageBlock(await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, [], question, 'general',
+      { type: 'note', title: 'Launch plan', detail }, '', chatCoreGuidance(), false, undefined, '', {},
+      { budget: CONTEXT_LAYER_BUDGETS.page, reserved: 0, recordId: 'note-1', result }));
+    assert.ok(textTokens(detail) > CONTEXT_LAYER_BUDGETS.page);
+    assert.ok(result.shortened !== undefined);
+    assert.ok(result.shortened.room >= CONTEXT_LAYER_BUDGETS.page / 2);
+    assert.ok(textTokens(shortened) <= result.shortened.room);
+    assert.match(shortened, /Outline of the whole document[^\n]*\n# Launch plan\n## Audience\n## Pricing\n## Risks\n/);
+    assert.match(shortened, /Paragraph \d+ about subscription pricing tiers/);
+    assert.match(shortened, /\[\.\.\.\]/);
+    assert.match(shortened, /longer than the room for the page/);
+    const fact = JSON.parse(shortened.split('\n').find(line => line.startsWith('{"contentInContext"'))!);
+    assert.equal(fact.contentInContext, 'partial');
+    assert.ok(fact.sentChars < fact.totalChars);
+    assert.deepEqual(fact.readWith, { tool: 'read_knowledge_record', kind: 'note', id: 'note-1', fullDocument: true });
+
+    const short = { type: 'note', title: 'Launch plan', detail: section('Pricing', 'subscription pricing tiers').slice(0, 2_000) };
+    const whole: { shortened?: PageShortening | undefined } = {};
+    const sentWhole = pageBlock(await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, [], question, 'general', short, '', chatCoreGuidance(),
+      false, undefined, '', {}, { budget: CONTEXT_LAYER_BUDGETS.page, reserved: 0, recordId: 'note-1', result: whole }));
+    assert.equal(whole.shortened, undefined);
+    assert.ok(sentWhole.includes(short.detail));
+    assert.doesNotMatch(sentWhole, /contentInContext|Outline of the whole document/);
+
+    const unbudgeted = pageBlock(await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, [], question, 'general',
+      { type: 'note', title: 'Launch plan', detail }, '', chatCoreGuidance(), false));
+    assert.ok(unbudgeted.includes(detail), 'without a page budget the document is sent whole, as before');
+  } finally {
+    Object.defineProperty(env, 'AZURE_OPENAI_API_KEY', keyDescriptor);
+  }
+});
+
+test('under a page budget, recalled chats and then the lowest-ranked retrieval matches give way to the document, with a notice', async () => {
+  const plan = (count: number): string => ['# Launch plan', ...Array.from({ length: count },
+    (_, i) => `Paragraph ${i} of the launch plan sets out pricing, audiences and timing in ordinary detail.`)].join('\n\n');
+  let count = 300;
+  while (textTokens(plan(count)) < CONTEXT_LAYER_BUDGETS.page - 2_500) count += 5;
+  const ragItems: ContentItem[] = Array.from({ length: 8 }, (_, i) => ({
+    id: `match-${i + 1}`, source: 'cms-blog', sourceId: `match-${i + 1}`, title: `Retrieved match ${i + 1}`,
+    summary: `Background match ${i + 1} about pricing.`, body: `Match ${i + 1} discusses pricing tiers at length. `.repeat(60),
+    publishedAt: '2026-01-05T00:00:00Z', indexedAt: '2026-01-05T00:00:00Z', projectContext: 'Launch', metadata: {}, tags: [],
+  }));
+  const memoryItems: MemoryItem[] = Array.from({ length: 3 }, (_, i) => ({
+    sessionId: `chat-${i + 1}`, sessionTitle: `Earlier chat ${i + 1}`, role: 'user',
+    content: `Recalled remark ${i + 1} about pricing. `.repeat(20), createdAt: '2026-01-04T00:00:00Z',
+  }));
+  const context = { ...SYNTHETIC_DIALOGUE_CONTEXT, ragItems, ragQuery: 'pricing tiers', memoryItems };
+  const send = async (guidance: ChatGuidance, detail: string) => {
+    const result: NonNullable<PageSendOptions['result']> = {};
+    const sent = (await assembleMessages(context, [], 'What does the plan say about pricing?', 'general',
+      { type: 'note', title: 'Launch plan', detail }, '', guidance, false, undefined, '', {},
+      { budget: CONTEXT_LAYER_BUDGETS.page, reserved: 0, recordId: 'note-1', result })).at(-1)!.content;
+    return { result, block: sent.slice(0, sent.indexOf('\n\n---\n\n## The user\'s message')) };
+  };
+  const lastMatch = new RegExp(`Title: Retrieved match ${ragItems.length}\\n`);
+  const keyDescriptor = Object.getOwnPropertyDescriptor(env, 'AZURE_OPENAI_API_KEY')!;
+  Object.defineProperty(env, 'AZURE_OPENAI_API_KEY', { value: undefined, configurable: true });
+  try {
+    const fitted = await send(chatCoreGuidance(), plan(count));
+    const withheld = fitted.result.withheld;
+    assert.ok(withheld !== undefined, 'background that does not fit is left out');
+    assert.equal(fitted.result.shortened, undefined, 'the document is sent whole');
+    assert.ok(fitted.block.includes(plan(count)));
+    assert.equal(withheld.pastChats, memoryItems.length, 'recalled chats are left out before any retrieval match');
+    assert.ok(withheld.knowledgeBase >= 1 && withheld.knowledgeBase < ragItems.length);
+    assert.doesNotMatch(fitted.block, /Recalled remark/);
+    assert.match(fitted.block, /Title: Retrieved match 1\n/, 'the best-ranked match is kept');
+    assert.doesNotMatch(fitted.block, lastMatch, 'the lowest-ranked match is left out first');
+    assert.ok(fitted.block.includes(chatCoreGuidance()['chat-page-budget']!));
+    const fact = JSON.parse(fitted.block.split('\n').find(line => line.startsWith('{"backgroundLeftOut"'))!);
+    assert.deepEqual(fact.backgroundLeftOut, { ...withheld, searchWith: ['search_knowledge_base', 'search_past_chats'] });
+    assert.ok(fitted.result.tokens! <= CONTEXT_LAYER_BUDGETS.page);
+
+    const unworded = await send({ ...chatCoreGuidance(), 'chat-page-budget': '' }, plan(count));
+    assert.equal(unworded.result.withheld, undefined, 'without the wording nothing is left out');
+    assert.ok(unworded.result.shortened !== undefined, 'the document gives way instead');
+    assert.match(unworded.block, /Recalled remark 3/);
+    assert.match(unworded.block, lastMatch);
+    assert.doesNotMatch(unworded.block, /backgroundLeftOut/);
+
+    const roomy = await send(chatCoreGuidance(), plan(20));
+    assert.equal(roomy.result.withheld, undefined, 'background that fits is sent whole');
+    assert.match(roomy.block, /Recalled remark 3/);
+    assert.match(roomy.block, lastMatch);
+    assert.doesNotMatch(roomy.block, /backgroundLeftOut/);
+  } finally {
+    Object.defineProperty(env, 'AZURE_OPENAI_API_KEY', keyDescriptor);
   }
 });

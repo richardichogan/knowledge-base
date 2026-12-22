@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { backgroundWorkContextBlock } from './agentTools.js';
+import { env } from '../config/env.js';
+import { backgroundWorkContext } from './agentTools.js';
 import { markSharedLink } from '../integrations/discovery/projectFit.js';
 import { getDb } from '../db/db.js';
 import { handleConversationTurn, type TurnHooks, rollUpConversationSummary, generateSessionTitle } from './conversationService.js';
+import { chatGuidanceSections, loadChatGuidance } from './contextBuilder.js';
 import { activeTopicHistory, startDecisionRouting } from './decisionRouting.js';
 import { excludedSafeUserContent, needsWithheldTurnNotice, scrubExcludedHistory, WITHHELD_TURN_NOTICE } from '../services/knowledge/historyScrub.js';
 import { getOrCreateSessionHistory, getModelHistory, appendTurn, toConversationMessages, setSessionTitleIfMissing, rollUpSummaryIfNeeded, rollUpExcludedUserSummaryIfNeeded, getSessionPersona, setSessionPersona, setSessionProjectId, linkSessionToNote, linkSessionToItem, ITEM_KEY_PATTERN, setGeneratedSessionTitle, countUserTurns, setNextSteps } from './chatSessionStore.js';
@@ -21,8 +23,8 @@ import { selectChatModel } from './modelChoices.js';
 import { reviewScreens, screensToShow } from './chatScreens.js';
 import { listChatFiles, ensureModelFiles } from './chatFiles.js';
 import { isTrackingDecisions, updateDecisionsFromExchange } from './chatDecisions.js';
-import { waitForNoteTasks, describeBackgroundJobs } from './turnJobs.js';
-import { chatGuidanceText } from './contextBuilder.js';
+import { waitForNoteTasks, runningBackgroundJobs } from './turnJobs.js';
+import type { ContextPart } from './contextManifest.js';
 import type { NoteEditReceipt } from './chatSessionStore.js';
 import { memoriesCreatedSince } from './athenaMemory.js';
 import { beginMemoryTurn, releaseMemoryLease, renewMemoryLease } from './memoryLeases.js';
@@ -43,6 +45,7 @@ import type { DesignTurnState } from './designTools.js';
 import type { BuildTurnState } from './buildTools.js';
 import type { UseCaseTurnState } from './useCaseTools.js';
 import { linkTraceMessage, linkTraceSession, recordTurnTrace, withTurnTrace, withTurnSpan } from './turnTrace.js';
+import { ReadCollector, upsertReadRecord, withReadCollector } from './readRecord.js';
 import { linkChatHandoffs } from '../agents/engine.js';
 import { setSessionSkill } from './chatSessionStore.js';
 import { getSkill } from './skills.js';
@@ -155,9 +158,10 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   const initialExclusions = new Set((await getExcludedSources(db, effectiveSessionId)).map(source => source.id));
   if (initialExclusions.size > 0) {
     await rollUpExcludedUserSummaryIfNeeded(db, effectiveSessionId,
-      (prev, batch) => rollUpConversationSummary(prev, toConversationMessages(batch)));
+      (prev, batch) => rollUpConversationSummary(prev, toConversationMessages(batch), { kind: 'user-only' }));
   }
-  let modelHistory = await getModelHistory(db, effectiveSessionId, initialExclusions.size > 0);
+  const summaryWording = chatGuidanceSections(await loadChatGuidance(db, ['chat-history-summary']), 'chat-history-summary');
+  let modelHistory = await getModelHistory(db, effectiveSessionId, initialExclusions.size > 0, summaryWording);
 
   // Remembers which Think note (if any) this chat belongs to, so the
   // embedded Athena panel can restore it when the user switches back to
@@ -285,12 +289,18 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     ...modelHistory.filter(item => item.role === 'user').map(item => item.content),
     message,
   ], referenceExclusions);
-  const runningTasks = describeBackgroundJobs(effectiveSessionId, hooks.turnId);
+  const backgroundWork = backgroundWorkContext(reqBody['backgroundWork']);
+  const runningTasks = runningBackgroundJobs(effectiveSessionId, hooks.turnId);
+  const referenceParts: ContextPart[] = [
+    { layer: 'page', source: 'supplied-reference', text: hooks.referenceBlock ?? '' },
+    { layer: 'page', source: 'referenced-records', text: referenced.block },
+  ];
+  const suppliedParts = referenceParts.filter(part => part.text !== '');
   hooks = { ...hooks, referencedSourceIds: referenced.sources.map(source => source.id),
     referenceExclusionIds: [...referenceExclusions],
     hasExplicitReferenceContext: !!hooks.referenceBlock || !!referenced.block,
-    referenceBlock: [hooks.referenceBlock, referenced.block, backgroundWorkContextBlock(reqBody['backgroundWork']),
-    runningTasks && await chatGuidanceText('chat-background-tasks', db), runningTasks].filter(Boolean).join('\n\n') };
+    referenceBlock: suppliedParts.map(part => part.text).join('\n\n'), referenceParts: suppliedParts,
+    workingFacts: { ...(backgroundWork !== undefined && { backgroundWork }), ...(runningTasks.length > 0 && { runningTasks }) } };
   const editTarget = openNoteId !== undefined && /^[0-9a-f-]{36}$/i.test(openNoteId) ? openNoteId : undefined;
   const beforeNoteEdit = async (): Promise<boolean> => {
     if (editTarget === undefined) return false;
@@ -315,7 +325,8 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   const alreadyHeld = keepsDocument
     && modelHistory.some((m) => m.role === 'user' && m.content.startsWith(documentMarker) && m.content.length > HELD_DOCUMENT_MIN_CHARS);
   let scopedLookup = false;
-  const modelReply = await handleConversationTurn(
+  const reads = new ReadCollector();
+  const modelReply = await withReadCollector(reads, () => handleConversationTurn(
     db, modelHistory, message, effectiveModel, persona, effectiveSessionId, alreadyHeld ? undefined : pageContext,
     (toolName) => { toolsUsed.add(toolName); },
     { userId, browserOrigin, noteId: openNoteId, designOwner, designState, podcastOwner, podcastState, workState,
@@ -324,7 +335,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
       if (name === 'load_tools' && result && typeof result === 'object' && 'enforcedScope' in result) scopedLookup = true;
       hooks.onToolResult?.(name, result);
     } },
-  );
+  ));
   hooks.signal?.throwIfAborted();
   // The user asked for a deliverable and the model wrote it into the reply instead of saving it:
   // it goes to Outputs and the reply just says so (only where the Outputs panel is shown).
@@ -392,6 +403,9 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
       confidentTopicContinuity: routing.confidentTopicContinuity,
       ...(lastWithheld?.id ? { withheldNotice: { throughId: lastWithheld.id, text: WITHHELD_TURN_NOTICE } } : {}) }));
   if (!assistantMessageId || !userMessageId) throw new Error('Chat persistence returned no message pair.');
+  await upsertReadRecord(db, effectiveSessionId, String(assistantMessageId), reads.observations()).catch((error: unknown) => {
+    console.warn('[read-record] Could not save what this turn read:', error);
+  });
   if (noticeAdded) {
     reply = `${reply}\n\n${WITHHELD_TURN_NOTICE}`;
     hooks.onDelta?.(`\n\n${WITHHELD_TURN_NOTICE}`);
@@ -430,19 +444,20 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     // Titles are cosmetic; the truncated first message stays if this fails.
   });
   // Fire-and-forget: fold older messages into the rolling summary once the
-  // session grows past the trigger threshold. Never blocks the reply.
+  // session grows past the trigger (by size under context selection). Never blocks the reply.
   void (async (): Promise<void> => {
+    const bySize = env.ATHENA_CONTEXT_SELECTION;
     if ((await getExcludedSources(db, effectiveSessionId)).length > 0) {
       await rollUpExcludedUserSummaryIfNeeded(db, effectiveSessionId,
-        (prev, batch) => rollUpConversationSummary(prev, toConversationMessages(batch)));
+        (prev, batch) => rollUpConversationSummary(prev, toConversationMessages(batch), { kind: 'user-only' }), bySize);
       return;
     }
     await rollUpSummaryIfNeeded(db, effectiveSessionId, async (prev, batch) => {
       if ((await getExcludedSources(db, effectiveSessionId)).length > 0) {
         throw new Error('Source exclusions changed before the rolling summary was generated.');
       }
-      return rollUpConversationSummary(prev, toConversationMessages(batch));
-    });
+      return rollUpConversationSummary(prev, toConversationMessages(batch), { kind: 'conversation', db, sessionId: effectiveSessionId });
+    }, bySize);
   })().catch((error: unknown) => {
     console.error('[chat] Rolling summary was not updated:', error);
   });

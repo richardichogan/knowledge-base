@@ -10,6 +10,8 @@ import { getPodcastCampaign, saveRecordingTeaserCopy, savePodcastImageSpec, repl
 import { readNoteRecord } from '../services/noteRecords.js';
 
 const MAX_READ_CHARS = 32_000;
+// Recorded transcripts run to about 56K characters, so one page normally covers the whole recording.
+const MAX_TRANSCRIPT_READ_CHARS = 64_000;
 const MAX_CAMPAIGN_READ_CHARS = 128_000;
 const MAX_CAMPAIGN_READ_POSTS = 10;
 const MAX_CHANGES = 30;
@@ -26,6 +28,8 @@ const readingTime = (count: number): { minSeconds: number; maxSeconds: number } 
 export interface PodcastTurnState {
   readRevision?: number;
   readCardIds: Set<string>;
+  /** The transcript version read in this turn; continuation pages must come from the same upload. */
+  readTranscriptAt?: string;
   changed: boolean;
   readTeaserRevision?: number;
   readCampaignNoteId?: string;
@@ -74,6 +78,13 @@ export const PODCAST_CHAT_TOOLS: LlmToolDefinition[] = [
     parameters: { type: 'object', additionalProperties: false, properties: {
       offset: { type: 'integer', minimum: 0, description: 'Card offset for legacy scripts; character offset for linked documents.' },
       cardId: { type: 'string', description: 'Legacy scripts only: exact card ID from the overview.' },
+    } },
+  } },
+  { type: 'function', function: {
+    name: 'read_podcast_transcript',
+    description: 'Read this Podcast episode’s uploaded recording transcript: what was actually said on the recording, as opposed to the planned script. Plain text in character-offset pages; concatenate them in order and follow nextOffset until it is null before judging the whole recording. Returns available:false when no transcript has been uploaded. Read-only.',
+    parameters: { type: 'object', additionalProperties: false, properties: {
+      offset: { type: 'integer', minimum: 0, description: 'Character offset; start at 0 and continue with nextOffset.' },
     } },
   } },
   { type: 'function', function: {
@@ -176,6 +187,23 @@ export async function executePodcastTool(db: Pool, name: string, owner: string, 
     delete state.readTeaserRevision;
     return { saved: true, noteId: owner, revision: campaign.revision, postId: args.postId, published: false,
       url: `/think?episode=${encodeURIComponent(owner)}&tab=campaign` };
+  }
+  if (name === 'read_podcast_transcript') {
+    const transcript = episode.transcript ?? '';
+    if (!transcript) return { noteId: owner, available: false, reason: 'No transcript has been uploaded for this episode.' };
+    const offset = args['offset'] ?? 0;
+    if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset >= transcript.length) {
+      throw new ValidationError('Use a valid transcript offset.');
+    }
+    // Script edits also bump the episode revision, so the upload identifies the transcript version.
+    const version = episode.transcriptUploadedAt ?? `${episode.transcriptFilename ?? ''}:${transcript.length}`;
+    if (offset > 0 && state?.readTranscriptAt !== version) {
+      throw new ConflictError('The transcript changed or was not read in this turn. Read it again from the beginning.', 'PODCAST_TRANSCRIPT_CONFLICT');
+    }
+    if (state) state.readTranscriptAt = version;
+    const next = Math.min(offset + MAX_TRANSCRIPT_READ_CHARS, transcript.length);
+    return { noteId: owner, available: true, filename: episode.transcriptFilename, uploadedAt: episode.transcriptUploadedAt,
+      offset, text: transcript.slice(offset, next), nextOffset: next < transcript.length ? next : null, totalCharacters: transcript.length };
   }
   const job = jobs.find(item => item.specialist === 'podcast-script-writer' && ['queued', 'running'].includes(item.status));
   if (name === 'read_podcast_script') {
@@ -281,8 +309,8 @@ export async function executePodcastTool(db: Pool, name: string, owner: string, 
     const patch = raw as Record<string, unknown>;
     const id = patch['id'];
     const card = cards.find(card => card.id === id);
-    if (!card || typeof id !== 'string' || seen.has(id) || !state.readCardIds.has(id)) {
-      throw new ValidationError('Read each card before editing it; use its exact ID only once.');
+    if (!card || typeof id !== 'string' || seen.has(id)) {
+      throw new ValidationError('Use an existing card ID, once per edit batch.');
     }
     if (Object.keys(patch).some(key => !['id', 'title', 'synopsis', 'bullets'].includes(key)) || Object.keys(patch).length < MIN_EDIT_FIELDS) {
       throw new ValidationError('Only title, synopsis and bullet field edits are supported.');

@@ -5,13 +5,14 @@ import { FoundryClient } from '../src/ai/foundryClient.js';
 import { mockFoundry } from './fixtures/mockFoundry.js';
 import { editorialAgent } from '../src/agents/agentIdentity.js';
 import { modelReadingSteps } from '../src/ai/knowledge/documentReading.js';
+import { seededGuidanceDb } from './fixtures/chatCoreGuidance.js';
 import { articleDocument } from '../src/utils/articleReading.js';
 import { listAgentJobs } from '../src/agents/engine.js';
 import { Pool } from 'pg';
 import { mock } from 'node:test';
 
 test('research reading produces cited synthesis without optional quotation extraction', async () => {
-  const steps = modelReadingSteps({ chatBulk: async (_messages, _tokens, _timeout, _reasoning, schema) => {
+  const steps = modelReadingSteps(seededGuidanceDb(), { chatBulk: async (_messages, _tokens, _timeout, _reasoning, schema) => {
     assert.match(JSON.stringify(schema), /"maxItems":0/);
     return JSON.stringify({ summary: 'A supported finding.', memory: 'A supported finding.', excerpts: [] });
   } }, undefined, false);

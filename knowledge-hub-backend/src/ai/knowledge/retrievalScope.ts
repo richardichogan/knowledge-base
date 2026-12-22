@@ -171,17 +171,17 @@ export function resolveRetrievalScope(message: string, history: ConversationMess
     inherited, filter, timeDefaulted: recent && period === undefined && dates.length === 0 && trailing === null && contentOnly };
 }
 
-export const RETRIEVAL_DICTIONARY = [
-  '## App collections and retrieval contract',
-  ...RETRIEVAL_VOCABULARY.map(entry => `${entry.aliases}: ${entry.meaning} Entry point: ${entry.tool}.${entry.sources.length > 0 ? ` Indexed sources: ${entry.sources.join(', ')}.` : ''}`),
-  'Explicit collections are boundaries, not search keywords. Do not search the word "log" across notes when asked about the discovery log.',
-  'For browsing a collection, search_knowledge_base accepts an empty query plus sources; supply topic words only when there is a topic. Search terms must not be "interesting", "latest", or the collection name.',
-  'publishedAt is the stored source publication/creation timestamp; publicationDateKnown=false means ingestion supplied a fallback, not verified publication. discoveredAt is first discovery, indexedAt is last indexing and is never first discovery. lastActivityAt is source activity, not publication.',
-  'Interesting does not mean recent. New/latest without a period defaults to a disclosed trailing seven days. Relative calendar periods use Europe/London; explicit start/end ranges are UTC, start included and end excluded.',
-  'Never silently widen a collection, date window or state after no results. Report the applied scope and sparse/partial coverage. A ranked sample is not an exhaustive list or the exact order of the Discover UI.',
-  'Resolve short corrections against recent USER requests, not an assistant’s mistaken topic. Complete already-requested read-only work without another "if you want". Explicit topic changes override old scope.',
-  'Use concise paraphrases and your reasoned judgement for recommendations. Quote only exact text actually read; do not pad answers with repeated "the record says".',
-].join('\n');
+/**
+ * The app's collections and how to retrieve from them. The vocabulary lines are generated from RETRIEVAL_VOCABULARY;
+ * the rules after them are the chat-retrieval-contract guidance.
+ */
+export function retrievalDictionary(rules: string): string {
+  return [
+    '## App collections and retrieval contract',
+    ...RETRIEVAL_VOCABULARY.map(entry => `${entry.aliases}: ${entry.meaning} Entry point: ${entry.tool}.${entry.sources.length > 0 ? ` Indexed sources: ${entry.sources.join(', ')}.` : ''}`),
+    ...(rules.trim() === '' ? [] : [rules.trim()]),
+  ].join('\n');
+}
 
 export class RetrievalScopeError extends Error {}
 

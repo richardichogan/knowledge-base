@@ -116,6 +116,7 @@ const NOTE_EDIT_REVIEW_TOKENS = 1800;
 import { assertBlogNote, assertNoteBlogNotPublished, getNoteBlogPublication, loadNoteBlogPackage, sendNoteToBlog } from '../services/noteBlogPackage.js';
 import { parsePublishBody } from '../services/blogPublisher.js';
 import { TRACE_TOOL_NAMES, executeTraceTool } from './traceTools.js';
+import { READ_RECORD_TOOL_NAME, executeReadRecordTool } from './readRecord.js';
 import { LEDGER_TOOL_NAMES, executeLedgerTool } from './ledgerTools.js';
 import { executeHealthTool } from './healthTools.js';
 import { BUILD_TOOL_NAMES, executeBuildTool, type BuildTurnState } from './buildTools.js';
@@ -261,6 +262,7 @@ export async function executeToolCall(
       ? { ...args, projectId: activeProjectId }
       : args;
   if (TRACE_TOOL_NAMES.has(name)) return executeTraceTool(db, name, args, turn);
+  if (name === READ_RECORD_TOOL_NAME) return executeReadRecordTool(db, args, turn);
   if (name === 'search_bluesky_posts' || name === 'read_clarity_analytics') {
     if (turn.strictProjectId || turn.retrievalScope) {
       return { error: 'External analytics are outside the enforced collection scope.', code: 'scope_mismatch' };
@@ -386,8 +388,8 @@ export async function executeToolCall(
   }
 
   if (turn.exclusionsFailed === true && EXCLUSION_GATED_TOOLS.has(name)) return EXCLUSIONS_UNAVAILABLE_RESULT;
-  if (['read_podcast_script', 'update_podcast_script', 'read_podcast_campaign', 'update_podcast_recording_teaser', 'update_podcast_campaign_image', 'replace_podcast_youtube_link'].includes(name)) {
-    if (!turn.podcastOwner) return { error: 'Open the Podcast episode in Think before working with its script or campaign.' };
+  if (['read_podcast_script', 'update_podcast_script', 'read_podcast_transcript', 'read_podcast_campaign', 'update_podcast_recording_teaser', 'update_podcast_campaign_image', 'replace_podcast_youtube_link'].includes(name)) {
+    if (!turn.podcastOwner) return { error: 'Open the Podcast episode in Think before working with its script, transcript or campaign.' };
     if (isOutsideCollectionTool(name, turn.retrievalScope)
       || turn.retrievalScope && Object.keys(turn.retrievalScope.filter).length > 0) {
       return { error: 'Podcast script operations are outside this request’s enforced collection scope.', code: 'scope_mismatch' };
@@ -1228,21 +1230,9 @@ export async function executeToolCall(
       if (edits.some(edit => edit.action === 'replace_all') && (state.rejectedRewrites ?? 0) >= MAX_REJECTED_REWRITES) {
         return { error: 'A full rewrite of this note was already rejected twice in this turn. Do not retry it.' };
       }
-      if (edits.some(edit => edit.action === 'replace_all') && !turn.allowFullNoteRewrite) {
-        return { code: 'NOTE_REWRITE_SCOPE', error: 'This request is not permission to rewrite or reformat the whole note. No edits were queued. Use a targeted edit for the requested section or wording.', retry: true };
-      }
       if (edits.length === 0) return { error: `No valid edits: ${problems.join('; ') || 'edits array was empty'}`, retry: true };
       const editMode = args['editMode'] ?? 'preserve_formatting';
       if (editMode !== 'preserve_formatting' && editMode !== 'structural') return { error: 'No edits proposed: editMode must be preserve_formatting or structural.', retry: true };
-      const allowStructural = turn.allowStructuralNoteEdits === true;
-      const additive = new Set(['append', 'prepend', 'add_to_section', 'replace_text', 'format_blocks', 'move_section', 'replace_every']);
-      const structuralProblem = (batch: NoteEditProposal[]): boolean => !allowStructural
-        && !batch.every(edit => additive.has(edit.action) || edit.action === 'replace_section' && edit.sectionId);
-      const structuralError = { error: 'No edits proposed. The current request does not authorise replacing or deleting a whole section. Use a targeted wording edit or add_to_section instead.', retry: true };
-      // Removing or rewriting a section added earlier in this turn changes only that queued addition, so it is checked after folding.
-      if (structuralProblem(edits) && ![...(turn.noteEdits ?? []), ...edits].some(edit => ['append', 'prepend', 'add_to_section'].includes(edit.action))) {
-        return structuralError;
-      }
       // Another task may still be changing this note: check the edits against its result, not the old text.
       await turn.beforeNoteEdit?.();
       // Check every edit against the note as saved, so Apply can't fail on a heading or phrase that isn't there.
@@ -1250,11 +1240,6 @@ export async function executeToolCall(
       if (saved === null) return { error: 'The current saved note could not be loaded. No edits were queued; restore access before retrying.' };
       if (turn.editorialRevision !== undefined && saved.revision !== turn.editorialRevision) {
         return { code: 'NOTE_REVISION_CHANGED', error: 'The saved note changed while the draft was being prepared. No edits were queued.' };
-      }
-      // A whole-body replacement carries its own text; only additions to the existing note depend on what it already says.
-      if (state.readRequired && !state.noteRead && !saved.script && !edits.some(edit => edit.action === 'replace_all')
-        && edits.some(edit => ['append', 'prepend', 'add_to_section'].includes(edit.action))) {
-        return { error: 'Read the open note with read_knowledge_record before adding to it, so the addition fits the note and does not repeat it. No edits were queued.', retry: true };
       }
       let projection: ReturnType<typeof projectScriptEdits> | undefined;
       let folded: ReturnType<typeof foldQueuedCorrections> = null;
@@ -1291,7 +1276,6 @@ export async function executeToolCall(
             edits.splice(0, edits.length, ...sections.edits);
           }
         }
-        if (structuralProblem(edits)) return structuralError;
         let mismatches: string[];
         try {
           const batch = [...queuedPrior, ...edits];

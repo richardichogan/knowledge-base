@@ -21,13 +21,13 @@ import { AiError, ConflictError, NotFoundError, ValidationError } from '../types
 import { promptGuidance } from '../ai/operationalGuidance.js';
 import type { Note } from '../types/index.js';
 import { demoSpecificationForm, demoSpecificationResponseSchema, renderDemoSpecification, validateDemoSpecificationPart, DEMO_SPECIFICATION_VERSION, MAX_DEMO_SPECIFICATION_CHARS, type DemoSpecificationPart } from '../ai/demoSpecification.js';
-import { loadProjectGenerationContext, lockProjectGenerationContext, WORKSTREAM_CONTEXT_GUIDANCE } from '../ai/projectContext.js';
+import { loadProjectGenerationContext, lockProjectGenerationContext } from '../ai/projectContext.js';
 import { ARCHITECTURE_BUDGET, ARCHITECTURE_CONTRACT_VERSION, WORKFORCE_ARCHITECTURE_CONTRACT_VERSION, readImagineArchitectureBaseline, recommendImagineArchitecture } from './imagineArchitecture.js';
 import { reconcileWorkforceDrafts } from './workforceConsistency.js';
 import {
   generateWorkforceSpecification, validateConfirmedDecisions, validateWorkforceSpecificationMarkdown, WORKFORCE_SPECIFICATION_STYLE_VERSION,
 } from './workforceSpecification.js';
-import { WORKFORCE_DEFINITION_BOUNDARY, WORKFORCE_DEFINITION_MARKER, WORKFORCE_DEFINITION_VERSION } from './workforceDefinitionScope.js';
+import { workforceDefinitionBoundary, WORKFORCE_DEFINITION_MARKER, WORKFORCE_DEFINITION_VERSION } from './workforceDefinitionScope.js';
 import { readDesignSaveReceipt, saveDesignReceipt } from './designSaveReceipt.js';
 import { readNoteRecord } from '../services/noteRecords.js';
 import { requiredDesignGuidance } from './designGuidance.js';
@@ -47,12 +47,13 @@ const SCOPED_ARCHITECTURE_LINK_FOOTER = /\n\nWorkforce Specification: \[[^\n]*\]
 
 async function specSystem(imagine: boolean, rewrite: boolean): Promise<string> {
   const completeness = [await promptGuidance('design-spec-completeness'), await requiredDesignGuidance('design-spec-safety')].filter(Boolean).join('\n');
+  const workstreamContext = await promptGuidance('workstream-context');
   if (imagine) {
     return [await promptGuidance('imagine-spec-task'), await requiredDesignGuidance('imagine-spec-section-contract'), await promptGuidance('imagine-spec-writing'),
-      await promptGuidance('imagine-spec-field-use'), await requiredDesignGuidance('imagine-spec-scope-safety'), completeness, WORKSTREAM_CONTEXT_GUIDANCE].filter(Boolean).join('\n');
+      await promptGuidance('imagine-spec-field-use'), await requiredDesignGuidance('imagine-spec-scope-safety'), completeness, workstreamContext].filter(Boolean).join('\n');
   }
   const rewriting = rewrite ? [await promptGuidance('design-spec-rewrite-task'), await promptGuidance('design-spec-rewrite'), await requiredDesignGuidance('design-spec-rewrite-heading')].filter(Boolean).join('\n') : '';
-  return [await productSpecSystem(), completeness, WORKSTREAM_CONTEXT_GUIDANCE, rewriting].filter(Boolean).join('\n\n');
+  return [await productSpecSystem(), completeness, workstreamContext, rewriting].filter(Boolean).join('\n\n');
 }
 
 interface SpecCheckpoint { db: Pool; jobId: string; designId: string; fingerprint: string }
@@ -386,7 +387,7 @@ async function writeDesignSpecInner(
       const architectureReasoning = definitionOnly ? 'low' : 'medium';
       architectureMarkdown = await recommendImagineArchitecture({ title: architectureTitle, useCase: useCase.markdown,
         specification: markdown, currentArchitecture: architecture?.markdown ?? null, projectContext, baseline,
-        ...(definitionOnly ? { scope: 'workforce-definition' as const, scopeBoundary: WORKFORCE_DEFINITION_BOUNDARY } : {}) },
+        ...(definitionOnly ? { scope: 'workforce-definition' as const, scopeBoundary: await workforceDefinitionBoundary() } : {}) },
       signal, { ...budget, reasoningEffort: architectureReasoning });
       if (definitionOnly) {
         progress('Checking both drafts and correcting contradictions against the Use Case');

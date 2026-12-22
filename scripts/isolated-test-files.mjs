@@ -167,6 +167,7 @@ const backendFiles = [
   'scripts/project-progress-review.test.ts',
   'scripts/content-sync.test.ts',
   'scripts/chat-session-store.test.ts',
+  'scripts/unread-claims.test.ts',
   'scripts/chat-decisions.test.ts',
   'scripts/chat-research.test.ts',
   'scripts/brave-search.test.ts',

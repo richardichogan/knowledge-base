@@ -16,6 +16,7 @@ const { embedBatch } = await import('../src/ai/embeddings.js');
 const { filterImportantEmails } = await import('../src/integrations/email/emailImportanceFilter.js');
 const { analyzeImageWithVision } = await import('../src/services/visionAnalyzer.js');
 const { modelReadingSteps } = await import('../src/ai/knowledge/documentReading.js');
+const { seededGuidanceDb } = await import('./fixtures/chatCoreGuidance.js');
 const { startAgentWorker, stopAgentWorker } = await import('../src/agents/engine.js');
 const { withAgentAttempt } = await import('../src/agents/attempt.js');
 const { withAssignmentResearch, rethrowAssignmentControl } = await import('../src/agents/workforce/modelBudget.js');
@@ -448,7 +449,7 @@ test('truncated bulk output retains usage but is recorded as unsuccessful', asyn
 test('checkpoint summarisation and reduction pass their cancellation signal to the transport', async () => {
   const signal = new AbortController().signal;
   const signals: Array<AbortSignal | undefined> = [];
-  const steps = modelReadingSteps({
+  const steps = modelReadingSteps(seededGuidanceDb(), {
     chatBulk: async (...args: Parameters<InstanceType<typeof FoundryClient>['chatBulk']>) => {
       signals.push(args[5]);
       return signals.length === 1 ? JSON.stringify({ summary: 'A fact', memory: 'A fact', excerpts: [] }) : 'A fact';

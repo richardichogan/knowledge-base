@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type HealthTrace, type KnowledgeHealthParams } from '../../services/api';
 import { requireApiData } from '../../services/apiError';
 import { DataNotice } from '../DataNotice';
+import { TraceContextSection } from './HealthContext';
 
 export interface HealthTraceSelection { traceId: string; sessionId: string; spanId: string | null; eventSequence: number }
 const when = (value: string): string => new Date(value).toLocaleString('en-GB');
@@ -23,6 +24,8 @@ export const HealthTraceInspector: React.FC<{
   const [error, setError] = useState<unknown>(null);
   const traces = useQuery({ queryKey: ['health-traces', filters, offset],
     queryFn: async () => requireApiData(await api.listHealthTraces(filters, offset)), retry: false, refetchOnWindowFocus: false });
+  const blocked = useQuery({ queryKey: ['health-blocked-actions', filters],
+    queryFn: async () => requireApiData(await api.listHealthBlockedActions(filters)), retry: false, refetchOnWindowFocus: false });
   const spans = useQuery({ queryKey: ['health-spans', selected?.id, spanOffset], enabled: selected !== null,
     queryFn: async () => requireApiData(await api.getHealthTraceSpans(selected!, spanOffset)), retry: false, refetchOnWindowFocus: false });
   const events = useQuery({ queryKey: ['health-events', selected?.id, position.sequence, position.offset], enabled: selected !== null,
@@ -30,6 +33,8 @@ export const HealthTraceInspector: React.FC<{
     retry: false, refetchOnWindowFocus: false });
   const evaluations = useQuery({ queryKey: ['health-evaluations', selected?.id], enabled: selected !== null,
     queryFn: async () => requireApiData(await api.getHealthTraceEvaluations(selected!)), retry: false, refetchOnWindowFocus: false });
+  const context = useQuery({ queryKey: ['health-context', selected?.id], enabled: selected !== null,
+    queryFn: async () => requireApiData(await api.getHealthTraceContext(selected!)), retry: false, refetchOnWindowFocus: false });
   useEffect(() => {
     onSelection(selected ? { traceId: selected.id, sessionId: selected.session_id, spanId, eventSequence: position.sequence } : null);
   }, [selected, spanId, position.sequence, onSelection]);
@@ -56,6 +61,14 @@ export const HealthTraceInspector: React.FC<{
       <h2 id="health-trace-inspector">Trace explorer and evaluations</h2>
       <p className="kh-health__note">Seven-day diagnostic evidence, including captured prompts and tool results. Redacted, never replayed.
         Environment tags identify runtime. Historical traces may have no spans. Evaluation reports expire with their trace.</p>
+      <h3>Blocked or failed actions</h3>
+      {blocked.isPending && <InlineLoading description="Loading blocked actions" />}
+      {blocked.isError && <DataNotice title="Blocked actions unavailable" error={blocked.error} onRetry={() => { void blocked.refetch(); }} busy={blocked.isFetching} />}
+      {blocked.data?.items.length === 0 && <p>No tool calls returned an error in these traces.</p>}
+      <ul>
+        {blocked.data?.items.map(item => <li key={`${item.trace_id}-${item.created_at}-${item.tool}`}>
+          <strong>{item.tool}</strong> · {when(item.created_at)} · {item.reason}</li>)}
+      </ul>
       {traces.isPending && <InlineLoading description="Loading traces" />}
       {traces.isError && <DataNotice title="Traces unavailable" error={traces.error} onRetry={() => { void traces.refetch(); }} busy={traces.isFetching} />}
       {traces.data?.items.length === 0 && <p>No retained traces match these filters. This is not a successful-capture score.</p>}
@@ -73,7 +86,7 @@ export const HealthTraceInspector: React.FC<{
             const refreshed = result.data?.items.find(trace => trace.id === selected?.id);
             if (refreshed) setSelected(refreshed);
           });
-          if (selected) { void spans.refetch(); void events.refetch(); void evaluations.refetch(); }
+          if (selected) { void spans.refetch(); void events.refetch(); void evaluations.refetch(); void context.refetch(); }
         }}>Refresh diagnostics</Button>
         <Button size="sm" kind="ghost" disabled={offset === 0 || busy || traces.isFetching} onClick={() => setOffset(Math.max(0, offset - 20))}>Newer traces</Button>
         <Button size="sm" kind="ghost" disabled={traces.data?.nextOffset == null || busy || traces.isFetching}
@@ -86,6 +99,7 @@ export const HealthTraceInspector: React.FC<{
             setSelected(null); setSpanId(null); setConfirmModel(false); setError(null);
           }}>Clear trace selection</Button>
         </div>
+        <TraceContextSection context={context} />
         <h3>Span waterfall</h3>
         {spans.isPending && <InlineLoading description="Loading spans" />}
         {spans.isError && <DataNotice title="Spans unavailable" error={spans.error} onRetry={() => { void spans.refetch(); }} busy={spans.isFetching} />}

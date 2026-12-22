@@ -175,7 +175,10 @@ export function draftFailureMessage(name: string, result: unknown, reviewed: boo
   if (name === 'propose_note_edit' && result && typeof result === 'object' && !outcomeUnknown) {
     if (code === 'NOTE_REWRITE_SCOPE') return 'The note is unchanged. Your message wasn’t read as approving a replacement of the whole note, so the editor rejected that proposal before anything was queued. Say “replace the whole note” to confirm, or tell me which section to change.';
     if (code === 'NOTE_REVISION_CHANGED') return 'The note changed while I was writing. I didn’t queue the edit against the newer revision.';
-    if (failedToolResult(result)) return 'The edit failed validation before it reached the editor. I didn’t queue that change.';
+    if (failedToolResult(result)) {
+      const reason = 'error' in result && typeof result.error === 'string' ? result.error.replace(/\s*No edits (?:were )?(?:queued|proposed)\.?/i, '').trim() : '';
+      return `I couldn’t queue that edit${reason ? `: ${reason}` : ''}. The note is unchanged; tell me which passage to change if I picked the wrong place.`;
+    }
   }
   if (reviewed) {
     return !outcomeUnknown && failedToolResult(result) ? 'The draft passed review, but the save was rejected, so nothing changed.'

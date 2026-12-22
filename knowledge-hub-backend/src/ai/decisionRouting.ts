@@ -10,7 +10,8 @@ const ROUTING_METRICS = { historyMessages: 4, percentScale: 100 };
 
 /**
  * Microsoft Decision-1.1 predicts edit intent, long work and topic changes.
- * Capability family scores are recorded for review only.
+ * Capability family scores choose which families' entry readers and usage rules load,
+ * highest score first within the tools budget (loadEntryReadersWithin).
  */
 const ROUTING_VERSION = 'decision-1.1-v6';
 // Normally answers in under a second; a stalled call falls back to the defaults rather than delaying the reply.
@@ -94,6 +95,10 @@ export interface RoutingPrediction {
   noteEdit: boolean;
   /** The authorised change replaces the whole text of the open item rather than part of it. */
   replacesWholeNote: boolean;
+  /** Capability families predicted for this turn; absent when any family score was missing or invalid. */
+  families?: RoutingFamily[];
+  /** Every family's score, present with families; the tools budget leaves out the lowest-scored routed family first. */
+  familyScores?: Record<RoutingFamily, number> | undefined;
 }
 
 const UNDECIDED: RoutingPrediction = { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false,
@@ -294,6 +299,9 @@ export async function startDecisionRouting(input: RoutingInput): Promise<Routing
     const authorisesEdit = score('authorises_edit');
     const replacesWholeNote = score('replaces_whole_note');
     const noteEdit = score('needs_note_edit');
+    const familyScores = (Object.keys(ROUTING_FAMILIES) as RoutingFamily[]).map(family => [family, score(`needs_${family}`)] as const);
+    const predictedFamilies = familyScores.every(([, value]) => value !== undefined)
+      ? familyScores.filter(([, value]) => value! >= PREDICT_THRESHOLD).map(([family]) => family) : undefined;
     const decided = authorisesEdit !== undefined && replacesWholeNote !== undefined && noteEdit !== undefined;
     if (!decided) console.warn('[routing] Decision-1.1 returned incomplete or invalid edit scores; edit routing is undecided.');
     await record?.('routing.decision', {
@@ -312,6 +320,8 @@ export async function startDecisionRouting(input: RoutingInput): Promise<Routing
       noteEdit: decided && noteEdit >= PREDICT_THRESHOLD,
       replacesWholeNote: decided && authorisesEdit >= PREDICT_THRESHOLD && replacesWholeNote >= PREDICT_THRESHOLD,
       ...(typeof editorial === 'number' && Number.isFinite(editorial) && { editorialExchange: editorial >= PREDICT_THRESHOLD }),
+      ...(predictedFamilies && { families: predictedFamilies,
+        familyScores: Object.fromEntries(familyScores) as Record<RoutingFamily, number> }),
       ...(input.workstream ? { workstreamId: input.workstream.id, workstreamName: input.workstream.name } : {}) };
   } catch (error) {
     if (record) await record('routing.decision', { version: ROUTING_VERSION, status: 'error', latencyMs: Date.now() - startedAt,
