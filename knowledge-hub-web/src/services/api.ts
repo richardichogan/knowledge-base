@@ -358,6 +358,7 @@ export interface HealthTrace {
   id: string; session_id: string; environment: string; started_at: string; finished_at: string | null;
   status: string; capture_complete: boolean;
 }
+export interface HealthBlockedAction { trace_id: string; session_id: string; created_at: string; tool: string; reason: string }
 export interface HealthSpan {
   id: string; parent_id: string | null; name: string; kind: string; started_at: string;
   finished_at: string | null; status: string; duration_ms: number | null; attributes: unknown;
@@ -1147,6 +1148,9 @@ export class KnowledgeHubApi {
 
   async listHealthTraces(params: KnowledgeHealthParams, offset = 0): Promise<ApiResponse<{ items: HealthTrace[]; nextOffset: number | null }>> {
     return (await this.client.get<ApiResponse<{ items: HealthTrace[]; nextOffset: number | null }>>('/api/health/traces', { params: { ...params, offset } })).data;
+  }
+  async listHealthBlockedActions(params: KnowledgeHealthParams): Promise<ApiResponse<{ items: HealthBlockedAction[] }>> {
+    return (await this.client.get<ApiResponse<{ items: HealthBlockedAction[] }>>('/api/health/blocked-actions', { params })).data;
   }
   async getHealthTraceSpans(trace: HealthTrace, offset = 0): Promise<ApiResponse<{ items: HealthSpan[]; nextOffset: number | null }>> {
     return (await this.client.get<ApiResponse<{ items: HealthSpan[]; nextOffset: number | null }>>(

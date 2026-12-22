@@ -24,6 +24,8 @@ export const HealthTraceInspector: React.FC<{
   const [error, setError] = useState<unknown>(null);
   const traces = useQuery({ queryKey: ['health-traces', filters, offset],
     queryFn: async () => requireApiData(await api.listHealthTraces(filters, offset)), retry: false, refetchOnWindowFocus: false });
+  const blocked = useQuery({ queryKey: ['health-blocked-actions', filters],
+    queryFn: async () => requireApiData(await api.listHealthBlockedActions(filters)), retry: false, refetchOnWindowFocus: false });
   const spans = useQuery({ queryKey: ['health-spans', selected?.id, spanOffset], enabled: selected !== null,
     queryFn: async () => requireApiData(await api.getHealthTraceSpans(selected!, spanOffset)), retry: false, refetchOnWindowFocus: false });
   const events = useQuery({ queryKey: ['health-events', selected?.id, position.sequence, position.offset], enabled: selected !== null,
@@ -59,6 +61,14 @@ export const HealthTraceInspector: React.FC<{
       <h2 id="health-trace-inspector">Trace explorer and evaluations</h2>
       <p className="kh-health__note">Seven-day diagnostic evidence, including captured prompts and tool results. Redacted, never replayed.
         Environment tags identify runtime. Historical traces may have no spans. Evaluation reports expire with their trace.</p>
+      <h3>Blocked or failed actions</h3>
+      {blocked.isPending && <InlineLoading description="Loading blocked actions" />}
+      {blocked.isError && <DataNotice title="Blocked actions unavailable" error={blocked.error} onRetry={() => { void blocked.refetch(); }} busy={blocked.isFetching} />}
+      {blocked.data?.items.length === 0 && <p>No tool calls returned an error in these traces.</p>}
+      <ul>
+        {blocked.data?.items.map(item => <li key={`${item.trace_id}-${item.created_at}-${item.tool}`}>
+          <strong>{item.tool}</strong> · {when(item.created_at)} · {item.reason}</li>)}
+      </ul>
       {traces.isPending && <InlineLoading description="Loading traces" />}
       {traces.isError && <DataNotice title="Traces unavailable" error={traces.error} onRetry={() => { void traces.refetch(); }} busy={traces.isFetching} />}
       {traces.data?.items.length === 0 && <p>No retained traces match these filters. This is not a successful-capture score.</p>}

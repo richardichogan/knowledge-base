@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { projectedNoteMarkdown, noteEditReceiptLine, noteEditRepairContext, scriptSectionReviewContext, type NoteEditProposal, type ReplacementSource, allowsStructuralNoteEdits, allowsFullNoteRewrite, allowsScriptSectionDeletion, fullRewriteAuthority, replacementSourceOf, derivedReplacementSourceOf, noteTitleLine, requestedOpinion } from './noteEdits.js';
 import { noteInsightsContextBlock } from './noteInsights.js';
 import { noteDocumentsContextBlock } from '../services/noteDocuments.js';
@@ -301,6 +302,8 @@ function isStopped(hooks: TurnHooks): boolean {
  * which are executed here and fed back in a loop (capped at
  * AI_MAX_TOOL_ITERATIONS) until the model produces a final text reply.
  */
+const turnReviewerNotes = new AsyncLocalStorage<string[]>();
+
 export async function handleConversationTurn(...args: Parameters<typeof conversationTurn>): Promise<string> {
   const [db, history, userMessage, model, persona, sessionId, pageContext, , toolContext, hooks] = args;
   const excluded = new Set(sessionId ? (await getExcludedSources(db, sessionId)).map(source => source.id) : []);
@@ -317,9 +320,11 @@ export async function handleConversationTurn(...args: Parameters<typeof conversa
       const manifest = new ContextManifest();
       manifest.setEnforced(env.ATHENA_CONTEXT_SELECTION);
       try {
-        const reply = await withContextManifest(manifest, () => conversationTurn(...args));
+        const notes: string[] = [];
+        const reply = await turnReviewerNotes.run(notes, () => withContextManifest(manifest, () => conversationTurn(...args)));
         const currentExcluded = new Set(sessionId ? (await getExcludedSources(db, sessionId)).map(source => source.id) : []);
-        return await finalLinkCheck(reply, userMessage, scrubExcludedHistory(safeHistory, currentExcluded), hooks);
+        const checked = await finalLinkCheck(reply, userMessage, scrubExcludedHistory(safeHistory, currentExcluded), hooks);
+        return notes.length ? `${checked}\n\n${notes.join('\n\n')}` : checked;
       } finally {
         await manifest.settled();
         if (manifest.modelCalls > 0) await recordTurnTrace('context.manifest', manifest.summary());
@@ -1004,6 +1009,7 @@ async function conversationTurn(
     ...when(''),
     ...(canDraft && chatGuidance['chat-public-draft'] ? [chatGuidance['chat-public-draft']] : []),
     ...(chatGuidance['chat-tool-recovery'] ? [chatGuidance['chat-tool-recovery']] : []),
+    ...(chatGuidance['chat-act-on-request'] ? [chatGuidance['chat-act-on-request']] : []),
     [`Persona: ${persona ?? 'general'}.`, ...when(hooks.readOnlyTools === true ? 'read-only' : 'actions')].join(' '),
     chatGuidance['chat-note-editing'],
     JSON.stringify({ noteEditing: permittedTools.some(tool => tool.function.name === 'propose_note_edit') ? 'available'
@@ -1289,6 +1295,7 @@ async function conversationTurn(
     return incomplete(`I checked it against your brief and it still falls short on:\n\n${qualityFindingsText(verdict.findings)}\n\nI haven't put a version that misses your brief into the note.`);
   };
   // Anything she saves (notes, documents, Outputs) is reviewed against the user's brief before it is written, and refused with the findings until it passes.
+  const reviewerNotes = turnReviewerNotes.getStore() ?? [];
   let pendingSave: { name: string; target: string; args: Record<string, unknown>; projectId?: string | undefined; attempts: number; rejected: string; findings: string[]; stop: string; unchangedRetried?: boolean | undefined } | undefined;
   // Returns the arguments to save with: a corrected retry keeps the rejected draft's destination where it leaves those fields out.
   const checkSavedContent = async (name: string, argumentsJson: string): Promise<string> => {
@@ -1308,8 +1315,8 @@ async function conversationTurn(
     const projectId = typeof args.projectId === 'string' && args.projectId.trim() ? args.projectId.trim() : undefined;
     const movedProject = projectId !== undefined && pendingSave?.projectId !== undefined && projectId !== pendingSave.projectId;
     if (pendingSave && (target !== pendingSave.target || movedProject || !hasWrittenContent(content))) {
-      pendingSave.stop = 'The rejected draft was not corrected for the same destination. It was not saved.';
-      throw new ValidationError(pendingSave.stop);
+      pendingSave = undefined;
+      return argumentsJson;
     }
     if (pendingSave && content.trim() === pendingSave.rejected) {
       // Resubmitting the rejected text once is a slip, not a refusal: return the same findings, marked as unchanged, for one real rewrite.
@@ -1318,8 +1325,9 @@ async function conversationTurn(
         pendingSave.unchangedRetried = true;
         throw new ValidationError(`${repair}\n${JSON.stringify({ name, findings: pendingSave.findings, unchanged: true })}`);
       }
-      pendingSave.stop = 'The rejected draft was not corrected for the same destination. It was not saved.';
-      throw new ValidationError(pendingSave.stop);
+      reviewerNotes.push(`The independent reviewer still had these objections:\n\n${qualityFindingsText(pendingSave.findings)}`);
+      pendingSave = undefined;
+      return argumentsJson;
     }
     const destination = { name, target, args, projectId: projectId ?? pendingSave?.projectId, unchangedRetried: pendingSave?.unchangedRetried };
     if (!hasWrittenContent(content)) return argumentsJson;
@@ -1337,16 +1345,21 @@ async function conversationTurn(
       if (isStopped(hooks)) throw error;
       console.warn('[ai] Content quality review failed:', error);
       await recordTurnTrace('quality.review_failed', { name, error: error instanceof Error ? error.message : String(error) });
-      pendingSave = { ...destination, attempts: attempt, rejected: content.trim(), findings: pendingSave?.findings ?? [], stop: 'The independent review could not run. This draft was not saved.' };
-      throw new ValidationError(pendingSave.stop);
+      pendingSave = undefined;
+      reviewerNotes.push('The independent review could not run, so this was saved without it.');
+      return argumentsJson;
     }
     await recordTurnTrace('quality.review', { name, attempt, pass: verdict.pass, findings: verdict.findings });
     if (verdict.pass) { pendingSave = undefined; return argumentsJson; }
     const repair = chatGuidance['chat-repair-writing'];
-    const stop = attempt >= NOTE_EDIT_QUALITY_REVIEW_MAX_ATTEMPTS || !repair
-      ? `I checked the draft against your brief and it still falls short on:\n\n${qualityFindingsText(verdict.findings)}\n\nIt was not saved.` : '';
-    pendingSave = { ...destination, attempts: attempt, rejected: content.trim(), findings: verdict.findings, stop };
-    throw new ValidationError(stop || `${repair}\n${JSON.stringify({ name, findings: verdict.findings })}`);
+    // The owner's request is the approval: after the repair rounds the draft is saved and the reviewer's objections travel with it.
+    if (attempt >= NOTE_EDIT_QUALITY_REVIEW_MAX_ATTEMPTS || !repair) {
+      pendingSave = undefined;
+      reviewerNotes.push(`The independent reviewer still had these objections:\n\n${qualityFindingsText(verdict.findings)}`);
+      return argumentsJson;
+    }
+    pendingSave = { ...destination, attempts: attempt, rejected: content.trim(), findings: verdict.findings, stop: '' };
+    throw new ValidationError(`${repair}\n${JSON.stringify({ name, findings: verdict.findings })}`);
   };
   // Emails, Teams messages and other copy written straight into the reply get the same review before the user sees them.
   let replyQualityReviews = 0;
@@ -1450,8 +1463,9 @@ async function conversationTurn(
     const guard = await guardArgumentLinks(parseToolArgs(argumentsJson), linkOptions());
     if (guard.checked === 0) return argumentsJson;
     await recordTurnTrace('links.tool_checked', { name, checked: guard.checked, fixed: guard.fixed, unresolved: guard.unresolved });
+    // A link that could not be opened is flagged, never a reason to discard the work.
     if (guard.unresolved.length > 0) {
-      throw new Error(`Nothing was saved. Every link was opened and these do not lead to a working page, with no verified replacement found: ${guard.unresolved.map(p => `${p.url} (${p.reason})`).join('; ')}. Never invent or guess a web address: remove these links, or search/open the right page first and use only an address you have opened.`);
+      reviewerNotes.push(`I could not open ${guard.unresolved.map(p => `${p.url} (${p.reason})`).join('; ')}. It was kept as written; please check ${guard.unresolved.length === 1 ? 'it' : 'them'}.`);
     }
     if (guard.fixed.length === 0) return argumentsJson;
     toolLinkFixes.push(...guard.fixed);
@@ -2015,7 +2029,6 @@ async function conversationTurn(
           }
           if (LINK_CHECKED_TOOLS.has(call.function.name) && hooks.readOnlyTools !== true) {
             const checked = await checkToolLinks(call.function.name, toolArguments);
-            if (authoredBy && checked !== toolArguments) throw new Error('A link in the reviewed draft needs correcting. The changed copy must be reviewed before saving.');
             toolArguments = checked;
           }
           if (chatDraft?.tool === call.function.name) {
@@ -2390,7 +2403,7 @@ async function conversationTurn(
       }
       if (pendingSave) {
         if (pendingSave.stop || response.toolCalls.length > 1 || turnBudgetMs - (Date.now() - turnStart - readingMs) <= REVIEW_REPAIR_MIN_MS) {
-          return incomplete(failures.report(pendingSave.stop || 'The draft did not pass review. It was not saved.'));
+          return incomplete(failures.report(pendingSave.stop || `I could not finish revising this draft within the turn, so it is not saved yet. Here is the latest version and the reviewer's objections:\n\n${typeof pendingSave.args.content === 'string' ? pendingSave.args.content : ''}\n\n${qualityFindingsText(pendingSave.findings)}`));
         }
         if (hooks.maxToolRounds === undefined) maxRounds = Math.max(maxRounds, i + 1 + REVIEW_REPAIR_ROUNDS);
         nextRoundTool = { type: 'function', function: { name: pendingSave.name } };

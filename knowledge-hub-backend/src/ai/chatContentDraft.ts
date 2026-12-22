@@ -486,13 +486,14 @@ export class ChatContentDrafts {
   }
 
   async author(args: Record<string, unknown>, context: DraftContext,
-    write = createContentDraft, critique = critiqueContentDraft): Promise<{ draftRef: string }> {
+    write = createContentDraft, critique = critiqueContentDraft): Promise<{ draftRef: string; reviewerObjection?: string }> {
     const { brief, originals, format } = this.prepare(args, context);
-    const reviewed = await authorReviewedDraft(brief, write, critique);
+    let reviewerObjection: string | undefined;
+    const reviewed = await authorReviewedDraft(brief, write, critique, reason => { reviewerObjection = reason; });
     const copy = format === 'article' || format === 'quick-blog' ? blogDraftMarkdown(reviewed, format === 'quick-blog') : reviewed;
     const draftRef = `[[draft:${randomUUID()}]]`;
     this.drafts.set(draftRef, { copy, format, originals });
-    return { draftRef };
+    return reviewerObjection ? { draftRef, reviewerObjection } : { draftRef };
   }
 
   /** The reviewed draft a value names, when the value is only its draftRef (whitespace, quotes or code marks around it are ignored). */

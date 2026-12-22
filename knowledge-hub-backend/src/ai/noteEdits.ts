@@ -665,6 +665,40 @@ export function noteTitleLine(blocks: NoteBlock[], script: boolean): string | un
   return title ? `${'#'.repeat(title.props?.level ?? HEADING_LEVELS.default)} ${blockText(title)}` : undefined;
 }
 
+
+/** Typographic variants and spacing differences that make a quoted passage miss the note even though the words are the same. */
+function looseChars(text: string): { loose: string; at: number[] } {
+  let loose = '';
+  const at: number[] = [];
+  let space = false;
+  [...text].forEach((char, index) => {
+    const c = char.replace(/[\u2018\u2019\u201B]/, "'").replace(/[\u201C\u201D]/, '"').replace(/[\u2010-\u2015\u2212]/, '-');
+    if (/\s/.test(c)) { space = loose !== ''; return; }
+    if (space) { loose += ' '; at.push(index); space = false; }
+    loose += c.toLowerCase();
+    at.push(index);
+  });
+  return { loose, at };
+}
+
+/** The one passage in the note that matches `find` once spacing, quote style, dash style and case are ignored. */
+function snapFind(texts: string[], find: string): string | undefined {
+  const wanted = looseChars(find).loose.trim();
+  if (wanted.length < 8) return undefined;
+  const hits: string[] = [];
+  for (const text of texts) {
+    const { loose, at } = looseChars(text);
+    let from = loose.indexOf(wanted);
+    while (from !== -1) {
+      const start = at[from] ?? 0;
+      const end = (at[from + wanted.length - 1] ?? text.length - 1) + 1;
+      hits.push(text.slice(start, end));
+      from = loose.indexOf(wanted, from + 1);
+    }
+  }
+  return hits.length === 1 ? hits[0] : undefined;
+}
+
 /**
  * Problems with proposed edits against the note's current blocks: section headings that aren't in
  * the note, and "find" text that isn't in it. Edits apply in order, so each is checked against the
@@ -735,6 +769,7 @@ export function checkEditsAgainstNote(edits: NoteEditProposal[], blocks: NoteBlo
       problems.push(`edit ${n}: there is no heading "${e.heading ?? ''}" in the note${i > 0 ? ' (as it will be after the edits before this one)' : ''}`);
     }
     if (e.action === 'replace_text' && e.find !== undefined) {
+      if (!texts.some(t => t.includes(e.find ?? ''))) e.find = snapFind(texts, e.find) ?? e.find;
       const find = e.find;
       const matches = texts.filter(t => t.includes(find));
       const span = matches.length === 0 ? tableRowSpan(rows.map(row => row.map(index => texts[index] ?? '')), find, markdown ?? '') : null;

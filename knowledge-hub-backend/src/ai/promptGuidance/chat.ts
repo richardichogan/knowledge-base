@@ -23,6 +23,7 @@ export const CHAT_PROMPTS = [
   { id: 'chat-writing-destination', name: 'Athena chat: writing destination', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-repair-writing', name: 'Athena chat: correcting a rejected save or reply', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-execution-repair', name: 'Athena chat: completing an agreed action', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-act-on-request', name: 'Athena chat: acting on every request, owner edits and voice', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-note-edit-opinion', name: 'Athena chat: giving a requested view after editing the note', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-draft-research', name: 'Athena chat: research for a requested draft', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-draft-tool', name: 'Athena chat: public draft tool and source references', agent: 'athena', defaultGuidance: '' },

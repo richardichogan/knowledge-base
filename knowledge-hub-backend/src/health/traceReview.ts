@@ -184,6 +184,20 @@ export async function listHealthTraces(db: Pool, filters: HealthFilters, offset?
   return { items: rows.slice(0, PAGE_SIZE), nextOffset: rows.length > PAGE_SIZE ? from + PAGE_SIZE : null };
 }
 
+export interface BlockedAction { trace_id: string; session_id: string; created_at: string; tool: string; reason: string }
+
+/** Tool calls that came back as errors in retained chat traces, newest first, so refusals and failures are visible rather than silent. */
+export async function listBlockedActions(db: Pool, filters: HealthFilters): Promise<{ items: BlockedAction[] }> {
+  const { rows } = await db.query<BlockedAction>(`SELECT e.trace_id, t.session_id, e.created_at, e.payload->>'name' AS tool,
+      LEFT(COALESCE(e.payload->>'content', ''), 400) AS reason
+    FROM ai_turn_trace_events e JOIN ai_turn_traces t ON t.id=e.trace_id
+    WHERE e.kind='tool.result' AND t.expires_at>NOW() AND t.session_id IS NOT NULL AND t.environment=$1
+      AND e.created_at >= ($2::date::timestamp AT TIME ZONE 'UTC') AND e.created_at < (($3::date + INTERVAL '1 day') AT TIME ZONE 'UTC')
+      AND e.payload->>'content' LIKE '{"error"%'
+    ORDER BY e.created_at DESC LIMIT 50`, [filters.environment, filters.from, filters.to]);
+  return { items: rows };
+}
+
 export async function readTraceSpans(db: Pool, sessionId: unknown, traceId: unknown, offset?: unknown): Promise<{
   items: Array<{ id: string; parent_id: string | null; name: string; kind: string; started_at: string; finished_at: string | null; status: string; duration_ms: number | null; attributes: unknown }>;
   nextOffset: number | null;
