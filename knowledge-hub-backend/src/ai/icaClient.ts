@@ -72,7 +72,7 @@ async function fetchWithRetry(url: string, apiKey: string, body: Record<string, 
 
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new Error(`ICA API error ${res.status}: ${text.slice(0, 500)}`);
+    throw new Error(`ICA API error ${res.status}: ${/^\s*<(?:!doctype|html)/i.test(text) ? 'the request was refused by the ICA service firewall, not by its API, so the key or the server address needs allowing there' : text.slice(0, 500)}`);
   }
 
   return res;
@@ -151,7 +151,7 @@ async function icaConsultingGet(path: string): Promise<unknown> {
 
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new Error(`ICA API error ${res.status}: ${text.slice(0, 500)}`);
+    throw new Error(`ICA API error ${res.status}: ${/^\s*<(?:!doctype|html)/i.test(text) ? 'the request was refused by the ICA service firewall, not by its API, so the key or the server address needs allowing there' : text.slice(0, 500)}`);
   }
 
   return res.json();

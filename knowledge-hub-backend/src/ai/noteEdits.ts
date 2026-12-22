@@ -699,6 +699,20 @@ function snapFind(texts: string[], find: string): string | undefined {
   return hits.length === 1 ? hits[0] : undefined;
 }
 
+const words = (value: string): Set<string> => new Set(norm(value).split(/[^\p{L}\p{N}]+/u).filter(word => word.length > 2));
+
+/** The one note heading that shares most of its words with the requested one; none when it is unclear which was meant. */
+function closestHeading(blocks: NoteBlock[], wanted: string): string | undefined {
+  const target = words(wanted);
+  if (!target.size) return undefined;
+  const scored = blocks.filter(block => block.type === 'heading').map(block => {
+    const text = blockText(block);
+    const shared = [...words(text)].filter(word => target.has(word)).length;
+    return { text, score: shared / Math.max(target.size, words(text).size || 1) };
+  }).filter(item => item.score >= 0.5).sort((a, b) => b.score - a.score);
+  return scored.length && (scored.length === 1 || scored[0]!.score > scored[1]!.score) ? scored[0]!.text : undefined;
+}
+
 /**
  * Problems with proposed edits against the note's current blocks: section headings that aren't in
  * the note, and "find" text that isn't in it. Edits apply in order, so each is checked against the
@@ -765,6 +779,10 @@ export function checkEditsAgainstNote(edits: NoteEditProposal[], blocks: NoteBlo
       problems.push(`edit ${n}: replace_text must contain plain replacement text within the existing paragraph, not multiple paragraphs. To add new paragraphs, lists or sections use add_to_section (with the exact heading) or append instead`);
     }
     const isLabel = e.action === 'add_to_section' && texts.some(t => t.length <= SECTION_LABEL_CHARS && norm(t) === wanted);
+    if (reported && wanted !== '' && ['add_to_section', 'replace_section', 'delete_section'].includes(e.action) && !hasHeading(wanted) && !isLabel) {
+      const near = closestHeading(blocks, wanted);
+      if (near) { e.heading = near; headings = headings.includes(norm(near)) ? headings : [...headings, norm(near)]; }
+    }
     if (reported && wanted !== '' && (e.action === 'add_to_section' || e.action === 'replace_section' || e.action === 'delete_section') && !hasHeading(wanted) && !isLabel) {
       problems.push(`edit ${n}: there is no heading "${e.heading ?? ''}" in the note${i > 0 ? ' (as it will be after the edits before this one)' : ''}`);
     }

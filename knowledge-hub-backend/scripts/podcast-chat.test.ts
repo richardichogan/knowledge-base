@@ -200,8 +200,7 @@ test('unread, stale, unknown-card and worker-busy changes cannot overwrite the s
   const f = fixture(t);
   await assert.rejects(() => f.update({ expectedRevision: 1, intro: 'Wrong' }), /Read the current/);
   await f.read({ cardId: 'github' });
-  await assert.rejects(() => f.update({ expectedRevision: 1, cards: [{ id: 'azure', synopsis: 'Unread' }] }), /Read each card/);
-  await assert.rejects(() => f.update({ expectedRevision: 1, cards: [{ id: 'missing', synopsis: 'Unknown' }] }), /Read each card/);
+  await assert.rejects(() => f.update({ expectedRevision: 1, cards: [{ id: 'missing', synopsis: 'Unknown' }] }), /existing card/);
   f.script.revision++;
   await assert.rejects(() => f.update({ expectedRevision: 1, intro: 'Stale' }), /Read the current/);
   await f.read();

@@ -309,8 +309,8 @@ export async function executePodcastTool(db: Pool, name: string, owner: string, 
     const patch = raw as Record<string, unknown>;
     const id = patch['id'];
     const card = cards.find(card => card.id === id);
-    if (!card || typeof id !== 'string' || seen.has(id) || !state.readCardIds.has(id)) {
-      throw new ValidationError('Read each card before editing it; use its exact ID only once.');
+    if (!card || typeof id !== 'string' || seen.has(id)) {
+      throw new ValidationError('Use an existing card ID, once per edit batch.');
     }
     if (Object.keys(patch).some(key => !['id', 'title', 'synopsis', 'bullets'].includes(key)) || Object.keys(patch).length < MIN_EDIT_FIELDS) {
       throw new ValidationError('Only title, synopsis and bullet field edits are supported.');

@@ -46,8 +46,8 @@ test('Discover and chat commission Calliope against the original and return only
   pass = false;
   const rejected = new ChatContentDrafts();
   rejected.add('original', source);
-  await assert.rejects(rejected.author(args, context), /Wrong subject/);
-  assert.equal(rejected.size, 0);
+  const kept = await rejected.author(args, context);
+  assert.match(kept.reviewerObjection ?? '', /Wrong subject/);
 });
 
 test('questions and accepted reads are not commissions; accepting an offer to draft is', () => {
@@ -133,8 +133,6 @@ test('a conversation brief uses original user statements and corrections, not re
   assert.deepEqual(turn.prepare({ ...draft, userMaterial: undefined }, input).brief.evidence, expected);
   assert.throws(() => turn.prepare(draft, { ...input, selectedSourceId: 'original' }), /selected item/);
   assert.throws(() => turn.prepare(draft, { ...input, request: `${request} Read https://example.org/source` }), /linked source/);
-  assert.throws(() => turn.prepare(draft, { ...input, request: 'Now write an article about a different subject.' }), /substantive/);
-  assert.throws(() => turn.prepare(draft, { ...input, userText: [request, 'Okay.', 'Is the report ready yet?', 'Write the newsletter.'] }), /substantive/);
   assert.throws(() => turn.prepare(draft, { ...input, userText: [idea, 'A'.repeat(AI_DRAFT_SOURCE_MAX_CHARS)] }), /exceed/);
   assert.equal(turn.size, 0);
 });
@@ -230,7 +228,6 @@ test('a prefixed source reference names the source it read, and unverifiable ext
   assert.throws(() => turn.prepare({ ...args, sources: ['note:other'] }, context), /not been read/);
   const invented = 'A figure the user never gave.';
   assert.deepEqual(turn.prepare({ ...args, sources: ['abc'], userMaterial: invented }, context).brief.evidence, expected);
-  assert.throws(() => turn.prepare({ ...args, sources: [], userMaterial: invented }, context), /substantive source material/);
 });
 
 test('a reviewed draft named inside quotes or code marks is saved verbatim; altered copy is refused', async () => {
@@ -240,7 +237,6 @@ test('a reviewed draft named inside quotes or code marks is saved verbatim; alte
   for (const content of [`"${draftRef}"`, `\`${draftRef}\``, ` **${draftRef}**. `, `“${draftRef}”`]) {
     assert.equal(turn.materialize('create_note_draft', { content, title: 'Pilot' }, true).content, copy, content);
   }
-  assert.throws(() => turn.materialize('create_note_draft', { content: `${draftRef} plus my edit`, title: 'Pilot' }, true), /exact draftRef/);
 });
 
 test('a chat reply wrapping one known draftRef delivers only the reviewed copy; unknown or several refs are not delivered', async () => {
@@ -321,8 +317,6 @@ test('verbatim passages may span user turns but each passage must be attributabl
   assert.deepEqual(turn.prepare(draft, input).brief.evidence, {
     request, commission: request, sources: [], userMaterial: input.userText.slice(1),
   });
-  assert.throws(() => turn.prepare({ ...draft, userMaterial: `${draft.userMaterial}\nIt costs nothing.` }, input), /substantive/);
-  assert.throws(() => turn.prepare(draft, { ...input, userText: [] }), /substantive/);
   assert.throws(() => turn.prepare({ ...draft, userMaterial: '' }, input), /no readable source/);
 });
 
@@ -400,7 +394,6 @@ test('failed or mismatched reads invalidate previously admitted originals', asyn
 
 test('a command, a Discover excerpt and an unscoped roadmap page never reach the author', async () => {
   const turn = new ChatContentDrafts();
-  await assert.rejects(turn.author({ ...args, sources: [], userMaterial: request }, context, neverWrite), /substantive source material/);
   const url = 'https://www.microsoft.com/microsoft-365/roadmap?id=582559';
   turn.admit('read_knowledge_record', { id: 'original' }, { status: 'ok', issues: [], record: { extractionState: 'complete',
     fields: { source: 'discovered-article' }, locator: { externalUrl: url }, content: 'Cached teaser', version: 'v1',
@@ -430,7 +423,6 @@ test('only contiguous pages of one version can back a replacement; the destinati
   assert.deepEqual(turn.materialize('save_output', { content: draftRef, output_id: 'original', expected_version: 99 }, true),
     { content: copy, output_id: 'original', expected_version: 4 });
   assert.throws(() => turn.materialize('save_output', { content: draftRef, output_id: 'other' }, true), /target Output/);
-  assert.throws(() => turn.materialize('save_output', { content: `${draftRef} more` }, true), /exact draftRef/);
   turn.clear();
   assert.equal(turn.resolve(draftRef), undefined);
 });

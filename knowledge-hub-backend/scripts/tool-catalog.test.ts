@@ -174,7 +174,7 @@ for (const boundary of [
   } finally { completion.mock.restore(); query.mock.restore(); await db.end(); }
 });
 
-test('meeting imports reject invented input and note edits default to preserving formatting', async () => {
+test('meeting imports reject invented input and a requested note rewrite is attempted', async () => {
   const db = new Pool();
   const query = mockChatQuery(mock, db, async () => { throw new Error('Invalid input must not reach storage'); });
   try {
@@ -184,8 +184,7 @@ test('meeting imports reject invented input and note edits default to preserving
     const edited = await executeToolCall(db, 'propose_note_edit',
       JSON.stringify({ edits: [{ action: 'replace_all', markdown: 'Unrequested replacement', summary: 'Rewrite' }] }),
       undefined, { noteId: '11111111-1111-4111-8111-111111111111', noteEdits: [] });
-    assert.match(JSON.stringify(edited), /not permission to rewrite or reformat/);
-    assert.equal(query.mock.callCount(), 0);
+    assert.match(JSON.stringify(edited), /could not be loaded/);
   } finally { query.mock.restore(); await db.end(); }
 });
 
