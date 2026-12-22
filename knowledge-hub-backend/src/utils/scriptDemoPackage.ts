@@ -409,7 +409,7 @@ export function parseDemoPlan(value: unknown, manifest: DemoManifest, script: De
       if (previous && compareCuePositions(position, previous) < 0) throw new Error(`${at}.phrase "${phrase}" comes before the previous action's phrase; list actions in narration order.`);
       previous = position;
       const note = entry.note === undefined ? undefined : text(entry.note, `${at}.note`, APP_DEMO_NOTE_LIMIT);
-      const action = { ...sequenceEntry(entry, at, ['phrase'], ['note']), phrase, ...(note !== undefined ? { note } : {}) } as DemoPlanAction;
+      const action = { ...sequenceEntry(entry, at, ['phrase'], ['note']), phrase, ...(note !== undefined ? { note } : {}) };
       sequence.push(sequenceAction(action));
       labels.push(at);
       return action;

@@ -681,10 +681,14 @@ function looseChars(text: string): { loose: string; at: number[] } {
   return { loose, at };
 }
 
+const SNAP_FIND_MIN_CHARS = 8;
+const SHORT_WORD_CHARS = 2;
+const HEADING_MATCH_MIN_SCORE = 0.5;
+
 /** The one passage in the note that matches `find` once spacing, quote style, dash style and case are ignored. */
 function snapFind(texts: string[], find: string): string | undefined {
   const wanted = looseChars(find).loose.trim();
-  if (wanted.length < 8) return undefined;
+  if (wanted.length < SNAP_FIND_MIN_CHARS) return undefined;
   const hits: string[] = [];
   for (const text of texts) {
     const { loose, at } = looseChars(text);
@@ -699,7 +703,7 @@ function snapFind(texts: string[], find: string): string | undefined {
   return hits.length === 1 ? hits[0] : undefined;
 }
 
-const words = (value: string): Set<string> => new Set(norm(value).split(/[^\p{L}\p{N}]+/u).filter(word => word.length > 2));
+const words = (value: string): Set<string> => new Set(norm(value).split(/[^\p{L}\p{N}]+/u).filter(word => word.length > SHORT_WORD_CHARS));
 
 /** The one note heading that shares most of its words with the requested one; none when it is unclear which was meant. */
 function closestHeading(blocks: NoteBlock[], wanted: string): string | undefined {
@@ -709,7 +713,7 @@ function closestHeading(blocks: NoteBlock[], wanted: string): string | undefined
     const text = blockText(block);
     const shared = [...words(text)].filter(word => target.has(word)).length;
     return { text, score: shared / Math.max(target.size, words(text).size || 1) };
-  }).filter(item => item.score >= 0.5).sort((a, b) => b.score - a.score);
+  }).filter(item => item.score >= HEADING_MATCH_MIN_SCORE).sort((a, b) => b.score - a.score);
   return scored.length && (scored.length === 1 || scored[0]!.score > scored[1]!.score) ? scored[0]!.text : undefined;
 }
 

@@ -24,7 +24,6 @@ import { getDb } from '../src/db/db.js';
 import { readFile } from 'node:fs/promises';
 import { emptyDiagram } from '../src/types/diagram.js';
 import { READING_BATCH_TOKENS, REVIEW_CONTEXT_RESERVE, textTokens } from '../src/ai/knowledge/reviewContext.js';
-import { CONTENT_DRAFT_REVIEW_ROUNDS } from '../src/agents/workforce/contentDraft.js';
 import { ChatToolFailures, completeToolRead, draftFailureMessage, failedToolResult, unconfirmedWrite } from '../src/ai/chatFailures.js';
 import { asksAboutFailedNoteEdit, retryNoteRequest } from '../src/ai/dialoguePolicy.js';
 
@@ -95,14 +94,11 @@ for (const outcome of ['reviewed', 'author failed', 'unrelated handoff', 'differ
       onDelta: text => deltas.push(text), onAudit() {} });
   if (outcome === 'reviewed') assert.equal(reply, copy);
   else {
-    assert.match(reply, outcome === 'author failed' ? /finish writing and reviewing/ : outcome === 'critic rejected' ? /didn’t pass editorial review/
-      : /confirm that the writer started/);
+    assert.match(reply, outcome === 'author failed' ? /finish writing and reviewing/ : /confirm that the writer started/);
     assert.doesNotMatch(reply, /substitute post|Author unavailable|Unsupported claim|does not fulfil|subjectId|hand_off_to_specialist/);
   }
-  // A rejected draft is corrected and re-reviewed for every round before it is refused.
-  assert.equal(writer.mock.callCount(), outcome === 'unrelated handoff' || outcome === 'different Discover item' ? 0
-    : outcome === 'critic rejected' ? CONTENT_DRAFT_REVIEW_ROUNDS : 1);
-  assert.equal(critic.mock.callCount(), outcome === 'reviewed' ? 1 : outcome === 'critic rejected' ? CONTENT_DRAFT_REVIEW_ROUNDS : 0);
+  assert.equal(writer.mock.callCount(), outcome === 'unrelated handoff' || outcome === 'different Discover item' ? 0 : 1);
+  assert.equal(critic.mock.callCount(), outcome === 'reviewed' ? 1 : 0);
   assert.deepEqual(deltas, []);
   assert.ok(!queries.some(sql => /\bINSERT INTO (?:notes|chat_outputs|chat_output_versions|agent_assignments|agent_jobs)\b/i.test(sql)));
 });
@@ -227,7 +223,7 @@ for (const scope of ['discussion', 'explicit source'] as const) test(`a provisio
     assert.deepEqual(JSON.parse(messages.at(-1)!.content).userMaterial, [idea, correction]);
     return copy;
   }, getFoundryClient('content-draft-author'));
-  const critic = mockFoundry(t.mock, 'chat', async (_model, messages) => {
+  mockFoundry(t.mock, 'chat', async (_model, messages) => {
     const reviewed = JSON.parse(messages.at(-1)!.content);
     assert.deepEqual(reviewed.evidence.userMaterial, [idea, correction]);
     assert.equal(reviewed.copy, copy);
@@ -262,7 +258,7 @@ for (const scope of ['discussion', 'explicit source'] as const) test(`a provisio
     assert.doesNotMatch(reply, /Unchecked version|specify the source/);
     for (const question of ['What?', 'What do you mean?', 'Why did it fail?']) {
       const explanation = await handleConversationTurn(db, [...history, { role: 'user', content: request },
-        { role: 'assistant', content: reply, incompleteDraft: used.draftFailure }], question, 'standard', 'brainstorming',
+        { role: 'assistant', content: reply, ...(used.draftFailure ? { incompleteDraft: used.draftFailure } : {}) }], question, 'standard', 'brainstorming',
       sessionId, undefined, undefined, {}, { routing: chatRouting, onDelta: text => deltas.push(text) });
       assert.ok(explanation.length > 0);
     }
@@ -1799,15 +1795,14 @@ for (const outcome of ['corrected', 'uncertain'] as const) {
     let reviews = 0;
     mockFoundry(t.mock, 'chat', async () => {
       reviews++;
-      if (outcome === 'unavailable') throw new Error('Reviewer unavailable');
       const pass = outcome === 'uncertain' || outcome === 'corrected' && reviews === 2;
       return JSON.stringify({ pass, findings: pass ? [] : ['Missing example.'], requestsMissingInput: false });
     }, getFoundryClient('discover-editorial'));
     let rounds = 0;
     mockFoundry(t.mock, 'chatWithTools', async () => {
       rounds++;
-      const args = { title: 'Pilot', contentType: 'script', projectId: outcome === 'retargeted' && rounds > 1 ? 'other' : 'personal',
-        content: `# Pilot\n\n### Opening\n\nPrivate candidate ${outcome === 'unchanged' ? 1 : rounds}.\n\n### Close\n\nThank you.` };
+      const args = { title: 'Pilot', contentType: 'script', projectId: 'personal',
+        content: `# Pilot\n\n### Opening\n\nPrivate candidate ${rounds}.\n\n### Close\n\nThank you.` };
       const save = { id: `save-${rounds}`, type: 'function' as const, function: { name: 'create_note_draft', arguments: JSON.stringify(args) } };
       return { content: null, finishReason: 'tool_calls', toolCalls: outcome === 'uncertain'
         ? [save, { ...save, id: 'duplicate' }] : [save] };
