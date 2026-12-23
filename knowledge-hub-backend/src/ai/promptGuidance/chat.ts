@@ -18,6 +18,8 @@ export const CHAT_PROMPTS = [
   { id: 'chat-note-rewrite', name: 'Athena chat: rewriting the open note', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-note-editing', name: 'Athena chat: whether the open note can be edited', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-note-actions', name: 'Athena chat: live editor actions', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-map-actions', name: 'Athena chat: Brainstorm map actions', agent: 'athena', defaultGuidance: '' },
+  { id: 'chat-map-read', name: 'Athena chat: Brainstorm topic retrieval', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-script-actions', name: 'Athena chat: Script editor actions', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-script-promotion', name: 'Athena chat: social copy from a Script', agent: 'athena', defaultGuidance: '' },
   { id: 'chat-writing-destination', name: 'Athena chat: writing destination', agent: 'athena', defaultGuidance: '' },

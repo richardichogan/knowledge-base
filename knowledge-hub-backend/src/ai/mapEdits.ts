@@ -7,15 +7,15 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
-import { assertBrainstorm, type CanvasFull, type MapOp, type RefType } from '../services/canvasService.js';
+import { assertBrainstorm, branchParents, checkParent, cleanBranch, MapOpError, type CanvasFull, type MapOp, type RefType } from '../services/canvasService.js';
 
 export interface MapChangeProposal {
+  expectedUpdatedAt?: string;
   summary: string;
   ops: MapOp[];
 }
 
-type Action = 'add_idea' | 'add_content' | 'connect' | 'retype' | 'disconnect' | 'annotate' | 'rename' | 'remove';
-const ACTIONS: readonly Action[] = ['add_idea', 'add_content', 'connect', 'retype', 'disconnect', 'annotate', 'rename', 'remove'];
+const ACTIONS = ['add_idea', 'add_content', 'move_branch', 'order_branches', 'organise_branch', 'connect', 'retype', 'disconnect', 'annotate', 'rename', 'remove'] as const;
 const MAX_CHANGES = 60;
 const SUMMARY_MAX_CHARS = 200;
 
@@ -56,6 +56,9 @@ export async function resolveMapChanges(
   const keys = new Map<string, string>(); // Athena's key for a new card → its id
   const proposals: MapChangeProposal[] = [];
   const problems: string[] = [];
+  const parents = branchParents(map.edges);
+  const branches = new Map(map.nodes.map(node => [node.id, node.branch]));
+  const branchIds = new Map(map.edges.map(e => [e.branchChildId, e.id]));
   const onCanvas = new Map(map.nodes.filter((n) => n.refId !== null).map((n) => [n.refId as string, n.id]));
 
   const ref = (value: unknown): string | undefined => {
@@ -107,10 +110,63 @@ export async function resolveMapChanges(
             ...(found.url !== null && { url: found.url }), ...(note !== undefined && { body: note }) };
           onCanvas.set(found.refId, id);
         }
-        if (connectTo !== undefined) card.connectTo = { nodeId: connectTo, edgeId: randomUUID(), ...(type !== undefined && { type }) };
+        if (connectTo !== undefined) {
+          card.connectTo = { nodeId: connectTo, edgeId: randomUUID(), ...(type !== undefined && { type }) };
+          parents.set(id, connectTo);
+          branchIds.set(id, card.connectTo.edgeId);
+        }
         const key = str('key');
         if (key !== undefined) keys.set(key, id);
         proposals.push({ summary, ops: [card] });
+        continue;
+      }
+      case 'order_branches': {
+        const order = c['order'];
+        const ids = Array.isArray(order) ? order.map(ref).filter((v): v is string => v !== undefined) : [];
+        if (!Array.isArray(order) || ids.length <= 1 || ids.length !== order.length || new Set(ids).size !== ids.length ||
+          ids.some(id => id === map.nodes[0]?.id || parents.get(id) !== parents.get(ids[0]!))) {
+          problems.push(`${n}: order must name distinct sibling topics`); continue;
+        }
+        proposals.push({ summary, ops: [{ op: 'order', ids }] });
+        continue;
+      }
+      case 'organise_branch': {
+        const id = ref(c['card']);
+        const patch = c['branch'];
+        if (!id || !patch || typeof patch !== 'object' || Array.isArray(patch)) {
+          problems.push(`${n}: organise_branch needs a card and branch details`); continue;
+        }
+        const details: Record<string, unknown> = { ...branches.get(id) };
+        for (const [key, value] of Object.entries(patch)) {
+          if (value === null) delete details[key];
+          else details[key] = value;
+        }
+        try {
+          const branch = cleanBranch(details);
+          branches.set(id, branch);
+          proposals.push({ summary, ops: [{ op: 'update', id, branch }] });
+        } catch (error) {
+          if (!(error instanceof MapOpError)) throw error;
+          problems.push(`${n}: ${error.message}`);
+        }
+        continue;
+      }
+      case 'move_branch': {
+        const id = ref(c['card']);
+        const parentId = ref(c['connect_to']);
+        if (!id || !parentId) { problems.push(`${n}: move_branch needs card and connect_to`); continue; }
+        try { checkParent(parents, map.nodes[0]?.id, id, parentId); }
+        catch (error) {
+          if (!(error instanceof MapOpError)) throw error;
+          problems.push(`${n}: ${error.message}`);
+          continue;
+        }
+        const previousParentId = parents.get(id) ?? null;
+        if (previousParentId === parentId) { problems.push(`${n}: this topic already has that parent`); continue; }
+        const edgeId = branchIds.get(id) ?? randomUUID();
+        parents.set(id, parentId);
+        branchIds.set(id, edgeId);
+        proposals.push({ summary, ops: [{ op: 'reparent', id, parentId, previousParentId, edgeId }] });
         continue;
       }
       case 'connect': {
@@ -155,5 +211,5 @@ export async function resolveMapChanges(
       }
     }
   }
-  return { proposals, problems };
+  return { proposals: proposals.map(p => ({ ...p, expectedUpdatedAt: new Date(map.updatedAt).toISOString() })), problems };
 }

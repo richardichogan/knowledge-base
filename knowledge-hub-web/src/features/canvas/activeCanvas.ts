@@ -7,7 +7,7 @@ import type { MapOp } from '../../services/api';
 
 interface ActiveCanvas {
   canvasId: string;
-  commit: (ops: MapOp[]) => void;
+  commit: (ops: MapOp[], expectedUpdatedAt: string) => Promise<void>;
 }
 
 let active: ActiveCanvas | null = null;

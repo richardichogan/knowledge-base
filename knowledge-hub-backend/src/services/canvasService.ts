@@ -65,7 +65,20 @@ export interface CanvasCardStyle {
   fontSize?: number;
 }
 
+export const BRANCH_PRIORITIES = [1, 2, 3] as const; // eslint-disable-line @typescript-eslint/no-magic-numbers
+export const BRANCH_SUMMARY_LIMIT = 120;
+
+export interface BranchDetails {
+  boundary?: boolean;
+  summary?: string;
+  colour?: string;
+  marker?: 'flag' | 'question' | 'done';
+  priority?: typeof BRANCH_PRIORITIES[number];
+}
+
 export interface CanvasNode {
+  topicOrder?: number;
+  branch?: BranchDetails | null;
   id: string;
   canvasId: string;
   nodeType: NodeType;
@@ -93,6 +106,7 @@ export interface CanvasNode {
 export interface CanvasEdge {
   id: string;
   canvasId: string;
+  branchChildId: string | null;
   sourceId: string;
   targetId: string;
   /** Connection type, e.g. "supports". */
@@ -142,13 +156,15 @@ const CARD_TYPE_LABEL: Record<CardType, string> = {
 export type MapOp =
   | { op: 'add'; id: string; label?: string; body?: string; nodeType?: NodeType; refType?: RefType; refId?: string; url?: string;
       /** e.g. ['Meeting'] — the card's kind, shown on the card. */
-      tags?: string[]; cardType?: string; footnote?: string; collapsed?: boolean; style?: CanvasCardStyle | null;
+      tags?: string[]; cardType?: string; footnote?: string; collapsed?: boolean; style?: CanvasCardStyle | null; branch?: BranchDetails | null; topicOrder?: number;
       x?: number; y?: number; connectTo?: { nodeId: string; edgeId: string; type?: string } }
   /** An empty cardType or footnote clears it. */
-  | { op: 'update'; id: string; label?: string; body?: string; cardType?: string; footnote?: string; collapsed?: boolean; style?: CanvasCardStyle | null }
+  | { op: 'update'; id: string; label?: string; body?: string; cardType?: string; footnote?: string; collapsed?: boolean; style?: CanvasCardStyle | null; branch?: BranchDetails | null }
+  | { op: 'order'; ids: string[] }
   | { op: 'position'; id: string; x: number; y: number }
   | { op: 'delete'; id: string }
-  | { op: 'link'; id: string; sourceId: string; targetId: string; type?: string; label?: string }
+  | { op: 'link'; id: string; sourceId: string; targetId: string; type?: string; label?: string; branchChildId?: string }
+  | { op: 'reparent'; id: string; edgeId: string; previousParentId: string | null; parentId: string }
   | { op: 'update_link'; id: string; type?: string; label?: string }
   | { op: 'unlink'; id: string };
 
@@ -208,6 +224,8 @@ function rowToNode(r: Record<string, unknown>): CanvasNode {
     cardType:  CARD_TYPES.includes(r['card_type'] as CardType) ? r['card_type'] as CardType : null,
     footnote:  (r['footnote'] as string | null) ?? null,
     collapsed: r['collapsed'] === true,
+    ...(typeof r['topic_order'] === 'number' && { topicOrder: r['topic_order'] }),
+    branch: cleanBranch(r['branch']),
     style: cleanCardStyle(r['style']),
     url:       (r['url'] as string | null) ?? null,
     tags,
@@ -224,6 +242,7 @@ function rowToEdge(r: Record<string, unknown>): CanvasEdge {
     canvasId:  r['canvas_id'] as string,
     sourceId:  r['source_id'] as string,
     targetId:  r['target_id'] as string,
+    branchChildId: (r['branch_child_id'] as string | null) ?? null,
     type:      (r['edge_type'] as string | null) ?? DEFAULT_LINK_TYPE,
     label:     (r['label'] as string | null) ?? null,
     createdAt: r['created_at'] as string,
@@ -355,8 +374,8 @@ export async function createCanvas(input: CreateMapInput = {}): Promise<CanvasFu
     canvasId = res.rows[0]!.id;
     if (canvasType === 'diagram') await initDiagram(client, canvasId);
     else await client.query(
-      `INSERT INTO canvas_nodes (canvas_id, node_type, ref_type, ref_id, label, x, y, placed)
-       VALUES ($1, $2, $3, $4, $5, 0, 0, TRUE)`,
+      `INSERT INTO canvas_nodes (canvas_id, node_type, ref_type, ref_id, label, x, y, placed, topic_order)
+       VALUES ($1, $2, $3, $4, $5, 0, 0, TRUE, 1)`,
       note !== null && input.noteId !== undefined
         ? [canvasId, 'hub_ref', 'note', input.noteId, note.title]
         : [canvasId, 'text', null, null, input.rootLabel ?? title],
@@ -380,7 +399,7 @@ export async function getCanvas(id: string): Promise<CanvasFull | null> {
   const db = getDb();
   const [canvasRes, nodesRes, edgesRes] = await Promise.all([
     db.query<Record<string, unknown>>(`${SUMMARY_SQL} WHERE c.id = $1 AND c.deleted_at IS NULL`, [id]),
-    db.query<Record<string, unknown>>(`SELECT * FROM canvas_nodes WHERE canvas_id = $1 ORDER BY created_at, id`, [id]),
+    db.query<Record<string, unknown>>(`SELECT * FROM canvas_nodes WHERE canvas_id = $1 ORDER BY topic_order, created_at, id`, [id]),
     db.query<Record<string, unknown>>(`SELECT * FROM canvas_edges WHERE canvas_id = $1 ORDER BY created_at, id`, [id]),
   ]);
   const row = canvasRes.rows[0];
@@ -619,17 +638,58 @@ async function cardExists(client: PoolClient, canvasId: string, id: string): Pro
   return (r.rowCount ?? 0) > 0;
 }
 
-async function insertLink(client: PoolClient, canvasId: string, id: string, sourceId: string, targetId: string, type: unknown, label?: string): Promise<void> {
+async function insertLink(client: PoolClient, canvasId: string, id: string, sourceId: string, targetId: string, type: unknown, label?: string, child: string | null = null): Promise<void> {
   if (sourceId === targetId) throw new MapOpError('link: a card can’t be connected to itself');
   if (!(await cardExists(client, canvasId, sourceId)) || !(await cardExists(client, canvasId, targetId))) {
     throw new MapOpError('link: card not found');
   }
   const cleanLabel = label !== undefined && label.trim() !== '' ? label.trim() : null;
-  await client.query(
-    `INSERT INTO canvas_edges (id, canvas_id, source_id, target_id, edge_type, label)
-     VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (id) DO NOTHING`,
-    [requireId(id, 'link'), canvasId, sourceId, targetId, linkType(type), cleanLabel],
+  if (child !== null && child !== sourceId && child !== targetId) throw new MapOpError('The branch must connect to its child.');
+  const inserted = await client.query(
+    `INSERT INTO canvas_edges (id, canvas_id, source_id, target_id, edge_type, label, branch_child_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING`,
+    [requireId(id, 'link'), canvasId, sourceId, targetId, linkType(type), cleanLabel, child],
   );
+  if (child !== null && inserted.rowCount === 0) {
+    const existing = await client.query(
+      'SELECT 1 FROM canvas_edges WHERE canvas_id = $1 AND id = $2 AND source_id = $3 AND target_id = $4 AND branch_child_id = $5',
+      [canvasId, id, sourceId, targetId, child]);
+    if (!existing.rowCount) throw new MapOpError('This topic already has another parent. Reload the map and try again.');
+  }
+}
+
+export function branchParents(edges: CanvasEdge[]): Map<string, string> {
+  const parents = new Map<string, string>();
+  for (const e of edges) {
+    if (e.branchChildId !== null) parents.set(e.branchChildId, e.branchChildId === e.targetId ? e.sourceId : e.targetId);
+  }
+  return parents;
+}
+
+export function checkParent(parents: Map<string, string>, root: string | undefined, child: string, parent: string): void {
+  if (child === root) throw new MapOpError('The central topic cannot have a parent.');
+  const seen = new Set([child]);
+  for (let at: string | undefined = parent; at !== undefined; at = parents.get(at)) {
+    if (seen.has(at)) throw new MapOpError('A branch cannot move under itself or one of its descendants.');
+    seen.add(at);
+  }
+}
+
+async function moveBranch(client: PoolClient, canvasId: string, op: Extract<MapOp, { op: 'reparent' }>): Promise<void> {
+  const child = requireId(op.id, 'branch');
+  const parent = requireId(op.parentId, 'parent');
+  const edgeId = requireId(op.edgeId, 'branch connection');
+  if (op.previousParentId === null) {
+    await insertLink(client, canvasId, edgeId, parent, child, DEFAULT_LINK_TYPE, undefined, child);
+    return;
+  }
+  if (!(await cardExists(client, canvasId, parent))) throw new MapOpError('The new parent was removed.');
+  const result = await client.query(
+    `UPDATE canvas_edges SET source_id = CASE WHEN source_id = $1 THEN source_id ELSE $2::uuid END,
+                             target_id = CASE WHEN target_id = $1 THEN target_id ELSE $2::uuid END
+       WHERE canvas_id = $3 AND id = $4 AND branch_child_id = $1 AND $5 <> $1 AND $5 IN (source_id, target_id)`,
+    [child, parent, canvasId, edgeId, requireId(op.previousParentId, 'previous parent')]);
+  if (result.rowCount !== 1) throw new MapOpError('This branch has changed. Reload the map and try again.');
 }
 
 const FOOTNOTE_MAX_CHARS = 2000;
@@ -637,6 +697,25 @@ const MIN_CARD_STROKE = 0.5;
 const MAX_CARD_STROKE = 6;
 const MIN_CARD_FONT = 10;
 const MAX_CARD_FONT = 36;
+
+export function cleanBranch(value: unknown): BranchDetails | null {
+  if (value == null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) throw new MapOpError('Invalid branch details.');
+  const branch: BranchDetails = {};
+  for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
+    if (key === 'boundary' && typeof v === 'boolean') branch.boundary = v;
+    else if (key === 'summary' && typeof v === 'string' && v.length <= BRANCH_SUMMARY_LIMIT) branch.summary = v.trim();
+    else if (key === 'colour' && typeof v === 'string' && /^#[a-f0-9]{6}$/i.test(v)) branch.colour = v;
+    else if (key === 'marker' && (v === 'flag' || v === 'question' || v === 'done')) branch.marker = v;
+    else if (key === 'priority') {
+      const priority = BRANCH_PRIORITIES.find(p => p === v);
+      if (!priority) throw new MapOpError('Invalid branch priority.');
+      branch.priority = priority;
+    }
+    else throw new MapOpError(`Invalid branch ${key}.`);
+  }
+  return Object.keys(branch).length ? branch : null;
+}
 
 function cleanCardStyle(value: unknown): CanvasCardStyle | null {
   if (value === undefined || value === null) return null;
@@ -685,19 +764,21 @@ async function applyOne(client: PoolClient, canvasId: string, op: MapOp): Promis
   switch (op.op) {
     case 'add': {
       const id = requireId(op.id, 'add');
+      if (op.topicOrder !== undefined && (!Number.isSafeInteger(op.topicOrder) || op.topicOrder < 1)) throw new MapOpError('Invalid topic order.');
       const x = finite(op.x);
       const y = finite(op.y);
       await client.query(
-        `INSERT INTO canvas_nodes (id, canvas_id, node_type, ref_type, ref_id, label, body, url, x, y, placed, meta_tags, card_type, footnote, collapsed, style)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+        `INSERT INTO canvas_nodes (id, canvas_id, node_type, ref_type, ref_id, label, body, url, x, y, placed, meta_tags, card_type, footnote, collapsed, style, branch, topic_order)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+           COALESCE($18::integer, (SELECT COALESCE(MAX(topic_order), 0) + 1 FROM canvas_nodes WHERE canvas_id = $2)))
          ON CONFLICT (id) DO NOTHING`,
         [id, canvasId, op.nodeType ?? (op.refType !== undefined ? 'hub_ref' : 'text'), op.refType ?? null, op.refId ?? null,
           (op.label ?? '').slice(0, LABEL_MAX_CHARS), op.body ?? null, op.url ?? null, x ?? 0, y ?? 0, x !== null && y !== null,
           Array.isArray(op.tags) ? JSON.stringify(op.tags.filter((t) => typeof t === 'string').slice(0, MAX_CARD_TAGS)) : null,
-          cardType(op.cardType), cleanFootnote(op.footnote), op.collapsed === true, cleanCardStyle(op.style)],
+          cardType(op.cardType), cleanFootnote(op.footnote), op.collapsed === true, cleanCardStyle(op.style), cleanBranch(op.branch), op.topicOrder ?? null],
       );
       if (op.connectTo !== undefined) {
-        await insertLink(client, canvasId, op.connectTo.edgeId, requireId(op.connectTo.nodeId, 'add connectTo'), id, op.connectTo.type);
+        await insertLink(client, canvasId, op.connectTo.edgeId, requireId(op.connectTo.nodeId, 'add connectTo'), id, op.connectTo.type, undefined, id);
       }
       return;
     }
@@ -710,9 +791,25 @@ async function applyOne(client: PoolClient, canvasId: string, op: MapOp): Promis
       if (op.footnote !== undefined) { vals.push(cleanFootnote(op.footnote)); sets.push(`footnote = $${vals.length.toString()}`); }
       if (op.collapsed !== undefined) { vals.push(op.collapsed === true); sets.push(`collapsed = $${vals.length.toString()}`); }
       if (op.style !== undefined) { vals.push(cleanCardStyle(op.style)); sets.push(`style = $${vals.length.toString()}`); }
+      if (op.branch !== undefined) { vals.push(cleanBranch(op.branch)); sets.push(`branch = $${vals.length.toString()}`); }
       if (sets.length === 0) return;
       vals.push(requireId(op.id, 'update'), canvasId);
       await client.query(`UPDATE canvas_nodes SET ${sets.join(', ')} WHERE id = $${(vals.length - 1).toString()} AND canvas_id = $${vals.length.toString()}`, vals);
+      return;
+    }
+    case 'order': {
+      if (!Array.isArray(op.ids) || !op.ids.length || new Set(op.ids).size !== op.ids.length) throw new MapOpError('Invalid topic order.');
+      const ids = op.ids.map(id => requireId(id, 'order'));
+      const result = await client.query(
+        `WITH slots AS (
+           SELECT topic_order, row_number() OVER (ORDER BY topic_order) AS ord
+           FROM canvas_nodes WHERE canvas_id = $1 AND id = ANY($2::uuid[])
+             AND id <> (SELECT id FROM canvas_nodes WHERE canvas_id = $1 ORDER BY topic_order, created_at, id LIMIT 1)
+         )
+         UPDATE canvas_nodes n SET topic_order = slots.topic_order
+         FROM unnest($2::uuid[]) WITH ORDINALITY AS requested(id, ord) JOIN slots USING (ord)
+         WHERE n.canvas_id = $1 AND n.id = requested.id`, [canvasId, ids]);
+      if (result.rowCount !== ids.length) throw new MapOpError('Cannot reorder missing topics or the centre.');
       return;
     }
     case 'position': {
@@ -724,12 +821,17 @@ async function applyOne(client: PoolClient, canvasId: string, op: MapOp): Promis
       return;
     }
     case 'delete':
+      // Older maps may still carry the pre-graph cascading parent reference.
+      await client.query(`UPDATE canvas_nodes SET parent_id = NULL WHERE parent_id = $1 AND canvas_id = $2`, [requireId(op.id, 'delete'), canvasId]);
       // Its connections go with it (canvas_edges cascade on the card).
       await client.query(`DELETE FROM canvas_nodes WHERE id = $1 AND canvas_id = $2`, [requireId(op.id, 'delete'), canvasId]);
       return;
     case 'link':
-      await insertLink(client, canvasId, op.id, requireId(op.sourceId, 'link from'), requireId(op.targetId, 'link to'), op.type, op.label);
+      await insertLink(client, canvasId, op.id, requireId(op.sourceId, 'link from'), requireId(op.targetId, 'link to'), op.type, op.label,
+        op.branchChildId === undefined ? null : requireId(op.branchChildId, 'branch child'));
       return;
+    case 'reparent':
+      return moveBranch(client, canvasId, op);
     case 'update_link': {
       const sets: string[] = [];
       const vals: unknown[] = [];
@@ -749,16 +851,25 @@ async function applyOne(client: PoolClient, canvasId: string, op: MapOp): Promis
 }
 
 /** Applies changes in order, all-or-nothing. Returns the updated canvas. */
-export async function applyOps(canvasId: string, ops: MapOp[]): Promise<CanvasFull> {
+export async function applyOps(canvasId: string, ops: MapOp[], expectedUpdatedAt?: string): Promise<CanvasFull> {
   const db = getDb();
   const client = await db.connect();
   try {
     await client.query('BEGIN');
-    const exists = await client.query<{ canvas_type: CanvasType }>(
-      `SELECT canvas_type FROM canvases WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [canvasId]);
+    const exists = await client.query<{ canvas_type: CanvasType; updated_at: Date }>(
+      `SELECT canvas_type, updated_at FROM canvases WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [canvasId]);
     if (exists.rowCount === 0) throw new MapOpError('Canvas not found');
     if (exists.rows[0]!.canvas_type === 'diagram') throw canvasTypeMismatch('diagram');
+    if (expectedUpdatedAt !== undefined && new Date(exists.rows[0]!.updated_at).toISOString() !== expectedUpdatedAt) {
+      throw new MapOpError('The map changed after this proposal. Ask Athena to refresh it.');
+    }
     for (const op of ops) await applyOne(client, canvasId, op);
+    if (ops.some(op => op.op === 'reparent' || (op.op === 'link' && op.branchChildId !== undefined) || (op.op === 'add' && op.connectTo !== undefined))) {
+      const root = await client.query<{ id: string }>('SELECT id FROM canvas_nodes WHERE canvas_id = $1 ORDER BY topic_order, created_at, id LIMIT 1', [canvasId]);
+      const edges = await client.query('SELECT * FROM canvas_edges WHERE canvas_id = $1 AND branch_child_id IS NOT NULL', [canvasId]);
+      const parents = branchParents(edges.rows.map(rowToEdge));
+      for (const [child, parent] of parents) checkParent(parents, root.rows[0]?.id, child, parent);
+    }
     await client.query(`UPDATE canvases SET updated_at = NOW() WHERE id = $1`, [canvasId]);
     await client.query('COMMIT');
   } catch (err) {
@@ -783,7 +894,7 @@ export function cardKind(node: Pick<CanvasNode, 'refType'> & Partial<Pick<Canvas
 }
 
 /**
- * The canvas as text: cards with short aliases (c1, c2 … in creation order)
+ * The canvas as text: cards with short aliases (c1, c2 … in saved order)
  * that Athena uses to refer to them, then the connections. Returns the
  * alias → id map too.
  */
@@ -797,18 +908,21 @@ export function mapOutline(map: CanvasFull, selectedId?: string): { text: string
     idToAlias.set(n.id, alias);
   });
   const pinned = new Set(map.linkedNotes.map((n) => n.id));
+  const parents = branchParents(map.edges);
   const cards = map.nodes.map((n, i) => {
     const kind = cardKind(i === 0 && n.refType === null && n.cardType === null ? { ...n, cardType: 'topic' } : n);
-    const tags = [kind, n.collapsed ? 'children collapsed' : '', n.refType === 'note' && n.refId !== null && pinned.has(n.refId) ? 'pinned note' : ''].filter(Boolean).join(', ');
+    const parent = parents.get(n.id);
+    const position = i === 0 ? 'centre' : parent ? `parent ${idToAlias.get(parent) ?? '?'}` : 'detached';
+    const tags = [kind, position, n.collapsed ? 'children collapsed' : '', n.branch && JSON.stringify(n.branch), n.refType === 'note' && n.refId !== null && pinned.has(n.refId) ? 'pinned note' : ''].filter(Boolean).join(', ');
     const note = n.body !== null && n.body.trim() !== '' ? ` — note: ${n.body.replace(/\s+/g, ' ').slice(0, BODY_PREVIEW_CHARS)}` : '';
     const footnote = n.footnote !== null ? ` — footnote: ${n.footnote.replace(/\s+/g, ' ').slice(0, BODY_PREVIEW_CHARS)}` : '';
-    return `- [${idToAlias.get(n.id) ?? '?'}] ${n.label ?? '(untitled)'} (${tags})${note}${footnote}${n.id === selectedId ? '  ← SELECTED' : ''}`;
+    return `- [${idToAlias.get(n.id) ?? '?'}] ${n.label ?? '(untitled)'} (${tags})${note}${footnote}${n.id === selectedId ? '  ← SELECTED' : ''} [id: ${n.id}]`;
   });
   const links = map.edges.map((e) =>
-    `- ${idToAlias.get(e.sourceId) ?? '?'} —${e.type}→ ${idToAlias.get(e.targetId) ?? '?'}${e.label !== null ? ` ("${e.label}")` : ''}`);
+    `- ${idToAlias.get(e.sourceId) ?? '?'} —${e.type}→ ${idToAlias.get(e.targetId) ?? '?'}${e.label !== null ? ` ("${e.label}")` : ''} (${e.branchChildId === null ? 'cross-link' : 'branch'})`);
   const text = [
     `Canvas "${map.title}"${map.linkedNotes.length > 0 ? ` — pinned to notes: ${map.linkedNotes.map((n) => `"${n.title}"`).join(', ')}` : ''}`,
-    'Cards:',
+    'Cards (siblings in saved order):',
     ...cards,
     ...(links.length > 0 ? ['Connections:', ...links] : ['Connections: none yet']),
   ].join('\n');

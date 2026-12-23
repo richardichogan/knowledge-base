@@ -159,12 +159,12 @@ canvasRouter.delete('/:id/permanent', (req: Request, res: Response, next: NextFu
 canvasRouter.post('/:id/ops', (req: Request, res: Response, next: NextFunction): void => {
   void (async (): Promise<void> => {
     try {
-      const { ops } = req.body as { ops?: MapOp[] };
+      const { ops, expectedUpdatedAt } = req.body as { ops?: MapOp[]; expectedUpdatedAt?: string };
       if (!Array.isArray(ops) || ops.length === 0 || ops.length > MAX_OPS_PER_REQUEST) {
-        throw new ValidationError('ops must be a non-empty array', { ops: 'required' });
+        throw new ValidationError(`Provide between 1 and ${MAX_OPS_PER_REQUEST} changes in one edit.`, { ops: 'invalid size' });
       }
       await requireBrainstorm(param(req, 'id'));
-      res.json({ success: true, data: await applyOps(param(req, 'id'), ops) });
+      res.json({ success: true, data: await applyOps(param(req, 'id'), ops, expectedUpdatedAt) });
     } catch (err) {
       next(err instanceof MapOpError ? new ValidationError(err.message, { ops: err.message }) : err);
     }

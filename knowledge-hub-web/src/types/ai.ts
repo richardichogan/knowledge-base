@@ -261,6 +261,7 @@ export interface LocalFileWrite {
 
 /** One change Athena proposes to the open mind map (a summary plus the ops that make it). */
 export interface MapChange {
+  expectedUpdatedAt?: string;
   summary: string;
   ops: MapOp[];
 }

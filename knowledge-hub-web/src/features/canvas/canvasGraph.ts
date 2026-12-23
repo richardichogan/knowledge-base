@@ -3,8 +3,7 @@
  *   - connection types (presets, colours, direction)
  *   - applyOps: the same changes the server applies (so edits show instantly)
  *   - inverseOps: the changes that undo a batch
- *   - placeInBranches: keep new cards within their parent's mind-map group
- *   - radialLayout: evenly spread main branches and fan descendants outward
+ *   - mindMapLayout: balance measured branches on either side of the centre
  */
 import type { CanvasEdgeApi, CanvasFullApi, CanvasNodeApi, MapOp } from '../../services/api';
 import { canvasCardTier } from './canvasStyle';
@@ -44,14 +43,14 @@ function newNode(op: Extract<MapOp, { op: 'add' }>, canvasId: string): CanvasNod
     url: op.url ?? null, tags: op.tags ?? null,
     cardType: op.cardType !== undefined && op.cardType !== '' ? op.cardType : null,
     footnote: op.footnote !== undefined && op.footnote.trim() !== '' ? op.footnote.trim() : null,
-    style: op.style ?? null,
+    style: op.style ?? null, branch: op.branch ?? null,
     collapsed: op.collapsed === true, x: op.x ?? 0, y: op.y ?? 0, placed, createdAt: new Date().toISOString(),
   };
 }
 
-function newEdge(id: string, sourceId: string, targetId: string, type: string | undefined, label: string | undefined, canvasId: string): CanvasEdgeApi {
+function newEdge(id: string, sourceId: string, targetId: string, type: string | undefined, label: string | undefined, canvasId: string, branchChildId: string | null = null): CanvasEdgeApi {
   return {
-    id, canvasId, sourceId, targetId, type: type !== undefined && type.trim() !== '' ? type.trim().toLowerCase() : DEFAULT_LINK_TYPE,
+    id, canvasId, sourceId, targetId, branchChildId, type: type !== undefined && type.trim() !== '' ? type.trim().toLowerCase() : DEFAULT_LINK_TYPE,
     label: label !== undefined && label.trim() !== '' ? label.trim() : null, createdAt: new Date().toISOString(),
   };
 }
@@ -61,9 +60,12 @@ function applyOne(state: GraphState, op: MapOp, canvasId: string): GraphState {
   switch (op.op) {
     case 'add': {
       if (nodes.some((n) => n.id === op.id)) return state;
-      const next = { nodes: [...nodes, newNode(op, canvasId)], edges };
+      const topicOrder = op.topicOrder ?? (nodes.at(-1)?.topicOrder ?? nodes.length) + 1;
+      const added = { ...newNode(op, canvasId), topicOrder };
+      const index = nodes.findIndex(n => (n.topicOrder ?? 0) > topicOrder);
+      const next = { nodes: index < 0 ? [...nodes, added] : [...nodes.slice(0, index), added, ...nodes.slice(index)], edges };
       if (op.connectTo === undefined || !nodes.some((n) => n.id === op.connectTo?.nodeId)) return next;
-      return { nodes: next.nodes, edges: [...edges, newEdge(op.connectTo.edgeId, op.connectTo.nodeId, op.id, op.connectTo.type, undefined, canvasId)] };
+      return { nodes: next.nodes, edges: [...edges, newEdge(op.connectTo.edgeId, op.connectTo.nodeId, op.id, op.connectTo.type, undefined, canvasId, op.id)] };
     }
     case 'update':
       return {
@@ -75,16 +77,35 @@ function applyOne(state: GraphState, op: MapOp, canvasId: string): GraphState {
           ...(op.footnote !== undefined && { footnote: op.footnote.trim() === '' ? null : op.footnote.trim() }),
           ...(op.collapsed !== undefined && { collapsed: op.collapsed }),
           ...(op.style !== undefined && { style: op.style }),
+          ...(op.branch !== undefined && { branch: op.branch }),
         })),
         edges,
       };
+    case 'order': {
+      const byId = new Map(nodes.map(n => [n.id, n]));
+      const ordered = new Set(op.ids);
+      let index = 0;
+      return { nodes: nodes.map((n, i) => {
+        if (!ordered.has(n.id)) return n;
+        const replacement = byId.get(op.ids[index++]!);
+        if (!replacement) throw new Error('The sibling list changed. Reload the map.');
+        return { ...replacement, topicOrder: n.topicOrder ?? i + 1 };
+      }), edges };
+    }
     case 'position':
       return { nodes: nodes.map((n) => (n.id === op.id ? { ...n, x: op.x, y: op.y, placed: true } : n)), edges };
     case 'delete':
       return { nodes: nodes.filter((n) => n.id !== op.id), edges: edges.filter((e) => e.sourceId !== op.id && e.targetId !== op.id) };
     case 'link':
       if (edges.some((e) => e.id === op.id) || op.sourceId === op.targetId) return state;
-      return { nodes, edges: [...edges, newEdge(op.id, op.sourceId, op.targetId, op.type, op.label, canvasId)] };
+      return { nodes, edges: [...edges, newEdge(op.id, op.sourceId, op.targetId, op.type, op.label, canvasId, op.branchChildId)] };
+    case 'reparent':
+      if (op.previousParentId === null) {
+        return { nodes, edges: [...edges, newEdge(op.edgeId, op.parentId, op.id, DEFAULT_LINK_TYPE, undefined, canvasId, op.id)] };
+      }
+      return { nodes, edges: edges.map(e => e.id !== op.edgeId ? e : {
+        ...e, sourceId: e.sourceId === op.id ? op.id : op.parentId, targetId: e.targetId === op.id ? op.id : op.parentId,
+      }) };
     case 'update_link':
       return {
         nodes,
@@ -104,7 +125,19 @@ export function applyOps(state: GraphState, ops: MapOp[], canvasId: string): Gra
 }
 
 function relinkOp(e: CanvasEdgeApi): MapOp {
-  return { op: 'link', id: e.id, sourceId: e.sourceId, targetId: e.targetId, type: e.type, ...(e.label !== null && { label: e.label }) };
+  return { op: 'link', id: e.id, sourceId: e.sourceId, targetId: e.targetId, type: e.type,
+    ...(e.branchChildId !== null && { branchChildId: e.branchChildId }), ...(e.label !== null && { label: e.label }) };
+}
+
+export function copyTopic(n: CanvasNodeApi, id: string): Extract<MapOp, { op: 'add' }> {
+  return {
+    op: 'add', id, label: n.label ?? '', nodeType: n.nodeType,
+    ...(n.body !== null && { body: n.body }), ...(n.url !== null && { url: n.url }), ...(n.tags !== null && { tags: n.tags }),
+    ...(n.cardType !== null && { cardType: n.cardType }), ...(n.footnote !== null && { footnote: n.footnote }), ...(n.collapsed && { collapsed: true }),
+    ...(n.style && { style: n.style }), ...(n.branch && { branch: n.branch }),
+    ...(n.refType !== null && n.refId !== null && { refType: n.refType, refId: n.refId }),
+    ...(n.placed && { x: n.x, y: n.y }),
+  };
 }
 
 /** The changes that undo `ops`, given the state before they were applied. */
@@ -125,8 +158,14 @@ export function inverseOps(before: GraphState, ops: MapOp[], canvasId: string): 
             ...(op.footnote !== undefined && { footnote: n.footnote ?? '' }),
             ...(op.collapsed !== undefined && { collapsed: n.collapsed }),
             ...(op.style !== undefined && { style: n.style ?? null }),
+            ...(op.branch !== undefined && { branch: n.branch ?? null }),
           }]);
         }
+        break;
+      }
+      case 'order': {
+        const ordered = new Set(op.ids);
+        inverses.push([{ op: 'order', ids: state.nodes.filter(n => ordered.has(n.id)).map(n => n.id) }]);
         break;
       }
       case 'position': {
@@ -138,20 +177,17 @@ export function inverseOps(before: GraphState, ops: MapOp[], canvasId: string): 
         const n = state.nodes.find((x) => x.id === op.id);
         if (n !== undefined) {
           inverses.push([
-            {
-              op: 'add', id: n.id, label: n.label ?? '', nodeType: n.nodeType,
-              ...(n.body !== null && { body: n.body }), ...(n.url !== null && { url: n.url }), ...(n.tags !== null && { tags: n.tags }),
-              ...(n.cardType !== null && { cardType: n.cardType }), ...(n.footnote !== null && { footnote: n.footnote }), ...(n.collapsed && { collapsed: true }),
-              ...(n.style != null && { style: n.style }),
-              ...(n.refType !== null && n.refId !== null && { refType: n.refType, refId: n.refId }),
-              ...(n.placed && { x: n.x, y: n.y }),
-            },
+            { ...copyTopic(n, n.id), ...(n.topicOrder !== undefined && { topicOrder: n.topicOrder }) },
             ...state.edges.filter((e) => e.sourceId === n.id || e.targetId === n.id).map(relinkOp),
           ]);
         }
         break;
       }
       case 'link': inverses.push([{ op: 'unlink', id: op.id }]); break;
+      case 'reparent':
+        inverses.push([op.previousParentId === null ? { op: 'unlink', id: op.edgeId }
+          : { ...op, parentId: op.previousParentId, previousParentId: op.parentId }]);
+        break;
       case 'update_link': {
         const e = state.edges.find((x) => x.id === op.id);
         if (e !== undefined) inverses.push([{ op: 'update_link', id: e.id, type: e.type, label: e.label ?? '' }]);
@@ -172,39 +208,20 @@ export function connectedIds(edges: CanvasEdgeApi[], id: string): string[] {
   return edges.flatMap((e) => (e.sourceId === id ? [e.targetId] : e.targetId === id ? [e.sourceId] : []));
 }
 
-export function branchSide(node: CanvasNodeApi, root: CanvasNodeApi, tree: CardTree, byId: Map<string, CanvasNodeApi>): -1 | 1 {
-  let branch = node;
-  while (tree.parent.get(branch.id) !== undefined && tree.parent.get(branch.id) !== root.id) {
-    const parent = byId.get(tree.parent.get(branch.id) ?? '');
-    if (parent === undefined) break;
-    branch = parent;
-  }
-  return branch.x < root.x ? -1 : 1;
+export function branchMove(state: GraphState, id: string, parentId: string): MapOp | null {
+  const root = state.nodes[0];
+  if (!root || root.id === id || id === parentId) return null;
+  const tree = cardTree(state.nodes, state.edges, root.id);
+  if (!tree.depth.has(id) || !tree.depth.has(parentId)) return null;
+  const edge = state.edges.find(e => e.branchChildId === id);
+  const previousParentId = edge ? tree.parent.get(id) ?? null : null;
+  if (previousParentId === parentId || descendants(tree, id).includes(parentId)) return null;
+  return { op: 'reparent', id, parentId, previousParentId, edgeId: edge?.id ?? crypto.randomUUID() };
 }
 
-/** Position a complete batch using the drawn parent groups, including new parents. */
-export function positionNewCards(state: GraphState, ops: MapOp[], canvasId: string, selectedId: string | null, sizes: Map<string, Size>): MapOp[] {
-  const next = applyOps(state, ops, canvasId);
-  const root = next.nodes[0];
-  const tree = root !== undefined ? cardTree(next.nodes, next.edges, root.id) : null;
-  const automatic = new Set(ops.flatMap(op => op.op === 'add' && (op.x === undefined || op.y === undefined) ? [op.id] : []));
-  const positions = placeInBranches(next.nodes, next.edges, automatic, node => {
-    const estimate = estimateSize(node, tree?.depth.get(node.id) ?? 1);
-    const measured = sizes.get(node.id);
-    return measured?.w === estimate.w ? measured : estimate;
-  });
-  const added = new Set(ops.flatMap(op => op.op === 'add' ? [op.id] : []));
-  const positioned = ops.map(op => {
-    const point = op.op === 'add' && automatic.has(op.id) ? positions.get(op.id) : undefined;
-    return point !== undefined ? { ...op, x: Math.round(point.x), y: Math.round(point.y) } : op;
-  });
-  for (const [id, point] of positions) {
-    const before = state.nodes.find(node => node.id === id);
-    const x = Math.round(point.x);
-    const y = Math.round(point.y);
-    if (!added.has(id) && before !== undefined && (x !== before.x || y !== before.y)) positioned.push({ op: 'position', id, x, y });
-  }
-  return positioned;
+export function prepareBranchChanges(state: GraphState, ops: MapOp[]): MapOp[] {
+  const expand = new Set(ops.flatMap(op => op.op === 'add' && op.connectTo ? [op.connectTo.nodeId] : op.op === 'reparent' ? [op.parentId] : []));
+  return [...state.nodes.filter(n => n.collapsed && expand.has(n.id)).map(n => ({ op: 'update' as const, id: n.id, collapsed: false })), ...ops];
 }
 
 // ── Placement ─────────────────────────────────────────────────────────────────
@@ -218,94 +235,79 @@ export function estimateSize(node: Pick<CanvasNodeApi, 'refType'>, depth = 1): S
   return { w: canvasCardTier(depth).width, h: node.refType !== null ? CARD_H : IDEA_H };
 }
 
-const ELBOW_RADIUS = 4;
-
-/** A connector between two cards: the path, plus the midpoint of its bend (for its label). */
-export interface Elbow { d: string; mid: Point }
-
-/**
- * A right-angled connector with rounded bends, from the side of card `a` that
- * faces card `b` to the facing side of `b`, bending halfway across the gap.
- * Cards that overlap horizontally are joined top/bottom instead. `endGap`
- * leaves room before `b` for an arrowhead.
- */
-export function elbowPath(a: Point, as: Size, b: Point, bs: Size, endGap = 0): Elbow {
+export function branchPath(a: Point, as: Size, b: Point, bs: Size, endGap = 0, fromLine = false, toLine = false): { d: string; mid: Point } {
   const horizontal = Math.abs(b.x - a.x) >= (as.w + bs.w) / 2;
   if (horizontal) {
     const s = b.x > a.x ? 1 : -1;
     const x0 = a.x + (s * as.w) / 2;
     const x1 = b.x - s * (bs.w / 2 + endGap);
     const xm = (a.x + (s * as.w) / 2 + b.x - (s * bs.w) / 2) / 2;
-    const mid = { x: xm, y: (a.y + b.y) / 2 };
-    if (Math.abs(b.y - a.y) < 1) return { d: `M${x0},${a.y} H${x1}`, mid };
-    const d = b.y > a.y ? 1 : -1;
-    const r = Math.min(ELBOW_RADIUS, Math.abs(b.y - a.y) / 2, Math.abs(xm - x0), Math.abs(x1 - xm));
-    return {
-      d: `M${x0},${a.y} H${xm - s * r} Q${xm},${a.y} ${xm},${a.y + d * r} V${b.y - d * r} Q${xm},${b.y} ${xm + s * r},${b.y} H${x1}`,
-      mid,
-    };
+    const y0 = a.y + (fromLine ? as.h / 2 : 0);
+    const y1 = b.y + (toLine ? bs.h / 2 : 0);
+    const mid = { x: xm, y: (y0 + y1) / 2 };
+    return { d: `M${x0},${y0} C${xm},${y0} ${xm},${y1} ${x1},${y1}`, mid };
   }
   const s = b.y > a.y ? 1 : -1;
   const y0 = a.y + (s * as.h) / 2;
   const y1 = b.y - s * (bs.h / 2 + endGap);
   const ym = (a.y + (s * as.h) / 2 + b.y - (s * bs.h) / 2) / 2;
   const mid = { x: (a.x + b.x) / 2, y: ym };
-  if (Math.abs(b.x - a.x) < 1) return { d: `M${a.x},${y0} V${y1}`, mid };
-  const d = b.x > a.x ? 1 : -1;
-  const r = Math.min(ELBOW_RADIUS, Math.abs(b.x - a.x) / 2, Math.abs(ym - y0), Math.abs(y1 - ym));
-  return {
-    d: `M${a.x},${y0} V${ym - s * r} Q${a.x},${ym} ${a.x + d * r},${ym} H${b.x - d * r} Q${b.x},${ym} ${b.x},${ym + s * r} V${y1}`,
-    mid,
-  };
+  return { d: `M${a.x},${y0} C${a.x},${ym} ${b.x},${ym} ${b.x},${y1}`, mid };
 }
 
-const TREE_BRANCH_GAP = 70;
-const TREE_CARD_GAP = 24;
+const TREE_BRANCH_GAP = 88;
+const TREE_CARD_GAP = 32;
+export const BRANCH_COLOURS = ['#007d79', '#0f62fe', '#8a3ffc', '#d02670', '#198038', '#ba4e00', '#0072c3', '#9f1853'];
 
 export interface CardTree {
   parent: Map<string, string>;
   children: Map<string, string[]>;
   depth: Map<string, number>;
-  /** -1 left of the root (typed connection), 1 right (untyped, or not connected). */
-  side: Map<string, -1 | 1>;
+  colour: Map<string, string>;
 }
 
-/**
- * The drawn hierarchy: breadth-first from the root over connections. Cards
- * not connected to the root hang off the root on the right.
- */
+export function branchWidth(depth: number): number {
+  return depth === 1 ? 4 : depth === 2 ? 2.75 : depth === 3 ? 2 : 1.5;
+}
+
+export function connectionStyle(edge: CanvasEdgeApi, tree: CardTree | null): LinkTypeStyle & { width: number } {
+  const base = linkStyle(edge.type);
+  const child = edge.branchChildId;
+  if (!child || !tree) return { ...base, dashed: true, width: 1.5 };
+  const depth = tree.depth.get(child) ?? 1;
+  return { ...base, sheet: tree.colour.get(child) ?? base.sheet, width: branchWidth(depth) };
+}
+
+/** Only structural edges determine ancestry. Detached groups participate in layout without inventing connections. */
 export function cardTree(nodes: CanvasNodeApi[], edges: CanvasEdgeApi[], rootId: string): CardTree {
-  const known = new Set(nodes.map((n) => n.id));
   const parent = new Map<string, string>();
-  const children = new Map<string, string[]>();
+  const children = new Map(nodes.map(n => [n.id, [] as string[]]));
   const depth = new Map<string, number>([[rootId, 0]]);
-  const side = new Map<string, -1 | 1>();
+  const colour = new Map<string, string>();
+  const overrides = new Map(nodes.map(n => [n.id, n.branch?.colour]));
+  const centreColour = overrides.get(rootId);
+  if (centreColour) colour.set(rootId, centreColour);
+  for (const e of edges) {
+    const child = e.branchChildId;
+    if (!child || child === rootId) continue;
+    parent.set(child, child === e.sourceId ? e.targetId : e.sourceId);
+  }
+  for (const n of nodes) {
+    if (n.id === rootId) continue;
+    const p = parent.get(n.id) ?? rootId;
+    parent.set(n.id, p);
+    children.get(p)?.push(n.id);
+  }
   const queue = [rootId];
   for (let i = 0; i < queue.length; i++) {
-    const id = queue[i] as string;
-    const kids: string[] = [];
-    for (const e of edges) {
-      const nb = e.sourceId === id ? e.targetId : e.targetId === id ? e.sourceId : null;
-      if (nb === null || depth.has(nb) || !known.has(nb)) continue;
-      depth.set(nb, (depth.get(id) ?? 0) + 1);
-      side.set(nb, id === rootId ? (e.type === DEFAULT_LINK_TYPE ? 1 : -1) : (side.get(id) ?? 1));
-      parent.set(nb, id);
-      kids.push(nb);
-      queue.push(nb);
+    const id = queue[i]!;
+    for (const [index, child] of (children.get(id) ?? []).entries()) {
+      depth.set(child, (depth.get(id) ?? 0) + 1);
+      colour.set(child, overrides.get(child) ?? colour.get(id) ?? BRANCH_COLOURS[index % BRANCH_COLOURS.length]!);
+      queue.push(child);
     }
-    children.set(id, kids);
   }
-  const rootKids = children.get(rootId) ?? [];
-  for (const n of nodes) {
-    if (depth.has(n.id)) continue;
-    depth.set(n.id, 1);
-    side.set(n.id, 1);
-    parent.set(n.id, rootId);
-    children.set(n.id, []);
-    rootKids.push(n.id);
-  }
-  children.set(rootId, rootKids);
-  return { parent, children, depth, side };
+  return { parent, children, depth, colour };
 }
 
 /** Every card below `id` in the tree. */
@@ -323,175 +325,109 @@ export function hiddenCards(nodes: CanvasNodeApi[], tree: CardTree): Set<string>
   return hidden;
 }
 
-/** Equal-angle main branches with compact, outward-facing parent/child groups. */
-export function radialLayout(
-  nodes: CanvasNodeApi[],
-  edges: CanvasEdgeApi[],
-  rootId: string,
-  rootAt: Point,
-  sizeOf: (n: CanvasNodeApi) => Size,
-  branch?: { angle: number; minRadius?: number; obstacles: { at: Point; size: Size }[] },
-): Map<string, Point> {
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  const size = (id: string): Size => {
-    const n = byId.get(id);
-    return n !== undefined ? sizeOf(n) : { w: CARD_W, h: CARD_H };
-  };
-  const { children: treeKids } = cardTree(nodes, edges, rootId);
-  // Collapsed cards take no room for their hidden children.
-  const children = new Map([...treeKids].map(([id, kids]) => [id, id !== rootId && byId.get(id)?.collapsed === true ? [] : kids]));
-  const rootKids = children.get(rootId) ?? [];
-
-  const pos = new Map<string, Point>([[rootId, { ...rootAt }]]);
-  const dimensions = (id: string, angle: number): Size => {
-    const card = size(id);
-    const c = Math.abs(Math.cos(angle));
-    const s = Math.abs(Math.sin(angle));
-    return { w: c * card.w + s * card.h, h: s * card.w + c * card.h };
-  };
-  const compact = (id: string, angle: number): { points: Map<string, Point>; span: number } => {
-    const card = dimensions(id, angle);
-    const groups = (children.get(id) ?? []).map(child => ({ id: child, ...compact(child, angle) }));
-    const total = groups.reduce((sum, group) => sum + group.span, 0) + Math.max(0, groups.length - 1) * TREE_CARD_GAP;
-    const points = new Map<string, Point>([[id, { x: 0, y: 0 }]]);
-    let cross = -total / 2;
-    for (const group of groups) {
-      const child = dimensions(group.id, angle);
-      const along = (card.w + child.w) / 2 + TREE_BRANCH_GAP;
-      for (const [childId, point] of group.points) {
-        points.set(childId, { x: along + point.x, y: cross + group.span / 2 + point.y });
-      }
-      cross += group.span + TREE_CARD_GAP;
-    }
-    return { points, span: Math.max(card.h, total) };
-  };
-  const project = (point: Point, angle: number, radius = 0): Point => ({
-    x: rootAt.x + (radius + point.x) * Math.cos(angle) - point.y * Math.sin(angle),
-    y: rootAt.y + (radius + point.x) * Math.sin(angle) + point.y * Math.cos(angle),
-  });
-  if (branch !== undefined) {
-    const group = compact(rootId, branch.angle);
-    const nearest = Math.min(...rootKids.map(id => group.points.get(id)?.x ?? 0));
-    let shift = Math.max(0, (branch.minRadius ?? 0) - nearest);
-    const blocked: { start: number; end: number }[] = [];
-    for (const [id, point] of group.points) {
-      if (id === rootId) continue;
-      const at = project(point, branch.angle);
-      const card = size(id);
-      for (const obstacle of branch.obstacles) {
-        let start = -Infinity;
-        let end = Infinity;
-        for (const axis of ['x', 'y'] as const) {
-          const velocity = axis === 'x' ? Math.cos(branch.angle) : Math.sin(branch.angle);
-          const distance = at[axis] - obstacle.at[axis];
-          const extent = ((axis === 'x' ? card.w + obstacle.size.w : card.h + obstacle.size.h) / 2) + TREE_CARD_GAP;
-          if (Math.abs(velocity) < 1e-8) {
-            if (Math.abs(distance) >= extent) { end = -Infinity; break; }
-          } else {
-            const a = (-extent - distance) / velocity;
-            const b = (extent - distance) / velocity;
-            start = Math.max(start, Math.min(a, b));
-            end = Math.min(end, Math.max(a, b));
-          }
-        }
-        if (start < end) blocked.push({ start, end });
-      }
-    }
-    for (const interval of blocked.sort((a, b) => a.start - b.start)) {
-      if (shift >= interval.start && shift <= interval.end) shift = interval.end + 1;
-    }
-    for (const [id, point] of group.points) if (id !== rootId) pos.set(id, project(point, branch.angle, shift));
-    return pos;
-  }
-  const step = 2 * Math.PI / Math.max(1, rootKids.length);
-  const groups = rootKids.map((id, i) => ({ id, angle: i * step, ...compact(id, i * step) }));
-  const rootSize = size(rootId);
-  let radius = Math.hypot(rootSize.w, rootSize.h) / 2 + TREE_BRANCH_GAP;
-  const tangent = Math.tan(Math.min(Math.PI, step * 0.8) / 2);
-  for (const group of groups) {
-    radius = Math.max(radius, (dimensions(rootId, group.angle).w + dimensions(group.id, group.angle).w) / 2 + TREE_BRANCH_GAP);
-    // Keep each compact group within its own sector, instead of spreading every depth onto a ring.
-    for (const [id, point] of group.points) {
-      const card = dimensions(id, group.angle);
-      radius = Math.max(radius, (Math.abs(point.y) + card.h / 2 + TREE_CARD_GAP) / tangent - point.x + card.w / 2);
-    }
-  }
-  for (const group of groups) {
-    for (const [id, point] of group.points) pos.set(id, project(point, group.angle, radius));
-  }
-  return pos;
+export function branchBadge(n: CanvasNodeApi): string {
+  const marker = n.branch?.marker;
+  return [n.branch?.priority && `P${n.branch.priority}`, marker && { flag: 'Flag', question: 'Question', done: 'Done' }[marker]].filter(Boolean).join(' · ');
 }
 
-/** Reflow only the parent groups receiving automatically positioned cards. */
-export function placeInBranches(
-  nodes: CanvasNodeApi[], edges: CanvasEdgeApi[], automatic: Set<string>, sizeOf: (node: CanvasNodeApi) => Size,
-): Map<string, Point> {
-  const root = nodes[0];
-  if (root === undefined || automatic.size === 0) return new Map();
-  if (nodes.every(node => automatic.has(node.id))) return radialLayout(nodes, edges, root.id, root, sizeOf);
-  const tree = cardTree(nodes, edges, root.id);
-  const treeEdges = edges.filter(edge => tree.parent.get(edge.targetId) === edge.sourceId || tree.parent.get(edge.sourceId) === edge.targetId);
+const FRAME_PADDING = 12;
+const SUMMARY_LINE = 18;
+
+function summaryLines(n: CanvasNodeApi, width: number): string[] {
+  const text = n.branch?.summary?.trim();
+  if (!text) return [];
+  const lines: string[] = [];
+  const limit = Math.max(1, Math.floor(width / 8));
+  let line = '';
+  for (const word of text.split(/\s+/)) {
+    if (line && line.length + 1 + word.length > limit) { lines.push(line); line = ''; }
+    line = line ? `${line} ${word}` : word;
+    while (line.length > limit) { lines.push(line.slice(0, limit)); line = line.slice(limit); }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+/** Measure whole subtrees first, then centre each parent on its stack of children. */
+function branchLayout(nodes: CanvasNodeApi[], tree: CardTree, sizeOf: (n: CanvasNodeApi) => Size) {
+  const sizes = new Map(nodes.map(n => [n.id, sizeOf(n)]));
+  const extra = new Map(nodes.map(n => {
+    const lines = summaryLines(n, sizes.get(n.id)!.w);
+    return [n.id, { pad: n.branch?.boundary ? FRAME_PADDING : 0, footer: lines.length ? lines.length * SUMMARY_LINE + FRAME_PADDING : 0 }];
+  }));
   const hidden = hiddenCards(nodes, tree);
-  const positions = new Map(nodes.map(node => [node.id, { x: node.x, y: node.y }]));
-  const changed = new Map<string, Point>();
-  const positioned = new Set(nodes.filter(node => !automatic.has(node.id)).map(node => node.id));
-  positioned.add(root.id);
-  const at = (id: string): Point => positions.get(id) ?? root;
-  const obstacles = (moving: Set<string>): { at: Point; size: Size }[] =>
-    nodes.filter(node => positioned.has(node.id) && !hidden.has(node.id) && !moving.has(node.id))
-      .map(node => ({ at: at(node.id), size: sizeOf(node) }));
-  const remember = (layout: Map<string, Point>): void => {
-    for (const [id, point] of layout) {
-      positions.set(id, point);
-      positioned.add(id);
-      changed.set(id, point);
+  const kids = (id: string): string[] => (tree.children.get(id) ?? []).filter(k => !hidden.has(k));
+  const spans = new Map<string, number>();
+  const stack = (ids: string[]): number => ids.reduce((sum, id) => sum + span(id), 0) + Math.max(0, ids.length - 1) * TREE_CARD_GAP;
+  function span(id: string): number {
+    const { pad, footer } = extra.get(id)!;
+    const height = spans.get(id) ?? (Math.max(sizes.get(id)!.h, stack(kids(id))) + 2 * pad + footer);
+    spans.set(id, height);
+    return height;
+  }
+  function place(parent: string, anchor: Point, ids: string[], side: number, result: Map<string, Point>): void {
+    let y = anchor.y - stack(ids) / 2;
+    for (const id of ids) {
+      const x = anchor.x + side * (TREE_BRANCH_GAP + (sizes.get(parent)!.w + sizes.get(id)!.w) / 2);
+      const point = { x, y: y + (span(id) - extra.get(id)!.footer) / 2 };
+      result.set(id, point);
+      place(id, point, kids(id), side, result);
+      y += span(id) + TREE_CARD_GAP;
     }
-  };
-  // Insert new top-level branches into an available angular gap, not a random free spot.
-  for (const id of tree.children.get(root.id) ?? []) {
-    if (!automatic.has(id)) continue;
-    const siblings = (tree.children.get(root.id) ?? []).filter(sibling => positioned.has(sibling));
-    const angles = siblings.map(sibling => Math.atan2(at(sibling).y - root.y, at(sibling).x - root.x))
-      .sort((a, b) => a - b);
-    let angle = 0;
-    let largestGap = 0;
-    angles.forEach((value, i) => {
-      const next = angles[i + 1] ?? angles[0]! + 2 * Math.PI;
-      if (next - value > largestGap) { largestGap = next - value; angle = value + largestGap / 2; }
-    });
-    const moving = new Set([root.id, id]);
-    const radii = siblings.map(sibling => Math.hypot(at(sibling).x - root.x, at(sibling).y - root.y)).sort((a, b) => a - b);
-    remember(radialLayout(nodes.filter(node => moving.has(node.id)), treeEdges.filter(edge => moving.has(edge.sourceId) && moving.has(edge.targetId)),
-      root.id, root, sizeOf, { angle, minRadius: radii[Math.floor(radii.length / 2)] ?? 0, obstacles: obstacles(moving) }));
   }
-  const parents = [...new Set([...automatic].flatMap(id => {
-    const parent = tree.parent.get(id);
-    return parent !== undefined && parent !== root.id ? [parent] : [];
-  }))].sort((a, b) => (tree.depth.get(a) ?? 0) - (tree.depth.get(b) ?? 0));
-  const reflowed = new Set<string>();
-  for (const parent of parents) {
-    if (reflowed.has(parent) || hidden.has(parent)) continue;
-    const moving = new Set([parent, ...descendants(tree, parent)]);
-    const anchor = at(parent);
-    const upstream = at(tree.parent.get(parent) ?? root.id);
-    const angle = Math.atan2(anchor.y - upstream.y, anchor.x - upstream.x);
-    remember(radialLayout(nodes.filter(node => moving.has(node.id)), treeEdges.filter(edge => moving.has(edge.sourceId) && moving.has(edge.targetId)),
-      parent, anchor, sizeOf, { angle, obstacles: obstacles(moving) }));
-    for (const id of moving) reflowed.add(id);
-  }
-  return changed;
+  return { kids, span, place };
 }
 
-/**
- * Unplaced cards join their parent groups; saved unrelated branches stay fixed.
- */
-export function initialPositions(nodes: CanvasNodeApi[], edges: CanvasEdgeApi[], sizes: Map<string, Size>): { positions: Map<string, Point>; arranged: Set<string> } {
+export function mindMapLayout(nodes: CanvasNodeApi[], edges: CanvasEdgeApi[], sizeOf: (n: CanvasNodeApi) => Size): Map<string, Point> {
   const root = nodes[0];
-  const tree = root !== undefined ? cardTree(nodes, edges, root.id) : null;
-  const measuredSizes = new Map(nodes.map((n) => [n.id, sizes.get(n.id) ?? estimateSize(n, tree?.depth.get(n.id) ?? 1)]));
-  const unplaced = nodes.filter((n) => !n.placed);
-  const positions = placeInBranches(nodes, edges, new Set(unplaced.map(node => node.id)), node => measuredSizes.get(node.id) ?? estimateSize(node));
-  return { positions, arranged: new Set(positions.keys()) };
+  const result = new Map<string, Point>();
+  if (!root) return result;
+  const tree = cardTree(nodes, edges, root.id);
+  const { kids, span, place } = branchLayout(nodes, tree, sizeOf);
+  const branches = kids(root.id);
+  // A contiguous split keeps sibling order meaningful even when the two sides differ in height.
+  const total = branches.reduce((sum, id) => sum + span(id) + TREE_CARD_GAP, 0);
+  let split = 0;
+  let used = 0;
+  for (const id of branches) {
+    const next = used + span(id) + TREE_CARD_GAP;
+    if (split && Math.abs(total - 2 * next) >= Math.abs(total - 2 * used)) break;
+    used = next;
+    split++;
+  }
+  result.set(root.id, { x: root.x, y: root.y });
+  place(root.id, root, branches.slice(0, split), 1, result);
+  place(root.id, root, branches.slice(split), -1, result);
+  return result;
+}
+
+export function branchFrames(nodes: CanvasNodeApi[], tree: CardTree | null, sizeOf: (n: CanvasNodeApi) => Size) {
+  const frames: { id: string; x: number; y: number; w: number; h: number; colour: string; boundary: boolean; lines: string[]; textY: number }[] = [];
+  if (!tree) return frames;
+  const visible = new Map(nodes.map(n => [n.id, n]));
+  function bounds(node: CanvasNodeApi) {
+    const size = sizeOf(node);
+    let x = node.x - size.w / 2;
+    let y = node.y - size.h / 2;
+    let right = x + size.w;
+    let bottom = y + size.h;
+    for (const child of tree!.children.get(node.id) ?? []) {
+      const n = visible.get(child);
+      if (!n) continue;
+      const b = bounds(n);
+      x = Math.min(x, b.x); y = Math.min(y, b.y);
+      right = Math.max(right, b.right); bottom = Math.max(bottom, b.bottom);
+    }
+    const lines = summaryLines(node, size.w);
+    const textY = bottom + FRAME_PADDING;
+    if (lines.length) bottom = textY + lines.length * SUMMARY_LINE;
+    const boundary = node.branch?.boundary === true;
+    if (boundary) { x -= FRAME_PADDING; y -= FRAME_PADDING; right += FRAME_PADDING; bottom += FRAME_PADDING; }
+    if (boundary || lines.length) frames.push({ id: node.id, x, y, w: right - x, h: bottom - y, colour: tree!.colour.get(node.id) ?? '#007d79', boundary, lines, textY });
+    return { x, y, right, bottom };
+  }
+  for (const n of nodes) if (!visible.has(tree.parent.get(n.id) ?? '')) bounds(n);
+  return frames.reverse();
 }
 
 /** The canvas as Markdown (copy / export). */

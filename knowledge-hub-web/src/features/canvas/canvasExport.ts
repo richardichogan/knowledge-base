@@ -1,14 +1,14 @@
 /**
  * features/canvas/canvasExport.ts — brainstorm exports.
- *   - canvasExportBlob: PNG or SVG drawn as on screen (cards, icon tiles, elbow connectors)
+ *   - canvasExportBlob: PNG or SVG drawn as on screen (topics, source tiles, curved branches)
  *   - canvasDiagramDocument: the cards as diagram shapes, for the Mural export
  */
 import { createElement } from 'react';
 import type { CanvasFullApi, CanvasNodeApi } from '../../services/api';
 import type { DiagramDocument, DiagramPort } from '../diagram/diagramTypes';
-import { elbowPath, linkStyle, DEFAULT_LINK_TYPE, cardTree, hiddenCards, type Point, type Size } from './canvasGraph';
+import { branchBadge, branchFrames, branchPath, branchWidth, connectionStyle, DEFAULT_LINK_TYPE, cardTree, hiddenCards, type Point, type Size } from './canvasGraph';
 import { cardIcon, cardKindLabel, ideaCardType, hasFootnote } from './mapVisuals';
-import { canvasCardStyle, canvasBorderDash } from './canvasStyle';
+import { canvasCardStyle, canvasBorderDash, hasBranchLine, showsKind } from './canvasStyle';
 
 export type CanvasExportFormat = 'png' | 'svg';
 
@@ -78,23 +78,25 @@ function textBlock(lines: string[], x: number, top: number, size: number, lineHe
   return lines.map((l, i) => `<text x="${x}" y="${top + i * lineHeight + lineHeight / 2 + size * 0.35}" font-size="${size}" ${attrs}>${esc(l)}</text>`).join('');
 }
 
-interface Card { node: CanvasNodeApi; at: Point; size: Size; root: boolean; pinned: boolean; depth: number; footnote: number | undefined }
+interface Card { node: CanvasNodeApi; at: Point; size: Size; root: boolean; pinned: boolean; depth: number; footnote: number | undefined; colour: string }
 
 /** Visible cards only: cards under a collapsed card are left out, as on screen. */
-function cards(map: CanvasFullApi, sizeOf: (n: CanvasNodeApi) => Size): Card[] {
+function cards(map: CanvasFullApi, sizeOf: (n: CanvasNodeApi) => Size) {
   const pinnedIds = new Set(map.linkedNotes.map((n) => n.id));
   const root = map.nodes[0];
   const tree = root !== undefined ? cardTree(map.nodes, map.edges, root.id) : null;
   const hidden = tree !== null ? hiddenCards(map.nodes, tree) : new Set<string>();
   let footnotes = 0;
-  return map.nodes.flatMap((node, i) => {
+  const all = map.nodes.flatMap((node, i) => {
     const footnote = hasFootnote(node) ? ++footnotes : undefined;
     if (hidden.has(node.id)) return [];
     return [{
       node, at: { x: node.x, y: node.y }, size: sizeOf(node), root: i === 0, depth: tree?.depth.get(node.id) ?? 1, footnote,
       pinned: node.refType === 'note' && node.refId !== null && pinnedIds.has(node.refId),
+      colour: tree?.colour.get(node.id) ?? '#007d79',
     }];
   });
+  return { all, tree };
 }
 
 async function cardSvg(card: Card): Promise<string> {
@@ -106,15 +108,19 @@ async function cardSvg(card: Card): Promise<string> {
   const appearance = canvasCardStyle(node, root, pinned, card.depth);
   const border = appearance.strokeWidth;
   const dash = canvasBorderDash(appearance);
-  const shape = `<rect x="${left + border / 2}" y="${top + border / 2}" width="${size.w - border}" height="${size.h - border}" rx="4" fill="${appearance.fill}" stroke="${appearance.stroke}" stroke-width="${border}"${dash !== undefined ? ` stroke-dasharray="${dash}"` : ''}${appearance.strokeStyle === 'dotted' ? ' stroke-linecap="round"' : ''} filter="url(#cv-shadow)"/>`;
+  const shape = `<rect x="${left + border / 2}" y="${top + border / 2}" width="${size.w - border}" height="${size.h - border}" rx="4" fill="${appearance.fill}" stroke="${appearance.stroke}" stroke-width="${border}"${dash !== undefined ? ` stroke-dasharray="${dash}"` : ''}${appearance.strokeStyle === 'dotted' ? ' stroke-linecap="round"' : ''}/>`;
   const icon = (px: number, colour: string, x: number, y: number): string =>
     `<g transform="translate(${x} ${y})" color="${colour}">${renderToStaticMarkup(createElement(cardIcon(node, root), { size: px }))}</g>`;
 
   const padX = (root ? 16 : 12) + border;
-  const padTop = (root ? 14 : 12) + border;
+  const padTop = (root ? 14 : 8) + border;
+  const showKind = showsKind(node, root);
   let parts = '';
+  if (hasBranchLine(node, root)) {
+    parts += `<path d="M${left},${top + size.h} h${size.w}" stroke="${card.colour}" stroke-width="${branchWidth(card.depth)}"/>`;
+  }
   let bodyX = left + padX;
-  if (!root) {
+  if (showKind && !root) {
     parts += `<rect x="${left + padX}" y="${top + padTop}" width="26" height="26" rx="2" fill="${colours.tint}"/>`;
     parts += icon(16, colours.icon, left + padX + 5, top + padTop + 5);
     bodyX = left + padX + 26 + 10;
@@ -124,13 +130,21 @@ async function cardSvg(card: Card): Promise<string> {
   const kindH = 9.5 * 1.2;
   let kindX = bodyX;
   if (root) { parts += icon(14, colours.icon, bodyX, y + kindH / 2 - 7); kindX += 14 + 6; }
-  parts += textBlock([cardKindLabel(node, root).toUpperCase()], kindX, y, 9.5, kindH, `font-family="${MONO}" letter-spacing="0.76" fill="${colours.ink}"`);
-  y += kindH + 4.8;
+  if (showKind) {
+    parts += textBlock([cardKindLabel(node, root).toUpperCase()], kindX, y, 9.5, kindH, `font-family="${MONO}" letter-spacing="0.76" fill="${colours.ink}"`);
+    y += kindH + 4.8;
+  }
 
+  const badge = branchBadge(node);
+  if (badge) {
+    parts += `<rect x="${bodyX}" y="${y}" width="${textWidth(badge, `600 11px ${SANS}`) + 10}" height="18" rx="4" fill="#d9fbfb"/>`;
+    parts += textBlock([badge], bodyX + 5, y, 11, 18, `font-family="${SANS}" font-weight="600" fill="#005d5d"`);
+    y += 18 + 4.8;
+  }
   const titleSize = appearance.fontSize;
   const titleLh = titleSize * (root ? 1.25 : 1.3);
   const title = node.label !== null && node.label.trim() !== '' ? node.label : 'Untitled';
-  const titleLines = wrap(title, `600 ${titleSize}px ${SANS}`, bodyW, Number.MAX_SAFE_INTEGER);
+  const titleLines = title.split('\n').flatMap(line => line.trim() ? wrap(line, `600 ${titleSize}px ${SANS}`, bodyW, Number.MAX_SAFE_INTEGER) : ['']);
   parts += textBlock(titleLines, bodyX, y, titleSize, titleLh, `font-family="${SANS}" font-weight="600" fill="${title === node.label ? appearance.textColor : '#8d8d8d'}"`);
   y += titleLines.length * titleLh;
 
@@ -167,7 +181,7 @@ function notesBlock(all: Card[], left: number, top: number, width: number): { sv
 
 /** The brainstorm as an SVG, drawn as on screen. */
 export async function canvasSvg(map: CanvasFullApi, sizeOf: (n: CanvasNodeApi) => Size, background: 'white' | 'transparent'): Promise<{ svg: string; width: number; height: number }> {
-  const all = cards(map, sizeOf);
+  const { all, tree } = cards(map, sizeOf);
   const byId = new Map(all.map((c) => [c.node.id, c]));
   let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
   for (const c of all) {
@@ -175,6 +189,12 @@ export async function canvasSvg(map: CanvasFullApi, sizeOf: (n: CanvasNodeApi) =
     minY = Math.min(minY, c.at.y - c.size.h / 2); maxY = Math.max(maxY, c.at.y + c.size.h / 2);
   }
   if (all.length === 0) { minX = 0; minY = 0; maxX = 0; maxY = 0; }
+  const frames = branchFrames(all.map(c => c.node), tree, sizeOf).map(f => {
+    minX = Math.min(minX, f.x); minY = Math.min(minY, f.y);
+    maxX = Math.max(maxX, f.x + f.w); maxY = Math.max(maxY, f.y + f.h);
+    const rect = f.boundary ? `<rect x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}" rx="4" stroke="${f.colour}" fill="${f.colour}" fill-opacity="0.035"/>` : '';
+    return rect + textBlock(f.lines, f.x + f.w / 2, f.textY, 12, 18, `text-anchor="middle" font-family="${SANS}" font-weight="600" fill="#393939"`);
+  }).join('');
   const cardsRight = maxX;
   const notes = notesBlock(all, minX, maxY + NOTES_GAP, Math.max(cardsRight - minX, NOTES_MIN_WIDTH));
   if (notes.height > 0) { maxY += NOTES_GAP + notes.height; maxX = Math.max(maxX, minX + NOTES_MIN_WIDTH); }
@@ -191,11 +211,12 @@ export async function canvasSvg(map: CanvasFullApi, sizeOf: (n: CanvasNodeApi) =
     const a = byId.get(e.sourceId);
     const b = byId.get(e.targetId);
     if (a === undefined || b === undefined) continue;
-    const style = linkStyle(e.type);
-    const { d, mid } = elbowPath(a.at, a.size, b.at, b.size, style.directed ? ARROW_SIZE : 0);
+    const style = connectionStyle(e, tree);
+    const { d, mid } = branchPath(a.at, a.size, b.at, b.size, style.directed ? ARROW_SIZE : 0,
+      e.branchChildId !== null && hasBranchLine(a.node, a.root), e.branchChildId !== null && hasBranchLine(b.node, b.root));
     const markerName = `cv-arrow-${style.sheet.slice(1)}`;
     if (style.directed) markers.add(style.sheet);
-    lines.push(`<path d="${d}" fill="none" stroke="${style.sheet}" stroke-width="${e.type === DEFAULT_LINK_TYPE ? 1.25 : 1.75}"${style.dashed ? ' stroke-dasharray="6 5"' : ''}${style.directed ? ` marker-end="url(#${markerName})"` : ''}/>`);
+    lines.push(`<path d="${d}" fill="none" stroke="${style.sheet}" stroke-width="${style.width}" stroke-linecap="round"${style.dashed ? ' stroke-dasharray="6 5"' : ''}${style.directed ? ` marker-end="url(#${markerName})"` : ''}/>`);
     const typed = e.type !== DEFAULT_LINK_TYPE;
     if (!typed && e.label === null) continue;
     const text = `${typed ? e.type : ''}${typed && e.label !== null ? ' · ' : ''}${e.label ?? ''}`;
@@ -204,10 +225,9 @@ export async function canvasSvg(map: CanvasFullApi, sizeOf: (n: CanvasNodeApi) =
     labels.push(`<rect x="${mid.x - w / 2}" y="${mid.y - 9}" width="${w}" height="18" rx="9" fill="#ffffff" stroke="${style.sheet}"/><text x="${mid.x}" y="${mid.y + 3.7}" font-family="${SANS}" font-size="10.5" font-weight="600" text-anchor="middle" fill="${style.sheet}">${esc(text)}</text>`);
   }
   const markerDefs = [...markers].map((c) => `<marker id="cv-arrow-${c.slice(1)}" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="${ARROW_SIZE}" markerHeight="${ARROW_SIZE}" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${c}"/></marker>`).join('');
-  const shadow = '<filter id="cv-shadow" x="-10%" y="-20%" width="120%" height="150%"><feDropShadow dx="0" dy="2" stdDeviation="1.5" flood-color="#161616" flood-opacity="0.08"/></filter>';
   const cardSvgs = await Promise.all(all.map(cardSvg));
   const bg = background === 'white' ? `<rect x="${x0}" y="${y0}" width="${width}" height="${height}" fill="#ffffff"/>` : '';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${x0} ${y0} ${width} ${height}"><defs>${markerDefs}${shadow}</defs>${bg}${lines.join('')}${labels.join('')}${cardSvgs.join('')}${notes.svg}</svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${x0} ${y0} ${width} ${height}"><defs>${markerDefs}</defs>${bg}${frames}${lines.join('')}${labels.join('')}${cardSvgs.join('')}${notes.svg}</svg>`;
   return { svg, width, height };
 }
 
@@ -239,7 +259,7 @@ export async function canvasExportBlob(map: CanvasFullApi, sizeOf: (n: CanvasNod
   } finally { URL.revokeObjectURL(url); }
 }
 
-/** Facing sides of two cards, matching how elbowPath joins them on screen. */
+/** Facing sides of two cards, matching how branchPath joins them on screen. */
 function ports(a: Card, b: Card): [DiagramPort, DiagramPort] {
   if (Math.abs(b.at.x - a.at.x) >= (a.size.w + b.size.w) / 2) return b.at.x > a.at.x ? ['right', 'left'] : ['left', 'right'];
   return b.at.y > a.at.y ? ['bottom', 'top'] : ['top', 'bottom'];
@@ -247,7 +267,7 @@ function ports(a: Card, b: Card): [DiagramPort, DiagramPort] {
 
 /** The brainstorm as diagram shapes and connectors, so the existing Mural export can send it. */
 export function canvasDiagramDocument(map: CanvasFullApi, sizeOf: (n: CanvasNodeApi) => Size): DiagramDocument {
-  const all = cards(map, sizeOf);
+  const { all, tree } = cards(map, sizeOf);
   const byId = new Map(all.map((c) => [c.node.id, c]));
   return {
     version: 1,
@@ -256,9 +276,10 @@ export function canvasDiagramDocument(map: CanvasFullApi, sizeOf: (n: CanvasNode
     nodes: all.map((c) => {
       const appearance = canvasCardStyle(c.node, c.root, c.pinned, c.depth);
       const title = c.node.label !== null && c.node.label.trim() !== '' ? c.node.label : 'Untitled';
+      const description = [branchBadge(c.node), c.node.body, c.node.branch?.summary].filter(Boolean).join('\n');
       return {
         id: c.node.id, kind: 'process' as const, label: title,
-        ...(c.node.body !== null && c.node.body.trim() !== '' && { description: c.node.body }),
+        ...(description && { description }),
         x: Math.round(c.at.x - c.size.w / 2), y: Math.round(c.at.y - c.size.h / 2), width: Math.round(c.size.w), height: Math.round(c.size.h),
         parentId: null, ...appearance, assetId: null,
       };
@@ -267,13 +288,13 @@ export function canvasDiagramDocument(map: CanvasFullApi, sizeOf: (n: CanvasNode
       const a = byId.get(e.sourceId);
       const b = byId.get(e.targetId);
       if (a === undefined || b === undefined) return [];
-      const style = linkStyle(e.type);
+      const style = connectionStyle(e, tree);
       const [sourcePort, targetPort] = ports(a, b);
       const typed = e.type !== DEFAULT_LINK_TYPE;
       return [{
         id: e.id, sourceId: e.sourceId, targetId: e.targetId, sourcePort, targetPort, route: 'orthogonal' as const, waypoints: [],
         label: `${typed ? e.type : ''}${typed && e.label !== null ? ' · ' : ''}${e.label ?? ''}`,
-        stroke: style.sheet, strokeWidth: typed ? 1.75 : 1.25, dashed: style.dashed, arrows: style.directed ? 'end' as const : 'none' as const,
+        stroke: style.sheet, strokeWidth: style.width, dashed: style.dashed, arrows: style.directed ? 'end' as const : 'none' as const,
       }];
     }),
   };

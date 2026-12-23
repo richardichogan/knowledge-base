@@ -3,9 +3,9 @@
  * (Think notes, documents, meetings, chats and your own ideas) joined by typed
  * connections.
  *
- *   Drag a card to move it (it stays put) · drag from the dot on a card's edge
+ *   Drag a branch to move it or drop it onto a new parent · drag from the dot on a card's edge
  *   (or Alt+drag) onto another card to connect them · click a connection to
- *   set its type/label · Tab adds an idea connected to the selected card ·
+ *   set its type/label · Tab adds a child · Enter adds a sibling ·
  *   F2 / double-click renames an idea · double-click a content card to preview
  *   it · Delete removes · ⌘Z undoes.
  *
@@ -17,7 +17,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { InlineLoading } from '@carbon/react';
-import { ZoomIn, ZoomOut, FitToScreen, Undo, Redo, Copy, Close, Add, TrashCan, ChartNetwork, Pin, Rocket, Subtract, Download, InProgress, Grid } from '@carbon/icons-react';
+import { ZoomIn, ZoomOut, FitToScreen, Undo, Redo, Copy, Close, Add, TrashCan, ChartNetwork, Pin, Rocket, Subtract, Download, InProgress, Grid, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, CenterToFit, ChevronDown, ChevronRight } from '@carbon/icons-react';
 import { UseCaseLauncher } from '../useCases/UseCaseLauncher';
 import { api } from '../../services/api';
 import { chatHref, requestChatLink } from '../../chat/chatLinks';
@@ -40,15 +40,17 @@ import '../diagram/diagram.scss';
 import { ThinkAthenaPanel } from '../../notes/ThinkAthenaPanel';
 import type { AthenaPageContext } from '../../context/AthenaContext';
 import {
-  applyOps, inverseOps, positionNewCards, initialPositions, radialLayout, cardTree, hiddenCards, descendants, elbowPath, estimateSize, connectedIds, canvasMarkdown,
+  applyOps, inverseOps, prepareBranchChanges, mindMapLayout, cardTree, hiddenCards, descendants, branchPath, estimateSize, connectedIds, canvasMarkdown,
+  branchFrames, branchBadge, branchWidth, connectionStyle, BRANCH_COLOURS,
   LINK_TYPES, linkStyle, DEFAULT_LINK_TYPE, type GraphState, type Point, type Size,
 } from './canvasGraph';
+import { branchAction, dropBranches, dropZone, selectionRoots, type BranchAction, type DropZone } from './branchEditing';
 import { readCanvasItem, readPlainText } from './canvasClipboard';
 import { CanvasPreviewTab, CanvasSuggestionsTab, CanvasDetailsTab } from './CanvasSidePanel';
 import { KIND_LABEL, SUGGESTION_DRAG_TYPE, cardIcon, cardKindLabel, ideaCardType, hasFootnote } from './mapVisuals';
 import { setActiveCanvas } from './activeCanvas';
 import { ideaTitleChange } from './canvasTitle';
-import { canvasCardStyle, canvasCardTier } from './canvasStyle';
+import { canvasCardStyle, canvasCardTier, hasBranchLine, showsKind } from './canvasStyle';
 
 const MIN_ZOOM = 0.15;
 const MAX_ZOOM = 2.5;
@@ -62,7 +64,7 @@ const UNDO_LIMIT = 100;
 const MAX_PASTE_LINES = 30;
 const ARROW_SIZE = 8;
 const PRESET_TYPES = Object.keys(LINK_TYPES);
-const MARKER_COLOURS = [...new Set([...Object.values(LINK_TYPES).map((s) => s.sheet), linkStyle('custom').sheet])];
+const MARKER_COLOURS = [...new Set([...BRANCH_COLOURS, ...Object.values(LINK_TYPES).map((s) => s.sheet), linkStyle('custom').sheet])];
 
 interface Props {
   canvasId: string;
@@ -94,7 +96,7 @@ export const CanvasEditor: React.FC<Props> = (props) => {
 
 type Drag =
   | { kind: 'pan'; startX: number; startY: number; viewX: number; viewY: number }
-  | { kind: 'card'; id: string; startX: number; startY: number; from: Point; moved: boolean; at: Point }
+  | { kind: 'card'; id: string; startX: number; startY: number; from: Point; moved: boolean; at: Point; group: Set<string>; roots: string[]; overId: string | null; zone: DropZone }
   | { kind: 'link'; id: string; at: Point; overId: string | null };
 
 function markerId(colour: string): string {
@@ -105,11 +107,15 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
   canvasId, initial, serverMap, onOpenNote, onNoteChanged, onDeleted, openTab,
 }) => {
   const queryClient = useQueryClient();
-  const [map, setMapState] = useState<CanvasFullApi>(initial);
-  const mapRef = useRef(map);
+  const [savedMap, setMapState] = useState<CanvasFullApi>(initial);
+  const mapRef = useRef(savedMap);
   const setMap = useCallback((m: CanvasFullApi): void => { mapRef.current = m; setMapState(m); }, []);
 
-  const [selectedId, setSelectedId] = useState<string | null>(initial.nodes[0]?.id ?? null);
+  const [selection, setSelection] = useState<string[]>(initial.nodes.slice(0, 1).map(n => n.id));
+  const setSelectedId = (id: string | null): void => { setSelection(id ? [id] : []); };
+  const [mode, setMode] = useState<'map' | 'outline'>('map');
+  const outline = mode === 'outline';
+  const [focus, setFocus] = useState<string | null>(null);
   const [selectedLinkId, setSelectedLinkId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftLabel, setDraftLabel] = useState('');
@@ -120,6 +126,8 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
   const [guides, setGuides] = useState<AlignmentGuide[]>([]);
   const [spacing, setSpacing] = useState<SpacingIndicator[]>([]);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const [rowDrop, setRowDrop] = useState<{ id: string; zone: DropZone } | null>(null);
+  const rowDrag = useRef<string[]>([]);
   const [sizes, setSizes] = useState<Map<string, Size>>(new Map());
   const [athenaBusy, setAthenaBusy] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -153,32 +161,69 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
     setHistory({ canUndo: undoStack.current.length > 0, canRedo: redoStack.current.length > 0 });
   }, []);
   const requestTab = (id: string): void => { setTabRequest((t) => ({ id, seq: (t?.seq ?? 0) + 1 })); };
-  const rootId = map.nodes[0]?.id;
-  const tree = useMemo(() => (rootId !== undefined ? cardTree(map.nodes, map.edges, rootId) : null), [map.nodes, map.edges, rootId]);
+  const rootId = savedMap.nodes[0]?.id;
+  const tree = useMemo(() => (rootId !== undefined ? cardTree(savedMap.nodes, savedMap.edges, rootId) : null), [savedMap.nodes, savedMap.edges, rootId]);
   const sizeOf = useCallback((n: CanvasNodeApi): Size => {
     const estimate = estimateSize(n, tree?.depth.get(n.id) ?? 1);
     const measured = sizes.get(n.id);
     return measured !== undefined && measured.w === estimate.w ? measured : estimate;
   }, [sizes, tree]);
+  const map = useMemo(() => {
+    const positions = mindMapLayout(savedMap.nodes, savedMap.edges, sizeOf);
+    return { ...savedMap, nodes: savedMap.nodes.map(n => ({ ...n, ...positions.get(n.id) })) };
+  }, [savedMap, sizeOf]);
 
   // ── Saving ─────────────────────────────────────────────────────────────────
 
-  const reloadFromServer = useCallback(async (): Promise<void> => {
-    const r = await api.getCanvas(canvasId);
-    if (r.success) setMap(r.data);
-    else setError(`Couldn’t reload the canvas (${r.error.message}).`);
-  }, [canvasId, setMap]);
+  const acceptSavedMap = useCallback((next: CanvasFullApi): void => {
+    setMap(next);
+    queryClient.setQueryData(['canvas', canvasId], next);
+    void queryClient.invalidateQueries({ queryKey: ['canvases'] });
+  }, [canvasId, queryClient, setMap]);
 
-  /** Automatic additions reflow their parent group; explicit drop positions stay authored. */
-  const withPositions = useCallback((ops: MapOp[]): MapOp[] => {
-    return positionNewCards(mapRef.current, ops, canvasId, selectedId, sizes);
-  }, [canvasId, selectedId, sizes]);
+  const reloadFromServer = useCallback(async (): Promise<void> => {
+    try {
+      const r = await api.getCanvas(canvasId);
+      if (!r.success) throw new Error(r.error.message);
+      acceptSavedMap(r.data);
+      needsReload.current = false;
+    } catch (err) {
+      setError(`Couldn’t reload the saved canvas (${err instanceof Error ? err.message : 'error'}). Reopen it before editing.`);
+    }
+  }, [canvasId, acceptSavedMap]);
+
+  // All editor writes share a queue. Never apply a dependent edit after its prerequisite failed.
+  const enqueue = useCallback((write: () => Promise<CanvasFullApi>): Promise<void> => {
+    pending.current++;
+    const saved = chain.current.then(async () => {
+      if (needsReload.current) throw new Error('An earlier edit was not saved');
+      const next = await write();
+      pending.current--;
+      if (pending.current === 0) acceptSavedMap(next);
+    });
+    chain.current = saved.catch(async (err: unknown) => {
+      pending.current--;
+      if (!needsReload.current) setError(`Couldn’t save that change (${err instanceof Error ? err.message : 'error'}). Later queued edits were not applied.`);
+      needsReload.current = true;
+      undoStack.current = [];
+      redoStack.current = [];
+      syncHistory();
+      if (pending.current === 0) await reloadFromServer();
+    });
+    return saved;
+  }, [acceptSavedMap, reloadFromServer, syncHistory]);
 
   /** Applies changes on screen now and saves them in order. */
-  const commit = useCallback((rawOps: MapOp[], opts: { undoable?: boolean; history?: 'undo' | 'redo' } = {}): void => {
-    if (rawOps.length === 0) return;
-    const ops = withPositions(rawOps);
+  const save = useCallback((rawOps: MapOp[], opts: { undoable?: boolean; history?: 'undo' | 'redo'; revision?: string } = {}): Promise<void> => {
+    if (rawOps.length === 0) return Promise.resolve();
     const before = mapRef.current;
+    const ops = opts.history ? rawOps : prepareBranchChanges(before, rawOps);
+    if (ops.length > 200) {
+      const message = 'This edit exceeds 200 changes. Select fewer branches and try again.';
+      setError(message);
+      if (opts.revision) return Promise.reject(new Error(message));
+      return Promise.resolve();
+    }
     const state: GraphState = { nodes: before.nodes, edges: before.edges };
     if (opts.history !== undefined) {
       // Undoing makes the change redoable; redoing makes it undoable again.
@@ -193,55 +238,41 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
       syncHistory();
     }
     setMap({ ...before, ...applyOps(state, ops, canvasId) });
-    pending.current++;
-    chain.current = chain.current
-      .then(async () => {
-        const r = await api.applyCanvasOps(canvasId, ops);
-        if (!r.success) throw new Error(r.error.message);
-        pending.current--;
-        if (pending.current === 0) {
-          needsReload.current = false;
-          setMap(r.data);
-          void queryClient.invalidateQueries({ queryKey: ['canvases'] });
-        }
-      })
-      .catch((err: unknown) => {
-        pending.current--;
-        needsReload.current = true;
-        undoStack.current = [];
-        redoStack.current = [];
-        syncHistory();
-        setError(`Couldn’t save that change (${err instanceof Error ? err.message : 'error'}) — the canvas was reloaded.`);
-        if (pending.current === 0) { needsReload.current = false; void reloadFromServer(); }
-      });
-  }, [canvasId, queryClient, reloadFromServer, setMap, withPositions, syncHistory]);
+    return enqueue(async () => {
+      const r = await api.applyCanvasOps(canvasId, ops, opts.revision);
+      if (!r.success) throw new Error(r.error.message);
+      return r.data;
+    });
+  }, [canvasId, enqueue, setMap, syncHistory]);
+  const commit = useCallback((...args: Parameters<typeof save>): void => { void save(...args); }, [save]);
+
+  function changeMetadata(patch: { title?: string; brainstormSettings?: BrainstormSettings }): void {
+    setMap({ ...mapRef.current, ...patch });
+    void enqueue(async () => {
+      const r = await api.updateCanvas(canvasId, patch);
+      if (!r.success) throw new Error(r.error.message);
+      return { ...mapRef.current, ...r.data };
+    });
+  }
 
   const changeSettings = (patch: Partial<BrainstormSettings>): void => {
-    const settings = { ...mapRef.current.brainstormSettings, ...patch };
-    setMap({ ...mapRef.current, brainstormSettings: settings });
-    pending.current++;
-    chain.current = chain.current.then(async () => {
-      const r = await api.updateCanvas(canvasId, { brainstormSettings: settings });
-      if (!r.success) throw new Error(r.error.message);
-      pending.current--;
-      if (pending.current === 0 && needsReload.current) { needsReload.current = false; void reloadFromServer(); }
-    }).catch((err: unknown) => {
-      pending.current--;
-      needsReload.current = true;
-      setError(`Couldn’t save snapping settings (${err instanceof Error ? err.message : 'error'}) — the canvas was reloaded.`);
-      if (pending.current === 0) { needsReload.current = false; void reloadFromServer(); }
-    });
+    changeMetadata({ brainstormSettings: { ...mapRef.current.brainstormSettings, ...patch } });
   };
 
   // Changes made elsewhere (e.g. Athena applied without the editor) arrive via the query.
   useEffect(() => {
-    if (pending.current === 0 && serverMap.updatedAt !== mapRef.current.updatedAt) setMap(serverMap);
-  }, [serverMap, setMap]);
+    if (!editingId && pending.current === 0 && serverMap.updatedAt !== mapRef.current.updatedAt) setMap(serverMap);
+  }, [serverMap, setMap, editingId]);
 
   useEffect(() => {
-    setActiveCanvas({ canvasId, commit: (ops) => { commit(ops); } });
+    setActiveCanvas({ canvasId, commit: async (ops, revision) => {
+      await chain.current;
+      if (editingId || needsReload.current || pending.current > 0) throw new Error('Finish saving the current changes before applying this proposal.');
+      if (mapRef.current.updatedAt !== revision) throw new Error('The map changed after this proposal. Ask Athena to refresh it.');
+      await save(ops, { revision });
+    } });
     return () => { setActiveCanvas(null); };
-  }, [canvasId, commit]);
+  }, [canvasId, editingId, save]);
 
   const undo = useCallback((): void => {
     const inv = undoStack.current.pop();
@@ -252,20 +283,25 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
     if (again !== undefined) commit(again, { history: 'redo' });
   }, [commit]);
 
-  // Cards that have never been placed (older canvases, "Send to Canvas") are arranged once and saved.
-  useEffect(() => {
-    const unplaced = mapRef.current.nodes.filter((n) => !n.placed);
-    if (unplaced.length === 0) return;
-    const { positions } = initialPositions(mapRef.current.nodes, mapRef.current.edges, new Map());
-    commit([...positions].map(([id, p]) => {
-      return { op: 'position' as const, id, x: Math.round(p.x), y: Math.round(p.y) };
-    }), { undoable: false });
-  }, [serverMap.updatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
-
   // ── Layout ─────────────────────────────────────────────────────────────────
 
   const byId = useMemo(() => new Map(map.nodes.map((n) => [n.id, n])), [map.nodes]);
-  const hidden = useMemo(() => (tree !== null ? hiddenCards(map.nodes, tree) : new Set<string>()), [map.nodes, tree]);
+  const collapsed = useMemo(() => (tree !== null ? hiddenCards(map.nodes, tree) : new Set<string>()), [map.nodes, tree]);
+  const focusId = focus && byId.has(focus) && !collapsed.has(focus) ? focus : null;
+  const visibleIds = useMemo(() => {
+    const start = focusId ?? rootId;
+    return start && tree ? [start, ...descendants(tree, start)].filter(id => !collapsed.has(id)) : [];
+  }, [tree, focusId, rootId, collapsed]);
+  const hidden = useMemo(() => {
+    const visible = new Set(visibleIds);
+    return new Set(map.nodes.filter(n => !visible.has(n.id)).map(n => n.id));
+  }, [visibleIds, map.nodes]);
+  const selectedIds = useMemo(() => new Set(selection.filter(id => byId.has(id) && !hidden.has(id))), [selection, byId, hidden]);
+  const selectedId = [...selectedIds].at(-1) ?? null;
+  const roots = tree ? selectionRoots(tree, selectedIds) : [];
+  const frames = useMemo(() => branchFrames(map.nodes.filter(n => !hidden.has(n.id)), tree, sizeOf), [map.nodes, hidden, tree, sizeOf]);
+  const path: string[] = [];
+  for (let id: string | undefined = focusId ?? undefined; id; id = tree?.parent.get(id)) path.unshift(id);
   /** Footnote numbers, in card order. */
   const footnoteNumbers = useMemo(() => {
     const numbers = new Map<string, number>();
@@ -273,7 +309,9 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
     return numbers;
   }, [map.nodes]);
   const posOf = useCallback((n: CanvasNodeApi): Point => {
-    if (drag?.kind === 'card' && drag.id === n.id && drag.moved) return drag.at;
+    if (drag?.kind === 'card' && drag.group.has(n.id) && drag.moved) {
+      return { x: n.x + drag.at.x - drag.from.x, y: n.y + drag.at.y - drag.from.y };
+    }
     return { x: n.x, y: n.y };
   }, [drag]);
 
@@ -292,7 +330,7 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
 
   const fit = useCallback((): void => {
     const el = containerRef.current;
-    if (el === null || map.nodes.length === 0) return;
+    if (el === null || !visibleIds.length || outline) return;
     let minX = Infinity; let maxX = -Infinity; let minY = Infinity; let maxY = -Infinity;
     for (const n of map.nodes) {
       if (hidden.has(n.id)) continue;
@@ -300,17 +338,25 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
       minX = Math.min(minX, n.x - s.w / 2); maxX = Math.max(maxX, n.x + s.w / 2);
       minY = Math.min(minY, n.y - s.h / 2); maxY = Math.max(maxY, n.y + s.h / 2);
     }
+    for (const f of frames) {
+      minX = Math.min(minX, f.x); maxX = Math.max(maxX, f.x + f.w);
+      minY = Math.min(minY, f.y); maxY = Math.max(maxY, f.y + f.h);
+    }
     const zoom = Math.max(MIN_ZOOM, Math.min(1, (el.clientWidth - FIT_PADDING) / (maxX - minX), (el.clientHeight - FIT_PADDING) / (maxY - minY)));
     setView({ zoom, x: el.clientWidth / 2 - ((minX + maxX) / 2) * zoom, y: el.clientHeight / 2 - ((minY + maxY) / 2) * zoom });
-  }, [map.nodes, sizeOf, hidden]);
+  }, [map.nodes, sizeOf, hidden, visibleIds, frames, outline]);
 
   const fitRef = useRef(fit);
   fitRef.current = fit;
+  useLayoutEffect(() => {
+    userMovedView.current = false;
+    fitRef.current();
+  }, [focusId, outline]);
   useEffect(() => {
     if (fitted.current || sizes.size === 0) return;
     fitted.current = true;
     fit();
-    containerRef.current?.focus();
+    if (!containerRef.current?.contains(document.activeElement)) containerRef.current?.focus();
   }, [fit, sizes]);
   useEffect(() => {
     const el = containerRef.current;
@@ -323,8 +369,9 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
   /** Pans just enough to bring a card into view. */
   const reveal = useCallback((id: string): void => {
     const el = containerRef.current;
-    const n = mapRef.current.nodes.find((x) => x.id === id);
+    const n = byId.get(id);
     if (el === null || n === undefined) return;
+    if (outline) { el.querySelector(`[data-row-id="${id}"]`)?.scrollIntoView({ block: 'nearest' }); return; }
     const s = sizeOf(n);
     const margin = 40;
     const left = view.x + (n.x - s.w / 2) * view.zoom;
@@ -334,15 +381,15 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
     const dx = left < margin ? margin - left : right > el.clientWidth - margin ? el.clientWidth - margin - right : 0;
     const dy = top < margin ? margin - top : bottom > el.clientHeight - margin ? el.clientHeight - margin - bottom : 0;
     if (dx !== 0 || dy !== 0) setView((v) => ({ ...v, x: v.x + dx, y: v.y + dy }));
-  }, [sizeOf, view]);
+  }, [sizeOf, view, byId, outline]);
   const pendingReveal = useRef<string | null>(null);
-  useEffect(() => { pendingReveal.current = selectedId; }, [selectedId]);
+  useEffect(() => { pendingReveal.current = selectedId; }, [selectedId, outline]);
   useEffect(() => {
     const id = pendingReveal.current;
-    if (id === null || !sizes.has(id)) return;
+    if (id === null || (!outline && !sizes.has(id))) return;
     pendingReveal.current = null;
     reveal(id);
-  }, [sizes, selectedId, map.nodes]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sizes, selectedId, map.nodes, outline, reveal]);
 
   // A blank canvas starts by naming its first idea.
   useEffect(() => {
@@ -360,18 +407,21 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
     setDraftLabel(initialText ?? n.label ?? '');
   }
 
+  const finishing = useRef(false);
   function finishEditing(save: boolean): void {
     const id = editingId;
-    if (id === null) return;
+    if (id === null || finishing.current) return;
     const n = mapRef.current.nodes.find((x) => x.id === id);
     setEditingId(null);
+    finishing.current = true;
     containerRef.current?.focus();
+    finishing.current = false;
     if (n === undefined) return;
     const label = draftLabel.trim();
     const isNew = newIdeaId.current === id;
     newIdeaId.current = null;
     // Naming the first idea of an untitled canvas names the canvas too.
-    if (save && label !== '' && mapRef.current.title === 'Untitled canvas' && mapRef.current.nodes[0]?.id === id) void renameCanvas(label);
+    if (save && label !== '' && mapRef.current.title === 'Untitled canvas' && mapRef.current.nodes[0]?.id === id) renameCanvas(label);
     if (ideaTitleChange(n.label, draftLabel, save) !== undefined) {
       // For a new idea, fold the title into the "add" so one ⌘Z removes it.
       commit([{ op: 'update', id, label }], { undoable: !isNew });
@@ -379,25 +429,35 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
   }
 
   /** A new idea card, connected to `from` (if any), ready to name. */
-  function addIdea(from: string | null): void {
+  function addIdea(from: string | null, after?: string): void {
     const id = crypto.randomUUID();
-    commit([{ op: 'add', id, label: '', ...(from !== null && { connectTo: { nodeId: from, edgeId: crypto.randomUUID(), type: DEFAULT_LINK_TYPE } }) }]);
+    setSelectedLinkId(null);
+    const ops: MapOp[] = [{ op: 'add', id, label: '', ...(from !== null && { connectTo: { nodeId: from, edgeId: crypto.randomUUID(), type: DEFAULT_LINK_TYPE } }) }];
+    const siblings = from && tree?.children.get(from);
+    if (after && siblings && siblings.includes(after) && after !== siblings.at(-1)) {
+      ops.push({ op: 'order', ids: siblings.flatMap(child => child === after ? [child, id] : [child]) });
+    }
+    commit(ops);
     newIdeaId.current = id;
     startEditing(id, '');
   }
 
+  function addSibling(id: string): void {
+    if (id === focusId) changeFocus(tree?.parent.get(id) ?? null);
+    addIdea(tree?.parent.get(id) ?? rootId ?? null, id);
+  }
+
   function removeCard(id: string): void {
-    const next = connectedIds(mapRef.current.edges, id)[0] ?? null;
+    const next = tree?.parent.get(id) ?? connectedIds(mapRef.current.edges, id)[0] ?? null;
     commit([{ op: 'delete', id }]);
     setSelectedId(next);
   }
 
-  function addContent(s: MapSuggestionApi, connectTo: string | null, at?: Point): void {
+  function addContent(s: MapSuggestionApi, connectTo: string | null): void {
     const id = crypto.randomUUID();
     commit([{
       op: 'add', id, label: s.title, refType: s.refType, refId: s.refId, tags: [KIND_LABEL[s.kind]],
       ...(s.url !== null && { url: s.url }),
-      ...(at !== undefined && { x: Math.round(at.x), y: Math.round(at.y) }),
       ...(connectTo !== null && { connectTo: { nodeId: connectTo, edgeId: crypto.randomUUID(), type: DEFAULT_LINK_TYPE } }),
     }]);
     setSelectedId(id);
@@ -412,17 +472,30 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
     setSelectedLinkId(id);
   }
 
-  async function tidy(): Promise<void> {
-    if (!await confirmDialog('Spread main branches evenly around the centre and arrange their children in compact groups? The main node and hidden cards stay in place (⌘Z undoes it).', { title: 'Tidy canvas', confirmLabel: 'Tidy' })) return;
-    const nodes = mapRef.current.nodes;
-    const root = nodes[0];
-    if (root === undefined) return;
-    const next = radialLayout(nodes, mapRef.current.edges, root.id, { x: root.x, y: root.y }, sizeOf);
-    commit(nodes.slice(1).flatMap((n) => {
-      const p = next.get(n.id);
-      return p !== undefined ? [{ op: 'position' as const, id: n.id, x: Math.round(p.x), y: Math.round(p.y) }] : [];
-    }));
-    window.setTimeout(() => { fitRef.current(); }, 50);
+  function changeFocus(id: string | null): void {
+    setFocus(id === rootId ? null : id);
+    setSelectedId(id ?? focusId ?? rootId ?? null);
+    setSelectedLinkId(null);
+    containerRef.current?.focus();
+  }
+
+  function selectTopic(id: string, toggle: boolean): void {
+    setSelectedLinkId(null);
+    if (!toggle || id === rootId) setSelectedId(id);
+    else setSelection(selectedIds.has(id) ? [...selectedIds].filter(k => k !== id) : [...selectedIds].filter(k => k !== rootId).concat(id));
+  }
+
+  function runBranchAction(action: BranchAction): void {
+    if (!tree) return;
+    const ops = branchAction(mapRef.current, tree, roots, action);
+    if (!ops.length) return;
+    if (focusId && roots.includes(focusId) && action !== 'duplicate') changeFocus(tree.parent.get(focusId) ?? null);
+    commit(ops);
+    if (action === 'duplicate' && ops[0]?.op === 'add' && ops.length <= 200) {
+      if (roots.includes(focusId ?? '')) changeFocus(tree.parent.get(focusId!) ?? null);
+      setSelectedId(ops[0].id);
+    } else pendingReveal.current = selectedId;
+    containerRef.current?.focus();
   }
 
   function toggleCollapse(id: string): void {
@@ -437,13 +510,18 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
   /** The nearest card in an arrow key's direction. */
   function nearestInDirection(key: string): string | null {
     const cur = selectedId !== null ? byId.get(selectedId) : undefined;
-    if (cur === undefined) return mapRef.current.nodes[0]?.id ?? null;
+    if (cur === undefined) return visibleIds[0] ?? null;
+    if (outline) {
+      if (key === 'ArrowLeft') return cur.id === focusId ? null : tree?.parent.get(cur.id) ?? null;
+      if (key === 'ArrowRight') return cur.collapsed ? null : tree?.children.get(cur.id)?.[0] ?? null;
+      return visibleIds[visibleIds.indexOf(cur.id) + (key === 'ArrowDown' ? 1 : -1)] ?? null;
+    }
     const dir = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] }[key] as [number, number] | undefined;
     if (dir === undefined) return null;
     let best: string | null = null;
     let bestScore = Infinity;
-    for (const n of mapRef.current.nodes) {
-      if (n.id === cur.id) continue;
+    for (const n of map.nodes) {
+      if (n.id === cur.id || hidden.has(n.id)) continue;
       const dx = n.x - cur.x;
       const dy = n.y - cur.y;
       const along = dx * dir[0] + dy * dir[1];
@@ -457,9 +535,6 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
 
   function onKeyDown(e: React.KeyboardEvent<HTMLDivElement>): void {
     if (editingId !== null || e.target !== containerRef.current) return;
-    if (e.code === 'Space' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      e.preventDefault(); spaceRef.current = true; setSpaceDown(true); return;
-    }
     const mod = e.metaKey || e.ctrlKey;
     if (e.key === ' ' && !mod && !e.altKey) {
       e.preventDefault();
@@ -469,21 +544,32 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
     }
     if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
     if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
-    if (e.key === 'Escape') { setSelectedId(null); setSelectedLinkId(null); return; }
+    if (e.key === 'Escape') {
+      if (focusId && !selectedLinkId && selectedIds.size <= 1) changeFocus(null);
+      else { setSelectedId(null); setSelectedLinkId(null); }
+      return;
+    }
+    if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); runBranchAction('duplicate'); return; }
+    if (e.altKey && e.key.startsWith('Arrow')) {
+      e.preventDefault();
+      runBranchAction(e.key === 'ArrowUp' ? 'up' : e.key === 'ArrowDown' ? 'down' : e.key === 'ArrowLeft' ? 'promote' : 'demote');
+      return;
+    }
     if (selectedLinkId !== null && (e.key === 'Delete' || e.key === 'Backspace')) {
       e.preventDefault();
       commit([{ op: 'unlink', id: selectedLinkId }]);
       setSelectedLinkId(null);
       return;
     }
-    if (e.key === 'Tab') { e.preventDefault(); addIdea(selectedId); return; }
+    if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); addIdea(selectedId ?? focusId ?? rootId ?? null); return; }
     const id = selectedId;
     if (id === null) {
-      if (e.key.startsWith('Arrow')) { e.preventDefault(); setSelectedId(mapRef.current.nodes[0]?.id ?? null); }
+      if (e.key.startsWith('Arrow')) { e.preventDefault(); setSelectedId(visibleIds[0] ?? null); }
       return;
     }
-    if (e.key === 'F2' || e.key === 'Enter') { e.preventDefault(); if (byId.get(id)?.refType === null) startEditing(id); else requestTab('preview'); return; }
-    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); removeCard(id); return; }
+    if (e.key === 'Enter') { e.preventDefault(); if (!e.repeat) addSibling(id); return; }
+    if (e.key === 'F2') { e.preventDefault(); if (byId.get(id)?.refType === null) startEditing(id); else requestTab('preview'); return; }
+    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); if (selectedIds.size === 1) removeCard(id); return; }
     if (e.key.startsWith('Arrow')) { e.preventDefault(); const next = nearestInDirection(e.key); if (next !== null) setSelectedId(next); return; }
     if (e.key.length === 1 && !mod && !e.altKey && byId.get(id)?.refType === null) { e.preventDefault(); startEditing(id, e.key); }
   }
@@ -521,10 +607,12 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
         addContent({ kind: refType === 'note' ? 'note' : 'document', refType: refType ?? 'content_item', refId: item.id, title: item.label, excerpt: '', date: null, url: item.url ?? null, via: 'search' }, selectedId);
         return;
       }
-      const lines = readPlainText(e).split('\n').map((l) => l.replace(/^\s*[-*•\d.)]+\s*/, '').trim()).filter((l) => l !== '').slice(0, MAX_PASTE_LINES);
+      const lines = readPlainText(e).split('\n').map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim()).filter((l) => l !== '');
+      if (lines.length > MAX_PASTE_LINES) { setError(`Paste up to ${MAX_PASTE_LINES} topics at a time. Nothing was added.`); return; }
+      const parent = selectedId ?? focusId;
       commit(lines.map((label) => ({
         op: 'add' as const, id: crypto.randomUUID(), label,
-        ...(selectedId !== null && { connectTo: { nodeId: selectedId, edgeId: crypto.randomUUID(), type: DEFAULT_LINK_TYPE } }),
+        ...(parent !== null && { connectTo: { nodeId: parent, edgeId: crypto.randomUUID(), type: DEFAULT_LINK_TYPE } }),
       })));
     };
     window.addEventListener('paste', onPaste);
@@ -544,6 +632,7 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
   }
 
   function onDoubleClick(e: React.MouseEvent<HTMLDivElement>): void {
+    if (outline) return;
     const target = document.elementFromPoint(e.clientX, e.clientY);
     if (target?.closest('.mm-no-drag, [data-handle]')) return;
     const id = cardAt(e.clientX, e.clientY);
@@ -556,6 +645,7 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
   }
 
   function onPointerDown(e: React.PointerEvent<HTMLDivElement>): void {
+    if (outline) return;
     const target = e.target as HTMLElement;
     if (isCanvasPanGesture(e.button, spaceRef.current)) {
       if (target.closest('input, textarea, select, button, a, [contenteditable=""], [contenteditable="true"]')) return;
@@ -574,16 +664,19 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
     containerRef.current?.setPointerCapture(e.pointerId);
     if (cardEl === null) {
       setSelectedLinkId(null);
+      setSelectedId(null);
       return;
     }
     const id = cardEl.dataset['cardId'] ?? '';
-    if (editingId !== null && editingId !== id) finishEditing(true);
-    setSelectedId(id);
+    if (e.ctrlKey || e.metaKey) { selectTopic(id, true); return; }
+    const moving = selectedIds.has(id) ? roots : [id];
+    if (!selectedIds.has(id)) setSelectedId(id);
     setSelectedLinkId(null);
     const at = toWorld(e.clientX, e.clientY);
     if (e.altKey || target.closest('[data-handle]') !== null) { setDrag({ kind: 'link', id, at, overId: null }); return; }
     const n = byId.get(id);
-    if (n !== undefined) setDrag({ kind: 'card', id, startX: e.clientX, startY: e.clientY, from: { x: n.x, y: n.y }, moved: false, at: { x: n.x, y: n.y } });
+    if (n !== undefined) setDrag({ kind: 'card', id, startX: e.clientX, startY: e.clientY, from: { x: n.x, y: n.y }, moved: false,
+      at: { x: n.x, y: n.y }, roots: moving, group: new Set(moving.flatMap(k => [k, ...(tree ? descendants(tree, k) : [])])), overId: null, zone: 'under' });
   }
 
   function onPointerMove(e: React.PointerEvent<HTMLDivElement>): void {
@@ -606,15 +699,20 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
     const settings = mapRef.current.brainstormSettings;
     const result = snapMovingBounds(
       { x: drag.from.x - size.w / 2, y: drag.from.y - size.h / 2, width: size.w, height: size.h },
-      map.nodes.filter(n => n.id !== drag.id && !hidden.has(n.id)).map(n => {
+      map.nodes.filter(n => !drag.group.has(n.id) && !hidden.has(n.id)).map(n => {
         const s = sizeOf(n);
         return { x: n.x - s.w / 2, y: n.y - s.h / 2, width: s.w, height: s.h };
       }),
       raw, { zoom: view.zoom, gridSize: settings.snapToGrid && !e.altKey ? settings.gridSize : null, shapeSnapping: settings.snapToShapes && !e.altKey },
     );
-    setGuides(e.altKey ? [] : result.guides);
-    setSpacing(e.altKey ? [] : result.indicators);
-    setDrag({ ...drag, moved, at: { x: drag.from.x + result.delta.x, y: drag.from.y + result.delta.y } });
+    const over = document.elementsFromPoint(e.clientX, e.clientY)
+      .map(el => el.getAttribute('data-card-id')).find(id => id !== null && !drag.group.has(id));
+    const overId = over && drag.id !== rootId ? over : null;
+    const rect = overId ? cardEls.current.get(overId)?.getBoundingClientRect() : undefined;
+    const zone = rect ? dropZone((e.clientY - rect.top) / rect.height, overId === rootId || overId === focusId) : 'under';
+    setGuides(e.altKey || overId ? [] : result.guides);
+    setSpacing(e.altKey || overId ? [] : result.indicators);
+    setDrag({ ...drag, moved, overId, zone, at: { x: drag.from.x + result.delta.x, y: drag.from.y + result.delta.y } });
   }
 
   function onPointerUp(e: React.PointerEvent<HTMLDivElement>): void {
@@ -627,13 +725,26 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
     if (d.kind === 'link') { if (d.overId !== null) connect(d.id, d.overId); return; }
     const edited = draggingEdited.current && d.id === editingId;
     draggingEdited.current = false;
-    // A new idea's move is undone with it, so it isn't a separate undo step.
-    if (d.moved) commit([{ op: 'position', id: d.id, x: Math.round(d.at.x), y: Math.round(d.at.y) }], { undoable: !(edited && newIdeaId.current === d.id) });
+    if (d.moved && d.overId !== null && tree) {
+      commit(dropBranches(mapRef.current, tree, d.roots, d.overId, d.zone));
+      pendingReveal.current = d.id;
+    } else if (d.moved && d.id === rootId) {
+      commit([{ op: 'position', id: d.id, x: Math.round(d.at.x), y: Math.round(d.at.y) }]);
+    } else if (d.moved && tree) {
+      const parent = tree.parent.get(d.id);
+      const siblings = (parent ? tree.children.get(parent) ?? [] : []).flatMap(id => {
+        const n = byId.get(id);
+        return n && !d.group.has(id) && Math.abs(n.x - d.at.x) < sizeOf(n).w / 2 ? [n] : [];
+      });
+      const nearest = siblings.sort((a, b) => Math.abs(a.y - d.at.y) - Math.abs(b.y - d.at.y))[0];
+      if (nearest) commit(dropBranches(mapRef.current, tree, d.roots, nearest.id, d.at.y < nearest.y ? 'before' : 'after'));
+    }
     if (edited) cardEls.current.get(d.id)?.querySelector('textarea')?.focus();
-    else if (!d.moved) requestTab('properties');
+    else if (!d.moved) { selectTopic(d.id, false); requestTab('properties'); }
   }
 
   function onWheel(e: React.WheelEvent<HTMLDivElement>): void {
+    if (outline) return;
     userMovedView.current = true;
     const rect = containerRef.current?.getBoundingClientRect();
     if (rect === undefined) return;
@@ -668,22 +779,18 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
 
   // ── Canvas-level actions ───────────────────────────────────────────────────
 
-  async function renameCanvas(title: string): Promise<void> {
+  function renameCanvas(title: string): void {
     const t = title.trim();
     if (t === '' || t === mapRef.current.title) return;
-    setMap({ ...mapRef.current, title: t });
-    await api.updateCanvas(canvasId, { title: t });
-    void queryClient.invalidateQueries({ queryKey: ['canvases'] });
+    changeMetadata({ title: t });
   }
 
-  async function pinNote(noteId: string): Promise<void> {
-    const r = await api.linkCanvasNote(canvasId, noteId);
-    if (r.success) { setMap(r.data); void queryClient.invalidateQueries({ queryKey: ['canvases'] }); }
-  }
-
-  async function unpinNote(noteId: string): Promise<void> {
-    const r = await api.unlinkCanvasNote(canvasId, noteId);
-    if (r.success) { setMap(r.data); void queryClient.invalidateQueries({ queryKey: ['canvases'] }); }
+  function changePin(noteId: string, pin: boolean): void {
+    void enqueue(async () => {
+      const r = await (pin ? api.linkCanvasNote(canvasId, noteId) : api.unlinkCanvasNote(canvasId, noteId));
+      if (!r.success) throw new Error(r.error.message);
+      return r.data;
+    });
   }
 
   async function toNote(nodeId: string, noteId?: string): Promise<void> {
@@ -728,14 +835,14 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
     setExporting(true);
     try {
       if (exportFormat === 'mural') {
-        const payload = await diagramMural(canvasDiagramDocument(mapRef.current, sizeOf), new Map(), {
+        const payload = await diagramMural(canvasDiagramDocument(map, sizeOf), new Map(), {
           boardUrl: destination ?? muralBoardUrl ?? muralQuery.data?.boardUrl ?? '', title: mapRef.current.title.slice(0, 300), footnotes: false, legend: false,
         });
         const response = await api.exportMuralDiagram(payload);
         if (!response.success) throw new Error(response.error.message);
         setMuralResult(response.data.boardUrl);
       } else {
-        const blob = await canvasExportBlob(mapRef.current, sizeOf, exportFormat, exportBg);
+        const blob = await canvasExportBlob(map, sizeOf, exportFormat, exportBg);
         download(blob, exportFileName(mapRef.current.title, exportFormat));
         setExportOpen(false);
       }
@@ -749,17 +856,18 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
   // ── Athena context ─────────────────────────────────────────────────────────
 
   const selected = selectedId !== null ? byId.get(selectedId) : undefined;
-  const selectedLabel = selected?.label ?? '';
   const onCanvas = useMemo(() => new Set(map.nodes.flatMap((n) => (n.refId !== null ? [n.refId] : []))), [map.nodes]);
   const pinnedNoteIds = useMemo(() => new Set(map.linkedNotes.map((n) => n.id)), [map.linkedNotes]);
   const athenaContext = useMemo<AthenaPageContext>(() => ({
     type: 'canvas',
     title: map.title,
     id: `map:${canvasId}`,
-    detail: `Canvas with ${map.nodes.length.toString()} cards and ${map.edges.length.toString()} connections.${selectedId !== null ? ` Selected card: "${selectedLabel}".` : ''} The cards and their content are provided separately.`,
+    detail: JSON.stringify({ mode, focusId, topics: map.nodes.length, connections: map.edges.length, editingId, revision: map.updatedAt }),
     ...(selectedId !== null && { selectedId }),
+    selectedIds: { nodes: [...selectedIds], edges: selectedLinkId ? [selectedLinkId] : [] },
+    saveState: editingId ? 'editing' : pending.current ? 'saving' : error ? 'error' : 'saved',
     ...(map.project !== null && { projectId: map.project }),
-  }), [canvasId, map.title, map.nodes.length, map.edges.length, map.project, selectedId, selectedLabel]);
+  }), [canvasId, map, mode, focusId, editingId, selectedId, selectedIds, selectedLinkId, error]);
 
   // ── Render ─────────────────────────────────────────────────────────────────
 
@@ -768,8 +876,9 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
     const a = byId.get(e.sourceId);
     const b = byId.get(e.targetId);
     if (a === undefined || b === undefined) return [];
-    const style = linkStyle(e.type);
-    const { d, mid } = elbowPath(posOf(a), sizeOf(a), posOf(b), sizeOf(b), style.directed ? ARROW_SIZE : 0);
+    const style = connectionStyle(e, tree);
+    const { d, mid } = branchPath(posOf(a), sizeOf(a), posOf(b), sizeOf(b), style.directed ? ARROW_SIZE : 0,
+      e.branchChildId !== null && hasBranchLine(a, a.id === rootId), e.branchChildId !== null && hasBranchLine(b, b.id === rootId));
     return [{ edge: e, d, mid, style }];
   });
   const selectedLink = links.find((l) => l.edge.id === selectedLinkId);
@@ -777,22 +886,50 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
   // Subsample grid points before they merge at low zoom; snapping stays exact.
   const gridStep = map.brainstormSettings.gridSize * view.zoom;
   const visibleGridStep = gridStep * 2 ** Math.max(0, Math.ceil(Math.log2(12 / gridStep)));
+  const parent = tree?.parent.get(roots[0] ?? '');
+  const siblings = parent ? tree?.children.get(parent) ?? [] : [];
+  const sameParent = !!parent && roots.every(id => tree?.parent.get(id) === parent);
+  const canMoveUp = sameParent && siblings.some((id, i) => roots.includes(id) && i > 0 && !roots.includes(siblings[i - 1]!));
+  const canMoveDown = sameParent && siblings.some((id, i) => roots.includes(id) && i < siblings.length - 1 && !roots.includes(siblings[i + 1]!));
+  const editor = (n: CanvasNodeApi): React.ReactElement => (
+    <textarea
+      className="cv-card__input mm-no-drag"
+      autoFocus aria-label="Topic title" rows={1} maxLength={500} value={draftLabel} placeholder="New idea"
+      onFocus={ev => { const v = ev.currentTarget.value; ev.currentTarget.setSelectionRange(v.length, v.length); }}
+      onChange={ev => { setDraftLabel(ev.target.value); }}
+      onBlur={() => { if (!draggingEdited.current) finishEditing(true); }}
+      onKeyDown={ev => {
+        ev.stopPropagation();
+        if (ev.nativeEvent.isComposing) return;
+        if (ev.key === 'Escape') { ev.preventDefault(); finishEditing(false); return; }
+        if ((ev.key === 'Enter' || ev.key === 'Tab') && !ev.shiftKey) {
+          ev.preventDefault();
+          const named = draftLabel.trim() !== '';
+          finishEditing(true);
+          if (named && ev.key === 'Tab') addIdea(n.id);
+          else if (named) addSibling(n.id);
+        }
+      }}
+    />
+  );
 
   return (
     <div className="mm-editor">
       <div className="mm-main">
-        <CanvasHeader map={map} onDelete={() => { void deleteCanvas(); }} onRename={(t) => { void renameCanvas(t); }}
-          onPin={(id) => { void pinNote(id); }} onUnpin={(id) => { void unpinNote(id); }} onOpenNote={onOpenNote}
+        <CanvasHeader map={map} onDelete={() => { void deleteCanvas(); }} onRename={renameCanvas}
+          onPin={(id) => { changePin(id, true); }} onUnpin={(id) => { changePin(id, false); }} onOpenNote={onOpenNote}
           tools={(
             <div className="dg-header__actions kh-command-row" role="toolbar" aria-label="Brainstorm tools">
+              <Segmented<'map' | 'outline'> compact label="Brainstorm view" value={mode} options={[{ value: 'map', label: 'Map' }, { value: 'outline', label: 'Outline' }]}
+                onChange={value => { setMode(value); setSelectedLinkId(null); containerRef.current?.focus(); }} />
               <div className="dg-header__group kh-command-row">
                 <IconBtn label="Undo (⌘Z)" disabled={!history.canUndo} onClick={undo}><Undo size={16} /></IconBtn>
                 <IconBtn label="Redo (⇧⌘Z)" disabled={!history.canRedo} onClick={redo}><Redo size={16} /></IconBtn>
               </div>
               <div className="dg-header__group kh-command-row">
-                <IconBtn label="Add an idea (Tab), connected to the selected card" onClick={() => { addIdea(selectedId); }}><Add size={16} /></IconBtn>
+                <IconBtn label="Add child topic (Tab)" onClick={() => { addIdea(selectedId ?? focusId ?? rootId ?? null); }}><Add size={16} /></IconBtn>
               </div>
-              <div className="dg-header__group kh-command-row">
+              {!outline && <><div className="dg-header__group kh-command-row">
                 <IconBtn label={map.brainstormSettings.grid ? 'Hide grid' : 'Show grid'} pressed={map.brainstormSettings.grid}
                   onClick={() => { changeSettings({ grid: !mapRef.current.brainstormSettings.grid }); }}><Grid size={16} /></IconBtn>
                 <SnapControls grid={map.brainstormSettings.snapToGrid} shapes={map.brainstormSettings.snapToShapes} gridSize={map.brainstormSettings.gridSize}
@@ -804,10 +941,10 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
                 <IconBtn label="Zoom out" onClick={() => { zoomBy(1 / ZOOM_STEP); }}><ZoomOut size={16} /></IconBtn>
                 <span className="mm-zoom-readout" aria-live="polite">{Math.round(view.zoom * 100)}%</span>
                 <IconBtn label="Zoom in" onClick={() => { zoomBy(ZOOM_STEP); }}><ZoomIn size={16} /></IconBtn>
-                <IconBtn label="Fit the whole brainstorm" onClick={() => { userMovedView.current = false; fit(); }}><FitToScreen size={16} /></IconBtn>
-              </div>
+                <IconBtn label={focusId ? 'Fit focused branch' : 'Fit the whole brainstorm'} onClick={() => { userMovedView.current = false; fit(); }}><FitToScreen size={16} /></IconBtn>
+              </div></>}
               <div className="dg-header__group kh-command-row">
-                <IconBtn label="Tidy the layout" onClick={tidy}><ChartNetwork size={16} /></IconBtn>
+                {!outline && <IconBtn label="Tidy and centre the full map" onClick={() => { changeFocus(null); userMovedView.current = false; fit(); }}><ChartNetwork size={16} /></IconBtn>}
                 <IconBtn label={copied ? 'Copied as Markdown' : 'Copy as Markdown'} pressed={copied} onClick={() => { void copyMarkdown(); }}><Copy size={16} /></IconBtn>
               </div>
             </div>
@@ -868,13 +1005,34 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
               )}
             </div>
           )} />
+        <div className="mm-branch-tools" role="toolbar" aria-label="Branch actions">
+          {path.length > 0 && <nav className="mm-crumbs" aria-label="Focused branch">
+            {path.map((id, index) => <React.Fragment key={id}>
+              {index > 0 && <ChevronRight size={14} />}
+              <button type="button" className="dg-text-btn" aria-current={id === focusId ? 'location' : undefined}
+                onClick={() => { changeFocus(id); }}>{index ? byId.get(id)?.label || 'Untitled' : 'Full map'}</button>
+            </React.Fragment>)}
+          </nav>}
+          <button type="button" className="dg-text-btn" disabled={!focusId && (!parent || selectedIds.size !== 1)}
+            onClick={() => { changeFocus(selectedId === focusId || !selectedId || selectedIds.size !== 1 ? null : selectedId); }}>
+            <CenterToFit size={16} />{focusId && (selectedId === focusId || !selectedId || selectedIds.size !== 1) ? 'Exit focus' : 'Focus'}
+          </button>
+          <div className="dg-header__group kh-command-row">
+            <IconBtn label="Move up (Alt+Up)" disabled={!canMoveUp} onClick={() => { runBranchAction('up'); }}><ArrowUp size={16} /></IconBtn>
+            <IconBtn label="Move down (Alt+Down)" disabled={!canMoveDown} onClick={() => { runBranchAction('down'); }}><ArrowDown size={16} /></IconBtn>
+            <IconBtn label="Promote (Alt+Left)" disabled={!sameParent || parent === rootId} onClick={() => { runBranchAction('promote'); }}><ArrowLeft size={16} /></IconBtn>
+            <IconBtn label="Demote under previous sibling (Alt+Right)" disabled={!sameParent || roots.includes(siblings[0] ?? '')} onClick={() => { runBranchAction('demote'); }}><ArrowRight size={16} /></IconBtn>
+            <IconBtn label="Duplicate branches (Ctrl/Cmd+D)" disabled={!parent} onClick={() => { runBranchAction('duplicate'); }}><Copy size={16} /></IconBtn>
+          </div>
+          <span className="mm-selection" role="status">{selectedIds.size > 1 ? `${selectedIds.size} selected` : selected?.label || ''}</span>
+        </div>
         <div
           ref={containerRef}
-          className={`mm-surface${drag?.kind === 'pan' ? ' mm-surface--panning' : spaceDown ? ' mm-surface--pan-ready' : ''}${!map.brainstormSettings.grid ? ' mm-surface--no-grid' : ''}`}
+          className={`mm-surface${outline ? ' mm-surface--outline' : ''}${drag?.kind === 'pan' ? ' mm-surface--panning' : spaceDown ? ' mm-surface--pan-ready' : ''}${!map.brainstormSettings.grid ? ' mm-surface--no-grid' : ''}`}
           style={{ backgroundSize: `${visibleGridStep}px ${visibleGridStep}px`, backgroundPosition: `${view.x - visibleGridStep / 2}px ${view.y - visibleGridStep / 2}px` }}
           tabIndex={0}
           role="application"
-          aria-label={`Canvas ${map.title}. Tab adds an idea connected to the selected card; drag from a card's edge dot to connect; Delete removes.`}
+          aria-label={`${outline ? 'Outline' : 'Mind map'} ${map.title}. Tab adds a child, Enter adds a sibling, F2 edits. Ctrl or Command click selects branches. Alt and arrows move branches. Delete removes a topic.`}
           aria-description="Hold Space and drag to pan the canvas. Middle mouse drag also pans."
           onKeyDown={onKeyDown}
           onPointerEnter={() => { pointerOverCanvas.current = true; }}
@@ -901,24 +1059,79 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
             if (raw === '') return;
             e.preventDefault();
             const onto = cardAt(e.clientX, e.clientY);
-            // Dropped onto a card: connect to it (placed nearby). Dropped on empty space: placed there, connected to the selection.
-            addContent(JSON.parse(raw) as MapSuggestionApi, onto ?? selectedId, onto === null ? toWorld(e.clientX, e.clientY) : undefined);
+            addContent(JSON.parse(raw) as MapSuggestionApi, onto ?? selectedId ?? focusId ?? rootId ?? null);
           }}
         >
-          <div className="mm-world" style={{ transform: `translate(${view.x.toString()}px, ${view.y.toString()}px) scale(${view.zoom.toString()})` }}>
+          {outline && <div className="mm-outline" role="tree" aria-label={map.title} aria-multiselectable>
+            {visibleIds.map(id => {
+              const n = byId.get(id)!;
+              const level = (tree?.depth.get(id) ?? 0) - (tree?.depth.get(focusId ?? '') ?? 0);
+              const children = tree?.children.get(id)?.length ?? 0;
+              const badge = branchBadge(n);
+              return <div key={id} role="treeitem" aria-level={level + 1} data-row-id={id} data-card-id={id}
+                aria-selected={selectedIds.has(id)} aria-expanded={children && id !== rootId ? !n.collapsed : undefined}
+                className={`mm-row${rowDrop?.id === id ? ` mm-row--${rowDrop.zone}` : ''}`}
+                style={{ '--mm-level': level, '--cv-branch': tree?.colour.get(id) } as React.CSSProperties}
+                draggable={id !== rootId && id !== focusId && editingId !== id}
+                onClick={e => {
+                  if ((e.target as HTMLElement).closest('button, textarea')) return;
+                  selectTopic(id, e.ctrlKey || e.metaKey); containerRef.current?.focus(); requestTab('properties');
+                }}
+                onDoubleClick={e => {
+                  if ((e.target as HTMLElement).closest('button, textarea')) return;
+                  if (n.refType === null) startEditing(id); else requestTab('preview');
+                }}
+                onDragStart={e => {
+                  rowDrag.current = selectedIds.has(id) ? roots : [id];
+                  if (!selectedIds.has(id)) setSelectedId(id);
+                  e.dataTransfer.setData('application/x-athena-branch', id);
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
+                onDragOver={e => {
+                  if (!rowDrag.current.length) return;
+                  e.preventDefault();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setRowDrop({ id, zone: dropZone((e.clientY - rect.top) / rect.height, id === rootId || id === focusId) });
+                }}
+                onDrop={e => {
+                  if (!tree || rowDrop?.id !== id || !rowDrag.current.length) return;
+                  e.preventDefault(); e.stopPropagation();
+                  commit(dropBranches(mapRef.current, tree, rowDrag.current, id, rowDrop.zone));
+                  rowDrag.current = []; setRowDrop(null);
+                }}
+                onDragEnd={() => { rowDrag.current = []; setRowDrop(null); }}>
+                {children > 0 && id !== rootId ? <IconBtn label={n.collapsed ? 'Expand branch' : 'Collapse branch'} onClick={() => { toggleCollapse(id); }}>
+                  {n.collapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}</IconBtn> : <span className="mm-row__dot" />}
+                <div className="mm-row__body">
+                  {editingId === id ? editor(n) : <strong>{n.label || 'Untitled'}</strong>}
+                  {n.body && <p>{n.body}</p>}
+                  {n.branch?.summary && <p className="mm-row__summary">{n.branch.summary}</p>}
+                </div>
+                {showsKind(n, id === rootId) && <span>{cardKindLabel(n, id === rootId)}</span>}
+                {n.branch?.boundary && <span>Boundary</span>}
+                {badge && <span className="mm-badge">{badge}</span>}
+              </div>;
+            })}
+          </div>}
+          <div className="mm-world" aria-hidden={outline} style={{ transform: `translate(${view.x.toString()}px, ${view.y.toString()}px) scale(${view.zoom.toString()})` }}>
             <svg className="mm-lines" width="1" height="1" aria-hidden="true">
               <defs>
-                {MARKER_COLOURS.map((c) => (
+                {[...new Set([...MARKER_COLOURS, ...links.map(l => l.style.sheet)])].map((c) => (
                   <marker key={c} id={markerId(c)} viewBox="0 0 10 10" refX="1" refY="5" markerWidth={ARROW_SIZE} markerHeight={ARROW_SIZE} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
                     <path d="M0,0 L10,5 L0,10 z" fill={c} />
                   </marker>
                 ))}
               </defs>
+              {frames.map(f => <g key={f.id} className="mm-frame">
+                {f.boundary && <rect x={f.x} y={f.y} width={f.w} height={f.h} rx={4} stroke={f.colour} fill={f.colour} fillOpacity={0.035} />}
+                {f.lines.map((line, i) => <text key={i} x={f.x + f.w / 2} y={f.textY + 13 + 18 * i} textAnchor="middle">{line}</text>)}
+              </g>)}
               {links.map((l) => (
                 <g key={l.edge.id}>
                   <path
-                    className={`cv-link${l.edge.type === DEFAULT_LINK_TYPE ? ' cv-link--untyped' : ''}${l.edge.id === selectedLinkId ? ' cv-link--selected' : ''}`}
+                    className={`cv-link${l.edge.id === selectedLinkId ? ' cv-link--selected' : ''}`}
                     d={l.d}
+                    strokeWidth={l.style.width}
                     stroke={l.style.sheet}
                     strokeDasharray={l.style.dashed ? '6 5' : undefined}
                     markerEnd={l.style.directed ? `url(#${markerId(l.style.sheet)})` : undefined}
@@ -960,11 +1173,15 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
               const pinned = n.refType === 'note' && n.refId !== null && pinnedNoteIds.has(n.refId);
               const depth = tree?.depth.get(n.id) ?? 1;
               const appearance = canvasCardStyle(n, isRoot, pinned, depth);
+              const showKind = showsKind(n, isRoot);
+              const receiving = drag?.kind === 'card' && drag.overId === n.id;
+              const badge = branchBadge(n);
               const classes = [
                 'cv-card', isIdea ? 'cv-card--idea' : 'cv-card--content', `cv-card--${n.refType ?? 'idea'}`, isRoot ? 'cv-card--root' : '', pinned ? 'cv-card--pinned' : '',
-                n.id === selectedId ? 'cv-card--selected' : '',
-                drag?.kind === 'card' && drag.id === n.id && drag.moved ? 'cv-card--dragging' : '',
-                (drag?.kind === 'link' && drag.overId === n.id) || dropTargetId === n.id ? 'cv-card--target' : '',
+                selectedIds.has(n.id) ? 'cv-card--selected' : '',
+                hasBranchLine(n, isRoot) ? 'cv-card--branch' : '',
+                drag?.kind === 'card' && drag.group.has(n.id) && drag.moved ? 'cv-card--dragging' : '',
+                receiving || (drag?.kind === 'link' && drag.overId === n.id) || dropTargetId === n.id ? 'cv-card--target' : '',
               ].filter(Boolean).join(' ');
               return (
                 <div
@@ -976,7 +1193,9 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
                     left: p.x - s.w / 2, top: p.y - s.h / 2,
                     '--cv-width': `${canvasCardTier(depth).width}px`,
                     '--cv-fill': appearance.fill === 'none' ? 'transparent' : appearance.fill,
-                    '--cv-border': n.style?.stroke === 'none' ? 'transparent' : n.style?.stroke,
+                    '--cv-border': appearance.stroke === 'none' ? 'transparent' : appearance.stroke,
+                    '--cv-branch': tree?.colour.get(n.id),
+                    '--cv-line': `${branchWidth(depth)}px`,
                     '--cv-border-width': `${appearance.strokeWidth}px`,
                     '--cv-border-style': appearance.strokeStyle,
                     '--cv-text': n.style?.textColor,
@@ -984,41 +1203,29 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
                     ...(type !== null && { '--cv-tint': type.tint, '--cv-icon': type.colour, '--cv-ink': type.ink } as React.CSSProperties),
                   } as React.CSSProperties}
                 >
-                  {!isRoot && <span className="cv-card__tile" aria-hidden="true"><Icon size={16} /></span>}
+                  {showKind && !isRoot && <span className="cv-card__tile" aria-hidden="true"><Icon size={16} /></span>}
                   <div className="cv-card__body">
-                    <div className="cv-card__kind">
+                    {showKind && <div className="cv-card__kind">
                       {isRoot && <Icon size={14} />}
                       <span>{cardKindLabel(n, isRoot)}</span>
                       {pinned && <span className="cv-card__pin" title="This canvas is pinned to this note"><Pin size={12} /></span>}
-                    </div>
-                    {editingId === n.id ? (
-                      <textarea
-                        className="cv-card__input mm-no-drag"
-                        autoFocus
-                        rows={2}
-                        value={draftLabel}
-                        placeholder="New idea"
-                        onFocus={(ev) => { const v = ev.currentTarget.value; ev.currentTarget.setSelectionRange(v.length, v.length); }}
-                        onChange={(ev) => { setDraftLabel(ev.target.value); }}
-                        onBlur={() => { if (!draggingEdited.current) finishEditing(true); }}
-                        onKeyDown={(ev) => {
-                          ev.stopPropagation();
-                          if (ev.key === 'Escape') { ev.preventDefault(); finishEditing(false); return; }
-                          if ((ev.key === 'Enter' && !ev.shiftKey) || ev.key === 'Tab') {
-                            ev.preventDefault();
-                            const id = n.id;
-                            const named = draftLabel.trim() !== '';
-                            finishEditing(true);
-                            if (named && ev.key === 'Tab') addIdea(id);
-                          }
-                        }}
-                      />
-                    ) : (
+                    </div>}
+                    {badge && <span className="mm-badge">{badge}</span>}
+                    {!outline && editingId === n.id ? editor(n) : (
                       <p className="cv-card__title">{n.label !== null && n.label !== '' ? n.label : <em>Untitled</em>}</p>
                     )}
-                    {n.body !== null && n.body.trim() !== '' && editingId !== n.id && <p className="cv-card__note">{n.body}</p>}
+                    {n.body !== null && n.body.trim() !== '' && <p className="cv-card__note">{n.body}</p>}
                   </div>
                   <span className="cv-card__handle mm-handle" data-handle title="Drag to another card to connect" />
+                  {receiving && <span className="cv-card__destination" role="status">Move {drag.zone} {n.label || 'Untitled'}</span>}
+                  {n.id === selectedId && editingId === null && drag === null && (
+                    <>
+                      <button type="button" className={`cv-card__add cv-card__add--${outerSide} mm-no-drag`}
+                        title="Add child topic (Tab)" aria-label="Add child topic" onClick={() => { addIdea(n.id); }}><Add size={16} /></button>
+                      {!isRoot && <button type="button" className="cv-card__add cv-card__add--sibling mm-no-drag"
+                        title="Add sibling topic (Enter)" aria-label="Add sibling topic" onClick={() => { addSibling(n.id); }}><Add size={16} /></button>}
+                    </>
+                  )}
                   {footnote !== undefined && (
                     <button type="button" className="cv-card__footnote mm-no-drag" title={`Footnote ${footnote.toString()}`} aria-label={`Show footnote ${footnote.toString()}`}
                       onPointerDown={(ev) => { ev.stopPropagation(); }}
@@ -1040,16 +1247,16 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
               );
             })}
 
-            {footnoteNumbers.size > 0 && (() => {
+            {map.nodes.some(n => !hidden.has(n.id) && hasFootnote(n)) && (() => {
               const visible = map.nodes.filter((n) => !hidden.has(n.id));
               const left = Math.min(...visible.map((n) => n.x - sizeOf(n).w / 2));
               const right = Math.max(...visible.map((n) => n.x + sizeOf(n).w / 2));
-              const bottom = Math.max(...visible.map((n) => n.y + sizeOf(n).h / 2));
+              const bottom = Math.max(...visible.map((n) => n.y + sizeOf(n).h / 2), ...frames.map(f => f.y + f.h));
               return (
                 <section className="cv-notes" aria-label="Footnotes" style={{ left, top: bottom + NOTES_GAP, width: Math.max(right - left, NOTES_MIN_WIDTH) }}>
                   <h3 className="cv-notes__heading">Notes</h3>
                   <ol className="cv-notes__list">
-                    {map.nodes.filter(hasFootnote).map((n) => (
+                    {visible.filter(hasFootnote).map((n) => (
                       <li key={n.id}>
                         <button type="button" className="cv-notes__item mm-no-drag" onPointerDown={(ev) => { ev.stopPropagation(); }}
                           onClick={() => { setSelectedId(n.id); requestTab('properties'); }}>

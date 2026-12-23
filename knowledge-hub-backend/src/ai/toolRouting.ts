@@ -29,7 +29,7 @@ export function isAssistantCapabilityQuestion(message: string): boolean {
 const NOT_A_NOTE_EDIT_PATTERN = /\b(?:sparks?|tasks?|plan\s+board|to-?do|calendar|e-?mail|remember|from\s+now\s+on|always|never)\b/i;
 // Asked to change the open mind map (ideas, branches, links).
 const MAP_EDIT_PATTERN =
-  /\b(?:add|expand|extend|grow|develop|brainstorm|suggest|generate|flesh\s+out|pull|bring|put|place|restructure|reorgani[sz]e|regroup|rename|annotate|retype|remove|delete|prune|link(?:ed)?|connect(?:ed)?|disconnect)\b[\s\S]{0,120}\b(?:canvas|map|cards?|c\d+|ideas?|connections?|links?|notes?|documents?|this|it|them)\b/i;
+  /\b(?:add|expand|extend|grow|develop|brainstorm|suggest|generate|flesh\s+out|pull|bring|put|place|move|reparent|restructure|reorgani[sz]e|regroup|rename|annotate|retype|remove|delete|prune|link(?:ed)?|connect(?:ed)?|disconnect)\b[\s\S]{0,120}\b(?:canvas|map|branches|branch|topics?|cards?|c\d+|ideas?|connections?|links?|notes?|documents?|this|it|them)\b/i;
 const NEEDS_SEARCH_FIRST_PATTERN = /\b(?:find|search|look\s+(?:for|up)|pull\s+in|bring\s+in|anything\s+(?:about|on)|related|relevant)\b/i;
 const LIBRARY_REQUEST_PATTERN = /\b(?:library|documents?|docs?|pdfs?|specs?|prds?|decks?|slides?|files?)\b/i;
 const STANDING_INSTRUCTION_PATTERN =

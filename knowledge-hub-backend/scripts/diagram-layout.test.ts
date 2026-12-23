@@ -19,7 +19,7 @@ const named = (document: DiagramDocument, label: string): DiagramNode => documen
 
 test('Daedalus validates its grid, sizes readable groups and retains original shape identity', () => {
   const original = node('Original', { description: 'Original description' });
-  const plan: DiagramPlan = { title: 'Reviewed flow', description: '', notes: '', look: 'process', modelledOn: [], legend: [], nodes: [
+  const plan: DiagramPlan = { title: 'Reviewed flow', description: '', notes: '', look: 'process', redraw: false, modelledOn: [], legend: [], nodes: [
     { ...shape, key: 'group', kind: 'container', label: 'Process' },
     { ...shape, key: 'start', originalId: original.id, kind: 'process', label: 'Start', description: 'Read the request', parent: 'group', colour: 'blue' },
     { ...shape, key: 'finish', kind: 'process', label: 'Finish', parent: 'group', column: 1, colour: 'green' },

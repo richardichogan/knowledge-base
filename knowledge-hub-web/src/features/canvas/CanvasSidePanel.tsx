@@ -7,12 +7,12 @@ import { useQuery } from '@tanstack/react-query';
 import { InlineLoading } from '@carbon/react';
 import { Add, Renew, Launch, DocumentAdd, TrashCan, Close, ArrowRight, ArrowLeft, ListNumbered, ChevronDown, Checkmark } from '@carbon/icons-react';
 import { api } from '../../services/api';
-import type { CanvasCardStyle, CanvasFullApi, CanvasNodeApi, MapSuggestionApi } from '../../services/api';
+import type { BranchDetails, CanvasCardStyle, CanvasFullApi, CanvasNodeApi, MapSuggestionApi } from '../../services/api';
 import { Segmented, Swatches } from '../diagram/DiagramControls';
 import { DIAGRAM_FILLS, DIAGRAM_STROKES, DIAGRAM_TEXT_COLOURS } from '../diagram/diagramPalette';
 import { canvasCardStyle } from './canvasStyle';
 import { renderMarkdown } from '../../utils/markdown';
-import { LINK_TYPES, linkStyle, connectedIds } from './canvasGraph';
+import { BRANCH_COLOURS, LINK_TYPES, linkStyle, connectedIds } from './canvasGraph';
 import { ideaTitleChange } from './canvasTitle';
 import { KIND_LABEL, SUGGESTION_DRAG_TYPE, suggestionIcon, cardKindLabel, CARD_TYPES, ideaCardType, hasFootnote } from './mapVisuals';
 
@@ -259,7 +259,7 @@ interface DetailsProps {
   isRoot: boolean;
   depth: number;
   footnoteNumber: number | undefined;
-  onUpdate: (id: string, patch: { label?: string; body?: string; cardType?: string; footnote?: string; style?: CanvasCardStyle | null }) => void;
+  onUpdate: (id: string, patch: { label?: string; body?: string; cardType?: string; footnote?: string; style?: CanvasCardStyle | null; branch?: BranchDetails | null }) => void;
   onDelete: (id: string) => void;
   onSelect: (id: string) => void;
   onRetype: (edgeId: string, type: string) => void;
@@ -307,6 +307,13 @@ export const CanvasDetailsTab: React.FC<DetailsProps> = ({ map, node, isRoot, de
 
   const type = ideaCardType(node, isRoot);
   const showFootnote = hasFootnote(node) || addingFootnote;
+  function changeBranch<K extends keyof BranchDetails>(key: K, value: BranchDetails[K]): void {
+    if (!node) return;
+    const branch = { ...node.branch };
+    if (value === undefined) delete branch[key];
+    else branch[key] = value;
+    onUpdate(node.id, { branch: Object.keys(branch).length ? branch : null });
+  }
 
   return (
     <div className="mm-details">
@@ -365,6 +372,37 @@ export const CanvasDetailsTab: React.FC<DetailsProps> = ({ map, node, isRoot, de
       ) : (
         <button type="button" className="kb-import-btn" onClick={() => { setAddingFootnote(true); }}><ListNumbered size={16} /> Add footnote</button>
       )}
+      <section className="cv-card-style" aria-label="Branch">
+        <h3 className="cv-card-style__heading">Branch</h3>
+        <label className="dg-check">
+          <input type="checkbox" className="dg-check__input" checked={node.branch?.boundary ?? false}
+            onChange={e => { changeBranch('boundary', e.target.checked); }} />
+          <span className="dg-check__label">Show branch boundary</span>
+        </label>
+        <label className="mm-field">
+          <span className="mm-field__label">Summary below branch</span>
+          <input key={`${node.id}:${node.branch?.summary ?? ''}`} className="mm-field__input" defaultValue={node.branch?.summary ?? ''} maxLength={120}
+            onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+            onBlur={e => {
+              const summary = e.currentTarget.value.trim();
+              if (summary !== (node.branch?.summary ?? '')) changeBranch('summary', summary || undefined);
+            }} />
+        </label>
+        <Swatches exact label="Branch colour" colours={['none', ...BRANCH_COLOURS]} value={node.branch?.colour ?? 'none'}
+          onPick={colour => { changeBranch('colour', colour === 'none' ? undefined : colour); }} />
+        <div className="mm-field">
+          <span className="mm-field__label">Marker</span>
+          <Segmented<'none' | 'flag' | 'question' | 'done'> label="Marker" value={node.branch?.marker ?? 'none'}
+            options={[{ value: 'none', label: 'None' }, { value: 'flag', label: 'Flag' }, { value: 'question', label: 'Question' }, { value: 'done', label: 'Done' }]}
+            onChange={marker => { changeBranch('marker', marker === 'none' ? undefined : marker); }} />
+        </div>
+        <div className="mm-field">
+          <span className="mm-field__label">Priority</span>
+          <Segmented label="Priority" value={String(node.branch?.priority ?? 'none')}
+            options={[{ value: 'none', label: 'None' }, { value: '1', label: 'P1' }, { value: '2', label: 'P2' }, { value: '3', label: 'P3' }]}
+            onChange={p => { changeBranch('priority', p === '1' ? 1 : p === '2' ? 2 : p === '3' ? 3 : undefined); }} />
+        </div>
+      </section>
       <CanvasCardStyleControls node={node} isRoot={isRoot} depth={depth}
         pinned={node.refType === 'note' && map.linkedNotes.some((note) => note.id === node.refId)}
         onChange={(style) => { onUpdate(node.id, { style }); }} />
@@ -380,6 +418,7 @@ export const CanvasDetailsTab: React.FC<DetailsProps> = ({ map, node, isRoot, de
             const outgoing = e.sourceId === node.id;
             const other = byId.get(outgoing ? e.targetId : e.sourceId);
             const style = linkStyle(e.type);
+            const relation = e.branchChildId === null ? 'Cross-link' : e.branchChildId === node.id ? 'Parent' : 'Child';
             return (
               <li key={e.id} className="cv-conn">
                 <span className="cv-conn__dir" title={outgoing ? 'From this card' : 'To this card'}>{outgoing ? <ArrowRight size={14} /> : <ArrowLeft size={14} />}</span>
@@ -394,6 +433,7 @@ export const CanvasDetailsTab: React.FC<DetailsProps> = ({ map, node, isRoot, de
                   onKeyDown={(ev) => { if (ev.key === 'Enter') (ev.target as HTMLInputElement).blur(); }}
                 />
                 <button type="button" className="cv-conn__other" onClick={() => { if (other !== undefined) onSelect(other.id); }}>
+                  <span className="cv-conn__relation">{relation}</span>
                   {other?.label ?? 'Untitled'}
                 </button>
                 <button type="button" className="mm-icon-btn" title="Remove connection" aria-label="Remove connection" onClick={() => { onUnlink(e.id); }}><Close size={14} /></button>

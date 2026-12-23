@@ -1,6 +1,7 @@
 import { JOB_TOOL } from './jobTools.js';
 import type { ChatGuidance } from './contextBuilder.js';
 import { ACTIVITY_GROUPS } from '../services/applicationActivity.js';
+import { BRANCH_PRIORITIES, BRANCH_SUMMARY_LIMIT } from '../services/canvasService.js';
 import { TURNAROUND_ROUTES } from '../utils/scriptDemo.js';
 import { PUBLISHING_TOOL } from './publishingTools.js';
 import { DECIDE_TOOL, goalsTool, proactiveTool } from './goalTools.js';
@@ -858,18 +859,20 @@ export async function getToolDefinitions({ script, guidance, external = true }: 
     {
       type: 'function',
       function: {
+        name: 'read_map_topic',
+        description: guidance?.['chat-map-read'] ?? '',
+        parameters: {
+          type: 'object',
+          properties: { card: { type: 'string' }, offset: { type: 'integer', minimum: 0 } },
+          required: ['card'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
         name: 'propose_map_changes',
-        description:
-          "Proposes changes to the canvas open next to this chat (outline under 'Canvas in view'). A canvas is a set of " +
-          "cards (Think notes, documents, meetings, chats, and the user's own ideas) joined by typed connections. Use it " +
-          "whenever the user asks you to add ideas, pull related content onto the canvas, connect/link cards, change a " +
-          "connection's type, annotate, rename or remove cards. Refer to cards by their alias exactly as in the outline " +
-          "(c1, c2 …). To put notes, documents, meetings or chats on the canvas, first find them with search_library or " +
-          "search_knowledge_base, then use add_content with content_id = the item's id from the search result — never " +
-          "represent a found item as an add_idea card. add_idea is only for the user's own new ideas. Give new cards a " +
-          "'key' (e.g. k1) to connect later changes to them. Connection types: related, " +
-          "supports, contradicts, depends on, part of, leads to, example of (or a short custom type). The changes are " +
-          "shown as a preview with Apply/Discard — after calling it, reply in one or two short lines; don't repeat them.",
+        description: guidance?.['chat-map-actions'] ?? '',
         parameters: {
           type: 'object',
           properties: {
@@ -881,13 +884,19 @@ export async function getToolDefinitions({ script, guidance, external = true }: 
                 properties: {
                   action: {
                     type: 'string',
-                    enum: ['add_idea', 'add_content', 'connect', 'retype', 'disconnect', 'annotate', 'rename', 'remove'],
-                    description: 'add_idea = new idea card; add_content = put a found note/document/meeting/chat on the canvas; ' +
-                      'connect = link two cards; retype = change the type of the connection between from and to; ' +
-                      'disconnect = remove that connection; annotate = set a card\'s note; rename = change a card\'s title; remove = delete a card.',
+                    enum: ['add_idea', 'add_content', 'move_branch', 'order_branches', 'organise_branch', 'connect', 'retype', 'disconnect', 'annotate', 'rename', 'remove'],
                   },
-                  card: { type: 'string', description: 'annotate/rename/remove: the card alias.' },
-                  connect_to: { type: 'string', description: 'add_idea/add_content: alias or key of the card to connect the new card to.' },
+                  card: { type: 'string', description: 'Topic alias or key.' },
+                  order: { type: 'array', items: { type: 'string' }, description: 'Sibling aliases in the desired order.' },
+                  branch: {
+                    type: 'object', additionalProperties: false,
+                    properties: {
+                      boundary: { type: ['boolean', 'null'] }, summary: { type: ['string', 'null'], maxLength: BRANCH_SUMMARY_LIMIT },
+                      colour: { type: ['string', 'null'], pattern: '^#[0-9a-fA-F]{6}$' },
+                      marker: { type: ['string', 'null'], enum: ['flag', 'question', 'done', null] }, priority: { type: ['integer', 'null'], enum: [...BRANCH_PRIORITIES, null] },
+                    },
+                  },
+                  connect_to: { type: 'string', description: 'add_idea/add_content/move_branch: parent alias or key.' },
                   from: { type: 'string', description: 'connect/retype/disconnect: alias or key of one card.' },
                   to: { type: 'string', description: 'connect/retype/disconnect: alias or key of the other card.' },
                   type: { type: 'string', description: 'Connection type for connect/retype/add_*, e.g. "supports".' },

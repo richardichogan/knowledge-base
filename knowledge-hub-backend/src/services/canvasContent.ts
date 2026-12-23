@@ -55,7 +55,7 @@ export async function loadCardText(db: Pool, node: CanvasNode, excluded: Readonl
       const r = await db.query<{ source: string; title: string | null; summary: string | null; body: string | null; url: string | null; published_at: string | null }>(
         `SELECT source, title, summary, body, url, published_at FROM content_items WHERE id = ${CANONICAL_UUID_PARAM_SQL}`, [node.refId]);
       const row = r.rows[0];
-      if (row === undefined) return { ...idea, text: annotation || 'This item is no longer in the library.' };
+      if (row === undefined) return { ...idea, text: 'This item is no longer in the library.' };
       const text = [row.source === 'graph-calendar' ? row.summary : null, row.body ?? row.summary].filter((t): t is string => t !== null && t.trim() !== '').join('\n\n');
       return { kind: SOURCE_KIND[row.source] ?? 'Library document', title: row.title ?? title, text, url: row.url, date: row.published_at };
     }
@@ -69,7 +69,7 @@ export async function loadCardText(db: Pool, node: CanvasNode, excluded: Readonl
     }
     case 'spark': {
       const r = await db.query<{ body: string; created_at: string }>(`SELECT body, created_at FROM sparks WHERE id::text = $1`, [node.refId]);
-      return { kind: 'Spark', title, text: r.rows[0]?.body ?? annotation, url: null, date: r.rows[0]?.created_at ?? null };
+      return { kind: 'Spark', title, text: r.rows[0]?.body ?? 'Spark unavailable.', url: null, date: r.rows[0]?.created_at ?? null };
     }
     default:
       return idea;
@@ -135,6 +135,7 @@ export async function buildCanvasContext(
 
   const text = [
     outline.text,
+    ...visibleNodes.flatMap((n, i) => n.refId && !contents[i]?.text.trim() ? [`[c${i + 1}] Linked source text unavailable.`] : []),
     ...(visibleNodes.length !== map.nodes.length ? ['Some canvas cards are excluded from this conversation.'] : []),
     ...(sections.length > 0 ? ['', '## Content of the cards', ...sections] : []),
   ].join('\n');

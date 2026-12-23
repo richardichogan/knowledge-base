@@ -3223,8 +3223,8 @@ export class KnowledgeHubApi {
   }
 
   /** Applies changes to a map (all-or-nothing); returns the updated map. */
-  async applyCanvasOps(id: string, ops: MapOp[]): Promise<ApiResponse<CanvasFullApi>> {
-    const r = await this.client.post<ApiResponse<CanvasFullApi>>(`/api/canvases/${id}/ops`, { ops });
+  async applyCanvasOps(id: string, ops: MapOp[], expectedUpdatedAt?: string): Promise<ApiResponse<CanvasFullApi>> {
+    const r = await this.client.post<ApiResponse<CanvasFullApi>>(`/api/canvases/${id}/ops`, { ops, expectedUpdatedAt });
     return r.data;
   }
 
@@ -3832,8 +3832,18 @@ export interface CanvasCardStyle {
   fontSize?: number;
 }
 
+export interface BranchDetails {
+  boundary?: boolean;
+  summary?: string;
+  colour?: string;
+  marker?: 'flag' | 'question' | 'done';
+  priority?: 1 | 2 | 3;
+}
+
 /** A card on a canvas: content (refType/refId) or your own idea. `body` is your annotation. */
 export interface CanvasNodeApi {
+  topicOrder?: number;
+  branch?: BranchDetails | null;
   id: string; canvasId: string; nodeType: string;
   refType: MapRefType | null; refId: string | null;
   label: string | null; body: string | null;
@@ -3851,6 +3861,7 @@ export interface CanvasNodeApi {
 /** A typed connection between two cards. */
 export interface CanvasEdgeApi {
   id: string; canvasId: string; sourceId: string; targetId: string;
+  branchChildId: string | null;
   type: string; label: string | null; createdAt: string;
 }
 
@@ -3874,13 +3885,15 @@ export interface CanvasFullApi extends CanvasSummaryApi {
 /** One change to a canvas (ids are client-generated UUIDs). */
 export type MapOp =
   | { op: 'add'; id: string; label?: string; body?: string; nodeType?: string; refType?: MapRefType; refId?: string; url?: string;
-      tags?: string[]; cardType?: string; footnote?: string; collapsed?: boolean; style?: CanvasCardStyle | null;
+      tags?: string[]; cardType?: string; footnote?: string; collapsed?: boolean; style?: CanvasCardStyle | null; branch?: BranchDetails | null; topicOrder?: number;
       x?: number; y?: number; connectTo?: { nodeId: string; edgeId: string; type?: string } }
   /** An empty cardType or footnote clears it. */
-  | { op: 'update'; id: string; label?: string; body?: string; cardType?: string; footnote?: string; collapsed?: boolean; style?: CanvasCardStyle | null }
+  | { op: 'update'; id: string; label?: string; body?: string; cardType?: string; footnote?: string; collapsed?: boolean; style?: CanvasCardStyle | null; branch?: BranchDetails | null }
+  | { op: 'order'; ids: string[] }
   | { op: 'position'; id: string; x: number; y: number }
   | { op: 'delete'; id: string }
-  | { op: 'link'; id: string; sourceId: string; targetId: string; type?: string; label?: string }
+  | { op: 'link'; id: string; sourceId: string; targetId: string; type?: string; label?: string; branchChildId?: string }
+  | { op: 'reparent'; id: string; edgeId: string; previousParentId: string | null; parentId: string }
   | { op: 'update_link'; id: string; type?: string; label?: string }
   | { op: 'unlink'; id: string };
 

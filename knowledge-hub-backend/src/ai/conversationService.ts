@@ -577,6 +577,7 @@ async function conversationTurn(
   ].join('\n') : mapOutlineResult === null ? '' : [
     '## Canvas in view (the user is working on this canvas: cards of related content joined by typed connections)',
     chatGuidanceSection(chatGuidance, 'chat-canvas-in-view'),
+    JSON.stringify({ view: pageContext?.detail, selected: pageContext?.selectedIds, saveState: pageContext?.saveState }),
     mapOutlineResult.text,
   ].filter(Boolean).join('\n');
   // The chat's Outputs and Decisions panels.
@@ -838,7 +839,7 @@ async function conversationTurn(
       ...DESIGN_CHAT_TOOLS.map(tool => tool.function.name), ...PODCAST_CHAT_TOOLS.map(tool => tool.function.name),
       ...BUILD_CHAT_TOOLS.map(tool => tool.function.name), ...USE_CASE_CHAT_TOOLS.map(tool => tool.function.name),
       'propose_note_edit', 'read_note_layout', 'read_script_visuals', 'design_script_visuals', 'apply_script_visuals', 'read_freeform_look', 'update_freeform_look',
-      'propose_map_changes', 'read_open_watchlist_draft',
+      'propose_map_changes', 'read_map_topic', 'read_open_watchlist_draft',
     ].includes(t.function.name))
     .filter(t => hooks.allowedTools === undefined || hooks.allowedTools.includes(t.function.name))
     .filter(t => hooks.allowedWriteTools === undefined || !WRITE_TOOLS.has(t.function.name) || hooks.allowedWriteTools.includes(t.function.name))
@@ -852,7 +853,7 @@ async function conversationTurn(
     .filter((t) => t.function.name !== 'read_open_company' || !!openCompanyId)
     .filter((t) => !['publish_blog_note', 'read_note_blog_publication'].includes(t.function.name) || noteOpen && !design && !toolContext.podcastOwner)
     .filter((t) => !['read_script_visuals', 'design_script_visuals', 'apply_script_visuals', 'read_freeform_look', 'update_freeform_look'].includes(t.function.name) || noteOpen && !design && (!toolContext.podcastOwner || linkedScript))
-    .filter((t) => t.function.name !== 'propose_map_changes' || mapOutlineResult !== null);
+    .filter((t) => !['propose_map_changes', 'read_map_topic'].includes(t.function.name) || mapOutlineResult !== null);
   const catalog = new ToolCatalog(permittedTools);
   if (/\bhttps?:\/\//i.test(userMessage)) catalog.loadPermitted(['fetch_web_page']);
   const taskCommission = requestsTaskCreation(userMessage) && catalog.state('create_task') !== 'prohibited';
@@ -883,7 +884,7 @@ async function conversationTurn(
     ...(pageContext?.type === 'watchlist' ? ['read_shared_watchlist_draft', 'propose_shared_watchlist_draft_update', 'propose_watchlist_update'] : []),
     ...(openDiagram ? ['update_diagram', 'set_diagram_projects', 'hand_off_to_specialist', 'check_specialist_jobs', 'apply_diagram_candidate'] : []),
     ...(noteOpen ? ['propose_note_edit', 'read_note_layout', 'read_note_blog_publication', 'read_script_visuals', 'design_script_visuals', 'apply_script_visuals', 'read_freeform_look', 'update_freeform_look', 'attach_document_to_note', 'detach_document_from_note'] : []),
-    ...(mapOutlineResult ? ['propose_map_changes'] : []),
+    ...(mapOutlineResult ? ['read_map_topic', 'propose_map_changes'] : []),
     ...(design ? ['save_design_documents'] : []),
     ...(toolContext.podcastOwner ? ['update_podcast_script'] : []),
     ...(toolContext.buildSpecId ? [...BUILD_READ_TOOLS, ...BUILD_WRITE_TOOLS] : []),

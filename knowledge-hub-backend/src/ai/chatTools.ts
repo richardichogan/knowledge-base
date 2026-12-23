@@ -88,6 +88,7 @@ import { isTavilyMcpTool, callTavilyMcpTool } from './tavilyMcpClient.js';
 import { isGitHubMcpTool, callGitHubMcpTool } from './githubMcpClient.js';
 import { readClarityAnalytics, searchBlueskyPosts } from './externalAnalyticsTools.js';
 import { resolveMapChanges, type MapChangeProposal } from './mapEdits.js';
+import { loadCardText } from '../services/canvasContent.js';
 import type { CanvasFull } from '../services/canvasService.js';
 import { findDiagramContext, readDiagramPage } from '../services/diagramContext.js';
 import { getVersion as getDiagramVersion, listVersions as listDiagramVersions } from '../services/diagramService.js';
@@ -123,6 +124,7 @@ import { BUILD_TOOL_NAMES, executeBuildTool, type BuildTurnState } from './build
 import { USE_CASE_TOOL_NAMES, executeUseCaseTool, type UseCaseTurnState } from './useCaseTools.js';
 const DIAGRAM_SEARCH_PREVIEW_CHARS = 1000;
 const DIAGRAM_VERSION_PAGE_SIZE = 20;
+const MAP_TOPIC_PAGE_CHARS = 8_000;
 const DIAGRAM_VERSION_PAGE_CHARS = 12_000;
 const INTEGRATION_ID_CHARS = 100;
 const ACTIVITY_DEFAULT_PAGE = 50;
@@ -1373,6 +1375,20 @@ export async function executeToolCall(
         ...(lengthNote && { scriptLength: lengthNote }), ...(everywhere.length > 0 && { occurrencesToChange: everywhere }), note: delivery === 'preview'
         ? 'Explicitly requested preview; the user may Apply or Discard it.'
         : 'Accepted for automatic application through the live editor. Not a save receipt: the editor will report saved, partial or blocked status. Do not tell the user to click Apply.' };
+    }
+    case 'read_map_topic': {
+      const alias = typeof args['card'] === 'string' ? args['card'].trim().replace(/^\[|\]$/g, '') : '';
+      const id = turn.mapAliases?.get(alias);
+      const node = turn.mapCanvas?.nodes.find(n => n.id === id);
+      if (!node || turn.exclusionsFailed || turn.mapCanvas?.canvasType !== 'brainstorm') return { error: 'Topic unavailable in the current map context.' };
+      const offset = args['offset'] ?? 0;
+      if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) return { error: 'Invalid topic offset.' };
+      const source = node.refId ? await loadCardText(db, node, turn.excludedIds) : null;
+      const text = [node.body && `Annotation: ${node.body}`, node.footnote && `Footnote: ${node.footnote}`,
+        source && `Linked ${source.kind}: ${source.text || '(no text available)'}`].filter(Boolean).join('\n\n');
+      const end = offset + MAP_TOPIC_PAGE_CHARS;
+      return { id, alias, title: node.label, branch: node.branch, collapsed: node.collapsed, type: node.cardType,
+        style: node.style, sourceId: node.refId, text: text.slice(offset, end), offset, nextOffset: end < text.length ? end : null };
     }
     case 'propose_map_changes': {
       if (turn.mapCanvas !== undefined && turn.mapCanvas.canvasType !== 'brainstorm') {

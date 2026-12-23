@@ -2,6 +2,20 @@
 
 ---
 
+## Brainstorm: branch-led mind maps
+
+New and existing maps automatically balance as you edit. **Map** and **Outline**
+share selection, editing and Undo. **Focus** isolates a branch without changing
+the saved hierarchy or exports. Enter adds a sibling; Tab adds a child.
+Ctrl/Cmd-click selects branches. Drop onto a topic to change parent, or on its
+upper/lower edge to reorder. Alt+arrows reorder or change levels; Ctrl/Cmd+D
+duplicates branches. Cross-links stay independent of hierarchy.
+
+Properties now includes branch boundaries, summaries, colours, markers and
+priorities. Athena can read topic details and linked content, explore gaps and
+propose changes for Apply/Discard. Proposals for an older map revision are
+rejected rather than overwriting newer edits.
+
 ## Ariadne draws diagrams in the owner's style
 
 Ariadne takes its style only from diagrams tagged **Exemplar** (plus any

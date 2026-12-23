@@ -382,10 +382,11 @@ Multi-selection supports shared colours, thickness, text size and line styles
 in Properties and contextual styling; mixed values stay unchanged until chosen.
 Preserve alignment guides and selectable 5/10/20/40 grid spacing (default 10).
 
-The brainstorm canvas follows the user-approved **Two-Sided Card Tree**
-reference on the same white, `#e0e0e0`-dotted sheet. Cards are white with
-1px `#c6c6c6` borders and 4px corners, a 26px tinted icon tile on the left,
-a mono uppercase type label in the type's ink and a 13.5px semibold title.
+The brainstorm canvas is a **two-sided mind map** on the same white,
+`#e0e0e0`-dotted sheet. Ordinary ideas are text on a coloured branch line,
+without a surrounding box, icon or repeated Idea label. Typed topics and linked
+sources retain a 26px tinted icon tile and a mono uppercase type label in the
+type's ink. Linked sources keep 1px `#c6c6c6` borders and 4px corners.
 Tiles: note `#d9fbfb`/`#007d79`, document `#edf5ff`/`#0f62fe`, idea
 `#fcf4d6`/`#b28600`. The first card is the root: `#f2fcfc` fill, 2px `#007d79`
 border. Size follows depth in the drawn tree for all card types: centre 300px
@@ -393,24 +394,30 @@ wide / 18px title, level 2 branches 240px / 16px, level 3 cards 190px / 13.5px,
 level 4 cards 170px / 12px and level 5 cards 150px / 11px. Levels below 5
 retain the fifth tier to stay readable; the centre counts as level 1.
 Cards grow vertically to show their titles and annotations without truncation.
-Manual title-size overrides take precedence; changing connections updates the
-default tier without moving authored positions. Properties, layout measurement
+Manual title-size overrides take precedence; changing parents updates the
+default tier and rebalances the map. Properties, layout measurement
 and PNG/SVG/Mural exports use the same hierarchy.
-Connectors are rounded elbows (4px radius) in each
-connection type's sheet colour; typed lines are 1.75px, untyped `related`
-lines 1.25px `#a8a8a8`; labels are white pills outlined in that colour.
-Tidy keeps the main node fixed and places level-2 branches at equal angles
-around it, independent of connection type. Descendants form compact
-parent-and-children groups extending outward within their branch's sector.
-Sibling subtrees stay together, with spacing based on measured card dimensions;
-do not place descendants on global concentric rings. Collapsed descendants stay
-hidden and retain their positions. Cards remain freely draggable afterwards,
-and Undo restores the previous arrangement. No column headers or legend are shown.
-Automatic additions join their parent's outward-facing group and reflow only
-that parent's descendants, keeping siblings together and unrelated branches
-fixed. New root branches use an available angular gap. Explicit drop positions
-remain authored. Branch spacing accounts for fixed neighbouring cards; Undo
-restores the addition and the affected group's previous positions together.
+Each main branch carries a distinct Carbon colour through its descendants.
+Curves meet the idea underlines and thin with depth (4/2.75/2/1.5px).
+Cross-links are dashed, retain relationship colours and never set parentage.
+Keep typed labels and direction arrows. PNG and SVG use the same curves;
+Mural uses its native connectors with the branch colours and weights.
+
+Automatic layout keeps the centre fixed, balances measured subtree heights left and right,
+and centres each parent on its outward-facing stack of evenly spaced children.
+Apply it to new and existing maps, excluding collapsed descendants. The saved
+hierarchy and sibling order, not individual coordinates, determine positions.
+Tidy returns to the full, balanced map. Map and Outline share editing, selection,
+collapse, Properties and history. Focus isolates a branch in either view with a
+breadcrumb back to the full map; it never restricts exports or changes the tree.
+Ctrl/Cmd-click selects multiple branches. Drop on a topic to change parent,
+or at its upper/lower edge to insert before/after. Alt+Up/Down reorder;
+Alt+Left/Right promote/demote. Ctrl/Cmd+D duplicates subtrees and their
+internal links. The selection toolbar exposes these actions. Undo restores
+the whole batch. Delete acts on a single selected topic only.
+Tab adds a child, Enter a sibling (a main branch at the centre); a selected
+topic exposes corresponding plus controls. F2, typing and double-click edit
+ideas; Shift+Enter inserts a line break. No persistent instruction strip.
 
 Idea cards have a brainstorm type, chosen from a dropdown (icon tile and name) in
 the Properties tab, with its own
@@ -448,6 +455,12 @@ not the type icon or label. Existing card layout, type colours, root and pinned
 defaults remain unchanged unless overridden. Reset appearance clears only
 styling overrides. Saved styling participates in Undo/Redo and PNG/SVG/Mural
 exports; selecting no fill or border makes that part transparent.
+
+Branch in Properties is independent of Appearance. Colour flows to descendants
+until overridden. Optional boundaries surround the visible subtree with 12px
+insets. Allow space for the short summary below the group, including when
+boundaries nest. Use compact text for priority (P1–P3) and marker (Flag,
+Question, Done); keep these legible in Outline and in PNG/SVG exports.
 
 ## Components
 
