@@ -136,7 +136,7 @@ test('a redraw restyles the shapes it carries over, a short band takes the free 
   assert.equal(named(buildDesignedDiagram(parseDiagramPlan({ ...split, redraw: true }), doc([list])), 'Tools').description, undefined);
 });
 
-test('cards are one size across the diagram, and a wider panel spreads them evenly rather than stretching them', () => {
+test('cards in a panel are one size, and a panel with fewer of them fills its width with equal spacing', () => {
   const channels = ['Web chat', 'Email', 'Voice', 'Telecommunications'];
   const drawing = draw('architecture', [
     planned('channels', 'container', 'Channels'), ...channels.map((label, column) => planned(label, 'process', label, { parent: 'channels', column })),
@@ -148,13 +148,15 @@ test('cards are one size across the diagram, and a wider panel spreads them even
   // One long word needs a wider card than the rest, and every card beside it takes that size.
   assert.deepEqual(cards.map(card => [card.width, card.height]), cards.map(() => [last.width, last.height]));
   assert.ok(first.width > named(draw('architecture', [planned('alone', 'process', 'Web chat')]), 'Web chat').width);
-  // Two cards under four are that same size, with the space between them equal to the space either side.
-  assert.deepEqual([crm.width, billing.width], [last.width, last.width]);
-  assert.ok(Math.abs((billing.x - right(crm)) - (crm.x - named(drawing, 'Records').x)) <= 1);
-  assert.ok(Math.abs((crm.x - first.x) - (right(last) - right(billing))) <= 1);
+  // Two cards under four grow to fill their panel, with the space between them equal to the space either side.
+  const records = named(drawing, 'Records');
+  assert.deepEqual([crm.width, crm.height], [billing.width, billing.height]);
+  assert.ok(crm.width > last.width);
+  const spaces = [crm.x - records.x, billing.x - right(crm), right(records) - right(billing)];
+  assert.ok(Math.max(...spaces) - Math.min(...spaces) <= 1);
 });
 
-test('a card stays its own size in a tall column, and is a bar only across columns or between stacked panels', () => {
+test('a card keeps its size in a tall column, fills a wider panel, and is a bar only across columns or between stacked panels', () => {
   const drawing = draw('architecture', [
     planned('column', 'container', 'Experience', { rowSpan: 2 }), planned('teams', 'process', 'Teams', { parent: 'column' }),
     planned('web', 'process', 'Web', { parent: 'column', row: 1 }),
@@ -174,7 +176,10 @@ test('a card stays its own size in a tall column, and is a bar only across colum
   assert.ok(Math.abs((web!.y - bottom(teams!)) - (bottom(column) - bottom(web!))) <= 2);
   // The bar starts and ends with the cards above it.
   const [from, to] = [named(drawing, 'Part 0'), named(drawing, 'Part 2')];
-  assert.deepEqual([part!.width, blueprints!.x, right(blueprints!)], [140, from.x, right(to)]);
+  assert.deepEqual([blueprints!.x, right(blueprints!)], [from.x, right(to)]);
+  const harness = named(drawing, 'Harness');
+  assert.ok(part!.width > 140);
+  assert.ok(Math.abs((from.x - harness.x) - (right(harness) - right(to))) <= 1);
   assert.equal(agents!.width, build!.width);
   assertTidy(drawing);
 });
@@ -213,6 +218,23 @@ test('panels stacked in a grid are one width, and a single row of them is sized 
   assert.equal(new Set(['A', 'B', 'C', 'D'].map(label => named(grid, label).width)).size, 1);
   const row = draw('architecture', [planned('all', 'container', 'All'), ...panel('A', 1, {}), ...panel('B', 3, { column: 1 })]);
   assert.ok(named(row, 'A').width < named(row, 'B').width);
+});
+
+test('a band of panels is one row, stacked at most three deep, with one card size filling it', () => {
+  const panel = (key: string, cards: number, over: object): object[] => [planned(key, 'container', key, { parent: 'base', ...over }),
+    ...Array.from({ length: cards }, (_, row) => planned(`${key}${row}`, 'process', `${key}${row}`, { parent: key, row }))];
+  const drawing = draw('architecture', [
+    ...[0, 1].flatMap(column => [planned(`side${column}`, 'container', `Side ${column}`, { column }), planned(`s${column}`, 'process', `S${column}`, { parent: `side${column}` })]),
+    planned('base', 'container', 'Base', { row: 1, columnSpan: 2 }),
+    ...panel('A', 5, {}), ...panel('B', 1, { column: 1 }), ...panel('C', 2, { row: 1 }),
+  ]);
+  const [base, a, b, c] = ['Base', 'A', 'B', 'C'].map(label => named(drawing, label)) as [DiagramNode, DiagramNode, DiagramNode, DiagramNode];
+  assert.deepEqual([a, b, c].map(n => [n.y, n.height]), [a, b, c].map(() => [a.y, a.height]));
+  assert.ok(a.x < b.x && b.x < c.x);
+  const cards = ['A0', 'A1', 'A2', 'A3', 'A4', 'B0', 'C0', 'C1'].map(label => named(drawing, label));
+  assert.deepEqual(cards.map(n => [n.width, n.height]), cards.map(() => [cards[0]!.width, cards[0]!.height]));
+  assert.equal(new Set(cards.slice(0, 5).map(n => n.y)).size, 3);
+  assert.ok(Math.abs((a.x - base.x) - (right(base) - right(c))) <= 3);
 });
 
 test('a root title does not widen the tracks beneath it', () => {

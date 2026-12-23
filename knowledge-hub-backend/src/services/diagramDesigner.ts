@@ -100,6 +100,14 @@ const CALLOUT_PAD_X = 28;
 const CALLOUT_PAD_Y = 22;
 const CONTAINER_PAD = 20;
 const CONTAINER_TOP = 60;
+/** How many times wider than tall he draws a card that fills its panel. */
+const CARD_PROPORTION = 2.8;
+/** A band of panels is one row of them, each stacking its cards no deeper than this. */
+const PANEL_ROW_DEPTH = 3;
+const PANEL_ROW_FEWEST = 3;
+const PANEL_ROW_MOST = 10;
+/** The width, in cards, of a panel in that row which has nothing in it yet. */
+const EMPTY_PANEL_CARDS = 2;
 const CONTAINER_HEADER = 28;
 const CONTAINER_HEADER_PAD = 12;
 const PANEL_BORDER = 3;
@@ -877,6 +885,7 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
     return undefined;
   };
   const frames = new Map<string | null, Frame>();
+  const floors = new Map<string, number>();
   /** The space a sibling group's contents need, including a title or heading that overhangs its columns. */
   const needs = (parent: string | null): { width: number; height: number } => {
     const frame = frames.get(parent)!;
@@ -918,7 +927,7 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
       const glyph = node.fontSize * CHAR_RATIO;
       const word = Math.ceil(Math.max(...node.label.split(/\s+/).map(part => part.length)) * glyph);
       const least = Math.max(word, Math.min(Math.ceil(node.label.length * glyph), style.cardWidth)) + CONTAINER_PAD * BOTH_SIDES;
-      node.width = Math.max(swim ? 0 : least, content.width + inner.left + inner.right);
+      node.width = Math.max(swim ? 0 : least, content.width + inner.left + inner.right, floors.get(spec.key) ?? 0);
       const lines = wrap(node.label, node.width - CONTAINER_PAD, node.fontSize).length;
       const header = Math.max(CONTAINER_HEADER, Math.ceil(node.fontSize + (lines - 1) * node.fontSize * LINE_RATIO) + CONTAINER_HEADER_PAD);
       if (!swim) inner.top = Math.max(node.label ? CONTAINER_TOP : 0, header + CONTAINER_PAD);
@@ -930,19 +939,21 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
     // so a branch under a decision stays close to the decision instead of being pushed below the tallest stage.
     const soft = (n: PlannedNode): boolean => !architecture && n.kind === 'container' && n.rowSpan === 1 && !children.some(o => o !== n
       && (o.row + o.rowSpan <= n.row || o.row > n.row) && o.column < n.column + n.columnSpan && n.column < o.column + o.columnSpan);
-    const tracks = (start: (n: PlannedNode) => number, span: (n: PlannedNode) => number, measured: (n: DiagramNode) => number, gap: number, across: boolean, spanning = true): Tracks => {
+    // A title or heading takes its own height but never stretches the column it starts in.
+    const sized = (across: boolean): PlannedNode[] => across ? children.filter(n => !loose(n)) : children.filter(n => !soft(n));
+    const tracks = (start: (n: PlannedNode) => number, span: (n: PlannedNode) => number, measured: (n: DiagramNode) => number, gap: number, across: boolean): Tracks => {
       const index = [...new Set(children.flatMap(n => Array.from({ length: span(n) }, (_, i) => start(n) + i)))].sort((a, b) => a - b);
       const t: Tracks = { index, size: index.map(() => 0), gap: index.map(() => gap) };
-      // A title or heading takes its own height but never stretches the column it starts in.
-      const sized = across ? children.filter(n => !loose(n)) : children.filter(n => !soft(n));
-      for (const n of sized.filter(n => span(n) === 1)) { const i = index.indexOf(start(n)); t.size[i] = Math.max(t.size[i]!, measured(byKey.get(n.key)!)); }
-      if (!spanning) return t;
-      for (const n of sized.filter(n => span(n) > 1).sort((a, b) => span(a) - span(b))) widen(t, index.indexOf(start(n)), index.indexOf(start(n) + span(n) - 1), measured(byKey.get(n.key)!));
+      for (const n of sized(across).filter(n => span(n) === 1)) { const i = index.indexOf(start(n)); t.size[i] = Math.max(t.size[i]!, measured(byKey.get(n.key)!)); }
       return t;
+    };
+    /** A shape over several tracks widens them. Run once the gaps are settled, or the tracks grow for space the gaps already give. */
+    const reach = (t: Tracks, start: (n: PlannedNode) => number, span: (n: PlannedNode) => number, measured: (n: DiagramNode) => number, across: boolean): void => {
+      for (const n of sized(across).filter(n => span(n) > 1).sort((a, b) => span(a) - span(b))) widen(t, t.index.indexOf(start(n)), t.index.indexOf(start(n) + span(n) - 1), measured(byKey.get(n.key)!));
     };
     const columns = tracks(n => n.column, n => n.columnSpan, n => n.width, gapX, true);
     // A shape that needs more height than the rows it was given takes the free rows beneath it, rather than stretching the panels stacked beside it.
-    const bare = tracks(n => n.row, n => n.rowSpan, n => n.height, gapY, false, false);
+    const bare = tracks(n => n.row, n => n.rowSpan, n => n.height, gapY, false);
     for (const n of children.filter(n => n.rowSpan > 1)) {
       const free = (row: number): boolean => !children.some(o => o !== n && o.row <= row && row < o.row + o.rowSpan
         && o.column < n.column + n.columnSpan && n.column < o.column + o.columnSpan);
@@ -979,6 +990,8 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
       const touching = children.filter(n => n.row + n.rowSpan - 1 === row || n.row === rows.index[i + 1]);
       if (touching.every(n => n.kind === 'swimlane')) rows.gap[i] = 0;
     });
+    reach(columns, n => n.column, n => n.columnSpan, n => n.width, true);
+    reach(rows, n => n.row, n => n.rowSpan, n => n.height, false);
     // Cards in a panel are one size, as he draws them; so are panels stacked in a grid inside another.
     const grid = children.every(group) && rows.index.length > 1 && columns.index.length > 1;
     if (architecture && parent !== null && children.length > 0 && (children.every(card) || grid)) {
@@ -1002,14 +1015,16 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
       return grown;
     };
     const children = plan.nodes.filter(n => n.parent === parent);
-    // His cards are never stretched. In an outer panel they are spread evenly both ways; in a panel inside another they
-    // stay a tight group, centred across it and read from the top.
+    // Placing does not stretch cards (scaleCards sizes them). In an outer panel they are spread evenly both ways; in a panel
+    // inside another they stay a tight group, centred across it and read from the top.
     const tight = architecture && parent !== null && children.length > 0 && children.every(card);
     const spread = tight && specs.get(parent)!.parent === null;
     const even = (t: Tracks, space: number): { tracks: Tracks; before: number } => {
       const used = t.size.flatMap((v, i) => v > 0 ? [i] : []);
       const share = Math.max(0, Math.floor((space - extent(t)) / (used.length + 1)));
-      return { tracks: { index: t.index, size: t.size, gap: t.gap.map(gap => gap + share) }, before: share };
+      const tracks = { index: t.index, size: t.size, gap: t.gap.map(gap => gap + share) };
+      // Centred, so the margins match however the pixels divide.
+      return { tracks, before: Math.max(0, Math.floor((space - extent(tracks)) * HALF)) };
     };
     const across = spread ? even(frame.columns, width) : undefined;
     const down = spread ? even(frame.rows, height) : undefined;
@@ -1048,15 +1063,82 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
     const inside = plan.nodes.filter(n => n.parent === pillar.key);
     if (inside.every(card)) inside.sort((a, b) => a.row - b.row || a.column - b.column).forEach((spec, row) => Object.assign(spec, { row, column: 0, rowSpan: 1, columnSpan: 1 }));
   }
+  // A band of panels is one row, as he draws a foundation, rather than a grid with small cards floating in wide panels.
+  const panelRows: { band: PlannedNode; panels: { spec: PlannedNode; across: number; empty: boolean }[] }[] = [];
+  if (architecture) for (const band of plan.nodes.filter(n => n.parent === null && n.kind === 'container' && n.rowSpan === 1 && n.columnSpan > 1)) {
+    const inside = plan.nodes.filter(n => n.parent === band.key);
+    if (inside.length < PANEL_ROW_FEWEST || inside.length > PANEL_ROW_MOST) continue;
+    const cardsOf = (panel: PlannedNode): PlannedNode[] => plan.nodes.filter(n => n.parent === panel.key);
+    if (!inside.every(panel => panel.kind === 'container' && !kept.has(panel.key) && cardsOf(panel).every(n => card(n) && !kept.has(n.key)))) continue;
+    const order = (a: PlannedNode, b: PlannedNode): number => a.row - b.row || a.column - b.column;
+    const panels = inside.sort(order).map((spec, column) => {
+      const cards = cardsOf(spec).sort(order);
+      const across = Math.ceil(cards.length / PANEL_ROW_DEPTH);
+      cards.forEach((n, i) => Object.assign(n, { row: Math.floor(i / across), column: i % across, rowSpan: 1, columnSpan: 1 }));
+      Object.assign(spec, { row: 0, column, rowSpan: 1, columnSpan: 1 });
+      return { spec, across: across || EMPTY_PANEL_CARDS, empty: cards.length === 0 };
+    });
+    panelRows.push({ band, panels });
+  }
   // Sizes are consistent: the cards she draws are one size across the whole diagram, not only within a panel.
   if (architecture) {
     const cards = plan.nodes.filter(n => card(n) && !kept.has(n.key)).map(n => byKey.get(n.key)!);
     const width = Math.max(0, ...cards.map(n => n.width)); const height = Math.max(0, ...cards.map(n => n.height));
     for (const node of cards) Object.assign(node, { width, height });
   }
-  size(null);
-  const content = needs(null);
-  place(null, style.gapX, style.gapY, extent(frames.get(null)!.columns), content.height);
+  const arrange = (): void => {
+    size(null);
+    place(null, style.gapX, style.gapY, extent(frames.get(null)!.columns), needs(null).height);
+  };
+  /**
+   * Cards grow to fill the panel that holds them, as he draws them. Panels of one sort (the bands, the pillars, a stack)
+   * share a card height and each fills its own width. Panels inside one panel share both, so neighbours look alike.
+   */
+  const scaleCards = (): void => {
+    const sorts = new Map<string, { width: number; height: number; band: boolean; panels: { width: number; cards: DiagramNode[] }[] }>();
+    for (const panel of plan.nodes.filter(n => n.kind === 'container')) {
+      const inside = plan.nodes.filter(n => n.parent === panel.key);
+      if (inside.length === 0 || !inside.every(n => card(n) && !kept.has(n.key))) continue;
+      const node = byKey.get(panel.key)!;
+      const { columns, rows, inset } = frames.get(panel.key)!;
+      const fit = (tracks: Tracks, space: number): number => {
+        const count = tracks.size.filter(v => v > 0).length;
+        return Math.floor((space - (count - 1) * Math.max(0, ...tracks.gap)) / count);
+      };
+      const band = panel.parent === null && panel.rowSpan === 1 && panel.columnSpan > 1;
+      const sort = panel.parent !== null ? `in ${panel.parent}` : band ? 'band' : panel.rowSpan > 1 ? 'pillar' : `stack ${panel.column}`;
+      const found = sorts.get(sort) ?? { width: Infinity, height: Infinity, band, panels: [] };
+      const width = fit(columns, node.width - inset.left - inset.right);
+      found.width = Math.min(found.width, width);
+      found.height = Math.min(found.height, fit(rows, node.height - inset.top - inset.bottom));
+      found.panels.push({ width, cards: inside.filter(n => n.columnSpan === 1 && n.rowSpan === 1).map(n => byKey.get(n.key)!) });
+      sorts.set(sort, found);
+    }
+    // In a row of panels one card width fills the band, whatever each panel holds.
+    for (const { band, panels } of panelRows) {
+      const { inset, columns } = frames.get(band.key)!;
+      const gap = style.innerGapX;
+      const fixed = panels.reduce((sum, p) => sum + CONTAINER_PAD * BOTH_SIDES + (p.across - 1) * gap, (panels.length - 1) * Math.max(0, ...columns.gap));
+      const width = Math.floor((byKey.get(band.key)!.width - inset.left - inset.right - fixed) / panels.reduce((sum, p) => sum + p.across, 0));
+      sorts.delete(`in ${band.key}`);
+      for (const { spec, across, empty } of panels) {
+        if (empty) floors.set(spec.key, across * width + (across - 1) * gap + CONTAINER_PAD * BOTH_SIDES);
+        for (const n of plan.nodes.filter(o => o.parent === spec.key)) byKey.get(n.key)!.width = Math.max(byKey.get(n.key)!.width, width);
+      }
+    }
+    for (const [sort, { width: shared, height, band, panels }] of sorts) {
+      // A band is as tall as its cards, so only their width decides how tall they are.
+      const tall = Math.round(shared / CARD_PROPORTION);
+      for (const { width, cards } of panels) for (const node of cards) Object.assign(node, {
+        width: Math.max(node.width, sort.startsWith('in ') ? shared : width), height: Math.max(node.height, band ? tall : Math.min(height, tall)),
+      });
+    }
+  };
+  arrange();
+  if (architecture) {
+    scaleCards();
+    arrange();
+  }
 
   const ancestors = (node: DiagramNode): Set<string> => {
     const found = new Set<string>();

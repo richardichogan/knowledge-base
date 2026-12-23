@@ -18,10 +18,12 @@ listed item, bands in one or two rows, one label per fan-out, and the owner's
 layout rules.
 
 The layout engine applies those layout rules itself to architecture diagrams:
-cards are one size and never stretched; gaps between panels are equal; bands
-run the full width; the columns between bands share their top and bottom and
-pillars are a single column; a flow reads one way; panels stacked in a grid are
-one width; and a connector that turns does so half way across the gap.
+cards grow to fill the panel that holds them, with equal padding; gaps between
+panels are equal; bands run the full width; a band of panels is one row, its
+cards stacked at most three deep and all one size; the columns between bands
+share their top and bottom and pillars are a single column; a flow reads one
+way; panels stacked in a grid are one width; and a connector that turns does so
+half way across the gap.
 
 ---
 
