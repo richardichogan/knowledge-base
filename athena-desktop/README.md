@@ -145,6 +145,22 @@ To upgrade, close Athena and run the newer installer; existing settings are reta
 
 Bump `version` in `package.json`, then `$env:GH_TOKEN = gh auth token; npm run release`. Installed copies pick up the GitHub release on next start.
 
+`npm run release` currently fails with `422 Published releases must have a valid tag`
+after creating the `v<version>` release with only some assets. It also rebuilds the
+installer without rewriting `release\latest.yml`, so that file no longer matches the
+new exe. To finish the release, run `npm run dist` **after** the failed release, then upload the three
+files under their dashed asset names:
+
+```
+npm run dist
+# copy to a temporary folder as Athena-Setup-<version>.exe, Athena-Setup-<version>.exe.blockmap and latest.yml
+gh release upload v<version> --clobber <exe> <blockmap> <latest.yml>
+```
+
+Check that the SHA-512 and size in the uploaded `latest.yml` match the uploaded
+exe; a mismatch breaks auto-update. To install locally without the update prompt,
+run `release\Athena Setup <version>.exe /S` while Athena is closed.
+
 Version 0.1.18 packages the updated presentation renderer: connectors align with
 their visible subjects, branching connections stay symmetrical, and the final
 slide carries the brand pack's closing mark regardless of its template.

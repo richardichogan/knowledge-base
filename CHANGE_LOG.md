@@ -2,6 +2,37 @@
 
 ---
 
+## Desktop chat in the floating window, with a clean chat
+
+On desktop, Athena chat is the floating chat inside the workspace. Chat links
+(for example **Open podcast brief** on Today), chat notifications, morning
+briefings and old **Athena Chat** shortcuts open the floating chat over the
+current page instead of the standalone `/chat` app, so the page and unsent
+drafts are kept. The standalone `/chat` app remains for phones (640px or
+narrower) and share-target launches.
+
+The floating chat can start a **clean chat** with no page context. Chat links
+and history picks open clean. Asking Athena about an item on the page
+("Ask Athena about this") returns to the page conversation. The clean/page
+choice is remembered in the browser.
+
+Athena Desktop 0.1.42 removes its separate chat window. `Ctrl+Shift+C` opens
+the floating chat over the current page.
+
+## Automated application demos
+
+Imported demo packages (see [docs/athena-demo-package.md](docs/athena-demo-package.md))
+can now drive another application without manual presenter steps. Desktop
+clicks declared buttons, chooses dropdown values, performs declared setup and
+shows each action's note as an on-screen caption. A button's `doneWhen` target
+lets Desktop point at an already-finished result, such as an approval banner,
+instead of clicking again.
+
+The Supply Chain presenter Script (note `af67c8cb-a063-41c7-a175-8a339e19c47f`)
+uses this to drive the local Imagine Supply Chain app at
+`http://localhost:5173/supply-chain/command`. Its spoken narration was rewritten
+around the digital workforce and its agents rather than the scenario.
+
 ## App update bar and mobile chat/Tasks
 
 When a newer web build is deployed, the installed app (Android PWA and desktop)

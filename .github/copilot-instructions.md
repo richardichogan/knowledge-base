@@ -169,8 +169,10 @@ The desktop app loads the hosted site, so web/backend changes reach it through t
 cd athena-desktop
 npm test
 powershell -File scripts\install-signing-cert.ps1   # once per PC; puts the Key Vault cert in CurrentUser\My
-npm run dist                                         # signed installer in release\
+npm run dist                                         # installer in release\ (signExecutable is false, so unsigned)
 $env:GH_TOKEN = gh auth token; npm run release       # publishes the GitHub release for auto-update
 ```
+
+`npm run release` fails with a 422 ("Published releases must have a valid tag") after creating the release with partial assets, and it leaves `release\latest.yml` describing an earlier build. Run `npm run dist` again **after** it, then `gh release upload v<version> --clobber` the exe, blockmap and `latest.yml` renamed to `Athena-Setup-<version>.exe` / `.exe.blockmap`. Confirm the uploaded `latest.yml` SHA-512 and size match the uploaded exe (see `athena-desktop/README.md`).
 
 Never commit the certificate or anything under `athena-desktop/release/`.
