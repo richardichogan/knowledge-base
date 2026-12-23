@@ -112,6 +112,24 @@ test('a band lines up with the columns beneath it, and a panel that spans rows c
   assertTidy(drawing);
 });
 
+test('a redraw restyles the shapes it carries over, a short band takes the free column and paragraphs stay at the top', () => {
+  const his = node('Original', { fill: '#262626', stroke: '#b28600', width: 90, height: 30, textAlign: 'left' });
+  const plan = sketch('architecture', [
+    planned('band', 'container', 'Context', { columnSpan: 2 }), planned('a', 'process', 'Original', { parent: 'band', originalId: his.id }),
+    planned('b', 'process', 'Left', { row: 1 }), planned('c', 'process', 'Middle', { row: 1, column: 1 }), planned('d', 'process', 'Right', { row: 1, column: 2 }),
+    planned('notes', 'container', 'Principles', { column: 3, rowSpan: 6 }),
+    planned('one', 'text', 'First', { parent: 'notes', description: 'Text' }), planned('two', 'text', 'Second', { parent: 'notes', row: 1, description: 'Text' }),
+    ...[2, 3, 4, 5].map(row => planned(`step${row}`, 'process', `Step ${row}`, { row })),
+  ]);
+  const drawing = buildDesignedDiagram(parseDiagramPlan({ ...plan, redraw: true }), doc([his]));
+  const [card, band, right3, one, two] = ['Original', 'Context', 'Right', 'First', 'Second'].map(label => named(drawing, label)) as DiagramNode[];
+  assert.equal(card!.id, his.id);
+  assert.deepEqual([card!.fill, card!.textAlign, card!.width > 90], ['#ffffff', undefined, true]);
+  assert.equal(right(band!), right(right3!));
+  assert.ok(two!.y - bottom(one!) < 40);
+  assert.equal(named(buildDesignedDiagram(parseDiagramPlan(plan), doc([his])), 'Original').fill, '#262626');
+});
+
 test('cards in a panel are one size and fill its columns', () => {
   const channels = ['Web chat', 'Email', 'Voice', 'Telecommunications'];
   const drawing = draw('architecture', [

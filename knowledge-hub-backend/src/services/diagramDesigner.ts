@@ -168,6 +168,8 @@ export interface DiagramPlan {
   /** What the user must be told about the drawing, such as what could not be read in a reference image. */
   notes: string;
   look: DiagramLook;
+  /** The whole source diagram is being redrawn, so its shapes take the look's appearance and size instead of their own. */
+  redraw: boolean;
   /** Ids of the supplied examples this diagram was modelled on. */
   modelledOn: string[];
   nodes: PlannedNode[];
@@ -186,6 +188,7 @@ export const DIAGRAM_PLAN_TOOL: LlmToolDefinition = {
         title: { type: 'string' }, description: { type: 'string' },
         notes: { type: 'string', description: 'Additional notes about the diagram.' },
         look: { type: 'string', enum: [...DIAGRAM_LOOKS], description: 'Diagram rendering style.' },
+        redraw: { type: 'boolean', description: 'True when the whole source diagram is redrawn or restyled: retained shapes take the new appearance and size. False or omitted for a targeted edit.' },
         modelledOn: { type: 'array', maxItems: MAX_MODELS, items: { type: 'string' }, description: 'Identifiers of supplied examples.' },
         nodes: {
           type: 'array', maxItems: MAX_NODES,
@@ -357,7 +360,7 @@ export function parseDiagramPlan(value: unknown, settle = false): DiagramPlan {
   const title = text(raw['title'], MAX_TITLE).trim();
   if (!title) throw new ValidationError('Ariadne must supply a diagram title.');
   return {
-    title, description: blank(raw['description']), look,
+    title, description: blank(raw['description']), look, redraw: raw['redraw'] === true,
     notes: typeof raw['notes'] === 'string' ? raw['notes'].replace(/\s+/g, ' ').trim().slice(0, MAX_NOTES) : '',
     modelledOn: Array.isArray(raw['modelledOn']) ? [...new Set(raw['modelledOn'].filter((id): id is string => typeof id === 'string'))].slice(0, MAX_MODELS) : [],
     nodes, edges: drawn,
@@ -748,10 +751,15 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
     const existing = spec.originalId === null ? undefined : original.nodes.find(n => n.id === spec.originalId);
     if (spec.originalId && !existing) throw new ValidationError('Ariadne referenced a shape outside the source diagram.');
     if (spec.kind === 'image' && existing?.kind !== 'image') throw new ValidationError('Ariadne can preserve source images, not invent new image assets.');
-    const fresh = appearance(spec, plan.look, colourOf(spec), spec.parent !== null);
+    // A redraw restyles the shape, but the role, icon and callout it already carries are content and stay.
+    const styled: PlannedNode = plan.redraw && existing !== undefined ? {
+      ...spec, icon: spec.icon ?? existing.icon ?? null, callout: spec.callout ?? existing.calloutType ?? null,
+      role: spec.role ?? ROLE_NAMES.find(role => ROLE_HEADERS[role] === existing.header) ?? null,
+    } : spec;
+    const fresh = appearance(styled, plan.look, colourOf(spec), spec.parent !== null);
     const description = spec.description.trim() !== '' ? spec.description : existing?.description;
     let node: DiagramNode;
-    if (existing !== undefined && existing.kind === fresh.kind) {
+    if (existing !== undefined && existing.kind === fresh.kind && (!plan.redraw || existing.kind === 'image')) {
       // A shape the user already drew keeps its own look and size; only what the plan explicitly sets on it changes.
       const restyle = spec.colour !== 'grey' || spec.role !== null || spec.icon !== null || spec.stepType !== null || spec.callout !== null;
       const relabelled = existing.label !== spec.label;
@@ -765,12 +773,24 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
       };
       kept.add(spec.key);
     } else {
-      node = { id: existing?.id ?? randomUUID(), label: spec.label, x: 0, y: 0, parentId: null, assetId: null, ...fresh };
+      const carried: Partial<DiagramNode> = { ...existing };
+      delete carried.textAlign; delete carried.textVerticalAlign; delete carried.strokeWidth;
+      node = { ...carried, id: existing?.id ?? randomUUID(), label: spec.label, x: 0, y: 0, parentId: null, assetId: existing?.assetId ?? null, ...fresh };
     }
     if (description !== undefined && description.trim() !== '') node.description = description;
     else delete node.description;
     byKey.set(spec.key, node);
     ids.add(node.id);
+  }
+
+  // A band (a panel running over several columns) takes any columns still free beside it, so bands line up however the plan counted them.
+  if (architecture) for (const band of plan.nodes.filter(n => n.kind === 'container' && n.columnSpan > 1)) {
+    const siblings = plan.nodes.filter(n => n.parent === band.parent);
+    const first = Math.min(...siblings.map(n => n.column)); const end = Math.max(...siblings.map(n => n.column + n.columnSpan));
+    const free = (column: number): boolean => !siblings.some(o => o !== band && o.column <= column && column < o.column + o.columnSpan
+      && o.row < band.row + band.rowSpan && band.row < o.row + o.rowSpan);
+    while (band.column + band.columnSpan < end && free(band.column + band.columnSpan)) band.columnSpan++;
+    while (band.column > first && free(band.column - 1)) { band.column--; band.columnSpan++; }
   }
 
   const group = (spec: PlannedNode): boolean => spec.kind === 'container' || spec.kind === 'swimlane';
@@ -896,8 +916,9 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
     };
     // Cards widen to fill their panel. They spread down it only when the panel runs beside a stack of siblings; otherwise rows keep their pitch from the top.
     const columns = fill(frame.columns, width);
-    const rows = parent !== null && specs.get(parent)!.rowSpan > 1 ? fill(frame.rows, height) : frame.rows;
     const children = plan.nodes.filter(n => n.parent === parent);
+    // Paragraphs always read from the top, however tall their panel is.
+    const rows = parent !== null && specs.get(parent)!.rowSpan > 1 && !children.every(n => n.kind === 'text') ? fill(frame.rows, height) : frame.rows;
     const uniformCards = architecture && parent !== null && children.length > 0 && children.every(card);
     for (const spec of children) {
       const node = byKey.get(spec.key)!;
