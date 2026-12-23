@@ -71,7 +71,7 @@ export const AppShell: React.FC = () => {
   const location = useLocation();
   useWorkspaceContinuity();
   const { data: pendingTags = [] } = usePendingTags();
-  const { pageContext, hasEmbeddedAthena, launchAthena } = useAthenaContext();
+  const { pageContext, hasEmbeddedAthena, launchAthena, floatOverride } = useAthenaContext();
   const tool = selectedTool(location.pathname, location.search);
   const primary = PRIMARY_DESTINATIONS.find((item) => item.path && matchesDestination(location.pathname, item.path));
   const isThink = matchesDestination(location.pathname, '/think');
@@ -172,7 +172,7 @@ export const AppShell: React.FC = () => {
       <QuickSparkModal open={sparkModalOpen} onClose={() => { setSparkModalOpen(false); }} />
       <TagPanel open={tagPanelOpen} onClose={() => { setTagPanelOpen(false); }} />
       <ProjectsModal open={projectsOpen} onClose={() => { setProjectsOpen(false); }} />
-      {!isThink && !hasEmbeddedAthena && <FloatingAIChat pageContext={pageContext ?? undefined} />}
+      {((!isThink && !hasEmbeddedAthena) || floatOverride) && <FloatingAIChat pageContext={pageContext ?? undefined} />}
       <AthenaLauncher hidden={isThink} />
       <CommandPalette open={paletteOpen} onClose={() => { setPaletteOpen(false); }} onNavigationAction={selectAction}
         onSparkCapture={() => { setSparkModalOpen(true); }}

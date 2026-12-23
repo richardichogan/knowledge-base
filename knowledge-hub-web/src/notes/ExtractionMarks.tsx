@@ -6,7 +6,7 @@
  */
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useNavigate } from 'react-router-dom';
+import { useOpenAppPath } from '../chat/chatLinks';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { CarbonIconType } from '@carbon/icons-react';
 import { ArrowRight, Close, Idea, TaskAdd, Diagram, DocumentAdd, ChatBot } from '@carbon/icons-react';
@@ -74,7 +74,7 @@ function findRanges(root: HTMLElement, extractions: NoteExtraction[]): Marked[] 
 }
 
 export const ExtractionMarks: React.FC<{ noteId: string; scrollRef: React.RefObject<HTMLDivElement | null> }> = ({ noteId, scrollRef }) => {
-  const navigate = useNavigate();
+  const navigate = useOpenAppPath();
   const qc = useQueryClient();
   const marked = useRef<Marked[]>([]);
   const popoverRef = useRef<HTMLDivElement>(null);

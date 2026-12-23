@@ -4,10 +4,13 @@ import { useState, useEffect } from 'react';
 // .ai-float-panel mobile rules) — keep these in sync.
 const MOBILE_BREAKPOINT_QUERY = '(max-width: 640px)';
 
+/** Phone-sized window: chat links open the full-screen chat app (/chat) rather than the floating chat. */
+export function isMobileViewport(): boolean {
+  return typeof window !== 'undefined' && window.matchMedia(MOBILE_BREAKPOINT_QUERY).matches;
+}
+
 export function useIsMobile(): boolean {
-  const [isMobile, setIsMobile] = useState(() => (
-    typeof window !== 'undefined' && window.matchMedia(MOBILE_BREAKPOINT_QUERY).matches
-  ));
+  const [isMobile, setIsMobile] = useState(isMobileViewport);
   useEffect(() => {
     const mql = window.matchMedia(MOBILE_BREAKPOINT_QUERY);
     const onChange = (): void => setIsMobile(mql.matches);

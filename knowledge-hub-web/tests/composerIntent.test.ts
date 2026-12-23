@@ -24,6 +24,8 @@ test('linked chats never reuse the floating conversation and reflections restore
   const standalone = { ...widget, standalone: true };
   assert.notEqual(chatStorageKey(widget), chatStorageKey(standalone));
   assert.notEqual(chatStorageKey(standalone), chatStorageKey({ ...standalone, reflectionDate: '2026-12-17' }));
+  assert.equal(chatStorageKey({ ...widget, reflectionDate: '2026-12-17' }), chatStorageKey({ ...standalone, reflectionDate: '2026-12-17' }));
+  assert.notEqual(chatStorageKey({ ...widget, clean: true }), chatStorageKey(widget));
 });
 
 test('reading or discussing a Think note does not infer a note-creation action', () => {

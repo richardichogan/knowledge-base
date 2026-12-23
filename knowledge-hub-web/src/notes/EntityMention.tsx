@@ -1,13 +1,13 @@
 import React from 'react';
 import { createReactInlineContentSpec } from '@blocknote/react';
 import { useQuery } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { useOpenAppPath } from '../chat/chatLinks';
 import { entityLinkHref, type EntityLinkType } from './entityLinks';
 import { entityLinkQuery, linkLabel } from './linkLabels';
 import { openLinkPreview } from './linkPreview';
 
 function EntityMention({ type, id, originalText }: { type: EntityLinkType; id: string; originalText: string }): React.ReactElement {
-  const navigate = useNavigate();
+  const navigate = useOpenAppPath();
   const { data, error, isPending } = useQuery(entityLinkQuery(type, id));
   const text = type === 'person' && originalText
     ? originalText

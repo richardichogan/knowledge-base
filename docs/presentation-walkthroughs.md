@@ -26,7 +26,12 @@ The Workforce Intelligence note and Turnaround business note are separate:
 | Workforce Intelligence | `c065e5d0-259c-446a-8af7-41422d09c5ef` | Starts at `/agents?workforce=wf_turnaround`, inspects Scope Challenge Specialist, and returns to Composition & Flow / Stage overview. |
 
 Demos of **other applications** use an imported demo package instead of these
-Turnaround-specific actions. See [athena-demo-package.md](athena-demo-package.md)
+Turnaround-specific actions. The Supply Chain presenter Script
+(`af67c8cb-a063-41c7-a175-8a339e19c47f`) is one: it opens the local Imagine
+Supply Chain app at `http://localhost:5173/supply-chain/command` and drives it
+without manual steps. If Desktop reports that the app "did not show command
+within 60 seconds", the app is not running on 5173 or is waiting for sign-in;
+sign in in the demo window and open the demo again. See [athena-demo-package.md](athena-demo-package.md)
 for the package contract, import, interaction rules (including declared button
 clicks, dropdown choices, automatic setup and on-screen notes) and HTTPS-origin
 approval. Display setup, Play, Pause and Stop & reset work as described below.

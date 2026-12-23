@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { InlineLoading, InlineNotification } from '@carbon/react';
-import { useNavigate } from 'react-router-dom';
+import { useOpenChatLink } from '../chat/chatLinks';
 import { useAthenaContext } from '../context/AthenaContext';
 import { useMemoryEdits } from '../hooks/useMemoryEdits';
 import { readMemoryDraft, removeMemoryDraftIfUnchanged, readNewMemoryDraft, writeNewMemoryDraft, removeNewMemoryDraft, removeNewMemoryDraftIfUnchanged } from '../hooks/memoryDraftStorage';
@@ -44,7 +44,7 @@ function SkillFields({ config, change, disabled = false }: { config: SkillConfig
 }
 
 export function SkillsPage(): React.ReactElement {
-  const navigate = useNavigate();
+  const openChatLink = useOpenChatLink();
   const qc = useQueryClient();
   const { setOverlayAthenaContext } = useAthenaContext();
   const edits = useMemoryEdits();
@@ -186,7 +186,7 @@ export function SkillsPage(): React.ReactElement {
             {shared.data?.drafts.some(item => item.memoryId === selected.memoryId) ? 'Resume draft' : 'Edit'}
           </button>
           <button type="button" className="kb-import-btn" disabled={busy || edits.active || shared.isError} onClick={() => { void setStatus(selected); }}>{selected.status === 'active' ? 'Pause' : 'Resume'}</button>
-          <button type="button" className="kb-import-btn" disabled={selected.status !== 'active'} onClick={() => navigate(`/chat?skill=${encodeURIComponent(selected.id)}`)}>Use skill</button>
+          <button type="button" className="kb-import-btn" disabled={selected.status !== 'active'} onClick={() => { openChatLink(`/chat?skill=${encodeURIComponent(selected.id)}`); }}>Use skill</button>
           <section><h3>Instructions</h3><pre className="kh-skills__instructions">{selected.config.instructions}</pre></section>
           {selected.config.contract && <section><h3>Output template</h3><pre className="kh-skills__instructions">{selected.config.contract.template}</pre></section>}
         </>}

@@ -1,6 +1,6 @@
 /**
  * components/athena/ChatSidebar.tsx — chat history sidebar for the
- * standalone Athena window (/chat).
+ * phone chat app (/chat), and the history drawer inside the desktop floating chat.
  *
  * Chats are grouped Pinned / Today / Yesterday / Previous 7 days / Older,
  * can be pinned, renamed inline and deleted, and the always-visible search
@@ -28,6 +28,9 @@ interface ChatSidebarProps {
   onToggleCollapsed: () => void;
   isMobile: boolean;
   mobileOpen: boolean;
+  /** 'drawer': the history list inside the floating chat, with a way back to the chat instead of the brand/collapse controls. */
+  variant?: 'sidebar' | 'drawer';
+  onClose?: () => void;
 }
 
 type GroupKey = 'pinned' | 'today' | 'yesterday' | 'week' | 'older';
@@ -79,7 +82,10 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
   onToggleCollapsed,
   isMobile,
   mobileOpen,
+  variant = 'sidebar',
+  onClose,
 }) => {
+  const isDrawer = variant === 'drawer';
   const [query, setQuery] = useState('');
   const [serverMatches, setServerMatches] = useState<Set<string> | null>(null);
   const [serverSessions, setServerSessions] = useState<ChatSessionSummary[]>([]);
@@ -155,7 +161,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
     void api.setChatSessionPinned(s.id, pinned).catch(() => { onSessionPatched(s.id, { pinned: !pinned }); });
   }
 
-  const className = [
+  const className = isDrawer ? 'kh-chat-sidebar kh-chat-sidebar--drawer' : [
     'kh-chat-sidebar',
     isMobile && mobileOpen ? 'kh-chat-sidebar--open' : '',
     !isMobile && collapsed ? 'kh-chat-sidebar--collapsed' : '',
@@ -164,7 +170,22 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
   return (
     <aside className={className} aria-label="Chat history"
       // A closed phone drawer stays in the DOM off-screen; keep it out of focus order and the accessibility tree.
-      {...(isMobile && !mobileOpen ? { inert: '' } as Record<string, string> : {})}>
+      {...(!isDrawer && isMobile && !mobileOpen ? { inert: '' } as Record<string, string> : {})}>
+      {isDrawer ? (
+      <div className="kh-chat-sidebar__header">
+        <Button
+          size="sm"
+          kind="ghost"
+          hasIconOnly
+          renderIcon={ChevronLeft}
+          iconDescription="Back to chat"
+          tooltipPosition="right"
+          className="kh-chat-sidebar__collapse-btn"
+          onClick={onClose}
+        />
+        <span className="kh-chat-sidebar__drawer-title">Chat history</span>
+      </div>
+      ) : (
       <div className="kh-chat-sidebar__header">
         <Link to="/" className="kh-chat-sidebar__brand" title="Back to Athena home">
           <img src="/favicon.svg" alt="" className="kh-chat-sidebar__logo" />
@@ -183,6 +204,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
           />
         )}
       </div>
+      )}
 
       <nav className="kh-chat-sidebar__nav">
         <button type="button" className="kh-chat-sidebar__nav-item" onClick={onNewChat} disabled={newChatDisabled}>

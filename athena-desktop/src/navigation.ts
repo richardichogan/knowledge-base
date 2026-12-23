@@ -10,11 +10,12 @@ export type WindowOpenDecision = 'athena' | 'sign-in' | 'blank' | 'external' | '
 
 export type LaunchMode = 'workspace' | 'chat';
 
+/** `--chat` (from shortcuts made by older versions) opens Athena with the floating chat open. */
 export function launchMode(args: readonly string[]): LaunchMode {
   return args.includes('--chat') ? 'chat' : 'workspace';
 }
 
-/** `/chat?…` on the Athena site, as a path the chat window can open in place; otherwise null. */
+/** `/chat?…` on the Athena site, as a path to open in the main window's floating chat; otherwise null. */
 export function chatLinkPath(url: string, athenaOrigin: string): string | null {
   let parsed: URL;
   try {

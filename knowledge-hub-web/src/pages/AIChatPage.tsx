@@ -14,7 +14,7 @@ import {
   Button,
   Tile,
 } from '@carbon/react';
-import { Send, Checkmark, Close, Renew, Microphone, StopFilled, VoiceActivate, VolumeUp, VolumeMute, Attachment, Menu, View, Compare, OverflowMenuVertical } from '@carbon/icons-react';
+import { Send, Checkmark, Close, Renew, Microphone, StopFilled, VoiceActivate, VolumeUp, VolumeMute, Attachment, Menu, View, Compare, OverflowMenuVertical, ChevronLeft } from '@carbon/icons-react';
 import { api, type EveningReflectionStatus } from '../services/api';
 import { getActiveNoteId, runNoteAction, prepareBuildChat, prepareDesignChat, prepareDiagramChat, preparePodcastChat, prepareTaskChat, prepareUseCaseChat, prepareWorkChat } from '../utils/activeBlockNoteEditor';
 import { deliverNoteEdits } from '../utils/noteEditDelivery';
@@ -73,11 +73,12 @@ import { stripHistoryContextPrefixes } from '../chat/contextPrefix';
 import type { ChatMessage, WriteActionProposal, AthenaPersona, SavedMemory, NoteEdit, MapChange, LocalFileWrite, OutputChange, ChatScreen, ChatRequest, ChatAlternate, ModelChoiceApi, ContextUsedApi, ApiResponse, BackgroundChatTask, UsedSourceApi } from '../types';
 import { JobChatConfirmations } from '../components/jobs/JobReview';
 
-import { useAthenaContext, type AthenaPageContext } from '../context/AthenaContext';
+import { useAthenaContext, type AthenaPageContext, type ChatLaunch } from '../context/AthenaContext';
 import { TasksPage } from './TasksPage';
 import type { PlanTask } from '../types/task';
 import { AppUpdateBar } from '../components/AppUpdateBar';
 import { ChatSidebar } from '../components/athena/ChatSidebar';
+import { chatHref, requestChatLink } from '../chat/chatLinks';
 import { ChatMessageView, type ChatImage } from '../components/athena/ChatMessageView';
 import { desktopErrorMessage, getDesktop } from '../types/desktop';
 import { useDesktopCommand } from '../services/desktopCommands';
@@ -86,14 +87,34 @@ import { briefingSeenToday, markBriefingSeen } from '../utils/morningBriefing';
 import { ChatMentionSuggestions } from '../chat/ChatMentionSuggestions';
 import { useOwner } from '../services/useOwner';
 
-interface AIChatPageProps {
+export type FloatingChatView = 'chat' | 'history' | 'outputs';
+
+const FLOATING_OUTPUT_TABS = [
+  { id: 'outputs', label: 'Outputs' },
+  { id: 'decisions', label: 'Decisions' },
+  { id: 'screens', label: 'Screens' },
+] as const;
+
+export interface AIChatPageProps {
   promptRequest?: { prompt: string; sequence: number } | undefined;
   /** Renders without the page header/wrapper padding, for use in a floating widget. */
   compact?: boolean;
   /** Adapts compact controls for constrained embedded surfaces. */
   compactVariant?: 'default' | 'narrow';
-  /** Renders as a centered, full-height desktop layout, for use as an installed PWA (see /chat route). */
+  /** Renders as a centered, full-height layout: the phone chat app (see /chat route). */
   standalone?: boolean;
+  /** The desktop floating chat: chat history and outputs open inside the panel (`panelView`). */
+  floating?: boolean;
+  /** Floating chat with no page content, background work or item link. */
+  clean?: boolean;
+  /** Floating chat opened from a chat link; read once on mount (the floating chat remounts per launch). */
+  launch?: ChatLaunch | undefined;
+  panelView?: FloatingChatView;
+  onPanelViewChange?: ((view: FloatingChatView) => void) | undefined;
+  /** Floating chat: the open chat's title, for the clean-chat header badge. */
+  onSessionTitle?: ((title: string | null) => void) | undefined;
+  /** Floating page conversation: opens a history chat (or a new chat, `null`) as a clean chat. */
+  onOpenSession?: ((id: string | null) => void) | undefined;
   /**
    * Optional context about the currently selected/visible item in the app.
    * When provided, Athena is primed with this context so questions like
@@ -162,6 +183,13 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   compact = false,
   compactVariant = 'default',
   standalone = false,
+  floating = false,
+  clean = false,
+  launch,
+  panelView = 'chat',
+  onPanelViewChange,
+  onSessionTitle,
+  onOpenSession,
   pageContext: pageContextProp,
   initialPersona,
   promptRequest,
@@ -171,9 +199,11 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   fixedSessionId,
   hideToolbar = false,
 }) => {
-  const { backgroundWork } = useAthenaContext();
+  const { backgroundWork: pageBackgroundWork } = useAthenaContext();
+  // A clean floating chat shares nothing from the page, including its background work.
+  const backgroundWork = floating && clean ? null : pageBackgroundWork;
   const [searchParams, setSearchParams] = useSearchParams();
-  const reflectionDateValue = standalone ? searchParams.get('reflectionDate') : null;
+  const reflectionDateValue = standalone ? searchParams.get('reflectionDate') : floating ? launch?.reflectionDate ?? null : null;
   const reflectionDate = reflectionDateValue !== null && /^\d{4}-\d{2}-\d{2}$/.test(reflectionDateValue) ? reflectionDateValue : null;
   const [reflectionStatus, setReflectionStatus] = useState<EveningReflectionStatus | null>(null);
   const [reflectionStatusError, setReflectionStatusError] = useState<string | null>(null);
@@ -272,7 +302,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     ? `${pageContext.type}:${pageContext.id ?? ''}:${pageContext.title}`
     : null;
   const isContextDismissed = pageContextKey !== null && dismissedContextKey === pageContextKey;
-  const SESSION_STORAGE_KEY = chatStorageKey({ fixed: fixedSessionId !== undefined, standalone, reflectionDate,
+  const SESSION_STORAGE_KEY = chatStorageKey({ fixed: fixedSessionId !== undefined, standalone, reflectionDate, clean: floating && clean,
     linked: isNoteLinkedPanel || isItemLinked, compact, persona: initialPersona ?? 'general' });
   const isMobile = useIsMobile();
   const hasMobileTasks = standalone && isMobile;
@@ -311,13 +341,13 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   const [savingResponseIndex, setSavingResponseIndex] = useState<number | null>(null);
   // A link shared from the phone or browser (manifest share_target → /chat?title&text&url) always starts a new chat.
   const [isShareLaunch] = useState(() => standalone && hasShareParams(new URLSearchParams(window.location.search)));
-  const [skillLaunch] = useState(() => standalone ? new URLSearchParams(window.location.search).get('skill') : null);
+  const [skillLaunch] = useState(() => standalone ? new URLSearchParams(window.location.search).get('skill') : floating ? launch?.skill ?? null : null);
   const [sessionId, setSessionId] = useState<string | null>(() => {
     if (fixedSessionId !== undefined) return fixedSessionId;
     if (isNoteLinkedPanel || isItemLinked || isShareLaunch || skillLaunch) return null;
     try {
       // /chat?session=<id> — opens that chat (e.g. from a Plan task's linked chat).
-      const linked = standalone ? new URLSearchParams(window.location.search).get('session') : null;
+      const linked = standalone ? new URLSearchParams(window.location.search).get('session') : floating ? launch?.session ?? null : null;
       if (linked !== null && linked !== '') {
         window.localStorage.setItem(SESSION_STORAGE_KEY, linked);
         return linked;
@@ -336,10 +366,12 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   const noteSummaryIdentity = useRef(currentNoteId);
   noteSummaryIdentity.current = currentNoteId;
   useEffect(() => () => { noteSummaryRequest.current++; }, []);
-  const sessionList = useChatSessionList(standalone);
+  const sessionList = useChatSessionList(standalone || floating);
   const chatSessions = sessionList.sessions;
   const refreshSessionList = sessionList.refresh;
   usePageTitle({ item: standalone ? chatSessions.find((s) => s.id === sessionId)?.title : null });
+  const openSessionTitle = chatSessions.find((s) => s.id === sessionId)?.title ?? null;
+  useEffect(() => { if (floating) onSessionTitle?.(openSessionTitle); }, [floating, openSessionTitle, onSessionTitle]);
   // Shown once the user has scrolled well up from the latest message.
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const draftPrefix = isNoteLinkedPanel
@@ -457,7 +489,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   // Outputs / Decisions side panel: refresh after replies, open on a changed output.
   const [panelRefresh, setPanelRefresh] = useState(0);
   const [outputFocus, setOutputFocus] = useState<{ id: string; seq: number } | undefined>(() => {
-    const output = standalone ? new URLSearchParams(window.location.search).get('output') : null;
+    const output = standalone ? new URLSearchParams(window.location.search).get('output') : floating ? launch?.output ?? null : null;
     return output ? { id: output, seq: 1 } : undefined;
   });
   const [panelTab, setPanelTab] = useState<{ id: string; seq: number } | undefined>(() =>
@@ -815,15 +847,16 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
 
   const lastSparkJump = useRef('');
   useEffect(() => {
-    const id = searchParams.get('message');
-    if (!standalone || !id || !/^\d+$/.test(id) || searchParams.get('session') !== sessionId) return;
-    const key = `${location.key}:${id}`;
+    const id = standalone ? searchParams.get('message') : floating ? launch?.message ?? null : null;
+    const linkedSession = standalone ? searchParams.get('session') : launch?.session;
+    if (!id || !/^\d+$/.test(id) || linkedSession !== sessionId) return;
+    const key = `${standalone ? location.key : `float-${launch?.sequence ?? 0}`}:${id}`;
     const target = messagesRef.current?.querySelector<HTMLElement>(`[data-user-message-id="${id}"]`);
     if (target && lastSparkJump.current !== key) {
       lastSparkJump.current = key;
       scrollMessagesTo(target);
     }
-  }, [standalone, searchParams, sessionId, location.key, messages]);
+  }, [standalone, floating, launch, searchParams, sessionId, location.key, messages]);
 
   // Opening a chat reads any answer that finished there while no chat was showing it.
   useEffect(() => {
@@ -836,6 +869,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     if (isNoteLinkedPanel || isItemLinked || promptRequest !== undefined || fixedSessionId !== undefined) return undefined;
     // Opened on a specific chat (e.g. from a Plan task) — that chat wins.
     if (standalone && (new URLSearchParams(window.location.search).get('session') || skillLaunch)) return undefined;
+    if (floating && (launch?.session || skillLaunch || reflectionDate !== null)) return undefined;
     let cancelled = false;
     void api.getMorningBriefing().then((r) => {
       if (cancelled || hasUserWorkRef.current || !r.success || r.data === null || briefingSeenToday(r.data.date)) return;
@@ -922,7 +956,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     // Athena saved or revised an output: refresh the panel and open it there.
     const changed = result.data.outputsChanged ?? [];
     setPanelRefresh((n) => n + 1);
-    if (changed.length > 0) openOutput(changed[changed.length - 1]!.id);
+    if (changed.length > 0) openOutput(changed[changed.length - 1]!.id, false);
     // The Decisions list is updated just after the reply — pick that up.
     window.setTimeout(() => { setPanelRefresh((n) => n + 1); }, 5_000);
     window.setTimeout(() => { setPanelRefresh((n) => n + 1); }, 12_000);
@@ -1126,7 +1160,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
             ...(isNoteLinkedPanel && currentNoteId !== undefined && { noteId: currentNoteId }),
             ...(linkedItemKey !== undefined && { itemKey: linkedItemKey }),
             ...(screenReview !== undefined && { screenReview }),
-            outputsPanel: standalone && !isMobile,
+            outputsPanel: (standalone || floating) && !isMobile,
             ...(streamedSpeech !== null && { spokenReply: true }),
             ...(localFolders.length > 0 && { localFolders }),
           },
@@ -1358,10 +1392,11 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     chatMutation.mutate({ text, screenReview: { mode: 'focus', screenIds: [screen.id] } });
   }
 
-  /** Opens the side panel on an output (a reply's chip, or after Athena saves one). */
-  function openOutput(id: string): void {
+  /** Opens the side panel on an output (a reply's chip, or after Athena saves one). The floating chat only switches to Outputs when asked (`show`). */
+  function openOutput(id: string, show = true): void {
     setOutputFocus((f) => ({ id, seq: (f?.seq ?? 0) + 1 }));
     setPanelTab((t) => ({ id: 'outputs', seq: (t?.seq ?? 0) + 1 }));
+    if (floating && show) onPanelViewChange?.('outputs');
   }
 
   /** Stops following the current turn without stopping it (it lands in its own chat). */
@@ -2496,8 +2531,68 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     </div>;
   }
 
+  const floatingView = floating ? panelView : 'chat';
+  const showFloatingChat = (): void => { onPanelViewChange?.('chat'); };
+  const floatingTab = FLOATING_OUTPUT_TABS.some((t) => t.id === panelTab?.id) ? panelTab!.id : 'outputs';
+
   return (
-    <div ref={chatRootRef} className={standalone ? 'ai-chat-standalone' : compact ? `ai-chat-compact ai-chat-compact--${compactVariant}` : 'page-root'}>
+    <div ref={chatRootRef} className={standalone ? 'ai-chat-standalone' : compact ? `ai-chat-compact ai-chat-compact--${compactVariant}${floating ? ' ai-chat-compact--floating' : ''}` : 'page-root'}>
+      {floatingView === 'history' && (
+        <ChatSidebar
+          variant="drawer"
+          onClose={showFloatingChat}
+          sessions={chatSessions}
+          activeSessionId={sessionId}
+          projectNameById={projectNameById}
+          onSelect={(id) => {
+            if (id === sessionId) { showFloatingChat(); return; }
+            if (!clean && onOpenSession) { onOpenSession(id); return; }
+            handleSelectSession(id);
+            showFloatingChat();
+          }}
+          onNewChat={() => {
+            if (!clean && onOpenSession) { onOpenSession(null); return; }
+            handleNewChat();
+            showFloatingChat();
+          }}
+          newChatDisabled={chatMutation.isPending}
+          onDelete={(id, e) => { void handleDeleteSession(id, e); }}
+          onSessionPatched={sessionList.patch}
+          collapsed={false}
+          onToggleCollapsed={() => undefined}
+          isMobile={false}
+          mobileOpen={false}
+        />
+      )}
+      {floatingView === 'outputs' && (
+        <section className="ai-float-outputs" aria-label="Outputs and decisions">
+          <div className="ai-float-outputs__bar">
+            <Button size="sm" kind="ghost" hasIconOnly renderIcon={ChevronLeft} iconDescription="Back to chat"
+              tooltipPosition="right" onClick={showFloatingChat} />
+            <div className="notes-meta-tabs" role="tablist" aria-label="Outputs and decisions">
+              {FLOATING_OUTPUT_TABS.map((t) => (
+                <button key={t.id} type="button" role="tab" id={`ai-float-tab-${t.id}`}
+                  aria-selected={floatingTab === t.id} aria-controls={`ai-float-panel-${t.id}`}
+                  className={`notes-meta-tab${floatingTab === t.id ? ' notes-meta-tab--active' : ''}`}
+                  onClick={() => { setPanelTab((p) => ({ id: t.id, seq: (p?.seq ?? 0) + 1 })); }}>
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="ai-float-outputs__body" role="tabpanel" id={`ai-float-panel-${floatingTab}`} aria-labelledby={`ai-float-tab-${floatingTab}`}>
+            {floatingTab === 'decisions' ? (
+              <ChatDecisionsTab sessionId={sessionId} refreshKey={panelRefresh} />
+            ) : floatingTab === 'screens' ? (
+              <ChatScreensTab sessionId={sessionId} refreshKey={panelRefresh} busy={chatMutation.isPending}
+                onReviewJourney={(question) => { showFloatingChat(); handleReviewJourney(question); }}
+                onAskAboutMarked={(screen) => { showFloatingChat(); handleAskAboutMarked(screen); }} />
+            ) : (
+              <ChatOutputsTab sessionId={sessionId} refreshKey={panelRefresh} focus={outputFocus} />
+            )}
+          </div>
+        </section>
+      )}
       {standalone && (
         <ChatSidebar
           sessions={chatSessions}
@@ -2521,7 +2616,8 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
           onClick={() => setIsMobileSidebarOpen(false)}
         />
       )}
-      <div className={standalone ? `ai-chat-standalone__main${showMobileTasks ? ' ai-chat-standalone__main--tasks' : ''}` : compact ? 'ai-chat-compact__wrap' : ''}>
+      <div className={standalone ? `ai-chat-standalone__main${showMobileTasks ? ' ai-chat-standalone__main--tasks' : ''}` : compact ? 'ai-chat-compact__wrap' : ''}
+        hidden={floatingView !== 'chat'}>
       {!compact && !standalone && (
         <div className="page-header">
           <div className="page-title-group">
@@ -2721,7 +2817,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
               userMessage={messages.slice(0, i).reverse().find(message => message.role === 'user')?.content ?? ''}
               projectNameById={projectNameById} sessionId={sessionId} activeProjectId={activeProjectId} persona={persona}
               excludedIds={excludedIds} modelChoices={modelChoices} alternates={msg.id !== undefined ? alternatesByMessage[msg.id] ?? [] : []}
-              outputsInPanel={standalone && !isMobile}
+              outputsInPanel={(standalone || floating) && !isMobile}
               continueInThink={i === lastAssistantIndex && !isNoteLinkedPanel && messages.length >= 3 && !chatMutation.isPending}
               isExporting={isExporting} saving={savingResponseIndex === i} saveDisabled={savingResponseIndex !== null} copied={copiedIndex === i}
               presence={i === lastAssistantIndex && !chatMutation.isPending ? responsePresence : null}
@@ -2735,7 +2831,8 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
                 if (sessionId !== null) loadAlternates(sessionId);
               }}
               onOpenOutput={(id) => {
-                if (standalone && !isMobile) openOutput(id);
+                if ((standalone || floating) && !isMobile) openOutput(id);
+                else if (sessionId !== null && !isMobile) requestChatLink(chatHref({ session: sessionId, output: id }));
                 else if (sessionId !== null) window.open(`/chat?session=${encodeURIComponent(sessionId)}`, '_blank', 'noopener');
               }}
               onExportSummary={handleExportToThink}

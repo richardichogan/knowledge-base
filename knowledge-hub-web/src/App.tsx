@@ -8,9 +8,9 @@
  *   /think     → ThinkPage    (Notes)
  *   /library   → DocumentsPage
  *
- * AI Chat lives in a slide-over panel in AppShell (not a route), plus a
- * standalone full-screen route at /chat (no sidebar/nav) for use as a
- * desktop PWA shortcut (see docs/local-chat-app.md).
+ * AI Chat lives in a floating panel in AppShell. On phones /chat is the
+ * full-screen chat app; on desktop /chat opens the floating chat over Home
+ * (see docs/local-chat-app.md).
  * Old routes redirect to preserve any bookmarks.
  */
 
@@ -23,7 +23,10 @@ import { SignInGate } from './components/SignInGate';
 import { MuralCallback } from './components/MuralIntegration';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { GlobalContextMenuProvider } from './context/GlobalContextMenu';
-import { AthenaContextProvider } from './context/AthenaContext';
+import { AthenaContextProvider, useAthenaContext } from './context/AthenaContext';
+import { parseChatLaunch } from './chat/chatLinks';
+import { hasShareParams } from './chat/sessionLaunch';
+import { isMobileViewport } from './chat/useChatViewport';
 import { HomePage } from './pages/HomePage';
 import { AppDialogHost } from './components/AppDialog';
 import { TaskStatusChangeDialogHost } from './components/TaskStatusChangeDialog';
@@ -53,6 +56,24 @@ const CompaniesPage = deferredView('Companies', async () => ({ default: (await i
 const BuildPage = deferredView('Build', async () => ({ default: (await import('./features/build/BuildPage')).BuildPage }));
 const KnowledgeHealthPage = deferredView('Knowledge health', async () => ({ default: (await import('./pages/KnowledgeHealthPage')).KnowledgeHealthPage }));
 
+/** Phones (and share-target launches) get the full-screen chat app; desktop opens the floating chat over Home. */
+const ChatRoute: React.FC = () => {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { openChat } = useAthenaContext();
+  const [standalone] = React.useState(() => isMobileViewport() || hasShareParams(new URLSearchParams(location.search)));
+  const opened = React.useRef(false);
+  React.useEffect(() => {
+    if (standalone || opened.current) return;
+    opened.current = true;
+    openChat(parseChatLaunch(`${location.pathname}${location.search}`, window.location.origin) ?? {});
+    // On desktop, chat opens over the page the user came from; a direct visit lands on Home.
+    if (location.key !== 'default') void navigate(-1);
+    else void navigate('/', { replace: true });
+  }, [standalone, openChat, navigate, location.key, location.pathname, location.search]);
+  return standalone ? <AIChatPage standalone /> : null;
+};
+
 const MyWorkPage: React.FC = () => <TimelinePage excludeSources={['discovered-article', 'email']} />;
 const ThinkPage: React.FC = () => <NotesPage />;
 
@@ -68,7 +89,7 @@ const WorkspaceRoutes: React.FC = () => {
             <Routes location={workspace}>
               <Route path="/integrations/mural/callback" element={<MuralCallback />} />
               <Route path="/present" element={<Presenter />} />
-              <Route path="/chat" element={<AIChatPage standalone />} />
+              <Route path="/chat" element={<ChatRoute />} />
               <Route path="/think/notes/:noteId/popout" element={<NotePopout />} />
               <Route path="/" element={<AppShell />}>
                 <Route index element={<HomePage />} />

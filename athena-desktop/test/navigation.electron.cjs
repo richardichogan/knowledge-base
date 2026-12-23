@@ -65,47 +65,32 @@ async function run() {
 
   const menu = Menu.getApplicationMenu();
   assert.ok(menu);
-  const otherCreated = once(app, 'browser-window-created');
-  menu.getMenuItemById(startedInChat ? 'open-workspace' : 'open-chat').click();
-  const [, other] = await otherCreated;
-  if (other.webContents.isLoading()) await once(other.webContents, 'did-finish-load');
-  const chat = startedInChat ? main : other;
-  const workspace = startedInChat ? other : main;
-  assert.equal(chat.webContents.getURL(), `${origin}/chat`, 'Chat uses the same route as the PWA');
-  assert.equal(workspace.webContents.getURL(), `${origin}/`);
-  assert.equal(chat.isMenuBarVisible(), true);
-  assert.equal(workspace.isMenuBarVisible(), true);
-  assert.equal(await chat.webContents.executeJavaScript('typeof window.athenaDesktop.readText'), 'function');
-  assert.equal(await workspace.webContents.executeJavaScript('typeof window.athenaDesktop.readText'), 'function');
-  const chatDevice = await chat.webContents.executeJavaScript('window.athenaDesktop.device()');
-  const workspaceDevice = await workspace.webContents.executeJavaScript('window.athenaDesktop.device()');
-  assert.equal(chatDevice.deviceId, workspaceDevice.deviceId);
-  await workspace.webContents.executeJavaScript(`localStorage.setItem('desktop-session-fixture', 'shared');`);
-  assert.equal(await chat.webContents.executeJavaScript(`localStorage.getItem('desktop-session-fixture')`), 'shared');
-  assert.equal(chat.webContents.session, workspace.webContents.session);
-  await chat.webContents.executeJavaScript(`
-    history.replaceState(null, '', '/chat?session=fixture');
+  assert.equal(menu.getMenuItemById('open-chat'), null, 'There is no separate chat window');
+  assert.equal(main.isMenuBarVisible(), true);
+  assert.equal(await main.webContents.executeJavaScript('typeof window.athenaDesktop.readText'), 'function');
+  await main.webContents.executeJavaScript(`
+    window.openedChats = [];
+    window.athenaDesktop.onOpenChat((path) => { window.openedChats.push(path); });
     window.unsavedDraft = 'keep this draft';
   `);
-  const chatId = chat.id;
-  const workspaceId = workspace.id;
+  const mainId = main.id;
   app.emit('second-instance', {}, ['Athena.exe', '--chat']);
   app.emit('second-instance', {}, ['Athena.exe']);
-  menu.getMenuItemById('open-chat').click();
   menu.getMenuItemById('open-workspace').click();
-  assert.equal(BrowserWindow.getAllWindows().length, 2, 'Repeated launches focus the existing windows');
-  assert.equal(chat.id, chatId);
-  assert.equal(workspace.id, workspaceId);
-  assert.equal(chat.webContents.getURL(), `${origin}/chat?session=fixture`);
-  assert.equal(await chat.webContents.executeJavaScript('window.unsavedDraft'), 'keep this draft');
-  workspace.destroy();
+  main.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'C', modifiers: ['control', 'shift'] });
+  await new Promise((resolve) => { setTimeout(resolve, 200); });
+  assert.equal(BrowserWindow.getAllWindows().length, 1, 'Chat and repeated launches use the existing window');
+  assert.equal(main.id, mainId);
+  assert.equal(main.webContents.getURL(), initialUrl);
+  assert.deepEqual(await main.webContents.executeJavaScript('window.openedChats'), ['/chat', '/chat'], 'Old chat shortcuts and Ctrl+Shift+C open the floating chat');
+  assert.equal(await main.webContents.executeJavaScript('window.unsavedDraft'), 'keep this draft');
+  main.destroy();
   const reopened = once(app, 'browser-window-created');
-  app.emit('second-instance', {}, ['Athena.exe']);
+  app.emit('second-instance', {}, ['Athena.exe', '--chat']);
   const [, recreated] = await reopened;
   if (recreated.webContents.isLoading()) await once(recreated.webContents, 'did-finish-load');
-  assert.equal(recreated.webContents.getURL(), `${origin}/`);
-  assert.equal(await chat.webContents.executeJavaScript('window.unsavedDraft'), 'keep this draft');
-  console.log(`PASS: ${startedInChat ? 'chat' : 'workspace'} launch, separate windows, menu/shortcut routing, shared desktop session/file access, and draft preservation`);
+  assert.equal(recreated.webContents.getURL(), `${origin}/chat`, 'With no window open, chat opens Athena on /chat, which shows the floating chat');
+  console.log(`PASS: ${startedInChat ? 'chat' : 'workspace'} launch, single window, menu/shortcut/old chat shortcut routing, and draft preservation`);
 }
 
 timer = setTimeout(() => {

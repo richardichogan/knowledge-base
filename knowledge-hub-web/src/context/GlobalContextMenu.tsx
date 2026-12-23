@@ -21,7 +21,7 @@ import React, {
 import { createPortal } from 'react-dom';
 import { KhModal as Modal } from '../components/KhModal';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { useOpenAppPath } from '../chat/chatLinks';
 import { Checkmark, Diagram, Link, Copy, TaskAdd, Idea, DocumentAdd, ChatBot, ArrowRight, Rocket, Image as ImageIcon } from '@carbon/icons-react';
 import { useAthenaContext } from './AthenaContext';
 import { UseCaseLauncher, type UseCaseLaunch } from '../features/useCases/UseCaseLauncher';
@@ -705,7 +705,7 @@ function GlobalCtxMenu({ x, y, item, onClose, onUseCase, onContact, onViewImage 
   const [actionError, setActionError] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const qc  = useQueryClient();
-  const navigate = useNavigate();
+  const navigate = useOpenAppPath();
   const { openAthena } = useAthenaContext();
   const [results, setResults] = useState<{ action: NoteExtractionAction; label: string; to?: string }[]>([]);
 

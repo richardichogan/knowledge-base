@@ -7,7 +7,8 @@ test('long prompt notifications enforce the exact threshold, permissions, dedupl
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   const originalNow = Date.now;
   const notifications: FakeNotification[] = [];
-  let requests = 0, destination = '', focused = false;
+  let requests = 0, destination = '', floatingChat = '', focused = false;
+  const location = { pathname: '/plan', assign: (url: string) => { destination = url; } };
   class FakeNotification {
     static permission = 'granted';
     static async requestPermission() { requests++; return 'granted'; }
@@ -19,7 +20,8 @@ test('long prompt notifications enforce the exact threshold, permissions, dedupl
   }
   Object.defineProperty(globalThis, 'Notification', { configurable: true, value: FakeNotification });
   Object.defineProperty(globalThis, 'window', { configurable: true, value: {
-    focus: () => { focused = true; }, location: { assign: (url: string) => { destination = url; } },
+    focus: () => { focused = true; }, location,
+    dispatchEvent: (event: CustomEvent<string>) => { floatingChat = event.detail; return true; },
   } });
   Date.now = () => 100_000;
   try {
@@ -40,8 +42,13 @@ test('long prompt notifications enforce the exact threshold, permissions, dedupl
     notifyPromptCompleted('slow', 0, 'a&b');
     assert.equal(notifications.length, 1);
     notifications[0]!.onclick();
-    assert.equal(destination, '/chat?session=a%26b');
+    assert.equal(floatingChat, '/chat?session=a%26b');
+    assert.equal(destination, '');
     assert.ok(focused && notifications[0]!.closed);
+    location.pathname = '/chat';
+    notifications[0]!.onclick();
+    assert.equal(destination, '/chat?session=a%26b');
+    location.pathname = '/plan';
     notifyPromptCompleted('note', 0, 'session', 'a&b');
     notifications[1]!.onclick();
     assert.equal(destination, '/think?view=notes&noteId=a%26b');

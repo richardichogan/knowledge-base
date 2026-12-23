@@ -20,6 +20,7 @@ import { InlineLoading } from '@carbon/react';
 import { ZoomIn, ZoomOut, FitToScreen, Undo, Redo, Copy, Close, Add, TrashCan, ChartNetwork, Pin, Rocket, Subtract, Download, InProgress, Grid } from '@carbon/icons-react';
 import { UseCaseLauncher } from '../useCases/UseCaseLauncher';
 import { api } from '../../services/api';
+import { chatHref, requestChatLink } from '../../chat/chatLinks';
 import { confirmDialog } from '../../services/appDialogs';
 import type { BrainstormSettings, CanvasFullApi, CanvasNodeApi, MapOp, MapSuggestionApi } from '../../services/api';
 import { fetchNotes } from '../../notes/noteStorage';
@@ -706,8 +707,7 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
   function openCard(node: CanvasNodeApi): void {
     if (node.refType === 'note' && node.refId !== null) { onOpenNote(node.refId); return; }
     if (node.refType === 'ai_session' && node.refId !== null) {
-      try { window.localStorage.setItem('kh-athena-session-id-standalone', node.refId); } catch { /* storage unavailable */ }
-      window.open('/chat', '_blank', 'noopener');
+      requestChatLink(chatHref({ session: node.refId }));
       return;
     }
     if (node.url !== null && /^https?:\/\//.test(node.url)) { window.open(node.url, '_blank', 'noopener'); return; }

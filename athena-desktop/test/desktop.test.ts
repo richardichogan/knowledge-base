@@ -12,14 +12,14 @@ import { Scanner } from '../src/scanner';
 const ORIGIN = 'https://athena.example.com';
 
 describe('navigation', () => {
-  it('launches standalone chat only when the chat shortcut is requested', () => {
+  it('opens the floating chat only when an old chat shortcut is used', () => {
     assert.equal(launchMode(['Athena.exe']), 'workspace');
     assert.equal(launchMode(['Athena.exe', '--chat']), 'chat');
     assert.equal(launchMode(['electron.exe', '.', '--chat']), 'chat');
     assert.equal(launchMode(['Athena.exe', '--chatty']), 'workspace');
   });
 
-  it('sends Athena chat links to the chat window', () => {
+  it('sends Athena chat links to the floating chat in the main window', () => {
     const origin = 'https://athena.example.com';
     assert.equal(chatLinkPath(`${origin}/chat?session=abc&output=o1`, origin), '/chat?session=abc&output=o1');
     assert.equal(chatLinkPath(`${origin}/chat`, origin), '/chat');
@@ -29,7 +29,7 @@ describe('navigation', () => {
     assert.equal(chatLinkPath('not a url', origin), null);
   });
 
-  it('sends Athena page links from chat to the main app window', () => {
+  it('sends Athena page links to the main app window', () => {
     assert.equal(appLinkPath(`${ORIGIN}/think?noteId=n1`, ORIGIN), '/think?noteId=n1');
     assert.equal(appLinkPath(`${ORIGIN}/`, ORIGIN), '/');
     assert.equal(appLinkPath(`${ORIGIN}/people?personId=p1`, ORIGIN), '/people?personId=p1');
