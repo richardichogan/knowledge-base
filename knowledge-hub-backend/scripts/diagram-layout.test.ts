@@ -1,22 +1,29 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import type { Pool } from 'pg';
+import { PGlite } from '@electric-sql/pglite';
 import { rankFlowNodes } from '../src/services/aiFlow.js';
 import { layoutGeneralDiagram } from '../src/services/diagramLayout.js';
 import { validateDiagramDocument } from '../src/services/diagramValidation.js';
 import { emptyDiagram, type DiagramDocument, type DiagramEdge, type DiagramNode } from '../src/types/diagram.js';
-import { buildDesignedDiagram, parseDiagramPlan, type DiagramPlan } from '../src/services/diagramDesigner.js';
-import { diagramLook, styleExample } from '../src/services/diagramCandidates.js';
+import { buildDesignedDiagram, parseDiagramPlan, type DiagramLook, type DiagramPlan } from '../src/services/diagramDesigner.js';
+import { diagramLook, references, styleExample } from '../src/services/diagramCandidates.js';
 
-const shape = { originalId: null, description: '', parent: null, row: 0, column: 0, colour: 'grey', role: null, stepType: null, icon: null, callout: null, textSize: 'body', footnote: false } as const;
+const shape = { originalId: null, description: '', parent: null, row: 0, column: 0, rowSpan: 1, columnSpan: 1, colour: 'grey', role: null, stepType: null, icon: null, callout: null, textSize: 'body', footnote: false } as const;
+/** A shape as she plans it: what a plan must say about it, with everything else left to its default. */
+const planned = (key: string, kind: DiagramNode['kind'], label: string, over: object = {}): object => ({ key, kind, label, parent: null, row: 0, column: 0, ...over });
+const sketch = (look: DiagramLook, nodes: object[], edges: object[] = [], legend: object[] = []): object => ({ title: 'Sketch', description: '', look, modelledOn: [], nodes, edges, legend });
+const draw = (...plan: Parameters<typeof sketch>): DiagramDocument => buildDesignedDiagram(parseDiagramPlan(sketch(...plan)));
+const named = (document: DiagramDocument, label: string): DiagramNode => document.nodes.find(n => n.label === label)!;
 
 test('Daedalus validates its grid, sizes readable groups and retains original shape identity', () => {
   const original = node('Original', { description: 'Original description' });
-  const plan: DiagramPlan = { title: 'Reviewed flow', description: '', look: 'process', modelledOn: [], legend: [], nodes: [
+  const plan: DiagramPlan = { title: 'Reviewed flow', description: '', notes: '', look: 'process', modelledOn: [], legend: [], nodes: [
     { ...shape, key: 'group', kind: 'container', label: 'Process' },
     { ...shape, key: 'start', originalId: original.id, kind: 'process', label: 'Start', description: 'Read the request', parent: 'group', colour: 'blue' },
     { ...shape, key: 'finish', kind: 'process', label: 'Finish', parent: 'group', column: 1, colour: 'green' },
-  ], edges: [{ from: 'start', to: 'finish', label: '', role: 'primary' }] };
+  ], edges: [{ from: 'start', to: 'finish', label: '', role: 'primary', twoWay: false }] };
   const output = buildDesignedDiagram(parseDiagramPlan(plan), doc([original]));
   assert.equal(output.nodes.find(n => n.label === 'Start')?.id, original.id);
   const group = output.nodes.find(n => n.kind === 'container')!;
@@ -87,6 +94,327 @@ test('his diagrams are sorted into looks, and one outside the workstream boundar
   assert.match(JSON.stringify(styleExample({ ...source, inScope: true })), /Confidential client step.*Secret handoff/s);
 });
 
+test('a band lines up with the columns beneath it, and a panel that spans rows covers them', () => {
+  const drawing = draw('architecture', [
+    planned('context', 'container', 'Context', { columnSpan: 3 }),
+    ...['People', 'Knowledge', 'Processes', 'Policies', 'Memory'].map((label, column) => planned(label, 'process', label, { parent: 'context', column })),
+    planned('users', 'container', 'Users', { row: 1, rowSpan: 2 }), planned('staff', 'process', 'Staff', { parent: 'users' }),
+    planned('runtime', 'container', 'Runtime', { row: 1, column: 1 }), planned('agents', 'process', 'Agents', { parent: 'runtime' }),
+    planned('data', 'container', 'Data', { row: 1, column: 2 }), planned('lake', 'process', 'Lake', { parent: 'data' }),
+    planned('bus', 'container', 'Service bus', { row: 2, column: 1, columnSpan: 2 }), planned('routing', 'process', 'Routing', { parent: 'bus' }),
+  ]);
+  const [context, users, runtime, data, bus] = ['Context', 'Users', 'Runtime', 'Data', 'Service bus']
+    .map(label => named(drawing, label)) as [DiagramNode, DiagramNode, DiagramNode, DiagramNode, DiagramNode];
+  // The band needs more room than the three panels under it, so their columns widen to it; the bus needs less than its two, and fills them.
+  assert.deepEqual([context.x, right(context)], [users.x, right(data)]);
+  assert.deepEqual([bus.x, right(bus)], [runtime.x, right(data)]);
+  assert.deepEqual([users.y, bottom(users)], [runtime.y, bottom(bus)]);
+  assertTidy(drawing);
+});
+
+test('cards in a panel are one size and fill its columns', () => {
+  const channels = ['Web chat', 'Email', 'Voice', 'Telecommunications'];
+  const drawing = draw('architecture', [
+    planned('channels', 'container', 'Channels'), ...channels.map((label, column) => planned(label, 'process', label, { parent: 'channels', column })),
+    planned('records', 'container', 'Records', { row: 1 }),
+    planned('crm', 'process', 'CRM', { parent: 'records' }), planned('billing', 'process', 'Billing', { parent: 'records', column: 1 }),
+  ]);
+  const cards = channels.map(label => named(drawing, label));
+  const [first, last, crm, billing] = [named(drawing, 'Web chat'), named(drawing, 'Telecommunications'), named(drawing, 'CRM'), named(drawing, 'Billing')];
+  // One long word needs a wider card than the rest, and every card beside it takes that size.
+  assert.deepEqual(cards.map(card => [card.width, card.height]), cards.map(() => [last.width, last.height]));
+  assert.ok(first.width > named(draw('architecture', [planned('alone', 'process', 'Web chat')]), 'Web chat').width);
+  // Two cards under four cover the same ground between them.
+  assert.deepEqual([crm.x, right(billing)], [first.x, right(last)]);
+  assert.deepEqual([crm.width, crm.height], [billing.width, billing.height]);
+});
+
+test('a root title does not widen the tracks beneath it', () => {
+  const cards = [planned('a', 'process', 'First', { row: 1 }), planned('b', 'process', 'Second', { row: 1, column: 1 })];
+  const without = draw('process', cards);
+  const withTitle = draw('process', [planned('title', 'text', 'A very long heading that extends across and beyond the columns beneath it', { textSize: 'title' }), ...cards]);
+  assert.ok(named(withTitle, 'A very long heading that extends across and beyond the columns beneath it').width > right(named(withTitle, 'Second')) - named(withTitle, 'First').x);
+  assert.equal(named(withTitle, 'Second').x - right(named(withTitle, 'First')), named(without, 'Second').x - right(named(without, 'First')));
+});
+
+test('cards sharing an architecture panel fill the same row height', () => {
+  const drawing = draw('architecture', [
+    planned('panel', 'container', 'Panel'),
+    planned('tall', 'process', 'A card with a sufficiently long label to wrap onto several separate lines', { parent: 'panel' }),
+    planned('short', 'process', 'Short', { parent: 'panel', column: 1 }),
+    planned('third', 'process', 'Other', { parent: 'panel', row: 1 }),
+  ]);
+  const cards = ['A card with a sufficiently long label to wrap onto several separate lines', 'Short', 'Other'].map(label => named(drawing, label));
+  assert.ok(cards[0]!.height > 64);
+  assert.deepEqual(cards.map(card => card.height), cards.map(() => cards[0]!.height));
+  assert.deepEqual(cards.map(card => card.width), cards.map(() => cards[0]!.width));
+});
+
+test('return paths use free local ports regardless of edge order', () => {
+  const nodes = [planned('a', 'process', 'A'), planned('b', 'process', 'B', { column: 1 })];
+  const forward = { from: 'a', to: 'b' };
+  const feedback = { from: 'b', to: 'a', role: 'feedback' };
+  for (const edges of [[forward, feedback], [feedback, forward]]) {
+    const drawing = draw('process', nodes, edges);
+    const outgoing = drawing.edges.find(edge => edge.sourceId === named(drawing, 'A').id)!;
+    const returning = drawing.edges.find(edge => edge.sourceId === named(drawing, 'B').id)!;
+    assert.deepEqual([outgoing.sourcePort, outgoing.targetPort], ['right', 'left']);
+    assert.deepEqual([returning.sourcePort, returning.targetPort], ['bottom', 'bottom']);
+    assert.equal(outgoing.waypoints.length, 0);
+    assert.equal(returning.waypoints.length, 0);
+  }
+});
+
+test('decision branches use separate exits and offset only the bent short label', () => {
+  const drawing = draw('process', [
+    planned('gate', 'decision', 'Ready?'),
+    planned('yes', 'process', 'Proceed', { column: 1 }),
+    planned('no', 'process', 'Revise', { row: 1, column: 1 }),
+  ], [{ from: 'gate', to: 'yes', label: 'Yes' }, { from: 'gate', to: 'no', label: 'No' }]);
+  const yes = drawing.edges.find(edge => edge.label === 'Yes')!;
+  const no = drawing.edges.find(edge => edge.label === 'No')!;
+  assert.notEqual(yes.sourcePort, no.sourcePort);
+  assert.equal(yes.waypoints.length, 0);
+  assert.equal(no.waypoints.length, 0);
+  assert.equal(yes.labelOffset, undefined);
+  assert.ok(no.labelOffset && (no.labelOffset.x !== 0 || no.labelOffset.y !== 0));
+});
+
+test('a connector blocked by a tall intervening card gets a local detour', () => {
+  const obstacle = Array(30).fill('blocking').join(' ');
+  const drawing = draw('process', [
+    planned('a', 'process', 'A'), planned('obstacle', 'process', obstacle, { column: 1 }),
+    planned('b', 'process', 'B', { column: 2 }),
+  ], [{ from: 'a', to: 'b' }]);
+  const middle = named(drawing, obstacle);
+  const bends = drawing.edges[0]!.waypoints;
+  assert.ok(bends.length > 0);
+  assert.ok(bends.some(point => point.y < middle.y || point.y > bottom(middle)));
+});
+
+test('architecture connectors keep their original facing and feedback ports', () => {
+  const drawing = draw('architecture', [planned('a', 'process', 'A'), planned('b', 'process', 'B', { column: 1 })],
+    [{ from: 'a', to: 'b' }, { from: 'b', to: 'a', role: 'feedback' }]);
+  assert.deepEqual(drawing.edges.map(edge => [edge.sourcePort, edge.targetPort]), [['right', 'left'], ['top', 'top']]);
+});
+
+test('a coloured top-level panel has a heavy border and a centred title, plain shapes inside it take its colour, and the key is kept hidden', () => {
+  const drawing = draw('architecture', [
+    planned('foundation', 'container', 'Foundation', { colour: 'purple' }),
+    planned('security', 'container', 'Security', { parent: 'foundation' }),
+    planned('sentinel', 'process', 'Sentinel', { parent: 'security' }), planned('vault', 'process', 'Key Vault', { parent: 'security', column: 1, colour: 'green' }),
+    planned('other', 'container', 'Other', { column: 1 }), planned('misc', 'process', 'Miscellany', { parent: 'other' }),
+  ], [], [{ colour: 'purple', label: 'Platform services' }]);
+  const [foundation, security, sentinel, vault, other, misc] = drawing.nodes as [DiagramNode, DiagramNode, DiagramNode, DiagramNode, DiagramNode, DiagramNode];
+  assert.deepEqual([foundation.stroke, foundation.strokeWidth, foundation.textAlign], ['#8a3ffc', 3, 'center']);
+  assert.deepEqual([security.stroke, security.strokeWidth], ['#8a3ffc', undefined], 'a panel inside it takes the colour, not the weight');
+  assert.deepEqual([sentinel.stroke, vault.stroke], ['#8a3ffc', '#198038'], 'a card with a colour of its own keeps it');
+  assert.deepEqual([other.strokeWidth, misc.stroke], [undefined, '#e0e0e0'], 'nothing is coloured that was not asked to be');
+  assert.deepEqual([drawing.legend?.visible, drawing.legend?.entries], [false, [{ colour: '#8a3ffc', label: 'Platform services' }]]);
+});
+
+test('a black card keeps the border the editor would repaint, and what she draws is a document the validator accepts', () => {
+  const drawing = draw('architecture', [
+    planned('estate', 'process', 'Existing estate', { colour: 'black' }),
+    planned('group', 'container', '', { column: 1 }), planned('plain', 'process', 'Ordinary', { parent: 'group' }),
+  ]);
+  const [estate, , plain] = drawing.nodes as [DiagramNode, DiagramNode, DiagramNode];
+  // The editor repaints a #ffffff card with a #161616 border as its grey default; the short form is left as drawn.
+  assert.deepEqual([estate.fill, estate.stroke], ['#fff', '#161616']);
+  assert.deepEqual([plain.fill, plain.stroke], ['#ffffff', '#e0e0e0']);
+  assert.deepEqual(validateDiagramDocument(drawing, new Set()), drawing);
+});
+
+test('a note with body text is a paragraph block, tall enough for every line of it', () => {
+  const points = ['Open by design.', 'Governed centrally.', 'Humans decide.', 'Evidence is kept.'];
+  const [brief, full, bare] = draw('architecture', [
+    planned('brief', 'text', 'Principles', { description: points[0] }),
+    planned('full', 'text', 'Principles', { row: 1, description: points.join('\n') }),
+    planned('bare', 'text', 'Principles', { row: 2 }),
+  ]).nodes as [DiagramNode, DiagramNode, DiagramNode];
+  // A caption is as wide as its words; a paragraph is set to a 360 measure however much it says.
+  assert.ok(bare.width < 360 && brief.width >= 360);
+  assert.equal(full.width, brief.width);
+  // The editor draws the bold label, a blank line and then the description, each line 1.25 of the font size.
+  assert.ok(full.height >= (points.length + 2) * full.fontSize * 1.25);
+});
+
+test('lanes share their columns and sit flush against each other', () => {
+  const drawing = draw('process', [
+    planned('requester', 'swimlane', 'Requester'), planned('procurement', 'swimlane', 'Procurement', { row: 1 }),
+    planned('start', 'terminator', 'Start', { parent: 'requester' }),
+    planned('raise', 'process', 'Raise the request', { parent: 'requester', column: 1, role: 'human' }),
+    planned('amend', 'process', 'Add missing details', { parent: 'requester', column: 3, role: 'human' }),
+    planned('check', 'process', 'Check the request', { parent: 'procurement', column: 2, role: 'human' }),
+    planned('complete', 'decision', 'Complete?', { parent: 'procurement', column: 3 }),
+  ]);
+  const [requester, procurement, raise, amend, check, complete] = ['Requester', 'Procurement', 'Raise the request', 'Add missing details', 'Check the request', 'Complete?']
+    .map(label => named(drawing, label)) as [DiagramNode, DiagramNode, DiagramNode, DiagramNode, DiagramNode, DiagramNode];
+  assert.deepEqual([procurement.x, right(procurement), procurement.y], [requester.x, right(requester), bottom(requester)]);
+  // One time axis: a step sits under the step that shares its column in the lane above, and between the steps either side of it.
+  assert.equal(centreX(complete), centreX(amend));
+  assert.ok(right(raise) < check.x && right(check) < amend.x);
+  assertTidy(drawing);
+});
+
+test('a stage box sits on its row without pushing the branch beneath it away', () => {
+  const lane = (staged: boolean): DiagramDocument => draw('process', [
+    planned('procurement', 'swimlane', 'Procurement'),
+    planned('check', 'process', 'Check the request', { parent: 'procurement', role: 'human' }),
+    ...(staged ? [planned('due', 'container', 'Due diligence', { parent: 'procurement', column: 1 }),
+      ...['Sanctions check', 'Financial health check', 'Insurance check'].map((label, row) => planned(label, 'process', label, { parent: 'due', row, role: 'human' }))] : []),
+    planned('approved', 'decision', 'Approved?', { parent: 'procurement', column: 2 }),
+    planned('reject', 'process', 'Reject the request', { parent: 'procurement', row: 1, column: 2, role: 'human' }),
+  ]);
+  const [staged, plain] = [lane(true), lane(false)];
+  const drop = (document: DiagramDocument): number => named(document, 'Reject the request').y - bottom(named(document, 'Approved?'));
+  const [due, approved] = [named(staged, 'Due diligence'), named(staged, 'Approved?')];
+  // The stage is taller than the decision beside it, yet the branch under the decision is where it would be without the stage.
+  assert.ok(due.height > approved.height);
+  assert.equal(centreY(due), centreY(approved));
+  assert.equal(drop(staged), drop(plain));
+  assertTidy(staged);
+});
+
+test('a role given to a decision is ignored', () => {
+  const [asked, bare] = draw('process', [
+    planned('asked', 'decision', 'Complete?', { role: 'human' }), planned('bare', 'decision', 'Complete?', { row: 1 }),
+  ]).nodes as [DiagramNode, DiagramNode];
+  // His decisions carry no role: apart from where it sits, the shape is the one drawn without it.
+  assert.equal(asked.header, undefined);
+  assert.deepEqual({ ...asked, id: bare.id, y: bare.y }, bare);
+});
+
+test('an unlabelled box round everything in a panel is that panel, and its connectors go to the panel', () => {
+  const lifted = parseDiagramPlan(sketch('architecture', [
+    planned('bus', 'container', 'Service bus'), planned('frame', 'container', '', { parent: 'bus' }),
+    planned('routing', 'process', 'Routing', { parent: 'frame' }), planned('events', 'process', 'Events', { parent: 'frame', column: 1 }),
+    planned('caller', 'process', 'Caller', { column: 1 }),
+  ], [{ from: 'caller', to: 'frame' }, { from: 'frame', to: 'bus' }]));
+  assert.deepEqual(lifted.nodes.map(n => [n.key, n.parent]), [['bus', null], ['routing', 'bus'], ['events', 'bus'], ['caller', null]]);
+  assert.deepEqual(lifted.edges.map(e => [e.from, e.to]), [['caller', 'bus']], 'a connector between the box and the panel it became joins nothing');
+  // With a sibling beside it the box is a group of its own, and stays.
+  const grouped = parseDiagramPlan(sketch('architecture', [
+    planned('bus', 'container', 'Service bus'), planned('frame', 'container', '', { parent: 'bus' }),
+    planned('routing', 'process', 'Routing', { parent: 'frame' }), planned('events', 'process', 'Events', { parent: 'bus', column: 1 }),
+  ]));
+  assert.deepEqual(grouped.nodes.map(n => [n.key, n.parent]), [['bus', null], ['frame', 'bus'], ['routing', 'frame'], ['events', 'bus']]);
+});
+
+test('a connector given once each way is one connector with a head at both ends, a repeat is drawn once, and differently labelled connectors stay two', () => {
+  const ends = [planned('agents', 'process', 'Agents'), planned('bus', 'process', 'Bus', { column: 1 })];
+  const joined = (...edges: object[]) => parseDiagramPlan(sketch('architecture', ends, edges)).edges.map(e => [e.from, e.to, e.label, e.twoWay]);
+  assert.deepEqual(joined({ from: 'agents', to: 'bus' }, { from: 'bus', to: 'agents' }), [['agents', 'bus', '', true]]);
+  assert.deepEqual(joined({ from: 'agents', to: 'bus', twoWay: true }, { from: 'bus', to: 'agents', twoWay: true }), [['agents', 'bus', '', true]]);
+  assert.equal(joined({ from: 'agents', to: 'bus' }, { from: 'agents', to: 'bus' }).length, 1);
+  assert.deepEqual(joined({ from: 'agents', to: 'bus', label: 'Asks' }, { from: 'bus', to: 'agents', label: 'Answers' }),
+    [['agents', 'bus', 'Asks', false], ['bus', 'agents', 'Answers', false]]);
+  assert.equal(joined({ from: 'agents', to: 'bus' }, { from: 'bus', to: 'agents', role: 'feedback' }).length, 2, 'a return path is a connector of its own');
+  assert.deepEqual(draw('architecture', ends, [{ from: 'agents', to: 'bus' }, { from: 'bus', to: 'agents' }]).edges.map(e => e.arrows), ['both']);
+});
+
+test('two shapes in one cell are refused, and moved apart only once she has been asked to correct the plan', () => {
+  const plan = sketch('architecture', [
+    planned('wide', 'process', 'Wide', { columnSpan: 2 }), planned('next', 'process', 'Next', { column: 2 }),
+    planned('late', 'process', 'Late', { column: 1, rowSpan: 2, columnSpan: 2 }),
+  ]);
+  assert.throws(() => parseDiagramPlan(plan), /same grid cell: Late/);
+  // The later shape keeps its row, one cell in size, in the first free column from where it was put.
+  assert.deepEqual(parseDiagramPlan(plan, true).nodes.map(n => [n.key, n.row, n.column, n.rowSpan, n.columnSpan]),
+    [['wide', 0, 0, 1, 2], ['next', 0, 2, 1, 1], ['late', 0, 3, 1, 1]]);
+});
+
+test('harmless variation in her plan does not change the drawing', () => {
+  const variant = (span: number, framed: boolean): DiagramDocument => draw('architecture', [
+    planned('experience', 'container', 'Experience', { rowSpan: 3 }), planned('teams', 'process', 'Teams', { parent: 'experience' }),
+    planned('runtime', 'container', 'Runtime', { column: 1 }), planned('agents', 'process', 'Agents', { parent: 'runtime' }),
+    planned('bus', 'container', 'Service bus', { row: 1, column: 1 }), ...(framed ? [planned('frame', 'container', '', { parent: 'bus' })] : []),
+    planned('routing', 'process', 'Routing', { parent: framed ? 'frame' : 'bus' }), planned('events', 'process', 'Events', { parent: framed ? 'frame' : 'bus', column: 1 }),
+    planned('federated', 'container', 'Federated', { row: 2, column: 1 }), planned('partner', 'process', 'Partner', { parent: 'federated' }),
+    planned('apps', 'container', 'Applications', { column: 2, rowSpan: span }),
+    ...['SAP', 'Dynamics', 'Oracle', 'Salesforce', 'Slack', 'Workday'].map((label, row) => planned(label, 'process', label, { parent: 'apps', row })),
+  ]);
+  const geometry = (document: DiagramDocument) => document.nodes.map(n => [n.label, n.x, n.y, n.width, n.height]);
+  const drawing = variant(3, false);
+  // Applications needs more than two rows. The row beneath it is free, so it takes that rather than stretching the stack beside it.
+  assert.deepEqual(geometry(variant(2, false)), geometry(drawing));
+  assert.equal(bottom(named(drawing, 'Applications')), bottom(named(drawing, 'Federated')));
+  // A box she draws round all of a panel's contents is the panel itself.
+  assert.deepEqual(geometry(variant(3, true)), geometry(drawing));
+  assertTidy(drawing);
+});
+
+test('an exemplar reaches her as the plan that draws it: panels by their edges with spans, lanes by their centres on shared columns', () => {
+  const read = (document: DiagramDocument) => {
+    const plan = parseDiagramPlan(styleExample({ id: randomUUID(), title: 'His own', project: null, revision: 1, document, look: diagramLook(document), inScope: true }));
+    const label = (key: string | null): string | null => plan.nodes.find(n => n.key === key)?.label ?? null;
+    return {
+      cells: plan.nodes.map(n => [n.label, n.kind, label(n.parent), n.row, n.column, n.rowSpan, n.columnSpan]),
+      edges: plan.edges.map(e => [label(e.from), label(e.to), e.twoWay]),
+    };
+  };
+  // Drawn by hand: edges are a few units out, and Platform is a box behind two cards, not their container.
+  const context = node('Context', { kind: 'container', width: 520, height: 120 });
+  const users = node('Users', { kind: 'container', y: 140, height: 260 });
+  const runtime = node('Runtime', { kind: 'container', x: 180, y: 144, width: 340, height: 120 });
+  const bus = node('Service bus', { kind: 'container', x: 184, y: 280, width: 336, height: 120 });
+  const agents = node('Agents', { parentId: runtime.id, x: 200, y: 190, width: 140, height: 60 });
+  const platform = node('Platform', { y: 420, width: 520, height: 110 });
+  const storage = node('Storage', { x: 20, y: 456, width: 140, height: 60 });
+  const network = node('Network', { x: 180, y: 456, width: 140, height: 60 });
+  const panels = read(doc([context, users, runtime, bus, agents, platform, storage, network], [{ ...edge(runtime, bus), arrows: 'both' }]));
+  assert.deepEqual(panels.cells, [
+    ['Context', 'container', null, 0, 0, 1, 2], ['Users', 'container', null, 1, 0, 2, 1],
+    ['Runtime', 'container', null, 1, 1, 1, 1], ['Service bus', 'container', null, 2, 1, 1, 1], ['Agents', 'process', 'Runtime', 0, 0, 1, 1],
+    ['Platform', 'container', null, 3, 0, 1, 2], ['Storage', 'process', 'Platform', 0, 0, 1, 1], ['Network', 'process', 'Platform', 0, 1, 1, 1],
+  ]);
+  assert.deepEqual(panels.edges, [['Runtime', 'Service bus', true]]);
+
+  const requester = node('Requester', { kind: 'swimlane', width: 700, height: 100 });
+  const procurement = node('Procurement', { kind: 'swimlane', y: 100, width: 700, height: 120 });
+  const start = node('Start', { kind: 'terminator', parentId: requester.id, x: 50, y: 18, width: 140 });
+  const raise = node('Raise the request', { parentId: requester.id, x: 250, y: 18, width: 140 });
+  const complete = node('Complete?', { kind: 'decision', parentId: procurement.id, x: 264, y: 120, width: 120, height: 80 });
+  const record = node('Record the supplier', { parentId: procurement.id, x: 450, y: 128, width: 180 });
+  const lanes = read(doc([requester, procurement, start, raise, complete, record], [edge(start, raise), edge(raise, complete), edge(complete, record)]));
+  // The first step of the second lane sits under the second step of the first, so it is in the second column; no step spans, whatever its size.
+  assert.deepEqual(lanes.cells, [
+    ['Requester', 'swimlane', null, 0, 0, 1, 1], ['Procurement', 'swimlane', null, 1, 0, 1, 1],
+    ['Start', 'terminator', 'Requester', 0, 0, 1, 1], ['Raise the request', 'process', 'Requester', 0, 1, 1, 1],
+    ['Complete?', 'decision', 'Procurement', 0, 1, 1, 1], ['Record the supplier', 'process', 'Procurement', 0, 2, 1, 1],
+  ]);
+});
+
+test('her exemplars are the diagrams the user tagged Exemplar and any the request points at, and no others', async () => {
+  const pg = new PGlite();
+  try {
+    await pg.exec(`CREATE TABLE canvases (id uuid PRIMARY KEY, title text, project text, canvas_type text, deleted_at timestamptz);
+      CREATE TABLE canvas_diagrams (canvas_id uuid, revision integer, document jsonb);
+      CREATE TABLE tags (id uuid PRIMARY KEY, slug text);
+      CREATE TABLE canvas_tags (canvas_id uuid, tag_id uuid, source text);`);
+    const [exemplar, other] = [randomUUID(), randomUUID()];
+    await pg.query('INSERT INTO tags VALUES ($1, $2), ($3, $4)', [exemplar, 'exemplar', other, 'architecture']);
+    // Finished diagrams, any of which the old pick of the most-edited would have taken.
+    const document = JSON.stringify(doc(Array.from({ length: 6 }, (_, i) => node(`Step ${i}`))));
+    const save = async (title: string, revision: number, tag?: string, source = 'user'): Promise<string> => {
+      const id = randomUUID();
+      await pg.query(`INSERT INTO canvases VALUES ($1, $2, null, 'diagram')`, [id, title]);
+      await pg.query('INSERT INTO canvas_diagrams VALUES ($1, $2, $3)', [id, revision, document]);
+      if (tag) await pg.query('INSERT INTO canvas_tags VALUES ($1, $2, $3)', [id, tag, source]);
+      return id;
+    };
+    const tagged = await save('Tagged by him', 3, exemplar);
+    await save('Tagged automatically', 40, exemplar, 'auto');
+    await save('Tagged as something else', 50, other);
+    await save('Most edited', 99);
+    const pointed = await save('Pointed at', 1);
+    const db = { query: (sql: string, params?: unknown[]) => pg.query(sql, params) } as unknown as Pool;
+    const studied = async (referenceIds: string[]): Promise<string[]> => (await references(db, { referenceIds }, {}, null)).map(e => e.id);
+    assert.deepEqual(await studied([]), [tagged]);
+    assert.deepEqual(await studied([pointed]), [pointed, tagged]);
+  } finally { await pg.close(); }
+});
+
 const node = (label: string, over: Partial<DiagramNode> = {}): DiagramNode => ({
   id: randomUUID(), kind: 'process', label, x: 0, y: 0, width: 160, height: 64,
   parentId: null, fill: '#fff', stroke: '#161616', textColor: '#161616', fontSize: 16, assetId: null, ...over,
@@ -97,6 +425,20 @@ const edge = (source: DiagramNode, target: DiagramNode): DiagramEdge => ({
 });
 const doc = (nodes: DiagramNode[], edges: DiagramEdge[] = []): DiagramDocument => ({ ...emptyDiagram(), nodes, edges });
 const centreY = (node: DiagramNode): number => node.y + node.height / 2;
+const centreX = (node: DiagramNode): number => node.x + node.width / 2;
+const right = (node: DiagramNode): number => node.x + node.width;
+const bottom = (node: DiagramNode): number => node.y + node.height;
+/** No shape leaves its parent, and no two overlap unless one holds the other. */
+const assertTidy = (document: DiagramDocument): void => {
+  const holders = (n: DiagramNode): DiagramNode[] => document.nodes.filter(p => p.id === n.parentId).flatMap(p => [p, ...holders(p)]);
+  document.nodes.forEach((a, i) => {
+    for (const p of holders(a)) assert.ok(a.x >= p.x && right(a) <= right(p) && a.y >= p.y && bottom(a) <= bottom(p), `${a.label} lies inside ${p.label}`);
+    for (const b of document.nodes.slice(i + 1)) {
+      if (holders(a).includes(b) || holders(b).includes(a)) continue;
+      assert.ok(right(a) <= b.x || right(b) <= a.x || bottom(a) <= b.y || bottom(b) <= a.y, `${a.label} is clear of ${b.label}`);
+    }
+  });
+};
 
 test('feedback loops leave the main path in consecutive columns, independent of edge order', () => {
   for (const links of [

@@ -1491,31 +1491,120 @@ description of the layout or with text art (boxes and arrows made of characters)
   jobs or read-only turns) and can take up to two minutes; that wait does not
   count against the time allowed for her reply.
 
-**Ariadne draws in the user's own looks.** Before planning, she is shown their
-saved diagrams from every workstream: any they pointed at, then the two most
-worked-on of each look. She sees them in the same terms she plans in (shape,
-role header, step type, callout, border colour, size, position, grouping,
-connector style), not just boxes and fills. A diagram outside the
-conversation's workstream boundary contributes its styling only: its title,
-labels and descriptions are withheld. Excluded diagrams are never used.
+**Ariadne draws in the user's own looks.** Before planning, she is shown the
+diagrams the user has chosen as examples: any they pointed at (up to three),
+then those tagged **Exemplar** in any workstream (at most six, the most
+worked-on first). No other diagram is an example. She picks none herself, so her
+own drafts and unfinished diagrams are examples only when the user tags or
+points at them. A tag applied automatically does not count, and Exemplar is a
+top-level tag, which automatic tagging never applies. The user tags a diagram
+with the existing **Tags** control under Diagram properties in Think, or asks
+Athena, who sets a diagram's tags with `set_diagram_projects`. Migration 274
+creates the tag and applies it to three diagrams the user named as their best.
+
+Each example is given to her as the plan that would draw it, in the terms of the
+plan she submits: each shape's kind, label, parent, row, column and spans,
+border colour, role header, step type, icon, callout type and title or heading
+size; each connector's label, role and whether it runs both ways; what the
+legend says each colour means; and the number of footnotes. What she reads and
+what she writes therefore have the same form. Rows, columns and spans are read
+from where the user placed the shapes, and a box drawn round other shapes is
+read as their panel. A diagram outside the conversation's workstream boundary
+contributes its styling only: its title, labels and descriptions are withheld.
+Excluded diagrams are never used.
 
 She chooses one look by subject, and her result names the look and the diagrams
 she followed:
 
 | Look | For | What it is |
 |---|---|---|
-| Process cards | A business process or journey | White 140 by 64 cards with a role header (Human, Agent, Pipeline, System), yellow decisions, lavender section boxes at most one level deep |
+| Process cards | A business process or journey | White 140 by 64 cards with a role header (Human, Agent, Pipeline, System), yellow decisions, a lavender section box where steps form a named stage, and swimlanes on one time axis when the request is about who does what |
 | Agentic steps | Agents, their roles and controls | Flat 170 by 72 role-coloured steps carrying their step type, gates as decisions, typed connectors |
-| Architecture panels | A platform, architecture or operating model | Panels of cards in a tight grid, few connectors, meaning on the border colour with a legend |
+| Architecture panels | A platform, architecture or operating model | Panels of cards in a tight grid, nested as deep as the subject, few connectors, meaning on the border colour as named in the legend |
+
+Her result identifies the examples she followed and reports when none were
+available.
 
 Rules common to all three, measured from the user's diagrams: 14px text (16px in
 architecture panels) with one large title; colour on the border and a neutral
-fill; solid grey connectors that are mostly unlabelled, with fixed bends only
-where a line must go round a shape; no outer frame and no coloured band behind
-a row of steps; notes as a few typed callouts and footnotes, not loose text
-boxes; descriptions only where the label cannot carry the detail. A technology
-contribution sits on or directly under the step it applies to. A shape the user
-drew keeps its own appearance and size unless they ask for it to change.
+fill, each colour meaning one thing throughout the diagram and, where the
+examples' legends already give a colour a meaning, the same thing as there;
+solid grey connectors on the main path, mostly unlabelled in a process and
+labelled in architecture panels with the verb that names the relationship, where
+there is one; no outer frame unless the subject has a real boundary with things
+outside it; notes that question, assume or flag as a few typed callouts, a point
+the reader must not miss as a footnote, and a paragraph of explanation as one
+text block under a bold heading, not as cards; descriptions only where the label
+cannot carry the detail. A technology contribution sits on or directly under the
+step it applies to. A shape the user drew keeps its own appearance and size
+unless they ask for it to change.
+
+**A replica reproduces the picture.** When the user supplies a reference image
+and asks for it to be replicated, recreated, copied or redrawn, the image
+decides the content and the arrangement, and the look decides only the styling.
+Her guidance directs her to reproduce every box that carries a label or logo,
+the labelled regions, arrangement and arrows without summarising or adding
+content. She follows the request's instructions about icons and colours and
+notes anything she could not read or name.
+
+The replica rules are not in code. They are part of the editable
+`diagram-design-direction` setting, which also tells her how to use the
+examples, choose a look and compose the diagram, and which she reads on every
+run. Migration 274 rewrites it only while it still holds a shipped wording,
+leaving owner edits and paused entries as they are.
+
+**She submits a plan and the application draws it.** The plan
+(`submit_diagram_plan`) gives the title, the look, the examples followed, the
+shapes, the connectors and the legend. Each group of siblings (the top level,
+and the inside of each panel or swimlane) is its own grid: a shape has a row and
+a column in its parent, may span several rows or columns, and shares no cell
+with a sibling. Panels and swimlanes nest up to six deep. A plan holds up to 240
+shapes and 300 connectors. Border colours are grey, black, blue, green, yellow,
+red and purple. A connector is primary, conditional, supporting, feedback or
+control, and may be two-way. In an optional notes field she says what she could
+not read or name in a reference image and what she assumed; her result passes
+the notes on.
+
+The plan is read tolerantly. An optional detail that is missing or unusable (a
+span, colour, role header, step type, icon, callout type, text size, connector
+role or legend entry) takes its default or is dropped; it never fails the
+drawing. An unlabelled box drawn round everything in a panel is taken as that
+panel, and its contents move up into it. The same connector given twice is drawn
+once, and two opposite connectors with the same label and role become one
+two-way connector. A plan that still cannot be drawn is refused with the reason,
+and she corrects it once; in the corrected plan two shapes put in one cell are
+moved apart instead of being refused. If that plan is refused too, or she
+returns no complete plan, the job fails and nothing is saved. Each attempt has
+an output allowance of 64,000 tokens, which her reasoning shares, and five
+minutes. Composing saves nothing: the drawing is saved, as a separate draft,
+only once a plan has been drawn.
+
+**The layout follows the look.** Shapes are sized to their labels. In
+architecture panels a panel fills the cells it covers, so edges line up; its
+cards widen to fill its columns, and where it holds only cards its columns are
+one width and its rows one height; every panel has a centred title, and a
+coloured top-level panel a heavier border; a card or panel left grey takes the
+colour of the nearest coloured panel it sits in. Swimlanes share their columns,
+so a column is the same moment in every lane, and sit flush against each other.
+In process cards and agentic steps, steps keep their size on a shared
+centreline, and a stage box with nothing above or below it is centred on its row
+and may reach past it, so a branch stays close to its decision. In every look
+body text with a description, other than a typed callout, is drawn as a
+paragraph block, the bold label above the text, and the legend is recorded with
+the diagram but kept hidden.
+
+**Connectors follow the shapes.** A connector attaches at the middle of a side,
+chosen from where the two shapes sit: by preference shapes side by side join at
+their facing sides, stacked shapes top to bottom, and others take one bend or an
+S shape. Wherever a free pair of sides allows it, no two connectors run between
+the same two sides and a one-way connector does not enter a shape by a side
+another one-way connector leaves by: a return path goes round locally, under or
+over two shapes side by side or round one side of a stack, instead of looping
+over the diagram. Fixed bends are saved only where the editor's own line would
+cross a shape, and on a connector from a shape back to itself; otherwise the
+line is left to the editor, which keeps it tidy when shapes move. A short label
+(Yes, No) on a branch out of a decision that turns a corner sits towards the
+decision; on a straight branch it stays at the middle of the line.
 
 ### One failed check never costs the work
 
