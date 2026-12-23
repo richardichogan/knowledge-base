@@ -122,10 +122,12 @@ test('a redraw restyles the shapes it carries over, a short band takes the free 
     ...[2, 3, 4, 5].map(row => planned(`step${row}`, 'process', `Step ${row}`, { row })),
   ]);
   const drawing = buildDesignedDiagram(parseDiagramPlan({ ...plan, redraw: true }), doc([his]));
-  const [card, band, right3, one, two] = ['Original', 'Context', 'Right', 'First', 'Second'].map(label => named(drawing, label)) as DiagramNode[];
+  const [card, band, notes, one, two] = ['Original', 'Context', 'Principles', 'First', 'Second'].map(label => named(drawing, label)) as DiagramNode[];
   assert.equal(card!.id, his.id);
   assert.deepEqual([card!.fill, card!.textAlign, card!.width > 90], ['#ffffff', undefined, true]);
-  assert.equal(right(band!), right(right3!));
+  // A band runs the whole width, over the side column, which starts beneath it.
+  assert.equal(right(band!), right(notes!));
+  assert.ok(notes!.y > bottom(band!));
   assert.ok(two!.y - bottom(one!) < 40);
   assert.equal(named(buildDesignedDiagram(parseDiagramPlan(plan), doc([his])), 'Original').fill, '#262626');
   // A card she opens into a panel of cards does not keep its old list as a description.
@@ -134,7 +136,7 @@ test('a redraw restyles the shapes it carries over, a short band takes the free 
   assert.equal(named(buildDesignedDiagram(parseDiagramPlan({ ...split, redraw: true }), doc([list])), 'Tools').description, undefined);
 });
 
-test('cards in a panel are one size, and a wider panel centres them rather than stretching them', () => {
+test('cards are one size across the diagram, and a wider panel spreads them evenly rather than stretching them', () => {
   const channels = ['Web chat', 'Email', 'Voice', 'Telecommunications'];
   const drawing = draw('architecture', [
     planned('channels', 'container', 'Channels'), ...channels.map((label, column) => planned(label, 'process', label, { parent: 'channels', column })),
@@ -146,8 +148,9 @@ test('cards in a panel are one size, and a wider panel centres them rather than 
   // One long word needs a wider card than the rest, and every card beside it takes that size.
   assert.deepEqual(cards.map(card => [card.width, card.height]), cards.map(() => [last.width, last.height]));
   assert.ok(first.width > named(draw('architecture', [planned('alone', 'process', 'Web chat')]), 'Web chat').width);
-  // Two cards under four keep the standard card and sit as a tight group in the middle of the band.
-  assert.deepEqual([crm.width, billing.width, billing.x - right(crm)], [140, 140, 20]);
+  // Two cards under four are that same size, with the space between them equal to the space either side.
+  assert.deepEqual([crm.width, billing.width], [last.width, last.width]);
+  assert.ok(Math.abs((billing.x - right(crm)) - (crm.x - named(drawing, 'Records').x)) <= 1);
   assert.ok(Math.abs((crm.x - first.x) - (right(last) - right(billing))) <= 1);
 });
 
@@ -165,10 +168,51 @@ test('a card stays its own size in a tall column, and is a bar only across colum
   ]);
   const [teams, web, part, blueprints, build, agents] = ['Teams', 'Web', 'Part 0', 'Blueprints', 'Build', 'Agents']
     .map(label => named(drawing, label)) as DiagramNode[];
-  assert.deepEqual([teams!.width, teams!.height, web!.y - bottom(teams!)], [140, 64, 16]);
-  assert.deepEqual([part!.width, blueprints!.width], [140, 460]);
+  const column = named(drawing, 'Experience');
+  assert.deepEqual([teams!.width, teams!.height], [140, 64]);
+  // The space between two cards is the space below the last one, give or take the pixels left over from dividing it up.
+  assert.ok(Math.abs((web!.y - bottom(teams!)) - (bottom(column) - bottom(web!))) <= 2);
+  // The bar starts and ends with the cards above it.
+  const [from, to] = [named(drawing, 'Part 0'), named(drawing, 'Part 2')];
+  assert.deepEqual([part!.width, blueprints!.x, right(blueprints!)], [140, from.x, right(to)]);
   assert.equal(agents!.width, build!.width);
   assertTidy(drawing);
+});
+
+test('a flow reads one way, stages share their top and bottom, and every gap is the same even where a label needs room', () => {
+  const stage = (key: string, label: string, over: object): object[] => [planned(key, 'container', label, over), planned(`${key}-card`, 'process', `${label} card`, { parent: key })];
+  const link = (from: string, to: string, label = ''): object => ({ from, to, label, role: 'primary' });
+  const drawing = draw('architecture', [
+    ...stage('context', 'Context', { columnSpan: 3 }),
+    ...stage('users', 'Users', { row: 1 }), ...stage('experience', 'Experience', { row: 2 }),
+    ...stage('runtime', 'Runtime', { row: 1, column: 1 }), ...stage('bus', 'Bus', { row: 2, column: 1 }),
+    ...stage('data', 'Data', { row: 1, column: 2 }), planned('lake', 'process', 'Lake', { parent: 'data', column: 1 }),
+  ], [link('users', 'experience', 'Asks for access'), link('experience', 'runtime'), link('experience', 'bus'), link('runtime', 'data'), link('bus', 'data')]);
+  const [context, users, experience, runtime, bus, data] = ['Context', 'Users', 'Experience', 'Runtime', 'Bus', 'Data']
+    .map(label => named(drawing, label)) as [DiagramNode, DiagramNode, DiagramNode, DiagramNode, DiagramNode, DiagramNode];
+  // Experience is the step after Users, so it takes its own column rather than sitting under it.
+  // A pillar's cards are one column, however they were planned.
+  assert.equal(named(drawing, 'Lake').x, named(drawing, 'Data card').x);
+  assert.ok(experience.x > right(users));
+  assert.deepEqual([users, experience, data].map(n => [n.y, bottom(n)]), [users, experience, data].map(() => [runtime.y, bottom(bus)]));
+  const gap = experience.x - right(users);
+  assert.ok(gap > 60, 'the label widened the gap');
+  assert.deepEqual([runtime.x - right(experience), data.x - right(runtime), bus.y - bottom(runtime), runtime.y - bottom(context)], [gap, gap, gap, gap]);
+  // A connector that turns does so half way across the gap.
+  for (const edge of drawing.edges.filter(e => e.waypoints.length > 0 && e.sourceId === experience.id)) {
+    assert.deepEqual(edge.waypoints.map(p => p.x), edge.waypoints.map(() => right(experience) + gap / 2));
+  }
+  assert.ok(drawing.edges.some(e => e.sourceId === experience.id && e.waypoints.length > 0));
+  assertTidy(drawing);
+});
+
+test('panels stacked in a grid are one width, and a single row of them is sized to what each holds', () => {
+  const panel = (key: string, cards: number, over: object): object[] => [planned(key, 'container', key, { parent: 'all', ...over }),
+    ...Array.from({ length: cards }, (_, i) => planned(`${key}${i}`, 'process', `${key}${i}`, { parent: key, column: i }))];
+  const grid = draw('architecture', [planned('all', 'container', 'All'), ...panel('A', 1, {}), ...panel('B', 3, { column: 1 }), ...panel('C', 2, { row: 1 }), ...panel('D', 1, { row: 1, column: 1 })]);
+  assert.equal(new Set(['A', 'B', 'C', 'D'].map(label => named(grid, label).width)).size, 1);
+  const row = draw('architecture', [planned('all', 'container', 'All'), ...panel('A', 1, {}), ...panel('B', 3, { column: 1 })]);
+  assert.ok(named(row, 'A').width < named(row, 'B').width);
 });
 
 test('a root title does not widen the tracks beneath it', () => {

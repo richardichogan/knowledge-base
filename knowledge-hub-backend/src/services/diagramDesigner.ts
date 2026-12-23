@@ -33,7 +33,7 @@ interface LookStyle {
 const LOOK_STYLES: Record<DiagramLook, LookStyle> = {
   process: { font: 14, containerFont: 14, cardWidth: 140, cardHeight: 64, decisionWidth: 120, decisionHeight: 80, gapX: 80, gapY: 40, innerGapX: 60, innerGapY: 40, routePad: 12 },
   agentic: { font: 14, containerFont: 14, cardWidth: 170, cardHeight: 72, decisionWidth: 150, decisionHeight: 96, gapX: 110, gapY: 56, innerGapX: 80, innerGapY: 48, routePad: 12 },
-  architecture: { font: 16, containerFont: 18, cardWidth: 140, cardHeight: 64, decisionWidth: 120, decisionHeight: 80, gapX: 60, gapY: 60, innerGapX: 20, innerGapY: 16, routePad: 6 },
+  architecture: { font: 16, containerFont: 18, cardWidth: 140, cardHeight: 64, decisionWidth: 120, decisionHeight: 80, gapX: 60, gapY: 60, innerGapX: 20, innerGapY: 20, routePad: 6 },
 };
 
 /** Border colour carries the meaning. Fills stay neutral: the editor repaints tinted fills as saturated blocks. */
@@ -697,6 +697,77 @@ function appearance(spec: PlannedNode, look: DiagramLook, colour: Colour, nested
   return { kind, fontSize: style.font, ...role, ...colours, ...size };
 }
 
+/**
+ * The owner's layout rules for the outermost grid of an architecture diagram, applied before anything is measured: bands run
+ * the whole width, a flow reads one way, and the columns between the bands start and end on the same lines.
+ */
+function squareUp(plan: DiagramPlan): void {
+  const top = plan.nodes.filter(n => n.parent === null);
+  const shapes = top.filter(n => !(n.kind === 'text' && n.textSize !== 'body'));
+  if (shapes.length === 0) return;
+  const left = Math.min(...shapes.map(n => n.column));
+  const width = Math.max(...shapes.map(n => n.column + n.columnSpan)) - left;
+  // A band starts at the left edge and runs at least half the way across.
+  const bands = new Set(shapes.filter(n => n.kind === 'container' && n.rowSpan === 1 && n.column === left && n.columnSpan > 1 && n.columnSpan * BOTH_SIDES >= width));
+  const banded = new Set([...bands].map(n => n.row));
+
+  // A panel at the side stops where the bands start, so they can pass under or over it.
+  for (const side of shapes.filter(n => !bands.has(n) && n.rowSpan > 1)) {
+    const free: number[][] = [];
+    for (let row = side.row; row < side.row + side.rowSpan; row++) {
+      if (banded.has(row)) continue;
+      const run = free.at(-1);
+      if (run && run.at(-1) === row - 1) run.push(row); else free.push([row]);
+    }
+    const longest = free.sort((a, b) => b.length - a.length)[0];
+    if (longest) { side.row = longest[0]!; side.rowSpan = longest.length; }
+  }
+
+  // In a flow that reads across, a step is not tucked under the step before it. Panels stacked between the same two
+  // neighbours are peers of one stage and stay stacked.
+  const root = (key: string): PlannedNode | undefined => {
+    let at = plan.nodes.find(n => n.key === key);
+    while (at && at.parent !== null) at = plan.nodes.find(n => n.key === at!.parent);
+    return at;
+  };
+  const links = plan.edges.flatMap(edge => {
+    const from = root(edge.from); const to = root(edge.to);
+    return from && to && from !== to ? [{ from, to }] : [];
+  });
+  const near = (node: PlannedNode): Set<PlannedNode> => new Set(links.flatMap(l => l.from === node ? [l.to] : l.to === node ? [l.from] : []));
+  const inline = (a: PlannedNode, b: PlannedNode): boolean => a.column < b.column + b.columnSpan && b.column < a.column + a.columnSpan;
+  if (links.filter(l => !inline(l.from, l.to)).length > links.filter(l => inline(l.from, l.to)).length) {
+    for (const { from, to } of links) {
+      if (bands.has(from) || bands.has(to) || from.kind !== 'container' || to.kind !== 'container') continue;
+      if (from.column !== to.column || from.columnSpan > 1 || to.columnSpan > 1) continue;
+      const shared = [...near(from)].filter(n => near(to).has(n)).length;
+      if (shared >= BOTH_SIDES) continue;
+      const column = from.column;
+      for (const n of top) {
+        if (n.column > column) n.column++;
+        else if (n.columnSpan > 1 && n.column + n.columnSpan > column) n.columnSpan++;
+      }
+      to.column = column + 1;
+    }
+  }
+
+  // Between two bands every column starts and ends on the same lines.
+  const clear = (node: PlannedNode, row: number): boolean => !banded.has(row) && !top.some(o => o !== node && inline(o, node) && o.row <= row && row < o.row + o.rowSpan);
+  const open = shapes.filter(n => !bands.has(n));
+  const rows = open.flatMap(n => Array.from({ length: n.rowSpan }, (_, i) => n.row + i));
+  const section = (row: number): [number, number] => {
+    let low = row; let high = row;
+    while (rows.includes(low - 1) && !banded.has(low - 1)) low--;
+    while (rows.includes(high + 1) && !banded.has(high + 1)) high++;
+    return [low, high];
+  };
+  for (const node of open.filter(n => n.kind === 'container').sort((a, b) => a.row - b.row)) {
+    const [low, high] = section(node.row);
+    while (node.row + node.rowSpan <= high && clear(node, node.row + node.rowSpan)) node.rowSpan++;
+    while (node.row > low && clear(node, node.row - 1)) { node.row--; node.rowSpan++; }
+  }
+}
+
 /** One axis of a sibling grid: the rows or columns in use, their sizes, and the space after each. */
 interface Tracks { index: number[]; size: number[]; gap: number[] }
 const offset = (t: Tracks, to: number): number => t.size.slice(0, to).reduce((sum, size, i) => sum + (size > 0 ? size + t.gap[i]! : 0), 0);
@@ -705,22 +776,14 @@ function extent(t: Tracks, from = 0, to = t.size.length - 1): number {
   for (let i = from; i <= to; i++) { if (t.size[i]! === 0) continue; total += pending + t.size[i]!; pending = t.gap[i]!; }
   return total;
 }
-/**
- * Shares a shortfall across the tracks a shape covers, so a band lines up with the columns under it. With `apart`, the
- * space goes between the tracks first, up to as much again as the gaps they had: stacked panels keep their own height.
- */
-function widen(t: Tracks, from: number, to: number, target: number, apart = false): void {
+/** Shares a shortfall across the tracks a shape covers, so a band lines up with the columns under it. Each grows alike and the gaps stay equal. */
+function widen(t: Tracks, from: number, to: number, target: number): void {
   const count = to - from + 1;
-  let short = target - t.size.slice(from, to + 1).reduce((a, b) => a + b, 0) - t.gap.slice(from, to).reduce((a, b) => a + b, 0);
+  const short = target - t.size.slice(from, to + 1).reduce((a, b) => a + b, 0) - t.gap.slice(from, to).reduce((a, b) => a + b, 0);
   if (short <= 0) return;
-  if (apart && count > 1) {
-    const room = Math.min(short, t.gap.slice(from, to).reduce((a, b) => a + b, 0));
-    const between = Math.floor(room / (count - 1));
-    for (let i = from; i < to; i++) t.gap[i]! += between + (i - from < room - between * (count - 1) ? 1 : 0);
-    short -= room;
-  }
-  const each = Math.floor(short / count);
-  for (let i = from; i <= to; i++) t.size[i]! += each + (i - from < short - each * count ? 1 : 0);
+  // Rounded up: a pixel given to one track and not another puts the middle of the stack off centre and kinks a straight connector.
+  const each = Math.ceil(short / count);
+  for (let i = from; i <= to; i++) t.size[i]! += each;
 }
 
 interface Inset { left: number; top: number; right: number; bottom: number }
@@ -747,6 +810,14 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
     }
     return 'grey';
   };
+  if (architecture) {
+    // In a row of panels a lone card is drawn as a panel too, so everything in the row is one height.
+    for (const spec of plan.nodes) {
+      if (spec.kind !== 'process' || spec.parent === null || spec.role !== null || spec.icon !== null || spec.stepType !== null || (spec.originalId !== null && !plan.redraw)) continue;
+      const siblings = plan.nodes.filter(n => n !== spec && n.parent === spec.parent);
+      if (siblings.length > 1 && siblings.every(n => n.kind === 'container') && siblings.some(n => n.row < spec.row + spec.rowSpan && spec.row < n.row + n.rowSpan)) spec.kind = 'container';
+    }
+  }
   for (const spec of plan.nodes) {
     const existing = spec.originalId === null ? undefined : original.nodes.find(n => n.id === spec.originalId);
     if (spec.originalId && !existing) throw new ValidationError('Ariadne referenced a shape outside the source diagram.');
@@ -785,6 +856,7 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
     ids.add(node.id);
   }
 
+  if (architecture) squareUp(plan);
   // A band (a panel running over several columns) takes any columns still free beside it, so bands line up however the plan counted them.
   if (architecture) for (const band of plan.nodes.filter(n => n.kind === 'container' && n.columnSpan > 1)) {
     const siblings = plan.nodes.filter(n => n.parent === band.parent);
@@ -820,6 +892,14 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
       : lane ? { left: SWIMLANE_HEADER + SWIMLANE_PAD, top: SWIMLANE_PAD, right: SWIMLANE_PAD, bottom: SWIMLANE_PAD }
         : { left: CONTAINER_PAD, top: CONTAINER_TOP, right: CONTAINER_PAD, bottom: CONTAINER_PAD };
     for (const spec of children) if (group(spec)) size(spec.key);
+    // Among cards only, one that spans columns keeps the common size, unless it is a bar across the whole group on its own row.
+    if (architecture && parent !== null && children.every(card)) {
+      const first = Math.min(...children.map(n => n.column)); const end = Math.max(...children.map(n => n.column + n.columnSpan));
+      for (const spec of children.filter(n => n.columnSpan > 1)) {
+        const bar = spec.column === first && spec.column + spec.columnSpan === end && !children.some(o => o !== spec && o.row < spec.row + spec.rowSpan && spec.row < o.row + o.rowSpan);
+        if (!bar) spec.columnSpan = 1;
+      }
+    }
     // Lanes share one time axis: a step sits under the step in the lane above that happens at the same point.
     const lanes = children.filter(n => n.kind === 'swimlane').map(n => frames.get(n.key)!.columns);
     if (lanes.length > 1) {
@@ -857,7 +937,7 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
       const sized = across ? children.filter(n => !loose(n)) : children.filter(n => !soft(n));
       for (const n of sized.filter(n => span(n) === 1)) { const i = index.indexOf(start(n)); t.size[i] = Math.max(t.size[i]!, measured(byKey.get(n.key)!)); }
       if (!spanning) return t;
-      for (const n of sized.filter(n => span(n) > 1).sort((a, b) => span(a) - span(b))) widen(t, index.indexOf(start(n)), index.indexOf(start(n) + span(n) - 1), measured(byKey.get(n.key)!), !across);
+      for (const n of sized.filter(n => span(n) > 1).sort((a, b) => span(a) - span(b))) widen(t, index.indexOf(start(n)), index.indexOf(start(n) + span(n) - 1), measured(byKey.get(n.key)!));
       return t;
     };
     const columns = tracks(n => n.column, n => n.columnSpan, n => n.width, gapX, true);
@@ -890,13 +970,18 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
       };
       if (!between(columns, n => n.column, n => n.columnSpan, room.width + STUB * BOTH_SIDES)) between(rows, n => n.row, n => n.rowSpan, room.height + STUB * BOTH_SIDES);
     }
+    // Spacing is equal: the widest gap anything needs is every gap in the group, across and down alike in an architecture diagram.
+    const across = Math.max(0, ...columns.gap); const down = Math.max(0, ...rows.gap);
+    columns.gap = columns.gap.map(() => architecture ? Math.max(across, down) : across);
+    rows.gap = rows.gap.map(() => architecture ? Math.max(across, down) : down);
     // Lanes sit flush against each other, as he draws them.
     rows.index.slice(0, -1).forEach((row, i) => {
       const touching = children.filter(n => n.row + n.rowSpan - 1 === row || n.row === rows.index[i + 1]);
       if (touching.every(n => n.kind === 'swimlane')) rows.gap[i] = 0;
     });
-    // Cards in a panel are one size, as he draws them.
-    if (architecture && parent !== null && children.length > 0 && children.every(card)) {
+    // Cards in a panel are one size, as he draws them; so are panels stacked in a grid inside another.
+    const grid = children.every(group) && rows.index.length > 1 && columns.index.length > 1;
+    if (architecture && parent !== null && children.length > 0 && (children.every(card) || grid)) {
       const width = Math.max(...columns.size); const height = Math.max(...rows.size);
       columns.size = columns.size.map(v => v > 0 ? width : 0); rows.size = rows.size.map(v => v > 0 ? height : 0);
     }
@@ -917,12 +1002,23 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
       return grown;
     };
     const children = plan.nodes.filter(n => n.parent === parent);
-    // His cards are never stretched: in a panel wider or taller than they need, they stay a tight group, centred across it and read from the top.
+    // His cards are never stretched. In an outer panel they are spread evenly both ways; in a panel inside another they
+    // stay a tight group, centred across it and read from the top.
     const tight = architecture && parent !== null && children.length > 0 && children.every(card);
-    const columns = tight ? frame.columns : fill(frame.columns, width);
-    if (tight) x += Math.max(0, Math.floor((width - extent(columns)) * HALF));
+    const spread = tight && specs.get(parent)!.parent === null;
+    const even = (t: Tracks, space: number): { tracks: Tracks; before: number } => {
+      const used = t.size.flatMap((v, i) => v > 0 ? [i] : []);
+      const share = Math.max(0, Math.floor((space - extent(t)) / (used.length + 1)));
+      return { tracks: { index: t.index, size: t.size, gap: t.gap.map(gap => gap + share) }, before: share };
+    };
+    const across = spread ? even(frame.columns, width) : undefined;
+    const down = spread ? even(frame.rows, height) : undefined;
+    const columns = across?.tracks ?? (tight ? frame.columns : fill(frame.columns, width));
+    if (across) x += across.before;
+    else if (tight) x += Math.max(0, Math.floor((width - extent(columns)) * HALF));
+    if (down) y += down.before;
     // Elsewhere things spread down a panel only when it runs beside a stack of siblings. Paragraphs always read from the top.
-    const rows = !tight && parent !== null && specs.get(parent)!.rowSpan > 1 && !children.every(n => n.kind === 'text') ? fill(frame.rows, height) : frame.rows;
+    const rows = down?.tracks ?? (!tight && parent !== null && specs.get(parent)!.rowSpan > 1 && !children.every(n => n.kind === 'text') ? fill(frame.rows, height) : frame.rows);
     const nested = children.some(group);
     for (const spec of children) {
       const node = byKey.get(spec.key)!;
@@ -947,6 +1043,17 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
       }
     }
   };
+  // A pillar (a panel of cards running down beside others) is a single column, as he draws them.
+  if (architecture) for (const pillar of plan.nodes.filter(n => n.parent === null && n.kind === 'container' && n.rowSpan > 1)) {
+    const inside = plan.nodes.filter(n => n.parent === pillar.key);
+    if (inside.every(card)) inside.sort((a, b) => a.row - b.row || a.column - b.column).forEach((spec, row) => Object.assign(spec, { row, column: 0, rowSpan: 1, columnSpan: 1 }));
+  }
+  // Sizes are consistent: the cards she draws are one size across the whole diagram, not only within a panel.
+  if (architecture) {
+    const cards = plan.nodes.filter(n => card(n) && !kept.has(n.key)).map(n => byKey.get(n.key)!);
+    const width = Math.max(0, ...cards.map(n => n.width)); const height = Math.max(0, ...cards.map(n => n.height));
+    for (const node of cards) Object.assign(node, { width, height });
+  }
   size(null);
   const content = needs(null);
   place(null, style.gapX, style.gapY, extent(frames.get(null)!.columns), content.height);
@@ -1032,6 +1139,15 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
         const moved = bentRoute(s, sourcePort, t, targetPort, [stop]);
         return moved.length <= own.length && !blocked(moved, obstacles) && offBorders(moved, boxes, 0).length === 0;
       }).slice(0, 1);
+    }
+    // A connector that turns between two facing sides turns half way, so its run is evenly spaced between them.
+    const out = OUTWARD[sourcePort]; const into = OUTWARD[targetPort];
+    if (architecture && !loop && waypoints.length === 0 && out.x + into.x === 0 && out.y + into.y === 0
+      && (t.x - s.x) * out.x + (t.y - s.y) * out.y > 0 && Math.abs((t.x - s.x) * out.y - (t.y - s.y) * out.x) > 1) {
+      const half: DiagramPoint = { x: (s.x + t.x) * HALF, y: (s.y + t.y) * HALF };
+      const stops = out.y === 0 ? [{ x: half.x, y: s.y }, { x: half.x, y: t.y }] : [{ x: s.x, y: half.y }, { x: t.x, y: half.y }];
+      const middle = bentRoute(s, sourcePort, t, targetPort, stops);
+      if (!blocked(middle, obstacles) && offBorders(middle, boxes, 0).length === 0) waypoints = stops;
     }
     const route = waypoints.length > 0 ? bentRoute(s, sourcePort, t, targetPort, waypoints) : own;
     const found = { waypoints, route, runs: runs(route) };
