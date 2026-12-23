@@ -2,6 +2,18 @@
 
 ---
 
+## Ariadne draws diagrams in the owner's style
+
+Ariadne takes its style only from diagrams tagged **Exemplar** (plus any
+references named in the request), and passes those exemplars to the model as
+plans in the same vocabulary it must answer in. Replica requests follow the
+supplied picture. The layout engine lays out uniform cards and scored
+connector routes, and the design guidance lives in the editable
+`diagram-design-direction` setting. Migration 274 creates the tag, applies it
+to the three exemplar diagrams and seeds the new guidance.
+
+---
+
 ## Desktop chat in the floating window, with a clean chat
 
 On desktop, Athena chat is the floating chat inside the workspace. Chat links
