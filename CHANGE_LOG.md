@@ -12,6 +12,11 @@ connector routes, and the design guidance lives in the editable
 `diagram-design-direction` setting. Migration 274 creates the tag, applies it
 to the three exemplar diagrams and seeds the new guidance.
 
+A redraw restyles the shapes it carries over. Cards keep the exemplar size
+(140×64) instead of stretching to fill panels, panels side by side connect at
+their facing sides, and migration 275 adds rules to the guidance: one card per
+listed item, bands in one or two rows, and one label per fan-out.
+
 ---
 
 ## Desktop chat in the floating window, with a clean chat

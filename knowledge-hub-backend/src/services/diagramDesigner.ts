@@ -757,7 +757,9 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
       role: spec.role ?? ROLE_NAMES.find(role => ROLE_HEADERS[role] === existing.header) ?? null,
     } : spec;
     const fresh = appearance(styled, plan.look, colourOf(spec), spec.parent !== null);
-    const description = spec.description.trim() !== '' ? spec.description : existing?.description;
+    // A card a redraw opens into a panel now shows its old list as cards, so the list does not stay behind as its description.
+    const opened = plan.redraw && fresh.kind === 'container' && existing?.kind !== 'container';
+    const description = spec.description.trim() !== '' || opened ? spec.description : existing?.description;
     let node: DiagramNode;
     if (existing !== undefined && existing.kind === fresh.kind && (!plan.redraw || existing.kind === 'image')) {
       // A shape the user already drew keeps its own look and size; only what the plan explicitly sets on it changes.
@@ -914,12 +916,14 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
       if (spare > 0 && used.length > 0) used.forEach((i, at) => { grown.size[i]! += Math.floor(spare / used.length) + (at < spare % used.length ? 1 : 0); });
       return grown;
     };
-    // Cards widen to fill their panel. They spread down it only when the panel runs beside a stack of siblings; otherwise rows keep their pitch from the top.
-    const columns = fill(frame.columns, width);
     const children = plan.nodes.filter(n => n.parent === parent);
-    // Paragraphs always read from the top, however tall their panel is.
-    const rows = parent !== null && specs.get(parent)!.rowSpan > 1 && !children.every(n => n.kind === 'text') ? fill(frame.rows, height) : frame.rows;
-    const uniformCards = architecture && parent !== null && children.length > 0 && children.every(card);
+    // His cards are never stretched: in a panel wider or taller than they need, they stay a tight group, centred across it and read from the top.
+    const tight = architecture && parent !== null && children.length > 0 && children.every(card);
+    const columns = tight ? frame.columns : fill(frame.columns, width);
+    if (tight) x += Math.max(0, Math.floor((width - extent(columns)) * HALF));
+    // Elsewhere things spread down a panel only when it runs beside a stack of siblings. Paragraphs always read from the top.
+    const rows = !tight && parent !== null && specs.get(parent)!.rowSpan > 1 && !children.every(n => n.kind === 'text') ? fill(frame.rows, height) : frame.rows;
+    const nested = children.some(group);
     for (const spec of children) {
       const node = byKey.get(spec.key)!;
       const col = columns.index.indexOf(spec.column); const row = rows.index.indexOf(spec.row);
@@ -927,11 +931,12 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
         x: x + offset(columns, col), y: y + frame.lead + offset(rows, row),
         width: extent(columns, col, columns.index.indexOf(spec.column + spec.columnSpan - 1)), height: extent(rows, row, rows.index.indexOf(spec.row + spec.rowSpan - 1)),
       };
-      // Panels and lanes take their whole cell so edges line up; cards fill their panel's columns; steps keep their size on a shared centreline.
+      // Panels and lanes take their whole cell so edges line up; steps keep their size on a shared centreline.
+      // In a tight group the cell is the one card size; elsewhere a card is a bar only across columns or between the panels stacked with it.
       const fills = !kept.has(spec.key) && (node.kind === 'swimlane' || (architecture && node.kind === 'container'));
       const fitted = !kept.has(spec.key) && architecture && parent !== null && card(spec);
-      if (fills || fitted) node.width = Math.max(node.width, area.width);
-      if (fills || (fitted && (spec.rowSpan > 1 || uniformCards))) node.height = Math.max(node.height, area.height);
+      if (fills || (fitted && (tight || spec.columnSpan > 1 || nested))) node.width = Math.max(node.width, area.width);
+      if (fills || (fitted && (tight || spec.rowSpan > 1))) node.height = Math.max(node.height, area.height);
       const centred = !group(spec) && node.kind !== 'text';
       node.x = Math.round(area.x + (centred ? (area.width - node.width) * HALF : 0));
       node.y = Math.round(area.y + (centred || frame.soft.has(spec.key) ? (area.height - node.height) * HALF : 0));
@@ -980,8 +985,12 @@ export function buildDesignedDiagram(plan: DiagramPlan, original = emptyDiagram(
     const diagonal = !loop && overlapX <= 0 && overlapY <= 0;
     const horizontal = Math.abs(target.x - source.x) >= Math.abs(target.y - source.y);
     const forward = horizontal ? target.x >= source.x : target.y >= source.y;
+    // Panels beside each other join at their facing sides and stacked ones top to bottom, however tall or wide either is.
+    const beside = overlapY > 0 && overlapX <= 0;
+    const stacked = overlapX > 0 && overlapY <= 0;
     const architecturePorts: Pair = spec.role === 'feedback' ? ['top', 'top']
-      : horizontal ? (forward ? ['right', 'left'] : ['left', 'right']) : (forward ? ['bottom', 'top'] : ['top', 'bottom']);
+      : beside ? across : stacked ? down
+        : horizontal ? (forward ? ['right', 'left'] : ['left', 'right']) : (forward ? ['bottom', 'top'] : ['top', 'bottom']);
     const options: Pair[] = loop ? [['right', 'top']] : architecture ? [architecturePorts]
       : diagonal ? (spec.twoWay || Math.abs(dx) >= Math.abs(dy) ? [bySide, byEnd, across, down] : [byEnd, bySide, down, across])
         : overlapX <= 0 ? [across, ['bottom', 'bottom'], ['top', 'top']]
