@@ -1,4 +1,4 @@
-﻿# constitution.md
+# constitution.md
 
 > This file is the authoritative guide for GitHub Copilot and all AI agents working in this
 > repository. Read it in full before touching any file. It has two sections:
@@ -188,7 +188,7 @@ Exception: palette constants `#ffb784` (amber), `#fa4d56` (red), `#00a37f` (teal
 - `/think` → `NotesPage`
 - `/library` → `DocumentsPage`
 - `/graph` → `GraphPage`
-- `/chat` → `AIChatPage` standalone (no nav/sidebar — desktop PWA)
+- `/chat` → `AIChatPage` standalone on phones (640px or narrower) and for share-target launches; on desktop it opens the floating chat and returns to the previous page
 - Old routes redirect: `timeline→discover`, `tasks/calendar→plan`, `notes→think`, etc.
 
 **AppShell.tsx:** Returns a `<>` fragment. Do NOT add providers inside AppShell — add them in `App.tsx` wrapping the whole tree. The nav (`NAV_ITEMS`) is defined in AppShell.
@@ -213,7 +213,9 @@ Exception: palette constants `#ffb784` (amber), `#fa4d56` (red), `#00a37f` (teal
 
 **AI chat (Athena):**
 - Floating widget: `components/FloatingAIChat.tsx` → renders `<AIChatPage compact />`
-- Standalone PWA: `/chat` route → `<AIChatPage standalone />`
+- Standalone PWA (phones only): `/chat` route → `<AIChatPage standalone />`
+- Desktop chat links (`/chat?…`) open the floating chat via `chat/chatLinks.ts` (`useOpenChatLink`, `useOpenAppPath`, `requestChatLink`) and `ChatLinkReceiver`; History and Outputs open inside the panel
+- Clean chat: the × on the float's context badge starts a chat without page context (session key `kh-athena-session-id-widget-clean`, flag `kh-athena-float-clean`); the badge returns to the page conversation
 - Widget and standalone use **separate** `localStorage` session keys (`kh-athena-session-id-widget` vs `-standalone`) so conversations don't bleed between surfaces
 - Mobile breakpoint: 640px — at this width standalone sidebar becomes off-canvas drawer, float panel goes full-screen
 

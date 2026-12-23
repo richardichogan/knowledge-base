@@ -1,6 +1,6 @@
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { useOpenAppPath } from '../chat/chatLinks';
 import { api } from '../services/api';
 import { requireApiData } from '../services/apiError';
 import { ENTITY_LINK_LABELS, type EntityLinkTarget } from './entityLinks';
@@ -77,7 +77,7 @@ function ProjectLinkPreview({ projectId }: { projectId: string }): React.ReactEl
 export function LinkPreviewContent({ target, onBack, onClose }: {
   target: EntityLinkTarget; onBack?: (() => void) | undefined; onClose: () => void;
 }): React.ReactElement {
-  const navigate = useNavigate();
+  const navigate = useOpenAppPath();
   const { data, isPending, error, refetch } = useQuery({
     queryKey: ['link-preview', target.type, target.id],
     enabled: target.type !== 'project',

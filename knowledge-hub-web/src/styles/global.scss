@@ -8335,13 +8335,59 @@ a.notes-attachment-title {
 
 .ai-float-panel__context-badge {
   flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.125rem;
   font-size: var(--kh-text-meta);
   color: var(--kh-accent);
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
   margin-left: 0.25rem;
+
+  &--clean {
+    flex: 0 1 auto;
+    max-width: 100%;
+    padding: 0.125rem 0.5rem;
+    border: 1px solid var(--kh-accent-border);
+    border-radius: 999px;
+    background: var(--kh-accent-bg);
+    font-family: inherit;
+    text-overflow: ellipsis;
+    display: block;
+  }
+}
+
+button.ai-float-panel__context-badge--clean {
+  cursor: pointer;
+
+  &:hover { color: var(--cds-text-primary); border-color: var(--kh-accent); }
+  &:focus-visible { outline: 2px solid var(--cds-focus); outline-offset: 2px; }
+}
+
+.ai-float-panel__context-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   opacity: 0.85;
+}
+
+.ai-float-panel__context-clear {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  padding: 0;
+  border: none;
+  border-radius: var(--kh-radius-md);
+  background: transparent;
+  color: var(--cds-icon-secondary);
+  cursor: pointer;
+
+  &:hover { background: var(--cds-layer-hover-01); color: var(--cds-icon-primary); }
+  &:focus-visible { outline: 2px solid var(--cds-focus); outline-offset: 1px; }
 }
 
 .ai-float-panel__title {
@@ -8349,7 +8395,16 @@ a.notes-attachment-title {
   font-size: 0.875rem;
 }
 
-.ai-float-panel__close {
+.ai-float-panel__actions {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.125rem;
+  margin-left: auto;
+}
+
+.ai-float-panel__close,
+.ai-float-panel__icon-btn {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -8370,6 +8425,11 @@ a.notes-attachment-title {
     outline: 2px solid var(--cds-focus);
     outline-offset: 2px;
   }
+}
+
+.ai-float-panel__icon-btn[aria-pressed='true'] {
+  color: var(--kh-accent);
+  background: var(--kh-accent-bg);
 }
 
 .ai-float-panel__body {
@@ -8399,6 +8459,74 @@ a.notes-attachment-title {
   flex-direction: column;
   flex: 1;
   min-height: 0;
+
+  &[hidden] { display: none; }
+}
+
+// Floating chat: history and outputs replace the chat inside the 400px panel
+// (the chat stays mounted underneath, hidden, so a running reply carries on).
+.kh-chat-sidebar--drawer {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  height: auto;
+  padding: 0;
+  border-right: none;
+  background: transparent;
+
+  .kh-chat-sidebar__header {
+    justify-content: flex-start;
+    gap: 0.5rem;
+    padding: 0 0 0.75rem;
+  }
+}
+
+@media (max-width: 640px) {
+  .kh-chat-sidebar--drawer {
+    position: static;
+    width: 100%;
+    transform: none;
+    transition: none;
+    box-shadow: none;
+  }
+}
+
+.kh-chat-sidebar__drawer-title {
+  font-size: var(--kh-panel-title);
+  font-weight: 600;
+  color: var(--cds-text-primary);
+}
+
+.ai-float-outputs {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ai-float-outputs__bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-bottom: 1px solid var(--cds-border-subtle-01);
+
+  .notes-meta-tabs {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border-bottom: none;
+    flex-wrap: nowrap;
+  }
+
+  .notes-meta-tab { padding-inline: 0.5rem; }
+}
+
+.ai-float-outputs__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-top: 0.75rem;
 }
 
 // The floating widget's header already has its own close button + title, so

@@ -16,7 +16,6 @@ const ATHENA_URL = process.env.ATHENA_URL ?? 'https://athena.themicrosoftcloudbl
 const ATHENA_ORIGIN = new URL(ATHENA_URL).origin;
 
 let mainWindow: BrowserWindow | null = null;
-let chatWindow: BrowserWindow | null = null;
 let readyToOpen = false;
 const pendingLaunches = new Set<LaunchMode>([launchMode(process.argv)]);
 let registry: FolderRegistry;
@@ -52,8 +51,7 @@ async function start(): Promise<void> {
     {
       label: 'Athena',
       submenu: [
-        { id: 'open-chat', label: 'Open Athena Chat', accelerator: 'CmdOrCtrl+Shift+C', click: () => { openExperience('chat'); } },
-        { id: 'open-workspace', label: 'Open full app', accelerator: 'CmdOrCtrl+Shift+H', click: () => { openExperience('workspace'); } },
+        { id: 'open-workspace', label: 'Open Athena', accelerator: 'CmdOrCtrl+Shift+H', click: () => { openExperience('workspace'); } },
         { label: 'Presentation and Stream Deck', click: openPresentation },
         { type: 'separator' },
         { role: 'close' },
@@ -80,7 +78,7 @@ async function start(): Promise<void> {
         defaultId: 0,
         cancelId: 1,
       };
-      const owner = BrowserWindow.getFocusedWindow() ?? mainWindow ?? chatWindow;
+      const owner = BrowserWindow.getFocusedWindow() ?? mainWindow;
       void (owner && !owner.isDestroyed() ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options)).then(({ response }) => {
         if (response === 0) setImmediate(() => { autoUpdater.quitAndInstall(true, true); });
       });
@@ -106,23 +104,20 @@ function bringToFront(win: BrowserWindow): void {
   win.setAlwaysOnTop(false);
 }
 
+/** Opens or focuses the Athena window. Chat opens as the floating chat inside it, keeping the current page. */
 function openExperience(mode: LaunchMode, path?: string): BrowserWindow {
-  const existing = mode === 'chat' ? chatWindow : mainWindow;
-  if (existing !== null && !existing.isDestroyed()) {
-    bringToFront(existing);
+  const chatPath = mode === 'chat' ? path ?? '/chat' : undefined;
+  if (mainWindow !== null && !mainWindow.isDestroyed()) {
+    bringToFront(mainWindow);
     // Navigates inside the open window (no reload), so its state and unsent drafts are kept.
-    if (path !== undefined) existing.webContents.send(mode === 'chat' ? 'athena:open-chat' : 'athena:open-path', path);
-    return existing;
+    if (chatPath !== undefined) mainWindow.webContents.send('athena:open-chat', chatPath);
+    else if (path !== undefined) mainWindow.webContents.send('athena:open-path', path);
+    return mainWindow;
   }
-  const win = createWindow(mode === 'chat' ? new URL(path ?? '/chat', ATHENA_ORIGIN).href
-    : path === undefined ? ATHENA_URL : new URL(path, ATHENA_ORIGIN).href);
-  if (mode === 'chat') {
-    chatWindow = win;
-    win.on('closed', () => { chatWindow = null; });
-  } else {
-    mainWindow = win;
-    win.on('closed', () => { mainWindow = null; });
-  }
+  const target = chatPath ?? path;
+  const win = createWindow(target === undefined ? ATHENA_URL : new URL(target, ATHENA_ORIGIN).href);
+  mainWindow = win;
+  win.on('closed', () => { mainWindow = null; });
   return win;
 }
 
@@ -186,6 +181,12 @@ function guardContents(contents: WebContents): void {
     if (kind === 'external') void shell.openExternal(url);
   });
   contents.on('will-attach-webview', (event) => { event.preventDefault(); });
+  contents.on('before-input-event', (event, input) => {
+    if (input.type === 'keyDown' && (input.control || input.meta) && input.shift && !input.alt && input.key.toLowerCase() === 'c') {
+      event.preventDefault();
+      openExperience('chat');
+    }
+  });
 }
 
 function handle<A extends unknown[], R>(channel: string, fn: (...args: A) => Promise<R>): void {

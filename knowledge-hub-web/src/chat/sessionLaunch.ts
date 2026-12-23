@@ -5,14 +5,20 @@ const SESSION_STORAGE_KEY_WIDGET = 'kh-athena-session-id-widget';
 const SESSION_STORAGE_KEY_PAGE = 'kh-athena-session-id-page';
 
 export function chatStorageKey(options: {
-  fixed: boolean; standalone: boolean; reflectionDate: string | null; linked: boolean; compact: boolean; persona: string;
+  fixed: boolean; standalone: boolean; reflectionDate: string | null; linked: boolean; compact: boolean; persona: string; clean?: boolean;
 }): string {
   if (options.fixed) return '';
-  if (options.standalone) return options.reflectionDate === null ? SESSION_STORAGE_KEY_STANDALONE
-    : `${SESSION_STORAGE_KEY_STANDALONE}-reflection-${options.reflectionDate}`;
+  // An evening reflection keeps one chat per date, whether it is open in the phone app or the floating chat.
+  if (options.reflectionDate !== null) return `${SESSION_STORAGE_KEY_STANDALONE}-reflection-${options.reflectionDate}`;
+  if (options.standalone) return SESSION_STORAGE_KEY_STANDALONE;
   if (options.linked) return '';
+  // A clean floating chat keeps its own conversation so the page conversation is still there to go back to.
+  if (options.clean === true) return FLOATING_CLEAN_CHAT_STORAGE_KEY;
   return options.compact ? SESSION_STORAGE_KEY_WIDGET : `${SESSION_STORAGE_KEY_PAGE}-${options.persona}`;
 }
+
+/** The floating chat's clean conversation (no page content). */
+export const FLOATING_CLEAN_CHAT_STORAGE_KEY = `${SESSION_STORAGE_KEY_WIDGET}-clean`;
 
 /** The transcript only keeps a marker for these pages, not their current saved state. */
 export function turnPageContext(page: AthenaPageContext | undefined, options: {

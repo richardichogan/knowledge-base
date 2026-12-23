@@ -19,6 +19,7 @@ import { api } from '../services/api';
 import { describeApiError, requireApiData } from '../services/apiError';
 import { PRIMARY_DESTINATIONS, TOOL_GROUPS, type NavigationDestination } from '../navigation/destinations';
 import { settingsLinkState, settingsView } from '../navigation/settings';
+import { parseChatLaunch, useOpenChatLink } from '../chat/chatLinks';
 import {
   PALETTE_KIND_LABELS, chatHref, isExternalHref, pushRecent, readRecent, type PaletteTarget,
 } from './commandPaletteItems';
@@ -78,6 +79,7 @@ const OpenCommandPalette: React.FC<Props> = ({ open, onClose, onNavigationAction
   const dialogRef = useRef<HTMLDialogElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
+  const openChatLink = useOpenChatLink();
   const location = useLocation();
 
   // Focus input when opened
@@ -142,10 +144,11 @@ const OpenCommandPalette: React.FC<Props> = ({ open, onClose, onNavigationAction
   const go = useCallback(
     (path: string) => {
       const [pathname, search] = path.split('?');
-      navigate(path, { state: pathname && settingsView(pathname, search) ? settingsLinkState(location) : undefined });
+      if (parseChatLaunch(path, window.location.origin) !== null) openChatLink(path);
+      else navigate(path, { state: pathname && settingsView(pathname, search) ? settingsLinkState(location) : undefined });
       onClose();
     },
-    [navigate, onClose, location],
+    [navigate, onClose, location, openChatLink],
   );
 
   const openTarget = useCallback((target: PaletteTarget) => {

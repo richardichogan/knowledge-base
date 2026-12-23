@@ -19,8 +19,9 @@ export function notifyPromptCompleted(turnId: string, startedAt: number, session
     notifiedTurns.add(turnId);
     notification.onclick = () => {
       window.focus();
-      window.location.assign(noteId === undefined ? `/chat?session=${encodeURIComponent(sessionId)}`
-        : `/think?view=notes&noteId=${encodeURIComponent(noteId)}`);
+      if (noteId !== undefined) window.location.assign(`/think?view=notes&noteId=${encodeURIComponent(noteId)}`);
+      else if (window.location.pathname === '/chat') window.location.assign(chatHref({ session: sessionId }));
+      else requestChatLink(chatHref({ session: sessionId }));
       notification.close();
     };
     notification.onerror = event => { console.warn('Athena completion notification could not be displayed.', event); };
@@ -46,3 +47,4 @@ export function notifyAthenaJobFinished(tag: string, startedAt: number, title: s
   }
 }
 import { specialistLink } from '../navigation/specialistLink';
+import { chatHref, requestChatLink } from './chatLinkRequests';

@@ -4,7 +4,7 @@
  * Actions: "Open in hub" and "Start here" (re-centre graph on seed).
  */
 import React, { useEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useOpenAppPath } from '../../chat/chatLinks';
 import { Button, Tag } from '@carbon/react';
 import type { GraphNode, GraphEdge } from '../../services/api';
 import { graphNodeHref } from './atlasModel';
@@ -31,7 +31,7 @@ function summariseEdges(nodeId: string, edges: GraphEdge[]): Record<string, numb
  * Single-node detail panel. Slides in from the right when a node is clicked.
  */
 export const GraphNodeDetail: React.FC<GraphNodeDetailProps> = ({ node, edges, onStartHere, onClose }) => {
-  const navigate = useNavigate();
+  const navigate = useOpenAppPath();
   const panelRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const previousFocus = document.activeElement;
@@ -79,7 +79,7 @@ export const GraphNodeDetail: React.FC<GraphNodeDetailProps> = ({ node, edges, o
           onClick={() => {
             const href = graphNodeHref(node);
             if (/^https?:\/\//i.test(href)) window.location.assign(href);
-            else void navigate(href);
+            else navigate(href);
           }}
         >
           Open record

@@ -5,7 +5,7 @@
  */
 import React, { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { useOpenAppPath } from '../../chat/chatLinks';
 import { Diagram, OverflowMenuHorizontal, CheckmarkOutline, Draggable } from '@carbon/icons-react';
 import { useGlobalContextMenu } from '../../context/GlobalContextMenu';
 import { api, type Spark, type SparkCluster } from '../../services/api';
@@ -25,7 +25,7 @@ export const SparkItem: React.FC<{
   drag?: { disabled: boolean; active: boolean; onStart: (event: React.DragEvent) => void; onEnd: () => void };
 }> = ({ spark, themes, drag }) => {
   const queryClient = useQueryClient();
-  const navigate = useNavigate();
+  const navigate = useOpenAppPath();
   const { openMenu } = useGlobalContextMenu();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(spark.body);
@@ -109,7 +109,7 @@ export const SparkItem: React.FC<{
       <div className="spark-item__meta">
         <span className="spark-item__date">{formatSparkDate(spark.createdAt)}</span>
         {sourceLabel && (source !== null
-          ? <button type="button" className="spark-item__link" onClick={() => { openHref(source, (to) => { void navigate(to); }); }}>From: {sourceLabel}</button>
+          ? <button type="button" className="spark-item__link" onClick={() => { openHref(source, (to) => { navigate(to); }); }}>From: {sourceLabel}</button>
           : <span className="spark-item__date">From: {sourceLabel}</span>)}
         {spark.usedAt && spark.usedType && (
           <span className="spark-item__used" title={`Used in ${OUTPUT_LABELS[spark.usedType]}: ${spark.usedTitle ?? ''}`}>

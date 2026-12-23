@@ -6,7 +6,7 @@
  */
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { useOpenAppPath } from '../../chat/chatLinks';
 import { ArrowRight, ChevronDown, OverflowMenuHorizontal } from '@carbon/icons-react';
 import { api, type SparkCluster, type SparkThemeStatus } from '../../services/api';
 import { alertDialog, confirmDialog } from '../../services/appDialogs';
@@ -35,7 +35,7 @@ export const SparkThemeCard: React.FC<{
   onDropSpark?: (event: React.DragEvent) => void;
 }> = ({ theme, themes, isNew, onDevelop, canDrop = false, onDropSpark }) => {
   const queryClient = useQueryClient();
-  const navigate = useNavigate();
+  const navigate = useOpenAppPath();
   const [expanded, setExpanded] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(theme.theme);
@@ -62,7 +62,7 @@ export const SparkThemeCard: React.FC<{
     onMutate: () => { setError(null); },
     onSuccess: (url) => {
       setRenaming(false); setMerging(false); refresh();
-      if (url) openHref(url, (to) => { void navigate(to); });
+      if (url) openHref(url, (to) => { navigate(to); });
     },
     onError: (e) => { setError(describeApiError(e)); },
   });
@@ -104,7 +104,7 @@ export const SparkThemeCard: React.FC<{
         <div className="spark-theme__output">
           <span>Became {OUTPUT_LABELS[theme.outputType].toLowerCase()}:</span>
           {outputHref !== null
-            ? <button type="button" className="spark-theme__output-link" onClick={() => { openHref(outputHref, (to) => { void navigate(to); }); }}>
+            ? <button type="button" className="spark-theme__output-link" onClick={() => { openHref(outputHref, (to) => { navigate(to); }); }}>
                 {theme.outputTitle ?? 'Open'} <ArrowRight size={12} />
               </button>
             : <strong>{theme.outputTitle}</strong>}

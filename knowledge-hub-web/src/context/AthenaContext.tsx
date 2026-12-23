@@ -107,15 +107,30 @@ interface AthenaContextValue {
   hasEmbeddedAthena: boolean;
   launchAthena: () => void;
   registerAthenaLauncher: (launcher: () => void) => () => void;
-  /** The floating chat window is open (pages without an embedded Athena panel). */
+  /** The floating chat window is open (pages without an embedded Athena panel). Closing it ends any `floatOverride`. */
   floatOpen: boolean;
   setFloatOpen: (open: boolean) => void;
   /** "What's new" items shown at the top of Athena after opening her from a badged launcher. */
   news: AthenaNewsItem[] | null;
   showNews: (items: AthenaNewsItem[] | null) => void;
+  /** The latest chat link to open in the floating chat (desktop widths; phones use /chat). */
+  chatLaunch: ChatLaunch | null;
+  openChat: (launch: Omit<ChatLaunch, 'sequence'>) => void;
+  /** A chat link opened the floating chat, so it shows over Think and Library too until closed. */
+  floatOverride: boolean;
 }
 
 export interface AthenaNewsItem { id: string; label: string; detail?: string; to: string; tone: 'proposal' | 'paused' | 'reply' }
+
+/** What a /chat link asks for: a chat, an output or message in it, a skill, or an evening reflection. */
+export interface ChatLaunch {
+  session?: string;
+  output?: string;
+  message?: string;
+  skill?: string;
+  reflectionDate?: string;
+  sequence: number;
+}
 
 const AthenaContext = createContext<AthenaContextValue>({
   backgroundWork: null,
@@ -136,6 +151,9 @@ const AthenaContext = createContext<AthenaContextValue>({
   setFloatOpen: () => undefined,
   news: null,
   showNews: () => undefined,
+  chatLaunch: null,
+  openChat: () => undefined,
+  floatOverride: false,
 });
 
 export const AthenaContextProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -151,7 +169,19 @@ export const AthenaContextProvider: React.FC<{ children: React.ReactNode }> = ({
   const [launchSequence, setLaunchSequence] = useState(0);
   const [hasEmbeddedAthena, setHasEmbeddedAthena] = useState(false);
   const embeddedLauncher = useRef<(() => void) | null>(null);
-  const [floatOpen, setFloatOpen] = useState(false);
+  const [floatOpen, setFloatOpenState] = useState(false);
+  const [floatOverride, setFloatOverride] = useState(false);
+  const setFloatOpen = useCallback((open: boolean): void => {
+    setFloatOpenState(open);
+    if (!open) setFloatOverride(false);
+  }, []);
+  const [chatLaunch, setChatLaunch] = useState<ChatLaunch | null>(null);
+  const chatLaunchSequence = useRef(0);
+  const openChat = useCallback((launch: Omit<ChatLaunch, 'sequence'>): void => {
+    setChatLaunch({ ...launch, sequence: ++chatLaunchSequence.current });
+    setFloatOverride(true);
+    setFloatOpenState(true);
+  }, []);
   const [news, showNews] = useState<AthenaNewsItem[] | null>(null);
   const registerAthenaLauncher = useCallback((launcher: () => void): (() => void) => {
     embeddedLauncher.current = launcher;
@@ -176,7 +206,7 @@ export const AthenaContextProvider: React.FC<{ children: React.ReactNode }> = ({
     <AthenaContext.Provider value={{ backgroundWork, setBackgroundWork, pageContext: effectivePageContext,
       setAthenaContext: setPageContext, setOverlayAthenaContext, setThinkNavigation, setNoteFiling, request, openAthena, clearAthenaRequest,
       launchSequence, hasEmbeddedAthena, launchAthena, registerAthenaLauncher,
-      floatOpen, setFloatOpen, news, showNews }}>
+      floatOpen, setFloatOpen, news, showNews, chatLaunch, openChat, floatOverride }}>
       {children}
     </AthenaContext.Provider>
   );

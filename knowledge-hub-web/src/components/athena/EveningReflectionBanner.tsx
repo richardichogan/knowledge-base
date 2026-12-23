@@ -1,5 +1,5 @@
 import React from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useOpenChatLink } from '../../chat/chatLinks';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../services/api';
 import { isReflectionTime } from '../../services/DesktopAnnouncements';
@@ -8,7 +8,7 @@ const REFRESH_MS = 5 * 60_000;
 
 /** Manual entry point to the evening reflection, shown from reflection time until today's reflection is saved; also offers the previous working day when it was missed. */
 export const EveningReflectionBanner: React.FC = () => {
-  const navigate = useNavigate();
+  const openChatLink = useOpenChatLink();
   const { data } = useQuery({
     queryKey: ['evening-reflection-status'],
     queryFn: async () => {
@@ -25,7 +25,7 @@ export const EveningReflectionBanner: React.FC = () => {
   if (!todayDue && missed === null) return null;
   const missedDay = missed === null ? ''
     : new Date(`${missed}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'UTC' });
-  const start = (date: string): void => { void navigate(`/chat?reflectionDate=${encodeURIComponent(date)}`); };
+  const start = (date: string): void => { openChatLink(`/chat?reflectionDate=${encodeURIComponent(date)}`); };
 
   return (
     <div className="day-checkin-banner" role="region" aria-label="Evening reflection">
