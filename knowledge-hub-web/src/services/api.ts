@@ -3202,6 +3202,28 @@ export class KnowledgeHubApi {
     return (await this.client.get<Blob>(`/api/canvases/${id}/assets/${assetId}`, { responseType: 'blob' })).data;
   }
 
+  /** Saved shapes and templates, plus exemplar diagrams offered as templates. */
+  async listDiagramLibrary(kind?: DiagramLibraryKind): Promise<ApiResponse<DiagramLibraryItem[]>> {
+    return (await this.client.get<ApiResponse<DiagramLibraryItem[]>>('/api/diagram-library', { params: kind !== undefined ? { kind } : {} })).data;
+  }
+
+  async saveDiagramLibraryItem(item: { kind: DiagramLibraryKind; name: string; description?: string; canvasId: string; document: DiagramDocument }): Promise<ApiResponse<DiagramLibraryItem>> {
+    return (await this.client.post<ApiResponse<DiagramLibraryItem>>('/api/diagram-library', item)).data;
+  }
+
+  async updateDiagramLibraryItem(id: string, changes: { name?: string; description?: string }): Promise<ApiResponse<DiagramLibraryItem>> {
+    return (await this.client.patch<ApiResponse<DiagramLibraryItem>>(`/api/diagram-library/${encodeURIComponent(id)}`, changes)).data;
+  }
+
+  async deleteDiagramLibraryItem(id: string): Promise<void> {
+    await this.client.delete(`/api/diagram-library/${encodeURIComponent(id)}`);
+  }
+
+  /** A fresh copy of a library item for a diagram; its images are copied into that diagram. */
+  async instantiateDiagramLibraryItem(item: string, canvasId: string): Promise<ApiResponse<{ item: DiagramLibraryItem; document: DiagramDocument }>> {
+    return (await this.client.post<ApiResponse<{ item: DiagramLibraryItem; document: DiagramDocument }>>('/api/diagram-library/instantiate', { item, canvasId })).data;
+  }
+
   async getImageFile(id: string): Promise<Blob> {
     return (await this.client.get<Blob>(`/api/images/${encodeURIComponent(id)}/file`, { responseType: 'blob' })).data;
   }
@@ -3833,6 +3855,11 @@ export interface CanvasSummaryApi {
 export interface DiagramElementNoteApi { elementId: string; noteId: string; title: string }
 export interface DiagramVersionSummaryApi { id: string; name: string; revision: number; createdAt: string }
 export interface DiagramVersionApi extends DiagramVersionSummaryApi { document: DiagramDocument }
+export type DiagramLibraryKind = 'shape' | 'template';
+export interface DiagramLibraryItem {
+  id: string; kind: DiagramLibraryKind; name: string; description: string; source: 'saved' | 'exemplar';
+  shapes: number; connectors: number; updatedAt: string; document?: DiagramDocument;
+}
 
 export interface CanvasCardStyle {
   fill?: string;

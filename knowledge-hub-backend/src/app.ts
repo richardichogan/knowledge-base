@@ -12,6 +12,7 @@ import { timelineRouter } from './routes/timeline.js';
 import { searchRouter } from './routes/search.js';
 import { sourcesRouter } from './routes/sources.js';
 import { muralRouter } from './routes/mural.js';
+import { diagramLibraryRouter } from './routes/diagramLibrary.js';
 import { shareEmailRouter } from './routes/shareEmail.js';
 import { brandPackRouter } from './routes/brandPack.js';
 import { ownerRouter } from './routes/owner.js';
@@ -190,6 +191,7 @@ export function createApp(readiness: () => RuntimePhase = () => 'starting'): exp
   app.use('/api/cert-scores', certScoresRouter);
   app.use('/api/graph', graphRouter);
   app.use('/api/canvases', canvasRouter);
+  app.use('/api/diagram-library', diagramLibraryRouter);
   app.use('/api/entity-relationships', entityRelationshipsRouter);
   app.use('/api/build', buildRouter);
   app.use('/api/use-cases', useCasesRouter);

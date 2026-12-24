@@ -55,6 +55,7 @@ import {
 } from './diagramGeometry';
 import { diagramLineJumpGeometry } from './diagramLineJumps';
 import { DiagramIconPicker } from './DiagramIconPicker';
+import { DiagramLibrary, LIBRARY_MIME, parseLibraryDrop, type LibraryIcon } from './DiagramLibrary';
 import { EntityLinks } from '../../components/connections/EntityLinks';
 import { DiagramMetadata } from './DiagramMetadata';
 import { DiagramDescriptionEditor } from './DiagramDescriptionEditor';
@@ -1608,6 +1609,55 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     files.forEach((f, i) => { void uploadImage(f, { at: at === undefined ? undefined : { x: at.x + i * PASTE_OFFSET, y: at.y + i * PASTE_OFFSET }, caption }); });
   }
 
+  async function insertLibraryIcon(icon: LibraryIcon, at?: P): Promise<void> {
+    const response = await fetch(icon.path);
+    if (!response.ok) throw new Error(`Could not load ${icon.name}: HTTP ${response.status.toString()}`);
+    const blob = await response.blob();
+    await uploadImage(new File([blob], `${icon.name}.svg`, { type: 'image/svg+xml' }), { at: at ?? viewCenter(), caption: icon.name });
+  }
+
+  /** Adds a fresh copy of a saved shape or template, centred at `at` (or the view), or on a new page named after it. */
+  async function insertLibraryItem(item: { id: string; name: string }, newPage: boolean, at?: P): Promise<void> {
+    const r = await api.instantiateDiagramLibraryItem(item.id, canvasId);
+    if (!r.success) throw new Error(r.error.message);
+    if (!aliveRef.current) return;
+    const { nodes, edges } = r.data.document;
+    if (nodes.length === 0) return;
+    if (newPage) {
+      if (displayPages(fullRef.current).length >= MAX_PAGES) throw new Error(`A diagram can have up to ${MAX_PAGES.toString()} pages.`);
+      addPage();
+      if (pageIdRef.current !== null) renamePage(pageIdRef.current, item.name);
+    }
+    const minX = Math.min(...nodes.map(n => n.x));
+    const minY = Math.min(...nodes.map(n => n.y));
+    const w = Math.max(...nodes.map(n => n.x + n.width)) - minX;
+    const h = Math.max(...nodes.map(n => n.y + n.height)) - minY;
+    const centre = newPage ? null : at ?? viewCenter();
+    const grid = diagramGridSize(docRef.current.gridSize);
+    const place = (v: number): number => (gridSnapEnabled(docRef.current) ? snap(v, grid) : Math.round(v));
+    const dx = centre === null ? 80 - minX : place(centre.x - w / 2) - minX;
+    const dy = centre === null ? 80 - minY : place(centre.y - h / 2) - minY;
+    const placed = nodes.map((n) => {
+      const copy: DiagramNode = { ...n, x: n.x + dx, y: n.y + dy };
+      delete copy.pageId; delete copy.layerId; delete copy.locked;
+      return copy;
+    });
+    addNodes(placed, edges.map(e => ({ ...e, waypoints: e.waypoints.map(p => ({ x: p.x + dx, y: p.y + dy })) })));
+    if (newPage) window.requestAnimationFrame(() => { fit(false); });
+  }
+
+  /** Saves the selection (with everything inside it and the connectors between) or the page to the library. */
+  async function saveToLibrary(kind: 'shape' | 'template', name: string, description: string): Promise<void> {
+    const cur = docRef.current;
+    const payload = kind === 'shape' ? selectionPayload() : { nodes: cur.nodes, edges: cur.edges };
+    if (payload === null || payload.nodes.length === 0) throw new Error(kind === 'shape' ? 'Select the shapes to save first.' : 'This page is empty.');
+    const document: DiagramDocument = { ...cur, nodes: payload.nodes, edges: payload.edges };
+    if (kind === 'shape') { delete document.legend; delete document.footnotes; }
+    const r = await api.saveDiagramLibraryItem({ kind, name, ...(description !== '' ? { description } : {}), canvasId, document });
+    if (!r.success) throw new Error(r.error.message);
+    notify('info', `Saved “${r.data.name}” to the library.`, { key: 'library' });
+  }
+
   function chooseFile(replaceId: string | null = null): void {
     replaceTargetRef.current = replaceId;
     fileInputRef.current?.click();
@@ -2191,7 +2241,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
   }
 
   function acceptsDrop(dt: DataTransfer): boolean {
-    return [...dt.types].some((t) => t === SHAPE_MIME || t === 'Files' || t === 'text/uri-list' || t === 'text/plain');
+    return [...dt.types].some((t) => t === SHAPE_MIME || t === LIBRARY_MIME || t === 'Files' || t === 'text/uri-list' || t === 'text/plain');
   }
 
   function onDragOver(e: React.DragEvent<HTMLDivElement>): void {
@@ -2206,6 +2256,13 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     if (!acceptsDrop(e.dataTransfer)) return;
     e.preventDefault();
     const at = toWorld(e.clientX, e.clientY);
+    const library = parseLibraryDrop(e.dataTransfer.getData(LIBRARY_MIME));
+    if (library !== null) {
+      if (athenaBusy) return;
+      const work = library.type === 'icon' ? insertLibraryIcon(library.icon, at) : insertLibraryItem(library, false, at);
+      work.catch((err: unknown) => { notify('error', `Couldn’t add it from the library: ${describeError(err).message}`, { key: 'library' }); });
+      return;
+    }
     const kind = e.dataTransfer.getData(SHAPE_MIME);
     if (kind !== '') {
       if (kind.startsWith('ai:')) {
@@ -3303,6 +3360,13 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
             <DiagramLayers layers={layerList} activeId={activeLayerShown} counts={layerCounts} selectionCount={sel.nodes.length} disabled={athenaBusy}
               onActivate={(id) => { setActiveLayerId(id); activeLayerRef.current = id; }}
               onAdd={addLayer} onChange={updateLayer} onDelete={deleteLayer} onMoveSelection={moveSelectionToLayer} />
+          </div>,
+        },
+        {
+          id: 'library', label: 'Library',
+          content: <div className="dg-properties">
+            <DiagramLibrary disabled={athenaBusy} selectionCount={sel.nodes.length} pageEmpty={doc.nodes.length === 0}
+              onInsertIcon={(icon) => insertLibraryIcon(icon)} onInsertItem={(item, newPage) => insertLibraryItem(item, newPage)} onSave={saveToLibrary} />
           </div>,
         },
       ]}

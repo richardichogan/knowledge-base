@@ -21,6 +21,7 @@ import {
 import { checkAiFlow, EDGE_STYLES, layoutAiFlow, nextLaneOrder, rankFlowNodes, STEP_STYLES } from '../services/aiFlow.js';
 import { layoutGeneralDiagram } from '../services/diagramLayout.js';
 import { ensureLayers, ensurePages, findLayer, findPage, firstPageId, isLocked, pageDocument, pageIdOf, withPage } from '../services/diagramPages.js';
+import { iconShapeSize } from '../services/diagramIconShapes.js';
 import { DIAGRAM_LIMITS, currentStepType } from '../services/diagramValidation.js';
 import { env } from '../config/env.js';
 import { PROJECT_TYPES } from '../services/projectTypes.js';
@@ -39,10 +40,11 @@ export const ASSET_WRITE_TOOLS = [
   'create_diagram', 'update_diagram', 'set_diagram_projects', 'create_mind_map', 'import_diagram_file',
   'create_weekly_microsoft_digest',
 ] as const;
-type AssetToolName = typeof ASSET_WRITE_TOOLS[number] | 'read_note_tags' | 'read_sparks' | 'read_people';
+type AssetToolName = typeof ASSET_WRITE_TOOLS[number] | 'read_note_tags' | 'read_sparks' | 'read_people' | 'search_diagram_library';
 
 export function isAssetTool(name: string): name is AssetToolName {
-  return name === 'read_note_tags' || name === 'read_sparks' || name === 'read_people' || (ASSET_WRITE_TOOLS as readonly string[]).includes(name);
+  return name === 'read_note_tags' || name === 'read_sparks' || name === 'read_people' || name === 'search_diagram_library'
+    || (ASSET_WRITE_TOOLS as readonly string[]).includes(name);
 }
 
 const PEOPLE_PAGE = 10;
@@ -106,6 +108,12 @@ const EDGE_ROUTES = ['straight', 'orthogonal'] as const;
 const ALIGN_MODES = ['left', 'center', 'right', 'top', 'middle', 'bottom'] as const;
 const MIN_EDITED_SIZE = 20;
 const MAX_PAGE_NAME_CHARS = 80;
+/** Keys resolveLibraryRefs adds to a copy of the arguments; any the model sends are dropped first. */
+const RESOLVED_ASSET = '_assetId';
+const RESOLVED_DOCUMENT = '_document';
+const MAX_INSERT_ITEMS = 10;
+const LIBRARY_SEARCH_LIMIT = 40;
+const LIBRARY_SEARCH_LIMIT_MIXED = 20;
 const CONTAINER_KINDS: readonly DiagramKind[] = ['container', 'swimlane'];
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined);
@@ -218,6 +226,7 @@ const diagramNodeSchema = {
     label: { type: 'string' },
     description: { type: 'string', description: 'Explanation shown inside the shape below its bold-default title, separated by one blank line. When footnote is true, the description goes to the Notes panel instead. Existing shape sizes stay unchanged; text wraps and clips.' },
     kind: { type: 'string', enum: [...NODE_KINDS] },
+    icon: { type: 'string', description: 'Microsoft icon id or exact name from search_diagram_library. The shape becomes that icon with the label as its caption; kind and colour are ignored.' },
     colour: { type: 'string', enum: COLOUR_NAMES, description: 'Border/fill colour. Use colours consistently by meaning and name them in the legend. In an AI flow, leave it out so the step type sets the colour.' },
     footnote: { type: 'boolean', description: 'Add a numbered footnote marker showing the description.' },
     ...aiFlowStepProperties,
@@ -359,10 +368,11 @@ export function getAssetToolDefinitions(): LlmToolDefinition[] {
         nodes: { type: 'array', items: diagramNodeSchema },
         edges: { type: 'array', items: diagramEdgeSchema },
         legend: legendSchema,
-      }, ['title', 'nodes']),
+        template: { type: 'string', description: 'Saved template or exemplar id (or exact name) from search_diagram_library to start from; nodes are then optional and are added beside it.' },
+      }, ['title']),
     fn('update_diagram',
       'For small explicit edits only. Redraws, matching an image and substantial layout changes belong to Ariadne (hand_off_to_specialist); never approximate its groups with a flat list of boxes. ' +
-      'Changes a saved diagram (find it with search_diagrams/read_diagram): add shapes and connectors, relabel/recolour/describe shapes, move, resize, restyle or regroup shapes, align or evenly space them, remove shapes or connectors, add, rename or remove pages, move shapes between pages, manage layers, lock or unlock shapes, set the legend or rename it. Earlier versions stay in its history. ' +
+      'Changes a saved diagram (find it with search_diagrams/read_diagram): add shapes (including Microsoft icons) and connectors, add copies of saved shapes or templates, relabel/recolour/describe shapes, move, resize, restyle or regroup shapes, align or evenly space them, remove shapes or connectors, add, rename or remove pages, move shapes between pages, manage layers, lock or unlock shapes, set the legend or rename it. Earlier versions stay in its history. ' +
       'For the diagram open beside the chat this returns a proposal the owner applies or discards; it is not saved until applied. ' +
       'For AI flow diagrams it can also add lanes, move steps between lanes, set step, agent, control and connector metadata, and re-run the swimlane layout (it re-runs automatically when lanes or steps are added or moved).',
       {
@@ -434,7 +444,27 @@ export function getAssetToolDefinitions(): LlmToolDefinition[] {
           type: 'array',
           items: { type: 'object', properties: { layer: { type: 'string' }, name: { type: 'string' }, visible: { type: 'boolean' }, locked: { type: 'boolean' } }, required: ['layer'] },
         },
+        insertItems: {
+          type: 'array', maxItems: MAX_INSERT_ITEMS,
+          items: {
+            type: 'object',
+            properties: {
+              item: { type: 'string', description: 'Saved shape or template id (or exact name) from search_diagram_library.' },
+              x: { type: 'number', description: 'Left edge to place it at. Defaults to the right of the page\'s existing shapes.' },
+              y: { type: 'number', description: 'Top edge to place it at.' },
+            },
+            required: ['item'],
+          },
+          description: 'Adds copies of saved shapes or templates (their shapes, connectors and images) to the page.',
+        },
       }, ['diagramId']),
+    fn('search_diagram_library',
+      'Finds reusable diagram content: Microsoft architecture icons (Azure, Power Platform, Fabric, Microsoft 365 symbols), the owner\'s saved shapes and templates, and their exemplar diagrams as templates. ' +
+        'Use an icon id in a shape\'s icon (create_diagram nodes, update_diagram addNodes); use a shape or template id in update_diagram insertItems or create_diagram template.',
+      {
+        query: { type: 'string', description: 'Words to match, e.g. "key vault" or "process".' },
+        kind: { type: 'string', enum: ['icon', 'shape', 'template', 'all'], description: 'Defaults to all.' },
+      }),
     fn('create_mind_map',
       'Creates a new mind map (Think → Canvases) with a central idea and branches. Each idea can hang off the centre or off an earlier idea.',
       {
@@ -482,6 +512,7 @@ export async function executeAssetTool(db: Pool, name: AssetToolName, args: Reco
             nextOffset: s.body.length > offset + pageChars ? offset + pageChars : null })) };
       }
       case 'read_people': return await readPeople(db, args, directory);
+      case 'search_diagram_library': return await searchDiagramLibrary(args);
       case 'update_spark': return await updateSpark(db, args, sessionId);
       case 'create_project': return await createProject(db, args);
       case 'update_project': return await updateProject(db, args);
@@ -764,6 +795,8 @@ interface NodeSpec {
   flow?: AiFlowStep;
   /** Colour from the step type rather than a named colour. */
   stepStyle?: boolean;
+  /** A library icon already uploaded to the diagram (set by resolveLibraryRefs, never by the model). */
+  assetId?: string;
 }
 interface EdgeSpec { from: string; to: string; label: string; dashed: boolean; flow?: AiFlowEdge }
 export interface LaneSpec { key: string; label: string; owner?: string; description?: string }
@@ -870,12 +903,14 @@ function nodeSpecs(v: unknown): NodeSpec[] {
     const flow = flowStepFrom(n);
     const colour = oneOf(n['colour'], COLOUR_NAMES);
     const lane = str(n['lane']);
+    const assetId = str(n[RESOLVED_ASSET]);
     return [{
       key: str(n['key']) ?? label, label, ...(description !== undefined ? { description } : {}),
       kind: oneOf(n['kind'], NODE_KINDS) ?? (flow !== undefined ? STEP_STYLES[flow.stepType].kind : 'process'),
       colour: colour ?? 'grey', footnote: n['footnote'] === true,
       ...(lane !== undefined ? { lane } : {}),
       ...(flow !== undefined ? { flow, ...(colour === undefined ? { stepStyle: true } : {}) } : {}),
+      ...(assetId !== undefined ? { assetId } : {}),
     }];
   });
 }
@@ -892,6 +927,14 @@ function edgeSpecs(v: unknown, aiFlow = false): EdgeSpec[] {
 }
 
 function makeNode(spec: NodeSpec, x: number, y: number): DiagramNode {
+  if (spec.assetId !== undefined) {
+    const size = iconShapeSize(spec.label);
+    return {
+      id: randomUUID(), kind: 'image', label: spec.label, ...(spec.description !== undefined ? { description: spec.description } : {}),
+      x, y, width: size.width, height: size.height, parentId: null, fill: 'none', stroke: 'none',
+      textColor: '#161616', fontSize: 16, assetId: spec.assetId, ...(spec.flow !== undefined ? { flow: spec.flow } : {}),
+    };
+  }
   const style = spec.flow !== undefined ? STEP_STYLES[spec.flow.stepType] : undefined;
   const size = style !== undefined && style.kind === spec.kind ? style : NODE_SIZE[spec.kind];
   const colour = style !== undefined && spec.stepStyle === true ? style : DIAGRAM_COLOURS[spec.colour] ?? DIAGRAM_COLOURS['grey']!;
@@ -1023,32 +1066,127 @@ export function addToDiagram(doc: DiagramDocument, nodes: NodeSpec[], edges: Edg
     edges: next.edges.map(edge => placedEdges.get(edge.id) ?? edge) }, problems };
 }
 
+const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : undefined);
+
+/** Adds a copied library item to a page: at x/y, or to the right of the page's shapes. Its legend is used when the page has none. */
+function placeFragment(doc: DiagramDocument, fragment: DiagramDocument, x: number | undefined, y: number | undefined): DiagramDocument {
+  if (fragment.nodes.length === 0) return doc;
+  const minX = Math.min(...fragment.nodes.map(n => n.x));
+  const minY = Math.min(...fragment.nodes.map(n => n.y));
+  const left = x ?? (doc.nodes.length === 0 ? minX : Math.max(...doc.nodes.map(n => n.x + n.width)) + LAYOUT.gap);
+  const top = y ?? (doc.nodes.length === 0 ? minY : LAYOUT.top);
+  const dx = left - minX;
+  const dy = top - minY;
+  const footnotes = [...(doc.footnotes ?? []), ...(fragment.footnotes ?? [])];
+  return {
+    ...doc,
+    nodes: [...doc.nodes, ...fragment.nodes.map(n => ({ ...n, x: n.x + dx, y: n.y + dy }))],
+    edges: [...doc.edges, ...fragment.edges.map(e => ({ ...e, waypoints: e.waypoints.map(p => ({ x: p.x + dx, y: p.y + dy })) }))],
+    ...(footnotes.length > 0 ? { footnotes } : {}),
+    ...(doc.legend === undefined && fragment.legend !== undefined ? { legend: fragment.legend } : {}),
+  };
+}
+
+/**
+ * Resolves icon and library references in diagram arguments for one diagram: uploads icons and copies library items
+ * (with their images) into it. Returns a copy of the arguments for applyDiagramUpdate; stored proposals keep the
+ * unresolved arguments, so each preview resolves afresh.
+ */
+export async function resolveLibraryRefs(canvasId: string, args: Record<string, unknown>): Promise<{ args: Record<string, unknown>; problems: string[] }> {
+  const problems: string[] = [];
+  const out: Record<string, unknown> = { ...args };
+  const nodeKey = Array.isArray(args['addNodes']) ? 'addNodes' : Array.isArray(args['nodes']) ? 'nodes' : null;
+  const iconsWanted = nodeKey !== null && (args[nodeKey] as unknown[]).some(n => str(record(n)['icon']) !== undefined);
+  const itemsWanted = Array.isArray(args['insertItems']) && args['insertItems'].length > 0;
+  const strip = (v: unknown): Record<string, unknown> => { const copy = { ...record(v) }; delete copy[RESOLVED_ASSET]; delete copy[RESOLVED_DOCUMENT]; return copy; };
+  if (nodeKey !== null) out[nodeKey] = (args[nodeKey] as unknown[]).map(strip);
+  if (Array.isArray(args['insertItems'])) out['insertItems'] = (args['insertItems'] as unknown[]).slice(0, MAX_INSERT_ITEMS).map(strip);
+  if (!iconsWanted && !itemsWanted) return { args: out, problems };
+  const library = await import('../services/diagramLibrary.js');
+  if (nodeKey !== null) {
+    for (const node of out[nodeKey] as Array<Record<string, unknown>>) {
+      const ref = str(node['icon']);
+      if (ref === undefined) continue;
+      const icon = await library.findIcon(ref);
+      if (typeof icon === 'string') { problems.push(icon); continue; }
+      node[RESOLVED_ASSET] = await library.iconAsset(canvasId, icon);
+    }
+  }
+  for (const entry of (out['insertItems'] ?? []) as Array<Record<string, unknown>>) {
+    const ref = str(entry['item']);
+    if (ref === undefined) { problems.push('Each insertItems entry needs an item.'); continue; }
+    try { entry[RESOLVED_DOCUMENT] = (await library.instantiateLibraryItem(canvasId, ref)).document; }
+    catch (err) {
+      const { NotFoundError, ValidationError } = await import('../types/errors.js');
+      if (err instanceof NotFoundError || err instanceof ValidationError) problems.push(`Library item "${ref}": ${err.message}`);
+      else throw err;
+    }
+  }
+  return { args: out, problems };
+}
+
+async function searchDiagramLibrary(args: Record<string, unknown>): Promise<unknown> {
+  const query = str(args['query']) ?? '';
+  const kind = oneOf(args['kind'], ['icon', 'shape', 'template', 'all'] as const) ?? 'all';
+  const { listLibraryItems, searchIcons, withoutDocument } = await import('../services/diagramLibrary.js');
+  const icons = kind === 'icon' || kind === 'all' ? await searchIcons(query, kind === 'icon' ? LIBRARY_SEARCH_LIMIT : LIBRARY_SEARCH_LIMIT_MIXED) : [];
+  const items = kind === 'icon' ? [] : await listLibraryItems({ kind: kind === 'all' ? undefined : kind, query });
+  return {
+    icons: icons.map(i => ({ icon: i.id, name: i.name, family: i.family, category: i.category })),
+    items: items.slice(0, LIBRARY_SEARCH_LIMIT).map(withoutDocument),
+    note: icons.length === 0 && items.length === 0 ? 'Nothing matched. Try fewer or broader words.'
+      : 'Icons go in a shape\'s icon; shapes and templates go in update_diagram insertItems or create_diagram template.',
+  };
+}
+
 async function createDiagram(db: Pool, args: Record<string, unknown>): Promise<unknown> {
   const title = str(args['title']);
-  const nodes = nodeSpecs(args['nodes']);
-  if (title === undefined || nodes.length === 0) return { error: 'A title and at least one shape are needed.' };
-  if (nodes.length > MAX_DIAGRAM_NODES) return { error: `At most ${MAX_DIAGRAM_NODES.toString()} shapes per call.` };
+  const templateRef = str(args['template']);
+  if (title === undefined || (nodeSpecs(args['nodes']).length === 0 && templateRef === undefined)) return { error: 'A title and at least one shape or a template are needed.' };
+  if (nodeSpecs(args['nodes']).length > MAX_DIAGRAM_NODES) return { error: `At most ${MAX_DIAGRAM_NODES.toString()} shapes per call.` };
   const projectRef = str(args['projectId']);
   const project = projectRef === undefined ? null : await resolveProjectId(db, projectRef);
   const { createCanvas, updateCanvas } = await import('../services/canvasService.js');
   const { getDiagram, saveDiagram } = await import('../services/diagramService.js');
   const { emptyDiagram } = await import('../types/diagram.js');
+  let template: DiagramDocument | undefined;
+  if (templateRef !== undefined) {
+    const { getLibraryItem } = await import('../services/diagramLibrary.js');
+    const { NotFoundError, ValidationError } = await import('../types/errors.js');
+    try { template = (await getLibraryItem(templateRef)).document; }
+    catch (err) {
+      if (err instanceof NotFoundError || err instanceof ValidationError) return { error: `Template "${templateRef}": ${err.message}` };
+      throw err;
+    }
+  }
   const lanes = laneSpecs(args['lanes']);
-  const aiFlow = args['diagramType'] === 'ai-flow' || (args['diagramType'] !== 'general' && lanes.length > 0);
-  if (lanes.length + nodes.length > MAX_DIAGRAM_NODES) return { error: `At most ${MAX_DIAGRAM_NODES.toString()} lanes and shapes per call.` };
-  const edges = edgeSpecs(args['edges'], aiFlow);
-  const { doc, problems } = aiFlow ? addToAiFlow(emptyDiagram(), lanes, nodes, edges) : addToDiagram(emptyDiagram(), nodes, edges);
-  if (problems.length) return { error: 'The diagram was not created because some requested elements could not be resolved.', problems };
+  const aiFlow = args['diagramType'] === 'ai-flow' || template?.diagramType === 'ai-flow' || (args['diagramType'] !== 'general' && lanes.length > 0);
+  const build = (input: Record<string, unknown>, fragment: DiagramDocument | undefined): { doc: DiagramDocument; problems: string[] } => {
+    const nodes = nodeSpecs(input['nodes']);
+    const edges = edgeSpecs(input['edges'], aiFlow);
+    let base = emptyDiagram();
+    if (fragment !== undefined) base = placeFragment(fragment.diagramType !== undefined ? { ...base, diagramType: fragment.diagramType } : base, fragment, LAYOUT.left, LAYOUT.top);
+    if (nodes.length === 0 && edges.length === 0 && lanes.length === 0) return { doc: base, problems: [] };
+    return aiFlow ? addToAiFlow(base, lanes, nodes, edges) : addToDiagram(base, nodes, edges);
+  };
+  if (lanes.length + nodeSpecs(args['nodes']).length > MAX_DIAGRAM_NODES) return { error: `At most ${MAX_DIAGRAM_NODES.toString()} lanes and shapes per call.` };
+  // Check the shapes and connectors before creating anything, so a bad request leaves no empty diagram behind.
+  const dryRun = build(args, template);
+  if (dryRun.problems.length) return { error: 'The diagram was not created because some requested elements could not be resolved.', problems: dryRun.problems };
   const legend = legendFrom(args['legend'], undefined);
   const canvas = await createCanvas({ title, canvasType: 'diagram', ...(project !== null ? { project } : {}) });
   const description = str(args['description']);
   if (description !== undefined) await updateCanvas(canvas.id, { description });
+  const resolved = await resolveLibraryRefs(canvas.id, { nodes: args['nodes'], insertItems: templateRef !== undefined ? [{ item: templateRef }] : [] });
+  const fragment = templateRef !== undefined ? record((resolved.args['insertItems'] as unknown[])[0])[RESOLVED_DOCUMENT] as DiagramDocument | undefined : undefined;
+  const { doc, problems } = build({ ...args, nodes: resolved.args['nodes'] }, fragment);
+  problems.unshift(...resolved.problems);
   const current = await getDiagram(canvas.id);
   const saved = await saveDiagram(canvas.id, { revision: current.revision, document: { ...doc, ...(legend !== undefined ? { legend } : {}) } });
   return {
     success: true, diagram: { id: canvas.id, title, revision: saved.revision, shapes: doc.nodes.length, connectors: doc.edges.length, ...(aiFlow ? { type: 'ai-flow', lanes: lanes.length } : {}) },
     url: `${env.FRONTEND_BASE_URL}/think?mapId=${canvas.id}`,
-    ...(problems.length > 0 ? { [aiFlow ? 'problems' : 'skippedConnectors']: problems } : {}),
+    ...(problems.length > 0 ? { problems } : {}),
     ...(aiFlow ? { governance: governanceSummary(doc) } : {}),
   };
 }
@@ -1341,6 +1479,12 @@ export function applyDiagramUpdate(current: DiagramDocument, args: Record<string
       return added.doc;
     });
   }
+  for (const raw of Array.isArray(args['insertItems']) ? (args['insertItems'] as unknown[]).slice(0, MAX_INSERT_ITEMS) : []) {
+    const entry = record(raw);
+    const fragment = entry[RESOLVED_DOCUMENT] as DiagramDocument | undefined;
+    if (fragment === undefined) { problems.push(`Library item "${str(entry['item']) ?? ''}" was not found.`); continue; }
+    doc = withPage(doc, page, pageDoc => placeFragment(pageDoc, fragment, num(entry['x']), num(entry['y'])));
+  }
   if (relayout) {
     const locked = pageDocument(doc, page).nodes.find(n => isLocked(doc, n));
     if (args['relayout'] === true && locked !== undefined) problems.push(`Relayout would move locked shapes. ${lockedProblem(locked)}`);
@@ -1361,7 +1505,9 @@ export async function planDiagramUpdate(args: Record<string, unknown>): Promise<
   const { getDiagram, getCanvasType } = await import('../services/diagramService.js');
   if (await getCanvasType(id) !== 'diagram') return { error: 'Diagram not found.' };
   const current = await getDiagram(id);
-  const { doc, problems } = applyDiagramUpdate(current.document, args);
+  const resolved = await resolveLibraryRefs(id, args);
+  const { doc, problems } = applyDiagramUpdate(current.document, resolved.args);
+  problems.unshift(...resolved.problems);
   if (problems.length) return { error: 'No diagram changes were saved. Resolve these shape/connector references and retry the complete edit.', problems };
   if (doc.nodes.length > MAX_DIAGRAM_NODES * 4) return { error: 'That would make the diagram too large.' };
   return { id, revision: current.revision, before: current.document, doc };

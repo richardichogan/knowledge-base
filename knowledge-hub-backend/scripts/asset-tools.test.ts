@@ -25,7 +25,7 @@ async function database(t: TestContext): Promise<Pool> {
 
 test('asset tool definitions distinguish readers from writers', () => {
   const names = getAssetToolDefinitions().map((t) => t.function.name).sort();
-  assert.deepEqual(names, [...ASSET_WRITE_TOOLS, 'read_note_tags', 'read_people', 'read_sparks'].sort());
+  assert.deepEqual(names, [...ASSET_WRITE_TOOLS, 'read_note_tags', 'read_people', 'read_sparks', 'search_diagram_library'].sort());
   assert.ok(isAssetTool('create_diagram'));
   assert.ok(!isAssetTool('create_note_draft'));
 });
@@ -153,6 +153,37 @@ test('an AI flow gets lanes, steps placed in them, sanitised metadata and a vali
   const general = applyDiagramUpdate(emptyDiagram(), { addNodes: [{ label: 'A' }], relayout: true });
   assert.equal(general.doc.diagramType, undefined);
   assert.deepEqual(general.problems, []);
+});
+
+test('library items are placed beside existing shapes, and model-supplied resolved keys are ignored', async () => {
+  const { resolveLibraryRefs } = await import('../src/ai/assetTools.js');
+  const base = addToDiagram(emptyDiagram(), [{ key: 'a', label: 'Existing', kind: 'process', colour: 'blue', footnote: false }], []).doc;
+  const fragment = addToDiagram(emptyDiagram(), [
+    { key: 'x', label: 'Saved one', kind: 'process', colour: 'green', footnote: false },
+    { key: 'y', label: 'Saved two', kind: 'process', colour: 'green', footnote: false },
+  ], [{ from: 'x', to: 'y', label: '', dashed: false }]).doc;
+
+  const placed = applyDiagramUpdate(base, { insertItems: [{ item: 'kit', _document: fragment }] });
+  assert.deepEqual(placed.problems, []);
+  assert.equal(placed.doc.nodes.length, 3);
+  assert.equal(placed.doc.edges.length, 1);
+  const existing = placed.doc.nodes[0]!;
+  const added = placed.doc.nodes.filter(n => n.label.startsWith('Saved'));
+  assert.ok(added.every(n => n.x >= existing.x + existing.width), 'added to the right of the page\'s shapes');
+  assert.equal(added[1]!.x - added[0]!.x, fragment.nodes[1]!.x - fragment.nodes[0]!.x, 'the item keeps its internal layout');
+
+  const atPoint = applyDiagramUpdate(base, { insertItems: [{ item: 'kit', x: 1000, y: 500, _document: fragment }] });
+  const pointAdded = atPoint.doc.nodes.filter(n => n.label.startsWith('Saved'));
+  assert.deepEqual([Math.min(...pointAdded.map(n => n.x)), Math.min(...pointAdded.map(n => n.y))], [1000, 500]);
+
+  const missing = applyDiagramUpdate(base, { insertItems: [{ item: 'nothing' }] });
+  assert.deepEqual(missing.problems, ['Library item "nothing" was not found.']);
+
+  const resolved = await resolveLibraryRefs('00000000-0000-0000-0000-000000000000', {
+    addNodes: [{ label: 'Plain', _assetId: 'injected' }], insertItems: [],
+  });
+  assert.deepEqual(resolved.problems, []);
+  assert.deepEqual(resolved.args['addNodes'], [{ label: 'Plain' }], 'an asset id can only come from a resolved icon');
 });
 
 test('ordinary diagram edits retain positions; relayout is explicit and centres mixed-height steps', () => {

@@ -39,3 +39,6 @@ node_modules_backup/
 # Athena Desktop build output
 athena-desktop/build/
 athena-desktop/release/
+
+# Synced from knowledge-hub-backend/src/diagramIcons by scripts/sync-diagram-icons.mjs
+knowledge-hub-web/public/diagram-icons/

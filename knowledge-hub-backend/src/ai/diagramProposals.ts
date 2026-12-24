@@ -5,7 +5,7 @@
  * A proposal stores update_diagram's arguments, so preview re-applies them to
  * the then-current document after checking the revision has not moved on.
  */
-import { applyDiagramUpdate } from './assetTools.js';
+import { applyDiagramUpdate, resolveLibraryRefs } from './assetTools.js';
 import { ConflictError, ValidationError } from '../types/errors.js';
 import type { DiagramDocument, DiagramEdge, DiagramNode } from '../types/diagram.js';
 
@@ -19,7 +19,7 @@ export interface DiagramChangeProposal {
 const CHANGE_KEYS = [
   'title', 'diagramType', 'addLanes', 'addNodes', 'addEdges', 'updateNodes', 'updateEdges',
   'removeNodes', 'removeEdges', 'align', 'distribute', 'relayout', 'legend',
-  'page', 'addPages', 'renamePages', 'removePages', 'addLayers', 'updateLayers',
+  'page', 'addPages', 'renamePages', 'removePages', 'addLayers', 'updateLayers', 'insertItems',
 ] as const;
 const MAX_STEPS = 20;
 const MAX_SUMMARY_LINES = 12;
@@ -28,11 +28,14 @@ function changeStep(args: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(CHANGE_KEYS.filter(k => args[k] !== undefined).map(k => [k, args[k]]));
 }
 
-function applySteps(current: DiagramDocument, steps: ReadonlyArray<Record<string, unknown>>): { doc: DiagramDocument; problems: string[] } {
+/** Applies stored (unresolved) steps; icons and library items are copied into the diagram afresh each time. */
+async function applySteps(canvasId: string, current: DiagramDocument, steps: ReadonlyArray<Record<string, unknown>>): Promise<{ doc: DiagramDocument; problems: string[] }> {
   let doc = current;
   const problems: string[] = [];
   for (const step of steps) {
-    const applied = applyDiagramUpdate(doc, step);
+    const resolved = await resolveLibraryRefs(canvasId, step);
+    problems.push(...resolved.problems);
+    const applied = applyDiagramUpdate(doc, resolved.args);
     doc = applied.doc;
     problems.push(...applied.problems);
   }
@@ -132,7 +135,7 @@ export async function proposeDiagramChanges(
   if (Object.keys(step).length === 0) return { error: 'No diagram changes were given.' };
   const earlier = pending !== undefined && pending.expectedRevision === current.revision ? pending.changes : [];
   const steps = [...earlier, step].slice(-MAX_STEPS);
-  const { doc, problems } = applySteps(current.document, steps);
+  const { doc, problems } = await applySteps(id, current.document, steps);
   if (problems.length) return { error: 'Nothing was proposed. Resolve these shape/connector references and retry the complete edit.', problems };
   try { await validated(doc); }
   catch (err) { if (err instanceof ValidationError) return { error: `That change would make an invalid diagram: ${err.message}` }; throw err; }
@@ -158,7 +161,7 @@ export async function previewDiagramChanges(id: string, body: unknown): Promise<
     throw new ConflictError('The diagram changed after Athena proposed this. Ask her again.', 'DIAGRAM_REVISION_CONFLICT', { revision: String(current.revision) });
   }
   const steps = (changes as Array<Record<string, unknown>>).map(changeStep);
-  const { doc, problems } = applySteps(current.document, steps);
+  const { doc, problems } = await applySteps(id, current.document, steps);
   if (problems.length) throw new ValidationError(`The proposal no longer fits the diagram: ${problems[0]!}`, { changes: 'stale' });
   const title = lastTitle(steps);
   return { revision: current.revision, document: await validated(doc), ...(title !== undefined ? { title } : {}) };

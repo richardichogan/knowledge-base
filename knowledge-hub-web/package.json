@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "predev": "node ../scripts/sync-diagram-icons.mjs",
     "dev": "vite",
+    "prebuild": "node ../scripts/sync-diagram-icons.mjs",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "lint": "eslint . --ext .ts,.tsx",

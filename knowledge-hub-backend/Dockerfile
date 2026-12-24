@@ -5,6 +5,7 @@ RUN npm ci
 COPY tsconfig.json ./
 COPY src ./src
 COPY src/publishing/assets ./dist/publishing/assets
+COPY src/diagramIcons ./dist/diagramIcons
 RUN npx --no-install tsc --project tsconfig.json
 RUN mkdir -p dist/db/migrations \
   && cp src/db/schema.sql dist/db/schema.sql \
