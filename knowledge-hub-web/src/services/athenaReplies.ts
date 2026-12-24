@@ -77,7 +77,7 @@ export function savedTurnReply(history: ChatMessage[], turnId: string | undefine
   const [reply] = matches;
   if (matches.length !== 1 || typeof reply?.id !== 'string' || !reply.id.trim()
     || typeof reply.content !== 'string' || !reply.content.trim()
-    || reply.noteEdits || reply.localFileWrites || reply.mapChanges
+    || reply.noteEdits || reply.localFileWrites || reply.mapChanges || reply.diagramChanges
     || reply.noteEditResult !== undefined && !isNoteEditReceipt(reply.noteEditResult)) return undefined;
   return reply;
 }

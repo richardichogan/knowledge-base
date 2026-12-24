@@ -88,6 +88,7 @@ import { isTavilyMcpTool, callTavilyMcpTool } from './tavilyMcpClient.js';
 import { isGitHubMcpTool, callGitHubMcpTool } from './githubMcpClient.js';
 import { readClarityAnalytics, searchBlueskyPosts } from './externalAnalyticsTools.js';
 import { resolveMapChanges, type MapChangeProposal } from './mapEdits.js';
+import { proposeDiagramChanges, type DiagramChangeProposal } from './diagramProposals.js';
 import { loadCardText } from '../services/canvasContent.js';
 import type { CanvasFull } from '../services/canvasService.js';
 import { findDiagramContext, readDiagramPage } from '../services/diagramContext.js';
@@ -230,6 +231,8 @@ export async function executeToolCall(
     exclusionsFailed?: boolean; strictProjectId?: string | null; signal?: AbortSignal | undefined;
     /** Open mind map: outline alias (n1 …) → idea id, and a collector for proposed changes. */
     mapAliases?: Map<string, string> | undefined; mapCanvas?: CanvasFull | undefined; mapChanges?: MapChangeProposal[];
+    /** Open diagram: collector for update_diagram edits proposed for the owner to apply. */
+    diagramChanges?: DiagramChangeProposal[];
     /** Folders on the user's PC (Athena Desktop) and a collector for proposed file writes. */
     localFolders?: LocalFolder[]; localFileWrites?: LocalFileWriteProposal[];
     /** Intro/exit demo pages to append to this reply (create_demo_bookends). */
@@ -484,6 +487,21 @@ export async function executeToolCall(
     if (Object.keys(args).some(key => key !== 'offset')) return { error: 'Only the selected company can be read.' };
     try { return await readOpenCompany(db, turn.openCompanyId, args['offset']); }
     catch (error) { return toolException(error, 'The selected company could not be read.'); }
+  }
+  const openDiagramId = name === 'update_diagram' && turn.diagramChanges !== undefined && typeof args['diagramId'] === 'string'
+    ? args['diagramId'].trim().toLowerCase() : undefined;
+  if (openDiagramId !== undefined && turn.diagramChanges !== undefined && turn.noteId?.toLowerCase() === `map:${openDiagramId}`) {
+    try {
+      const pendingIndex = turn.diagramChanges.findIndex(p => p.diagramId.toLowerCase() === openDiagramId);
+      const result = await proposeDiagramChanges(args, pendingIndex >= 0 ? turn.diagramChanges[pendingIndex] : undefined);
+      if ('error' in result) return result;
+      if (pendingIndex >= 0) turn.diagramChanges.splice(pendingIndex, 1, result.proposal);
+      else turn.diagramChanges.push(result.proposal);
+      return {
+        proposed: true, changes: result.proposal.summary,
+        note: 'Not saved. Shown to the user as a preview with Apply/Discard; the diagram changes only when they apply it. Further update_diagram calls this turn are added to the same proposal.',
+      };
+    } catch (error) { return toolException(error, 'The diagram change could not be prepared.'); }
   }
   if (isAssetTool(name)) return executeAssetTool(db, name, contextualArgs, turn.noteId, turn.sessionId, turn.directory);
   if (LOCAL_FILE_TOOL_NAMES.has(name)) return executeLocalFileTool(db, name, args, turn.localFolders ?? [], turn.localFileWrites);

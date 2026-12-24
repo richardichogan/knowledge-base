@@ -32,6 +32,7 @@ import type { NoteEditProposal } from './noteEdits.js';
 import type { WorkTurnState } from './workContentTools.js';
 import type { TaskStatusProposal } from '../work/taskStatusChange.js';
 import type { MapChangeProposal } from './mapEdits.js';
+import type { DiagramChangeProposal } from './diagramProposals.js';
 import { parseLocalFolders, type LocalFileWriteProposal } from './localFiles.js';
 import { demoBookendsBlock, type DemoBookends } from '../utils/demoBookends.js';
 import { appendChatImages, type ChatImage } from '../utils/chatImages.js';
@@ -73,6 +74,7 @@ export interface ChatTurnResult {
   noteEditsFor: string | null;
   mapChanges: MapChangeProposal[];
   mapChangesFor: string | null;
+  diagramChanges?: DiagramChangeProposal[];
   localFileWrites: LocalFileWriteProposal[];
   /** Outputs saved or revised this turn (chips on the reply, opening the Outputs panel). */
   outputsChanged: Array<{ id: string; title: string; version: number }>;
@@ -232,6 +234,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   const noteEdits: NoteEditProposal[] = [];
   const taskStatusChanges: TaskStatusProposal[] = [];
   const mapChanges: MapChangeProposal[] = [];
+  const diagramChanges: DiagramChangeProposal[] = [];
   const localFileWrites: LocalFileWriteProposal[] = [];
   const demoBookends: DemoBookends[] = [];
   const chatImages: ChatImage[] = [];
@@ -330,7 +333,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     db, modelHistory, message, effectiveModel, persona, effectiveSessionId, alreadyHeld ? undefined : pageContext,
     (toolName) => { toolsUsed.add(toolName); },
     { userId, browserOrigin, noteId: openNoteId, designOwner, designState, podcastOwner, podcastState, workState,
-      buildSpecId, buildState, useCaseId, useCaseState, taskStatusChanges, noteEdits, mapChanges, localFolders, localFileWrites, demoBookends, chatImages, beforeNoteEdit, memoryTurn },
+      buildSpecId, buildState, useCaseId, useCaseState, taskStatusChanges, noteEdits, mapChanges, diagramChanges, localFolders, localFileWrites, demoBookends, chatImages, beforeNoteEdit, memoryTurn },
     { ...hooks, contextUsed, onAudit: (row) => { audit.row = row; }, onToolResult: (name, result) => {
       if (name === 'load_tools' && result && typeof result === 'object' && 'enforcedScope' in result) scopedLookup = true;
       hooks.onToolResult?.(name, result);
@@ -487,6 +490,8 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
       noteEdits, noteEditsFor: noteEdits.length > 0 ? openNoteId ?? null : null,
       // Proposed changes to the open mind map, applied on "Apply".
     mapChanges, mapChangesFor: mapChanges.length > 0 && openNoteId?.startsWith('map:') === true ? openNoteId.slice('map:'.length) : null,
+      // Proposed edits to the open diagram, applied in its editor on "Apply".
+      ...(diagramChanges.length ? { diagramChanges } : {}),
       // Proposed writes to files on the user's PC, applied by Athena Desktop on "Apply".
       localFileWrites,
       ...(designOwner && designState.changedNoteIds.length > 0 ? { designChanged: { parentNoteId: designOwner, noteIds: [...new Set(designState.changedNoteIds)] } } : {}),

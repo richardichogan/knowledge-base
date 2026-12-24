@@ -70,7 +70,7 @@ import {
   stripActionDirective, conversationProjectId } from '../chat/composerIntent';
 import type { ComposerAction } from '../chat/composerIntent';
 import { stripHistoryContextPrefixes } from '../chat/contextPrefix';
-import type { ChatMessage, WriteActionProposal, AthenaPersona, SavedMemory, NoteEdit, MapChange, LocalFileWrite, OutputChange, ChatScreen, ChatRequest, ChatAlternate, ModelChoiceApi, ContextUsedApi, ApiResponse, BackgroundChatTask, UsedSourceApi } from '../types';
+import type { ChatMessage, WriteActionProposal, AthenaPersona, SavedMemory, NoteEdit, MapChange, DiagramChange, LocalFileWrite, OutputChange, ChatScreen, ChatRequest, ChatAlternate, ModelChoiceApi, ContextUsedApi, ApiResponse, BackgroundChatTask, UsedSourceApi } from '../types';
 import { JobChatConfirmations } from '../components/jobs/JobReview';
 
 import { useAthenaContext, type AthenaPageContext, type ChatLaunch } from '../context/AthenaContext';
@@ -941,6 +941,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
       noteEditResult: result.data.noteEditResult,
       mapChanges: result.data.mapChanges,
       mapChangesFor: result.data.mapChangesFor,
+      diagramChanges: result.data.diagramChanges,
       localFileWrites: result.data.localFileWrites,
       outputsChanged: result.data.outputsChanged,
       id: result.data.assistantMessageId,
@@ -1556,6 +1557,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
       noteEditResult?: ChatMessage['noteEditResult'];
       mapChanges?: MapChange[] | undefined;
       mapChangesFor?: string | null | undefined;
+      diagramChanges?: DiagramChange[] | undefined;
       localFileWrites?: LocalFileWrite[] | undefined;
       outputsChanged?: OutputChange[] | undefined;
       id?: string | undefined;
@@ -1576,6 +1578,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
         ...(meta.noteEdits !== undefined && meta.noteEdits.length > 0 && typeof meta.noteEditsFor === 'string' && { noteEdits: meta.noteEdits, noteEditsFor: meta.noteEditsFor }),
         ...(meta.noteEditResult !== undefined && { noteEditResult: meta.noteEditResult }),
         ...(meta.mapChanges !== undefined && meta.mapChanges.length > 0 && typeof meta.mapChangesFor === 'string' && { mapChanges: meta.mapChanges, mapChangesFor: meta.mapChangesFor }),
+        ...(meta.diagramChanges !== undefined && meta.diagramChanges.length > 0 && { diagramChanges: meta.diagramChanges }),
         ...(meta.localFileWrites !== undefined && meta.localFileWrites.length > 0 && { localFileWrites: meta.localFileWrites }),
         ...(meta.outputsChanged !== undefined && meta.outputsChanged.length > 0 && { outputsChanged: meta.outputsChanged }),
         ...(meta.id !== undefined && meta.id !== '' && { id: meta.id }),

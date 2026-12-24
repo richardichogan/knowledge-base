@@ -3181,6 +3181,11 @@ export class KnowledgeHubApi {
     return (await this.client.put<ApiResponse<DiagramSnapshot>>(`/api/canvases/${id}/diagram`, { revision, document })).data;
   }
 
+  /** Re-applies changes Athena proposed to the stored diagram (nothing is saved). */
+  async previewDiagramChanges(id: string, revision: number, changes: Array<Record<string, unknown>>): Promise<ApiResponse<{ revision: number; document: DiagramDocument; title?: string }>> {
+    return (await this.client.post<ApiResponse<{ revision: number; document: DiagramDocument; title?: string }>>(`/api/canvases/${id}/diagram/changes`, { revision, changes })).data;
+  }
+
   async uploadDiagramAsset(id: string, file: Blob, name: string): Promise<ApiResponse<DiagramAsset>> {
     return (await this.client.post<ApiResponse<DiagramAsset>>(`/api/canvases/${id}/assets`, file, {
       headers: { 'Content-Type': file.type }, params: { name }, timeout: IMAGE_UPLOAD_TIMEOUT_MS,

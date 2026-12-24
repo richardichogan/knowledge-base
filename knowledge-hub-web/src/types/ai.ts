@@ -129,6 +129,8 @@ export interface ChatMessage {
   mapChanges?: MapChange[];
   /** The map those changes were written for. */
   mapChangesFor?: string;
+  /** Edits Athena proposed to the open diagram (previewed; applied on click). */
+  diagramChanges?: DiagramChange[];
   /** Outputs Athena saved or revised in this reply (chips that open the Outputs panel). */
   outputsChanged?: OutputChange[];
   /** Changes Athena proposed to files on his PC (Athena Desktop; written on Apply). */
@@ -266,6 +268,14 @@ export interface MapChange {
   ops: MapOp[];
 }
 
+/** Edits Athena proposes to the open diagram: what they do, plus update_diagram change sets applied on the server. */
+export interface DiagramChange {
+  diagramId: string;
+  expectedRevision: number;
+  summary: string[];
+  changes: Array<Record<string, unknown>>;
+}
+
 /** One edit Athena proposes to the open Think note. */
 export interface NoteEdit {
   expectedRevision?: number;
@@ -363,6 +373,7 @@ export interface ChatResponse {
   noteEditResult?: NoteEditDeliveryResult;
   mapChanges?: MapChange[];
   mapChangesFor?: string | null;
+  diagramChanges?: DiagramChange[];
   localFileWrites?: LocalFileWrite[];
   outputsChanged?: OutputChange[];
   /** The saved reply's id (for "Ask another model"). */

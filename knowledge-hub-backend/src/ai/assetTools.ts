@@ -99,6 +99,12 @@ const NODE_SIZE: Record<typeof NODE_KINDS[number], { width: number; height: numb
   document: { width: 160, height: 80 },
 };
 const LAYOUT = { left: 80, top: 80, gap: 80 };
+const STROKE_STYLES = ['solid', 'dashed', 'dotted'] as const;
+const EDGE_ARROWS = ['none', 'start', 'end', 'both'] as const;
+const EDGE_ROUTES = ['straight', 'orthogonal'] as const;
+const ALIGN_MODES = ['left', 'center', 'right', 'top', 'middle', 'bottom'] as const;
+const MIN_EDITED_SIZE = 20;
+const CONTAINER_KINDS: readonly DiagramKind[] = ['container', 'swimlane'];
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined);
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[]): T | undefined =>
@@ -354,7 +360,8 @@ export function getAssetToolDefinitions(): LlmToolDefinition[] {
       }, ['title', 'nodes']),
     fn('update_diagram',
       'For small explicit edits only. Redraws, matching an image and substantial layout changes belong to Ariadne (hand_off_to_specialist); never approximate its groups with a flat list of boxes. ' +
-      'Changes a saved diagram (find it with search_diagrams/read_diagram): add shapes and connectors, relabel/recolour/describe shapes, remove shapes, set the legend or rename it. Earlier versions stay in its history. ' +
+      'Changes a saved diagram (find it with search_diagrams/read_diagram): add shapes and connectors, relabel/recolour/describe shapes, move, resize, restyle or regroup shapes, align or evenly space them, remove shapes or connectors, set the legend or rename it. Earlier versions stay in its history. ' +
+      'For the diagram open beside the chat this returns a proposal the owner applies or discards; it is not saved until applied. ' +
       'For AI flow diagrams it can also add lanes, move steps between lanes, set step, agent, control and connector metadata, and re-run the swimlane layout (it re-runs automatically when lanes or steps are added or moved).',
       {
         diagramId: { type: 'string' }, title: { type: 'string' },
@@ -369,6 +376,12 @@ export function getAssetToolDefinitions(): LlmToolDefinition[] {
             properties: {
               node: { type: 'string', description: 'Id or current label.' }, label: { type: 'string' }, description: { type: 'string' },
               colour: { type: 'string', enum: COLOUR_NAMES }, footnote: { type: 'boolean' },
+              x: { type: 'number', description: 'New left edge. Contained shapes move with it.' },
+              y: { type: 'number', description: 'New top edge. Contained shapes move with it.' },
+              width: { type: 'number', minimum: 20 }, height: { type: 'number', minimum: 20 },
+              parent: { type: 'string', description: 'Id or label of the group or swimlane to put the shape in, or "none" to take it out.' },
+              borderStyle: { type: 'string', enum: [...STROKE_STYLES] },
+              textSize: { type: 'integer', minimum: DIAGRAM_LIMITS.minFontSize, maximum: DIAGRAM_LIMITS.maxFontSize },
               ...aiFlowStepProperties,
               owner: { type: 'string', description: 'AI flow lanes only: owning team or persona.' },
               order: { type: 'number', description: 'AI flow lanes only: position, lower is higher up.' },
@@ -385,11 +398,26 @@ export function getAssetToolDefinitions(): LlmToolDefinition[] {
               edge: { type: 'string', description: 'Connector id. Or give from and to instead.' },
               from: { type: 'string' }, to: { type: 'string' },
               label: { type: 'string' }, dashed: { type: 'boolean' },
+              arrows: { type: 'string', enum: [...EDGE_ARROWS] }, route: { type: 'string', enum: [...EDGE_ROUTES] },
               ...aiFlowEdgeProperties,
             },
           },
         },
         removeNodes: { type: 'array', items: { type: 'string' }, description: 'Ids or labels; their connectors go too.' },
+        removeEdges: {
+          type: 'array',
+          items: { type: 'object', properties: { edge: { type: 'string', description: 'Connector id. Or give from and to instead.' }, from: { type: 'string' }, to: { type: 'string' } } },
+        },
+        align: {
+          type: 'array',
+          items: { type: 'object', properties: { nodes: { type: 'array', items: { type: 'string' }, minItems: 2 }, mode: { type: 'string', enum: [...ALIGN_MODES] } }, required: ['nodes', 'mode'] },
+          description: 'Line shapes up along an edge or centre line of the selection.',
+        },
+        distribute: {
+          type: 'array',
+          items: { type: 'object', properties: { nodes: { type: 'array', items: { type: 'string' }, minItems: 3 }, axis: { type: 'string', enum: ['horizontal', 'vertical'] } }, required: ['nodes', 'axis'] },
+          description: 'Space shapes with equal gaps between the outermost two.',
+        },
         relayout: { type: 'boolean', description: 'Explicitly rearrange the diagram into aligned, evenly spaced columns (or swimlanes for an AI flow). Preserves containers and their children. Leave false for content/style edits to keep the user\'s layout.' },
         legend: legendSchema,
       }, ['diagramId']),
@@ -1018,6 +1046,73 @@ function findEdge(doc: DiagramDocument, u: Record<string, unknown>): DiagramEdge
   return matches.length > 1 ? `More than one connector runs from "${fromRef}" to "${toRef}"; use its id.` : `No connector from "${fromRef}" to "${toRef}".`;
 }
 
+/** A shape and everything nested inside it. */
+function withNested(doc: DiagramDocument, id: string): Set<string> {
+  const ids = new Set([id]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const n of doc.nodes) if (n.parentId !== null && ids.has(n.parentId) && !ids.has(n.id)) { ids.add(n.id); grew = true; }
+  }
+  return ids;
+}
+
+/** Moves shapes (and their contents) by dx, dy; connectors wholly inside keep their bends, others re-route. */
+function shiftShapes(doc: DiagramDocument, ids: ReadonlySet<string>, dx: number, dy: number): void {
+  if (dx === 0 && dy === 0) return;
+  for (const n of doc.nodes) if (ids.has(n.id)) { n.x += dx; n.y += dy; }
+  for (const e of doc.edges) {
+    if (e.waypoints.length === 0) continue;
+    const inside = ids.has(e.sourceId) && ids.has(e.targetId);
+    if (inside) e.waypoints = e.waypoints.map(p => ({ x: p.x + dx, y: p.y + dy }));
+    else if (ids.has(e.sourceId) || ids.has(e.targetId)) e.waypoints = [];
+  }
+}
+
+/** Resolves shape references, keeping only the outermost when a group and its contents are both named. */
+function outermostShapes(doc: DiagramDocument, refs: unknown, problems: string[]): DiagramNode[] {
+  const found = (Array.isArray(refs) ? refs : []).flatMap((ref) => {
+    const node = typeof ref === 'string' ? findNode(doc, ref) : 'Each shape reference must be text.';
+    if (typeof node === 'string') { problems.push(node); return []; }
+    return [node];
+  });
+  const ids = new Set(found.map(n => n.id));
+  const parentOf = new Map(doc.nodes.map(n => [n.id, n.parentId]));
+  const nestedInSelection = (n: DiagramNode): boolean => {
+    for (let p = n.parentId; p !== null && p !== undefined; p = parentOf.get(p) ?? null) if (ids.has(p)) return true;
+    return false;
+  };
+  return [...new Map(found.map(n => [n.id, n])).values()].filter(n => !nestedInSelection(n));
+}
+
+function alignShapes(doc: DiagramDocument, shapes: DiagramNode[], mode: typeof ALIGN_MODES[number]): void {
+  const left = Math.min(...shapes.map(n => n.x));
+  const top = Math.min(...shapes.map(n => n.y));
+  const right = Math.max(...shapes.map(n => n.x + n.width));
+  const bottom = Math.max(...shapes.map(n => n.y + n.height));
+  for (const n of shapes) {
+    const dx = mode === 'left' ? left - n.x : mode === 'right' ? right - (n.x + n.width)
+      : mode === 'center' ? (left + right) / 2 - (n.x + n.width / 2) : 0;
+    const dy = mode === 'top' ? top - n.y : mode === 'bottom' ? bottom - (n.y + n.height)
+      : mode === 'middle' ? (top + bottom) / 2 - (n.y + n.height / 2) : 0;
+    shiftShapes(doc, withNested(doc, n.id), dx, dy);
+  }
+}
+
+function distributeShapes(doc: DiagramDocument, shapes: DiagramNode[], axis: 'horizontal' | 'vertical'): void {
+  const pos = (n: DiagramNode): number => axis === 'horizontal' ? n.x : n.y;
+  const size = (n: DiagramNode): number => axis === 'horizontal' ? n.width : n.height;
+  const sorted = [...shapes].sort((a, b) => pos(a) - pos(b));
+  const first = sorted[0]!;
+  const last = sorted[sorted.length - 1]!;
+  const gap = (pos(last) + size(last) - pos(first) - sorted.reduce((sum, n) => sum + size(n), 0)) / (sorted.length - 1);
+  let cursor = pos(first);
+  for (const n of sorted) {
+    const d = cursor - pos(n);
+    shiftShapes(doc, withNested(doc, n.id), axis === 'horizontal' ? d : 0, axis === 'vertical' ? d : 0);
+    cursor += size(n) + gap;
+  }
+}
+
 /** Applies update_diagram's changes to a copy of a document. */
 export function applyDiagramUpdate(current: DiagramDocument, args: Record<string, unknown>): { doc: DiagramDocument; problems: string[] } {
   let doc: DiagramDocument = structuredClone(current);
@@ -1052,6 +1147,28 @@ export function applyDiagramUpdate(current: DiagramDocument, args: Record<string
     if (u['footnote'] === true && !(doc.footnotes ?? []).some((f) => f.targetId === node.id)) {
       doc.footnotes = [...(doc.footnotes ?? []), { id: randomUUID(), targetId: node.id, source: 'description' }];
     }
+    const size = (v: unknown): number | undefined => typeof v === 'number' && Number.isFinite(v) ? Math.max(MIN_EDITED_SIZE, Math.round(v)) : undefined;
+    const width = size(u['width']);
+    const height = size(u['height']);
+    if (width !== undefined) node.width = width;
+    if (height !== undefined) node.height = height;
+    const at = (v: unknown, current: number): number => typeof v === 'number' && Number.isFinite(v) ? Math.round(v) - current : 0;
+    shiftShapes(doc, withNested(doc, node.id), at(u['x'], node.x), at(u['y'], node.y));
+    const borderStyle = oneOf(u['borderStyle'], STROKE_STYLES);
+    if (borderStyle !== undefined) node.strokeStyle = borderStyle;
+    const textSize = u['textSize'];
+    if (typeof textSize === 'number' && Number.isInteger(textSize) && textSize >= DIAGRAM_LIMITS.minFontSize && textSize <= DIAGRAM_LIMITS.maxFontSize) node.fontSize = textSize;
+    const parentRef = str(u['parent']);
+    if (parentRef !== undefined) {
+      if (parentRef.toLowerCase() === 'none') node.parentId = null;
+      else {
+        const parent = findNode(doc, parentRef);
+        if (typeof parent === 'string') problems.push(parent);
+        else if (!CONTAINER_KINDS.includes(parent.kind)) problems.push(`"${parent.label}" is not a group or swimlane.`);
+        else if (withNested(doc, node.id).has(parent.id)) problems.push(`"${node.label}" cannot go inside itself or its own contents.`);
+        else node.parentId = parent.id;
+      }
+    }
     if (node.kind === 'swimlane') {
       const owner = flowText(u['owner']);
       const order = typeof u['order'] === 'number' && Number.isFinite(u['order']) && Math.abs(u['order']) <= DIAGRAM_LIMITS.maxLaneOrder ? u['order'] : undefined;
@@ -1085,6 +1202,28 @@ export function applyDiagramUpdate(current: DiagramDocument, args: Record<string
       if (typeChanged) { edge.stroke = EDGE_STYLES[flow.edgeType].stroke; edge.dashed = EDGE_STYLES[flow.edgeType].dashed; }
     }
     if (typeof u['dashed'] === 'boolean') edge.dashed = u['dashed'];
+    const arrows = oneOf(u['arrows'], EDGE_ARROWS);
+    if (arrows !== undefined) edge.arrows = arrows;
+    const route = oneOf(u['route'], EDGE_ROUTES);
+    if (route !== undefined && route !== edge.route) { edge.route = route; edge.waypoints = []; }
+  }
+  for (const u of Array.isArray(args['removeEdges']) ? args['removeEdges'] as Array<Record<string, unknown>> : []) {
+    const edge = findEdge(doc, record(u));
+    if (typeof edge === 'string') { problems.push(edge); continue; }
+    doc.edges = doc.edges.filter(e => e.id !== edge.id);
+    if (doc.footnotes !== undefined) doc.footnotes = doc.footnotes.filter(f => f.targetId !== edge.id);
+  }
+  for (const a of Array.isArray(args['align']) ? args['align'] as unknown[] : []) {
+    const mode = oneOf(record(a)['mode'], ALIGN_MODES);
+    const shapes = outermostShapes(doc, record(a)['nodes'], problems);
+    if (mode === undefined || shapes.length < 2) { problems.push('Align needs a mode and at least two separate shapes.'); continue; }
+    alignShapes(doc, shapes, mode);
+  }
+  for (const d of Array.isArray(args['distribute']) ? args['distribute'] as unknown[] : []) {
+    const axis = oneOf(record(d)['axis'], ['horizontal', 'vertical'] as const);
+    const shapes = outermostShapes(doc, record(d)['nodes'], problems);
+    if (axis === undefined || shapes.length < 3) { problems.push('Distribute needs an axis and at least three separate shapes.'); continue; }
+    distributeShapes(doc, shapes, axis);
   }
   const lanes = laneSpecs(args['addLanes']);
   const nodes = nodeSpecs(args['addNodes']);
@@ -1108,25 +1247,34 @@ export function applyDiagramUpdate(current: DiagramDocument, args: Record<string
   return { doc, problems };
 }
 
-async function updateDiagram(args: Record<string, unknown>): Promise<unknown> {
+/** Loads a diagram and applies update_diagram's changes without saving them. */
+export async function planDiagramUpdate(args: Record<string, unknown>): Promise<
+  { error: string; problems?: string[] } | { id: string; revision: number; before: DiagramDocument; doc: DiagramDocument }
+> {
   const id = str(args['diagramId']);
   if (id === undefined) return { error: 'diagramId is required.' };
-  const { getDiagram, saveDiagram, getCanvasType } = await import('../services/diagramService.js');
+  const { getDiagram, getCanvasType } = await import('../services/diagramService.js');
   if (await getCanvasType(id) !== 'diagram') return { error: 'Diagram not found.' };
-  const { updateCanvas } = await import('../services/canvasService.js');
   const current = await getDiagram(id);
   const { doc, problems } = applyDiagramUpdate(current.document, args);
   if (problems.length) return { error: 'No diagram changes were saved. Resolve these shape/connector references and retry the complete edit.', problems };
   if (doc.nodes.length > MAX_DIAGRAM_NODES * 4) return { error: 'That would make the diagram too large.' };
+  return { id, revision: current.revision, before: current.document, doc };
+}
 
-  const saved = await saveDiagram(id, { revision: current.revision, document: doc });
+async function updateDiagram(args: Record<string, unknown>): Promise<unknown> {
+  const plan = await planDiagramUpdate(args);
+  if ('error' in plan) return plan;
+  const { id, revision, doc } = plan;
+  const { saveDiagram } = await import('../services/diagramService.js');
+  const { updateCanvas } = await import('../services/canvasService.js');
+  const saved = await saveDiagram(id, { revision, document: doc });
   const title = str(args['title']);
   if (title !== undefined) await updateCanvas(id, { title });
   return {
     success: true, diagram: { id, shapes: saved.document.nodes.length, connectors: saved.document.edges.length, revision: saved.revision },
     url: `${env.FRONTEND_BASE_URL}/think?mapId=${id}`,
     note: 'Saved to the database. The open editor reconciles the saved revision after the turn; pending local edits remain protected by conflict handling. This result does not verify editor visibility or visual quality.',
-    ...(problems.length > 0 ? { problems } : {}),
     ...(saved.document.diagramType === 'ai-flow' ? { governance: governanceSummary(saved.document) } : {}),
   };
 }

@@ -99,6 +99,7 @@ import { buildPeopleContext } from '../services/peopleContext.js';
 import { buildCanvasContext } from '../services/canvasContent.js';
 import { findDiagramContext } from '../services/diagramContext.js';
 import type { MapChangeProposal } from './mapEdits.js';
+import type { DiagramChangeProposal } from './diagramProposals.js';
 import { LOCAL_FILE_TOOLS, localFilesPrompt, type LocalFileWriteProposal, type LocalFolder } from './localFiles.js';
 import type { DemoBookends } from '../utils/demoBookends.js';
 import type { ChatImage } from '../utils/chatImages.js';
@@ -444,6 +445,7 @@ async function conversationTurn(
     replacementSource?: ((markdown: string) => ReplacementSource | undefined) | undefined;
     editorialRevision?: number;
     mapChanges?: MapChangeProposal[];
+    diagramChanges?: DiagramChangeProposal[];
     scriptDuration?: ScriptDuration | null | undefined; scriptRewrite?: boolean | undefined;
     workState?: WorkTurnState | undefined;
     buildSpecId?: string | undefined; buildState?: BuildTurnState;

@@ -30,6 +30,7 @@ import {
 import { api } from '../../services/api';
 import { confirmDialog } from '../../services/appDialogs';
 import { setDiagramChatBridge } from '../../utils/activeBlockNoteEditor';
+import { clearActiveDiagram, setActiveDiagram } from './activeDiagram';
 import { DiagramChatProvider, DiagramChatTarget, useDiagramChatScope } from './DiagramChatScope';
 import type { AthenaPageContext } from '../../context/AthenaContext';
 import type { CanvasFullApi } from '../../services/api';
@@ -789,6 +790,32 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     const s = selRef.current;
     setSel({ nodes: s.nodes.filter((id) => ns.has(id)), edges: s.edges.filter((id) => es.has(id)) });
   }, [setSel]);
+
+  // Changes Athena proposed for this diagram apply here as one undoable edit, then save at once.
+  useEffect(() => {
+    setActiveDiagram({
+      diagramId: canvasId,
+      apply: async (changes, expectedRevision) => {
+        if (athenaBusyRef.current) throw new Error('Wait for Athena to finish her reply.');
+        if (!await saveNow()) throw new Error('Finish the open label edit and resolve any save error or conflict first.');
+        const stale = (): boolean => save.current.rev !== expectedRevision || save.current.seq !== save.current.savedSeq;
+        if (stale()) throw new Error('The diagram changed after Athena proposed this. Ask her to propose it again.');
+        const r = await api.previewDiagramChanges(canvasId, expectedRevision, changes);
+        if (!r.success) throw new Error(r.error.message);
+        if (stale()) throw new Error('The diagram changed while the proposal was being applied. Ask Athena to propose it again.');
+        commit(r.data.document);
+        pruneSelection(r.data.document);
+        if (!await saveNow()) throw new Error('The change is on the diagram but hasn’t saved yet. See the save status above the diagram.');
+        if (r.data.title !== undefined && r.data.title !== savedTitle) {
+          const renamed = await api.updateCanvas(canvasId, { title: r.data.title });
+          if (!renamed.success) throw new Error(`The shapes were updated but the rename failed: ${renamed.error.message}`);
+          void queryClient.invalidateQueries({ queryKey: ['canvases'] });
+          void queryClient.invalidateQueries({ queryKey: ['canvas', canvasId] });
+        }
+      },
+    });
+    return () => { clearActiveDiagram(canvasId); };
+  }, [canvasId, commit, pruneSelection, queryClient, saveNow, savedTitle]);
 
   const stepHistory = useCallback((dir: 'undo' | 'redo') => {
     const h = history.current;

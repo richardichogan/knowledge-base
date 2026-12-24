@@ -168,6 +168,47 @@ test('ordinary diagram edits retain positions; relayout is explicit and centres 
   assert.deepEqual(arranged.problems, []);
   assert.equal(arranged.doc.nodes[0]!.x, 80);
 });
+
+test('Athena can move, resize, regroup, align and evenly space shapes', async () => {
+  const { describeDiagramChanges } = await import('../src/ai/diagramProposals.js');
+  const spec = (key: string) => ({ key, label: key.toUpperCase(), kind: 'process' as const, colour: 'blue', footnote: false });
+  const plain = (from: string, to: string) => ({ from, to, label: '', dashed: false });
+  const base = addToDiagram(emptyDiagram(), ['g', 'a', 'b', 'c'].map(spec), [plain('a', 'b'), plain('b', 'c')]).doc;
+  const at = (doc: DiagramDocument, label: string) => doc.nodes.find(n => n.label === label)!;
+  const group = at(base, 'G');
+  Object.assign(group, { kind: 'container', x: 0, y: 0, width: 600, height: 200 });
+  Object.assign(at(base, 'A'), { x: 20, y: 40, parentId: group.id });
+  Object.assign(at(base, 'B'), { x: 300, y: 60, parentId: group.id });
+  Object.assign(at(base, 'C'), { x: 800, y: 300 });
+  base.edges[0]!.waypoints = [{ x: 200, y: 80 }];
+  base.edges[1]!.waypoints = [{ x: 700, y: 100 }];
+
+  const moved = applyDiagramUpdate(base, { updateNodes: [{ node: 'G', x: 100, width: 700 }] });
+  assert.deepEqual(moved.problems, []);
+  assert.deepEqual([at(moved.doc, 'G').x, at(moved.doc, 'G').width, at(moved.doc, 'A').x, at(moved.doc, 'B').x, at(moved.doc, 'C').x], [100, 700, 120, 400, 800], 'contents move with their group');
+  assert.deepEqual(moved.doc.edges[0]!.waypoints, [{ x: 300, y: 80 }], 'a connector inside the group keeps its bends');
+  assert.deepEqual(moved.doc.edges[1]!.waypoints, [], 'a connector leaving the group re-routes');
+
+  const regrouped = applyDiagramUpdate(base, { updateNodes: [{ node: 'C', parent: 'G' }, { node: 'G', parent: 'G' }, { node: 'B', parent: 'A' }] });
+  assert.equal(at(regrouped.doc, 'C').parentId, group.id);
+  assert.deepEqual(regrouped.problems, ['"G" cannot go inside itself or its own contents.', '"A" is not a group or swimlane.']);
+
+  const spaced = applyDiagramUpdate(base, {
+    align: [{ nodes: ['G', 'A', 'C'], mode: 'top' }],
+    distribute: [{ nodes: ['A', 'B', 'C'], axis: 'horizontal' }],
+    updateEdges: [{ from: 'B', to: 'C', route: 'straight', arrows: 'both' }],
+    removeEdges: [{ from: 'A', to: 'B' }],
+  });
+  assert.deepEqual(spaced.problems, []);
+  assert.deepEqual([at(spaced.doc, 'G').y, at(spaced.doc, 'A').y, at(spaced.doc, 'C').y], [0, 40, 0], 'a shape aligns with its group, not inside it');
+  const [a, b, c] = ['A', 'B', 'C'].map(l => at(spaced.doc, l));
+  assert.equal(b!.x - (a!.x + a!.width), c!.x - (b!.x + b!.width), 'equal gaps');
+  assert.deepEqual(spaced.doc.edges.map(e => [e.route, e.arrows, e.waypoints.length]), [['straight', 'both', 0]]);
+  assert.doesNotThrow(() => validateDiagramDocument(spaced.doc, new Set()));
+  assert.deepEqual(describeDiagramChanges(base, spaced.doc), [
+    'Move 2 shapes: "B", "C"', 'Remove connector "A" → "B"', 'Change 1 connector: "B" → "C"',
+  ]);
+});
 test('the note open beside the chat must go through a reviewed edit', async t => {
   const db = await database(t);
   const result = await executeAssetTool(db, 'update_note', { noteId: 'n1', content: 'x' }, 'n1') as Record<string, unknown>;

@@ -282,6 +282,16 @@ canvasRouter.put('/:id/diagram', (req: Request, res: Response, next: NextFunctio
   })();
 });
 
+// Re-applies changes Athena proposed for the open diagram, for the editor to commit (nothing is saved here).
+canvasRouter.post('/:id/diagram/changes', (req: Request, res: Response, next: NextFunction): void => {
+  void (async (): Promise<void> => {
+    try {
+      const { previewDiagramChanges } = await import('../ai/diagramProposals.js');
+      res.json({ success: true, data: await previewDiagramChanges(param(req, 'id'), req.body) });
+    } catch (err) { next(err); }
+  })();
+});
+
 canvasRouter.post('/:id/assets', (req: Request, res: Response, next: NextFunction): void => {
   void (async (): Promise<void> => {
     try {

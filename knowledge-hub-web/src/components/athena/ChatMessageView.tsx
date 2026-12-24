@@ -10,6 +10,7 @@ import { UsedLine } from './UsedLine';
 import { ReplyAlternates } from './ReplyAlternates';
 import { NoteEditCard, NoteEditReceipt } from './NoteEditCard';
 import { MapChangeCard } from './MapChangeCard';
+import { DiagramChangeCard } from './DiagramChangeCard';
 import { LocalFileWriteCard } from './LocalFileWriteCard';
 import { RememberedNotice } from './RememberedNotice';
 import { MoveToThink } from './MoveToThink';
@@ -137,6 +138,9 @@ export const ChatMessageView: React.FC<ChatMessageViewProps> = ({
     {msg.role === 'assistant' && msg.mapChanges !== undefined && msg.mapChangesFor !== undefined && (
       <MapChangeCard changes={msg.mapChanges} mapId={msg.mapChangesFor} />
     )}
+    {msg.role === 'assistant' && msg.diagramChanges?.map((proposal) => (
+      <DiagramChangeCard key={`${proposal.diagramId}:${proposal.expectedRevision.toString()}`} proposal={proposal} />
+    ))}
     {msg.role === 'assistant' && msg.localFileWrites !== undefined && (
       <LocalFileWriteCard writes={msg.localFileWrites} />
     )}
