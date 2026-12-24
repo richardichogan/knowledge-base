@@ -20,6 +20,7 @@ import {
 } from '../types/diagram.js';
 import { checkAiFlow, EDGE_STYLES, layoutAiFlow, nextLaneOrder, rankFlowNodes, STEP_STYLES } from '../services/aiFlow.js';
 import { layoutGeneralDiagram } from '../services/diagramLayout.js';
+import { ensureLayers, ensurePages, findLayer, findPage, firstPageId, isLocked, pageDocument, pageIdOf, withPage } from '../services/diagramPages.js';
 import { DIAGRAM_LIMITS, currentStepType } from '../services/diagramValidation.js';
 import { env } from '../config/env.js';
 import { PROJECT_TYPES } from '../services/projectTypes.js';
@@ -104,6 +105,7 @@ const EDGE_ARROWS = ['none', 'start', 'end', 'both'] as const;
 const EDGE_ROUTES = ['straight', 'orthogonal'] as const;
 const ALIGN_MODES = ['left', 'center', 'right', 'top', 'middle', 'bottom'] as const;
 const MIN_EDITED_SIZE = 20;
+const MAX_PAGE_NAME_CHARS = 80;
 const CONTAINER_KINDS: readonly DiagramKind[] = ['container', 'swimlane'];
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined);
@@ -360,7 +362,7 @@ export function getAssetToolDefinitions(): LlmToolDefinition[] {
       }, ['title', 'nodes']),
     fn('update_diagram',
       'For small explicit edits only. Redraws, matching an image and substantial layout changes belong to Ariadne (hand_off_to_specialist); never approximate its groups with a flat list of boxes. ' +
-      'Changes a saved diagram (find it with search_diagrams/read_diagram): add shapes and connectors, relabel/recolour/describe shapes, move, resize, restyle or regroup shapes, align or evenly space them, remove shapes or connectors, set the legend or rename it. Earlier versions stay in its history. ' +
+      'Changes a saved diagram (find it with search_diagrams/read_diagram): add shapes and connectors, relabel/recolour/describe shapes, move, resize, restyle or regroup shapes, align or evenly space them, remove shapes or connectors, add, rename or remove pages, move shapes between pages, manage layers, lock or unlock shapes, set the legend or rename it. Earlier versions stay in its history. ' +
       'For the diagram open beside the chat this returns a proposal the owner applies or discards; it is not saved until applied. ' +
       'For AI flow diagrams it can also add lanes, move steps between lanes, set step, agent, control and connector metadata, and re-run the swimlane layout (it re-runs automatically when lanes or steps are added or moved).',
       {
@@ -382,6 +384,9 @@ export function getAssetToolDefinitions(): LlmToolDefinition[] {
               parent: { type: 'string', description: 'Id or label of the group or swimlane to put the shape in, or "none" to take it out.' },
               borderStyle: { type: 'string', enum: [...STROKE_STYLES] },
               textSize: { type: 'integer', minimum: DIAGRAM_LIMITS.minFontSize, maximum: DIAGRAM_LIMITS.maxFontSize },
+              page: { type: 'string', description: 'Page id or name to move the shape (and its contents) to. Connectors to shapes left behind are removed.' },
+              layer: { type: 'string', description: 'Layer id or name to put the shape on.' },
+              locked: { type: 'boolean', description: 'Lock or unlock the shape. Locked shapes (or shapes on a locked layer) cannot otherwise be changed.' },
               ...aiFlowStepProperties,
               owner: { type: 'string', description: 'AI flow lanes only: owning team or persona.' },
               order: { type: 'number', description: 'AI flow lanes only: position, lower is higher up.' },
@@ -418,8 +423,17 @@ export function getAssetToolDefinitions(): LlmToolDefinition[] {
           items: { type: 'object', properties: { nodes: { type: 'array', items: { type: 'string' }, minItems: 3 }, axis: { type: 'string', enum: ['horizontal', 'vertical'] } }, required: ['nodes', 'axis'] },
           description: 'Space shapes with equal gaps between the outermost two.',
         },
-        relayout: { type: 'boolean', description: 'Explicitly rearrange the diagram into aligned, evenly spaced columns (or swimlanes for an AI flow). Preserves containers and their children. Leave false for content/style edits to keep the user\'s layout.' },
+        relayout: { type: 'boolean', description: 'Explicitly rearrange the page into aligned, evenly spaced columns (or swimlanes for an AI flow). Preserves containers and their children. Leave false for content/style edits to keep the user\'s layout.' },
         legend: legendSchema,
+        page: { type: 'string', description: 'Page id or name that added shapes, lanes and relayout apply to. Defaults to the first page.' },
+        addPages: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] }, description: 'New pages, added after the existing ones.' },
+        renamePages: { type: 'array', items: { type: 'object', properties: { page: { type: 'string' }, name: { type: 'string' } }, required: ['page', 'name'] } },
+        removePages: { type: 'array', items: { type: 'string' }, description: 'Page ids or names; everything on them is removed.' },
+        addLayers: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] }, description: 'New layers, shared by every page.' },
+        updateLayers: {
+          type: 'array',
+          items: { type: 'object', properties: { layer: { type: 'string' }, name: { type: 'string' }, visible: { type: 'boolean' }, locked: { type: 'boolean' } }, required: ['layer'] },
+        },
       }, ['diagramId']),
     fn('create_mind_map',
       'Creates a new mind map (Think → Canvases) with a central idea and branches. Each idea can hang off the centre or off an earlier idea.',
@@ -1130,10 +1144,58 @@ export function applyDiagramUpdate(current: DiagramDocument, args: Record<string
   else if (type === 'general') delete doc.diagramType;
   let relayout = args['relayout'] === true;
 
+  // Pages and layers first, so the rest of the call can refer to them by name.
+  const addPages = (Array.isArray(args['addPages']) ? args['addPages'] as unknown[] : []).flatMap(p => str(record(p)['name']) ?? []);
+  if (addPages.length > 0) {
+    doc = ensurePages(doc);
+    doc.pages = [...doc.pages!, ...addPages.map(name => ({ id: randomUUID(), name: name.slice(0, MAX_PAGE_NAME_CHARS) }))];
+  }
+  for (const u of Array.isArray(args['renamePages']) ? args['renamePages'] as unknown[] : []) {
+    const ref = str(record(u)['page']);
+    const name = str(record(u)['name']);
+    const page = ref === undefined ? undefined : findPage(doc, ref);
+    if (page === undefined || name === undefined) { problems.push(`Page "${ref ?? ''}" not found, or no new name given.`); continue; }
+    page.name = name.slice(0, MAX_PAGE_NAME_CHARS);
+  }
+  for (const ref of Array.isArray(args['removePages']) ? args['removePages'] as unknown[] : []) {
+    const page = typeof ref === 'string' ? findPage(doc, ref) : undefined;
+    if (page === undefined) { problems.push(`Page "${String(ref)}" not found.`); continue; }
+    if (doc.pages!.length === 1) { problems.push('A diagram must keep at least one page.'); continue; }
+    const gone = pageDocument(doc, page.id);
+    if (gone.nodes.some(n => isLocked(doc, n))) { problems.push(`Page "${page.name}" has locked shapes; unlock them first.`); continue; }
+    const ids = new Set([...gone.nodes.map(n => n.id), ...gone.edges.map(e => e.id)]);
+    doc.nodes = doc.nodes.filter(n => !ids.has(n.id));
+    doc.edges = doc.edges.filter(e => !ids.has(e.id));
+    if (doc.footnotes !== undefined) doc.footnotes = doc.footnotes.filter(f => !ids.has(f.targetId));
+    const firstBefore = doc.pages![0]!.id;
+    doc.pages = doc.pages!.filter(p => p.id !== page.id);
+    // Shapes without a pageId lived on the old first page.
+    if (firstBefore === page.id) doc.nodes = doc.nodes.map(n => n.pageId === undefined ? { ...n, pageId: doc.pages![0]!.id } : n);
+  }
+  const addLayers = (Array.isArray(args['addLayers']) ? args['addLayers'] as unknown[] : []).flatMap(l => str(record(l)['name']) ?? []);
+  if (addLayers.length > 0) {
+    doc = ensureLayers(doc);
+    doc.layers = [...doc.layers!, ...addLayers.map(name => ({ id: randomUUID(), name: name.slice(0, MAX_PAGE_NAME_CHARS), visible: true, locked: false }))];
+  }
+  for (const u of Array.isArray(args['updateLayers']) ? args['updateLayers'] as unknown[] : []) {
+    const ref = str(record(u)['layer']);
+    const layer = ref === undefined ? undefined : findLayer(doc, ref);
+    if (layer === undefined) { problems.push(`Layer "${ref ?? ''}" not found.`); continue; }
+    const name = str(record(u)['name']);
+    if (name !== undefined) layer.name = name.slice(0, MAX_PAGE_NAME_CHARS);
+    if (typeof record(u)['visible'] === 'boolean') layer.visible = record(u)['visible'] as boolean;
+    if (typeof record(u)['locked'] === 'boolean') layer.locked = record(u)['locked'] as boolean;
+  }
+  const pageRef = str(args['page']);
+  const targetPage = pageRef === undefined ? firstPageId(doc) : findPage(doc, pageRef)?.id;
+  if (targetPage === undefined) problems.push(`Page "${pageRef ?? ''}" not found.`);
+  const lockedProblem = (node: DiagramNode): string => `"${node.label}" is locked; unlock it first (locked: false${node.locked === true ? '' : ', or unlock its layer'}).`;
+
   for (const ref of Array.isArray(args['removeNodes']) ? args['removeNodes'] as unknown[] : []) {
     if (typeof ref !== 'string') continue;
     const node = findNode(doc, ref);
     if (typeof node === 'string') { problems.push(node); continue; }
+    if (isLocked(doc, node)) { problems.push(lockedProblem(node)); continue; }
     const gone = new Set([node.id, ...doc.edges.filter((e) => e.sourceId === node.id || e.targetId === node.id).map((e) => e.id)]);
     doc = {
       ...doc,
@@ -1146,6 +1208,30 @@ export function applyDiagramUpdate(current: DiagramDocument, args: Record<string
     const ref = str(u['node']);
     const node = ref === undefined ? 'Each update needs a node.' : findNode(doc, ref);
     if (typeof node === 'string') { problems.push(node); continue; }
+    if (u['locked'] === false) delete node.locked;
+    if (isLocked(doc, node)) { problems.push(lockedProblem(node)); continue; }
+    if (u['locked'] === true) node.locked = true;
+    const layerRef = str(u['layer']);
+    if (layerRef !== undefined) {
+      doc = ensureLayers(doc);
+      const layer = findLayer(doc, layerRef);
+      if (layer === undefined) problems.push(`Layer "${layerRef}" not found.`);
+      else if (layer.id === doc.layers![0]!.id) delete node.layerId;
+      else node.layerId = layer.id;
+    }
+    const movePageRef = str(u['page']);
+    if (movePageRef !== undefined) {
+      const page = findPage(doc, movePageRef);
+      if (page === undefined) problems.push(`Page "${movePageRef}" not found.`);
+      else if (page.id !== pageIdOf(doc, node)) {
+        const moving = withNested(doc, node.id);
+        node.parentId = null;
+        doc.nodes.forEach(n => { if (moving.has(n.id)) n.pageId = page.id; });
+        const crossing = new Set(doc.edges.filter(e => moving.has(e.sourceId) !== moving.has(e.targetId)).map(e => e.id));
+        doc.edges = doc.edges.filter(e => !crossing.has(e.id));
+        if (doc.footnotes !== undefined) doc.footnotes = doc.footnotes.filter(f => !crossing.has(f.targetId));
+      }
+    }
     const label = str(u['label']);
     const description = str(u['description']);
     const colour = oneOf(u['colour'], COLOUR_NAMES);
@@ -1225,30 +1311,41 @@ export function applyDiagramUpdate(current: DiagramDocument, args: Record<string
     const mode = oneOf(record(a)['mode'], ALIGN_MODES);
     const shapes = outermostShapes(doc, record(a)['nodes'], problems);
     if (mode === undefined || shapes.length < 2) { problems.push('Align needs a mode and at least two separate shapes.'); continue; }
+    const locked = shapes.find(s => isLocked(doc, s));
+    if (locked !== undefined) { problems.push(lockedProblem(locked)); continue; }
     alignShapes(doc, shapes, mode);
   }
   for (const d of Array.isArray(args['distribute']) ? args['distribute'] as unknown[] : []) {
     const axis = oneOf(record(d)['axis'], ['horizontal', 'vertical'] as const);
     const shapes = outermostShapes(doc, record(d)['nodes'], problems);
     if (axis === undefined || shapes.length < 3) { problems.push('Distribute needs an axis and at least three separate shapes.'); continue; }
+    const locked = shapes.find(s => isLocked(doc, s));
+    if (locked !== undefined) { problems.push(lockedProblem(locked)); continue; }
     distributeShapes(doc, shapes, axis);
   }
   const lanes = laneSpecs(args['addLanes']);
   const nodes = nodeSpecs(args['addNodes']);
   const edges = edgeSpecs(args['addEdges'], doc.diagramType === 'ai-flow' || lanes.length > 0);
+  const page = targetPage ?? null;
   if (lanes.length > 0 || (doc.diagramType === 'ai-flow' && (nodes.length > 0 || edges.length > 0))) {
-    const added = addToAiFlow(doc, lanes, nodes, edges);
-    doc = added.doc;
-    problems.push(...added.problems);
+    doc = withPage(doc, page, pageDoc => {
+      const added = addToAiFlow(pageDoc, lanes, nodes, edges);
+      problems.push(...added.problems);
+      return added.doc;
+    });
     relayout = false;
   } else if (nodes.length > 0 || edges.length > 0) {
-    const added = addToDiagram(doc, nodes, edges);
-    doc = added.doc;
-    problems.push(...added.problems);
+    doc = withPage(doc, page, pageDoc => {
+      const added = addToDiagram(pageDoc, nodes, edges);
+      problems.push(...added.problems);
+      return added.doc;
+    });
   }
   if (relayout) {
-    if (doc.diagramType === 'ai-flow') doc = layoutAiFlow(doc);
-    else if (args['relayout'] === true) doc = layoutGeneralDiagram(doc);
+    const locked = pageDocument(doc, page).nodes.find(n => isLocked(doc, n));
+    if (args['relayout'] === true && locked !== undefined) problems.push(`Relayout would move locked shapes. ${lockedProblem(locked)}`);
+    else if (doc.diagramType === 'ai-flow') doc = withPage(doc, page, layoutAiFlow);
+    else if (args['relayout'] === true) doc = withPage(doc, page, pageDoc => layoutGeneralDiagram(pageDoc));
   }
   const legend = legendFrom(args['legend'], doc.legend);
   if (legend !== undefined) doc.legend = legend;
@@ -1306,7 +1403,7 @@ async function importDiagramFromLibrary(db: Pool, args: Record<string, unknown>)
   return {
     success: true,
     diagrams: diagrams.map(d => ({ ...d, url: `${env.FRONTEND_BASE_URL}/think?mapId=${d.id}` })),
-    note: 'New diagrams were created; the original file is unchanged. Report the approximations listed in notes.',
+    note: 'A new diagram was created (each file page is a page of it); the original file is unchanged. Report the approximations listed in notes.',
   };
 }
 

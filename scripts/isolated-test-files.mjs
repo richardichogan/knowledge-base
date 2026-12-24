@@ -46,6 +46,7 @@ const webFiles = [
   '../knowledge-hub-web/tests/diagramUsability.test.ts',
   '../knowledge-hub-web/tests/diagram-description.test.ts',
   '../knowledge-hub-web/src/features/diagram/tests/diagramAlignment.test.ts',
+  '../knowledge-hub-web/src/features/diagram/tests/diagramPages.test.ts',
   '../knowledge-hub-web/tests/brainstorm-placement.test.ts',
   '../knowledge-hub-web/tests/imageClipboard.test.ts',
   '../knowledge-hub-web/tests/spellingTarget.test.ts',

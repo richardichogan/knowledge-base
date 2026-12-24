@@ -3182,8 +3182,8 @@ export class KnowledgeHubApi {
   }
 
   /** Imports a draw.io or Visio file as new diagrams, one per page. */
-  async importDiagramFile(file: File): Promise<ApiResponse<Array<{ id: string; title: string; page: string; shapes: number; connectors: number; notes: string[] }>>> {
-    return (await this.client.post<ApiResponse<Array<{ id: string; title: string; page: string; shapes: number; connectors: number; notes: string[] }>>>(
+  async importDiagramFile(file: File): Promise<ApiResponse<Array<{ id: string; title: string; pages: string[]; shapes: number; connectors: number; notes: string[] }>>> {
+    return (await this.client.post<ApiResponse<Array<{ id: string; title: string; pages: string[]; shapes: number; connectors: number; notes: string[] }>>>(
       `/api/canvases/import?name=${encodeURIComponent(file.name)}`, file, { headers: { 'Content-Type': 'application/octet-stream' }, timeout: 120_000 })).data;
   }
 

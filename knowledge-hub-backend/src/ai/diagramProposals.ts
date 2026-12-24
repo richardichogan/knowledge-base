@@ -19,6 +19,7 @@ export interface DiagramChangeProposal {
 const CHANGE_KEYS = [
   'title', 'diagramType', 'addLanes', 'addNodes', 'addEdges', 'updateNodes', 'updateEdges',
   'removeNodes', 'removeEdges', 'align', 'distribute', 'relayout', 'legend',
+  'page', 'addPages', 'renamePages', 'removePages', 'addLayers', 'updateLayers',
 ] as const;
 const MAX_STEPS = 20;
 const MAX_SUMMARY_LINES = 12;
@@ -75,6 +76,24 @@ export function describeDiagramChanges(before: DiagramDocument, after: DiagramDo
   if (regrouped.length) lines.push(`Change the group of ${list(regrouped)}`);
   if (restyled.length) lines.push(`Restyle ${list(restyled)}`);
   if (described.length) lines.push(`Update details of ${list(described)}`);
+  const pageName = (doc: DiagramDocument, id: string | undefined): string => doc.pages?.find(p => p.id === (id ?? doc.pages?.[0]?.id))?.name ?? 'the first page';
+  const repaged = changed((o, n) => (o.pageId ?? before.pages?.[0]?.id) !== (n.pageId ?? after.pages?.[0]?.id));
+  const relayered = changed((o, n) => o.layerId !== n.layerId);
+  const locked = changed((o, n) => o.locked !== true && n.locked === true);
+  const unlocked = changed((o, n) => o.locked === true && n.locked !== true);
+  if (repaged.length) lines.push(`Move ${list(repaged)} to ${pageName(after, repaged[0]!.pageId)}`);
+  if (relayered.length) lines.push(`Move ${list(relayered)} to another layer`);
+  if (locked.length) lines.push(`Lock ${list(locked)}`);
+  if (unlocked.length) lines.push(`Unlock ${list(unlocked)}`);
+  const pagesWas = new Map((before.pages ?? []).map(p => [p.id, p.name]));
+  const pagesNow = new Map((after.pages ?? []).map(p => [p.id, p.name]));
+  const newPages = [...pagesNow].filter(([id]) => !pagesWas.has(id)).map(([, n]) => `"${n}"`);
+  const gonePages = [...pagesWas].filter(([id]) => !pagesNow.has(id)).map(([, n]) => `"${n}"`);
+  const renamedPages = [...pagesNow].filter(([id, n]) => pagesWas.has(id) && pagesWas.get(id) !== n).map(([id, n]) => `"${pagesWas.get(id) ?? ''}" to "${n}"`);
+  if (newPages.length) lines.push(`Add page${newPages.length === 1 ? '' : 's'} ${newPages.join(', ')}`);
+  if (gonePages.length) lines.push(`Remove page${gonePages.length === 1 ? '' : 's'} ${gonePages.join(', ')} and everything on ${gonePages.length === 1 ? 'it' : 'them'}`);
+  if (renamedPages.length) lines.push(`Rename page ${renamedPages.join(', ')}`);
+  if (JSON.stringify(before.layers) !== JSON.stringify(after.layers)) lines.push('Update the layers');
 
   const edgeWas = new Map(before.edges.map(e => [e.id, e]));
   const edgeNow = new Set(after.edges.map(e => e.id));

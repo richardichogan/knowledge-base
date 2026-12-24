@@ -15,6 +15,7 @@ import { promptGuidance } from '../ai/operationalGuidance.js';
 import type { DiagramDocument, DiagramEdge, DiagramNode } from '../types/diagram.js';
 import { buildDesignedDiagram, DIAGRAM_PLAN_TOOL, LOOK_NAMES, MAX_NOTES, parseDiagramPlan, type DiagramLook } from './diagramDesigner.js';
 import { getDiagram, initDiagram, saveDiagram } from './diagramService.js';
+import { findPage, firstPageId, singlePage, withPage } from './diagramPages.js';
 import { DIAGRAM_LIMITS, validateDiagramDocument, validateRevision } from './diagramValidation.js';
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -53,6 +54,8 @@ interface CandidateData {
   screens: string[];
   /** Which of the user's looks the candidate was drawn in. */
   look?: DiagramLook;
+  /** Multi-page sources: the page redrawn; applying replaces only that page. */
+  sourcePage?: string;
   appliedRevision?: number;
   appliedCandidateRevision?: number;
 }
@@ -160,6 +163,7 @@ export function prepareDiagramInput(input: Record<string, unknown>): Record<stri
     sourceRevision: input['sourceRevision'] === null ? null : validateRevision(input['sourceRevision']),
     referenceIds: ids(input['referenceIds'], MAX_EXAMPLES), screenIds: ids(input['screenIds'], MAX_SCREENS),
     projectId: input['projectId'] === null ? null : String(input['projectId']),
+    ...(input['page'] !== undefined ? { page: uuid(input['page']) } : {}),
     ...(input['conversationSnapshot'] !== undefined ? { conversationSnapshot: parseHistorySnapshot(input['conversationSnapshot']) } : {}),
   };
 }
@@ -181,6 +185,9 @@ export async function captureDiagramRequest(
   if (isNew && subjectId !== `new:${sessionId}`) throw new ValidationError('A new diagram must belong to this conversation.');
   const original = isNew ? null : await source(db, subjectId.replace(/^map:/, ''), access);
   if (original && validateRevision(args['revision']) !== original.revision) throw new ConflictError('The source diagram changed. Read its current saved revision before handing it to Ariadne.', 'DIAGRAM_REVISION_CONFLICT');
+  const pageRef = typeof args['page'] === 'string' && args['page'].trim() !== '' ? args['page'].trim() : undefined;
+  const page = pageRef === undefined || original === null ? undefined : findPage(original.document, pageRef);
+  if (pageRef !== undefined && page === undefined) throw new ValidationError(`Page "${pageRef}" was not found on that diagram.`);
   const referenceIds = ids(args['referenceDiagramIds'] ?? [], MAX_EXAMPLES);
   for (const id of referenceIds) await source(db, id, access);
   const screenIds = ids(args['screenIds'] ?? [], MAX_SCREENS);
@@ -211,6 +218,7 @@ export async function captureDiagramRequest(
   return prepareDiagramInput({
     instruction: args['instruction'], userRequest, sessionId, sourceRevision: original?.revision ?? null,
     referenceIds, screenIds, projectId: access.strictProjectId ?? original?.project ?? null,
+    ...(page !== undefined ? { page: page.id } : {}),
     ...(conversationSnapshot !== undefined ? { conversationSnapshot } : {}),
   });
 }
@@ -455,8 +463,12 @@ export async function runDiagramDesigner(context: SpecialistContext): Promise<Sp
     return { data: { ...prior.rows[0].data }, summary: `Ariadne saved the editable candidate "${saved.title}". The original is unchanged.` };
   }
   progress('Reading the source diagram, conversation and the user\'s exemplars');
-  const original = subjectId.startsWith('new:') ? null : await source(db, subjectId, access);
-  if (original && original.revision !== input['sourceRevision']) throw new ConflictError('The source changed before Ariadne started. Its existing work was not changed; hand off the latest revision.', 'DIAGRAM_REVISION_CONFLICT');
+  const found = subjectId.startsWith('new:') ? null : await source(db, subjectId, access);
+  if (found && found.revision !== input['sourceRevision']) throw new ConflictError('The source changed before Ariadne started. Its existing work was not changed; hand off the latest revision.', 'DIAGRAM_REVISION_CONFLICT');
+  // A multi-page source is redrawn one page at a time; the candidate is an ordinary single-page diagram.
+  const sourcePage = found?.document.pages !== undefined
+    ? (typeof input['page'] === 'string' ? input['page'] : firstPageId(found.document) ?? undefined) : undefined;
+  const original = found && sourcePage !== undefined ? { ...found, document: singlePage(found.document, sourcePage) } : found;
   const examples = await references(db, input, access, original);
   const hasSnapshot = input['conversationSnapshot'] !== undefined;
   const capturedHistory = hasSnapshot
@@ -491,7 +503,8 @@ export async function runDiagramDesigner(context: SpecialistContext): Promise<Sp
     if (original) document = await copyAssets(connection, original.id, candidateId, document);
     await initDiagram(connection, candidateId, document);
     data = { candidateId, sourceId: original?.id ?? null, sourceRevision: original?.revision ?? null,
-      url: `/think?mapId=${candidateId}`, references: modelled.map(e => e.id), screens, look };
+      url: `/think?mapId=${candidateId}`, references: modelled.map(e => e.id), screens, look,
+      ...(sourcePage !== undefined ? { sourcePage } : {}) };
     await connection.query('UPDATE agent_jobs SET result=$2 WHERE id=$1',
       [jobId, JSON.stringify({ data, summary: 'The separate editable diagram candidate is saved.' })]);
     await connection.query('COMMIT');
@@ -542,7 +555,10 @@ export async function applyDiagramCandidate(db: Pool, args: Record<string, unkno
       throw new ConflictError('The original or candidate changed before application. Read the current versions and ask for approval again.', 'DIAGRAM_REVISION_CONFLICT');
     }
     const copied = await copyAssets(connection, candidate.id, original.id, candidate.document);
-    const document = { ...copied, viewport: original.document.viewport, grid: original.document.grid,
+    const pageStillThere = data.sourcePage !== undefined && original.document.pages?.some(p => p.id === data.sourcePage) === true;
+    if (data.sourcePage !== undefined && !pageStillThere) throw new ConflictError('The page Ariadne redrew no longer exists. Ask her for a fresh candidate.', 'DIAGRAM_REVISION_CONFLICT');
+    const merged = pageStillThere ? withPage(original.document, data.sourcePage!, () => copied) : copied;
+    const document = { ...merged, viewport: original.document.viewport, grid: original.document.grid,
       ...(original.document.gridSize !== undefined ? { gridSize: original.document.gridSize } : {}) };
     const saved = await saveDiagram(original.id, { revision: sourceRevision, document }, connection);
     await connection.query('UPDATE canvases SET title=$2,description=$3 WHERE id=$1',

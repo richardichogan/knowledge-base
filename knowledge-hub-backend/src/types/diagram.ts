@@ -181,6 +181,12 @@ export interface AiFlowEdge {
   flow?: AiFlowStep;
   /** Swimlanes only: AI-flow lane metadata. */
   lane?: AiFlowLane;
+  /** The page it is drawn on; absent means the first page. */
+  pageId?: string;
+  /** Its layer; absent means the first layer. */
+  layerId?: string;
+  /** Cannot be moved, resized, restyled or deleted until unlocked. */
+  locked?: boolean;
 }
 export interface DiagramEdge {
   id: string;
@@ -219,7 +225,13 @@ export interface DiagramDocument {
   footnotes?: DiagramFootnote[];
   legend?: DiagramLegend;
   notesPanel?: 'bottom' | 'right';
+  /** Pages in tab order. Absent means one unnamed page. */
+  pages?: DiagramPage[];
+  /** Layers shared by every page. Absent means a single layer. */
+  layers?: DiagramLayer[];
 }
+export interface DiagramPage { id: string; name: string }
+export interface DiagramLayer { id: string; name: string; visible: boolean; locked: boolean }
 export interface DiagramFootnote {
   id: string;
   /** Node or edge id the marker sits on. */

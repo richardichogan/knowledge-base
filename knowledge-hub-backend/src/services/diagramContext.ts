@@ -52,10 +52,16 @@ export function diagramEvidence(document: DiagramDocument, budget = 24_000, sele
   remaining = shapeBudget;
   const ordered = selectedId === undefined ? document.nodes
     : [...document.nodes.filter(n => n.id === selectedId), ...document.nodes.filter(n => n.id !== selectedId)];
+  const pageNames = new Map((document.pages ?? []).map(p => [p.id, p.name] as const));
+  const firstPage = document.pages?.[0]?.name;
+  const layerNames = new Map((document.layers ?? []).map(l => [l.id, l.name] as const));
   for (const node of ordered) {
     if (node.label.length > 800 || (node.description?.length ?? 0) > 1500) shortened = true;
     const record = take({
       id: node.id, kind: node.kind, label: clipped(node.label, 800),
+      ...(firstPage !== undefined ? { page: (node.pageId !== undefined ? pageNames.get(node.pageId) : undefined) ?? firstPage } : {}),
+      ...(node.layerId !== undefined ? { layer: layerNames.get(node.layerId) ?? node.layerId } : {}),
+      ...(node.locked === true ? { locked: true } : {}),
       ...(node.calloutType !== undefined ? { calloutType: node.calloutType } : {}),
       ...(node.icon !== undefined ? { icon: node.icon } : {}),
       ...(node.header !== undefined ? { header: node.header } : {}),
@@ -86,6 +92,8 @@ export function diagramEvidence(document: DiagramDocument, budget = 24_000, sele
       omittedGovernanceFindings: Math.max(0, aiFlow.length - MAX_GOVERNANCE_FINDINGS),
     } : {}),
     totalShapes: document.nodes.length,
+    ...(document.pages !== undefined ? { pages: document.pages.map(p => ({ id: p.id, name: p.name, shapes: document.nodes.filter(n => (n.pageId ?? document.pages![0]!.id) === p.id).length })) } : {}),
+    ...(document.layers !== undefined ? { layers: document.layers } : {}),
     totalConnectors: document.edges.length, omittedShapes: document.nodes.length - shapes.length,
     omittedConnectors: document.edges.length - connectors.length, truncatedDetails: shortened,
     shapes, connectors, ...(annotations.length <= Math.floor(budget / 4)

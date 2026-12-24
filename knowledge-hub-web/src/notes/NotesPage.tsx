@@ -606,9 +606,10 @@ export const NotesPage: React.FC = () => {
       await queryClient.invalidateQueries({ queryKey: ['canvases'] });
       const first = r.data[0];
       if (first !== undefined) openMap(first.id);
-      const notes = r.data.flatMap(d => d.notes.map(n => (r.data.length > 1 ? `${d.page}: ${n}` : n)));
-      if (r.data.length > 1 || notes.length > 0) {
-        const created = r.data.length > 1 ? `Created ${r.data.length.toString()} diagrams, one per page: ${r.data.map(d => d.title).join(', ')}.` : `Imported “${first?.title ?? file.name}”.`;
+      const notes = r.data.flatMap(d => d.notes);
+      const pages = first?.pages ?? [];
+      if (pages.length > 1 || notes.length > 0) {
+        const created = pages.length > 1 ? `Imported “${first?.title ?? file.name}” with ${pages.length.toString()} pages: ${pages.join(', ')}.` : `Imported “${first?.title ?? file.name}”.`;
         void alertDialog([created, ...(notes.length > 0 ? ['', 'Not matched exactly:', ...notes.map(n => `• ${n}`)] : [])].join('\n'), { title: 'Diagram imported' });
       }
     } catch (err) {

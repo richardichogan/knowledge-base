@@ -749,6 +749,8 @@ export function normalizeDocument(doc: DiagramDocument): DiagramDocument {
     ...(doc.legend !== undefined ? { legend: doc.legend } : {}),
     ...(doc.notesPanel !== undefined ? { notesPanel: doc.notesPanel } : {}),
     ...(doc.diagramType !== undefined ? { diagramType: doc.diagramType } : {}),
+    ...(Array.isArray(doc.pages) && doc.pages.length > 0 ? { pages: doc.pages } : {}),
+    ...(Array.isArray(doc.layers) && doc.layers.length > 0 ? { layers: doc.layers } : {}),
   };
 }
 

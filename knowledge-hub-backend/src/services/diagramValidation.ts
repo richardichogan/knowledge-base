@@ -16,7 +16,7 @@ import {
 } from '../types/diagram.js';
 import type {
   AiFlowAgent, AiFlowControls, AiFlowEdge, AiFlowGate, AiFlowGateAcceptance, AiFlowGateDelegation, AiFlowGateShared, AiFlowLane, AiFlowOperations, AiFlowStep, AiFlowStepType,
-  DiagramDocument, DiagramEdge, DiagramFootnote, DiagramKind, DiagramLegend, DiagramLegendEntry, DiagramNode, DiagramPoint, DiagramPort,
+  DiagramDocument, DiagramEdge, DiagramFootnote, DiagramKind, DiagramLayer, DiagramLegend, DiagramLegendEntry, DiagramNode, DiagramPage, DiagramPoint, DiagramPort,
 } from '../types/diagram.js';
 
 export const DIAGRAM_LIMITS = {
@@ -78,7 +78,12 @@ const ROUTES: readonly DiagramEdge['route'][] = ['straight', 'orthogonal'];
 const ARROWS: readonly DiagramEdge['arrows'][] = ['none', 'start', 'end', 'both'];
 
 const DOC_KEYS = ['version', 'nodes', 'edges', 'grid', 'viewport'] as const;
-const DOC_OPTIONAL_KEYS = ['footnotes', 'legend', 'notesPanel', 'diagramType', 'gridSize', 'snapToGrid', 'snapToShapes'] as const;
+const DOC_OPTIONAL_KEYS = ['footnotes', 'legend', 'notesPanel', 'diagramType', 'gridSize', 'snapToGrid', 'snapToShapes', 'pages', 'layers'] as const;
+const PAGE_KEYS = ['id', 'name'] as const;
+const LAYER_KEYS = ['id', 'name', 'visible', 'locked'] as const;
+const MAX_PAGES = 50;
+const MAX_LAYERS = 20;
+const MAX_PAGE_NAME_CHARS = 80;
 const GRID_FINEST = 5;
 const GRID_FINE = 10;
 const GRID_STANDARD = 20;
@@ -186,7 +191,7 @@ function validatePoint(v: unknown, path: string): DiagramPoint {
 }
 
 function validateNode(v: unknown, path: string): DiagramNode {
-  const o = exactObject(v, NODE_KEYS, path, ['description', 'textAlign', 'textVerticalAlign', 'strokeWidth', 'strokeStyle', 'lineStart', 'lineEnd', 'arrowDirection', 'collapsed', 'calloutType', 'flow', 'lane', 'icon', 'header']);
+  const o = exactObject(v, NODE_KEYS, path, ['description', 'textAlign', 'textVerticalAlign', 'strokeWidth', 'strokeStyle', 'lineStart', 'lineEnd', 'arrowDirection', 'collapsed', 'calloutType', 'flow', 'lane', 'icon', 'header', 'pageId', 'layerId', 'locked']);
   const c = DIAGRAM_LIMITS.maxCoordinate;
   const kind = oneOf(o['kind'], KINDS, `${path}.kind`);
   const assetId = o['assetId'] === null ? null : uuid(o['assetId'], `${path}.assetId`);
@@ -228,7 +233,36 @@ function validateNode(v: unknown, path: string): DiagramNode {
     assetId,
     ...(o['icon'] !== undefined ? { icon: o['icon'] === null ? null : oneOf(o['icon'], DIAGRAM_ICON_NAMES, `${path}.icon`) } : {}),
     ...(o['header'] !== undefined ? { header: str(o['header'], `${path}.header`, DIAGRAM_LIMITS.maxNodeHeaderChars) } : {}),
+    ...(o['pageId'] !== undefined ? { pageId: uuid(o['pageId'], `${path}.pageId`) } : {}),
+    ...(o['layerId'] !== undefined ? { layerId: uuid(o['layerId'], `${path}.layerId`) } : {}),
+    ...(o['locked'] !== undefined && bool(o['locked'], `${path}.locked`) ? { locked: true } : {}),
   };
+}
+
+function validateName(v: unknown, path: string): string {
+  const name = str(v, path, MAX_PAGE_NAME_CHARS).trim();
+  if (name === '') fail(path, 'must not be empty');
+  if (NAME_CONTROL_RE.test(name)) fail(path, 'must not contain control characters');
+  return name;
+}
+
+function validatePages(v: unknown): DiagramPage[] {
+  const pages = array(v, 'document.pages', MAX_PAGES).map((raw, i) => {
+    const o = exactObject(raw, PAGE_KEYS, `document.pages[${i}]`);
+    return { id: uuid(o['id'], `document.pages[${i}].id`), name: validateName(o['name'], `document.pages[${i}].name`) };
+  });
+  if (pages.length === 0) fail('document.pages', 'must contain at least one page');
+  return pages;
+}
+
+function validateLayers(v: unknown): DiagramLayer[] {
+  const layers = array(v, 'document.layers', MAX_LAYERS).map((raw, i) => {
+    const path = `document.layers[${i}]`;
+    const o = exactObject(raw, LAYER_KEYS, path);
+    return { id: uuid(o['id'], `${path}.id`), name: validateName(o['name'], `${path}.name`), visible: bool(o['visible'], `${path}.visible`), locked: bool(o['locked'], `${path}.locked`) };
+  });
+  if (layers.length === 0) fail('document.layers', 'must contain at least one layer');
+  return layers;
 }
 
 // ─── AI flow metadata ───────────────────────────────────────────────────────
@@ -459,9 +493,27 @@ export function validateDiagramDocument(input: unknown, knownAssetIds: ReadonlyS
   const legend = o['legend'] === undefined ? undefined : validateLegend(o['legend'], 'document.legend');
   const notesPanel = o['notesPanel'] === undefined ? undefined : oneOf(o['notesPanel'], ['bottom', 'right'] as const, 'document.notesPanel');
   const diagramType = o['diagramType'] === undefined ? undefined : oneOf(o['diagramType'], DIAGRAM_TYPES, 'document.diagramType');
+  const pages = o['pages'] === undefined ? undefined : validatePages(o['pages']);
+  const layers = o['layers'] === undefined ? undefined : validateLayers(o['layers']);
 
-  // Ids are unique across nodes and edges (case-insensitively); references match exactly.
+  // Ids are unique across nodes, edges, pages and layers (case-insensitively); references match exactly.
   const seen = new Set<string>();
+  const pageIds = new Set<string>();
+  const layerIds = new Set<string>();
+  for (const [list, ids, at] of [[pages ?? [], pageIds, 'pages'], [layers ?? [], layerIds, 'layers']] as const) {
+    list.forEach((item, i) => {
+      const key = item.id.toLowerCase();
+      if (seen.has(key)) fail(`document.${at}[${i}].id`, 'is a duplicate id');
+      seen.add(key);
+      ids.add(item.id);
+    });
+  }
+  const firstPage = pages?.[0]?.id ?? null;
+  const pageOf = (n: DiagramNode | undefined): string | null => n?.pageId ?? firstPage;
+  nodes.forEach((n, i) => {
+    if (n.pageId !== undefined && !pageIds.has(n.pageId)) fail(`document.nodes[${i}].pageId`, 'references a missing page');
+    if (n.layerId !== undefined && !layerIds.has(n.layerId)) fail(`document.nodes[${i}].layerId`, 'references a missing layer');
+  });
   const byId = new Map<string, DiagramNode>();
   nodes.forEach((n, i) => {
     const key = n.id.toLowerCase();
@@ -477,6 +529,7 @@ export function validateDiagramDocument(input: unknown, knownAssetIds: ReadonlyS
     if (!byId.has(e.targetId)) fail(`document.edges[${i}].targetId`, 'references a missing node');
     if (byId.get(e.sourceId)?.kind === 'line') fail(`document.edges[${i}].sourceId`, 'cannot attach a connector to a standalone line');
     if (byId.get(e.targetId)?.kind === 'line') fail(`document.edges[${i}].targetId`, 'cannot attach a connector to a standalone line');
+    if (pageOf(byId.get(e.sourceId)) !== pageOf(byId.get(e.targetId))) fail(`document.edges[${i}]`, 'must connect shapes on the same page');
   });
 
   nodes.forEach((n, i) => {
@@ -486,6 +539,7 @@ export function validateDiagramDocument(input: unknown, knownAssetIds: ReadonlyS
     const parent = byId.get(n.parentId);
     if (parent === undefined) fail(`document.nodes[${i}].parentId`, 'references a missing node');
     if (!PARENT_KINDS.has(parent.kind)) fail(`document.nodes[${i}].parentId`, 'must reference a container or swimlane');
+    if (pageOf(parent) !== pageOf(n)) fail(`document.nodes[${i}].parentId`, 'must be on the same page');
   });
 
   // Parent chains must terminate (no cycles). Each node is resolved at most once.
@@ -525,6 +579,8 @@ export function validateDiagramDocument(input: unknown, knownAssetIds: ReadonlyS
     ...(footnotes !== undefined ? { footnotes } : {}),
     ...(legend !== undefined ? { legend } : {}),
     ...(notesPanel !== undefined ? { notesPanel } : {}),
+    ...(pages !== undefined ? { pages } : {}),
+    ...(layers !== undefined ? { layers } : {}),
   };
 }
 

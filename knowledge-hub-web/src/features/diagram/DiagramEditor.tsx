@@ -25,17 +25,24 @@ import {
   AlignHorizontalRight, AlignVerticalTop, AlignVerticalCenter, AlignVerticalBottom, DistributeHorizontalCenter,
   DistributeVerticalCenter, Layers, Group, Renew, Reset, CheckmarkFilled, ErrorFilled, WarningAlt, InProgress,
   ChevronDown, ChevronRight, ChevronLeft, PresentationFile, RecentlyViewed, SpellCheck, ListNumbered, Chat, Legend,
-  Bot, Policy, ArrangeVertical, Help,
+  Bot, Policy, ArrangeVertical, Help, Locked, Unlocked, Map as MapIcon,
 } from '@carbon/icons-react';
 import { api } from '../../services/api';
 import { confirmDialog } from '../../services/appDialogs';
 import { setDiagramChatBridge } from '../../utils/activeBlockNoteEditor';
 import { clearActiveDiagram, setActiveDiagram } from './activeDiagram';
+import {
+  cleanName, DEFAULT_LAYER_ID, DEFAULT_PAGE_ID, displayLayers, displayPages, duplicatePage, firstPageId, isNodeLocked, layerOf,
+  MAX_LAYERS, MAX_PAGES, mergePageView, nextName, normalizePagesAndLayers, pageView, removePage, withLayers, withoutLayer, withPages,
+} from './diagramPages';
+import { DiagramPageTabs } from './DiagramPageTabs';
+import { DiagramLayers } from './DiagramLayers';
+import { DiagramMinimap } from './DiagramMinimap';
 import { DiagramChatProvider, DiagramChatTarget, useDiagramChatScope } from './DiagramChatScope';
 import type { AthenaPageContext } from '../../context/AthenaContext';
 import type { CanvasFullApi } from '../../services/api';
 import {
-  emptyDiagram, DIAGRAM_CALLOUT_TYPES, DIAGRAM_ICON_KINDS, DIAGRAM_ICON_NAMES, type DiagramIconName, type DiagramArrowDirection, type DiagramCalloutType, type DiagramDocument, type DiagramEdge, type DiagramKind, type DiagramNode, type DiagramPoint,
+  emptyDiagram, DIAGRAM_CALLOUT_TYPES, DIAGRAM_ICON_KINDS, DIAGRAM_ICON_NAMES, type DiagramIconName, type DiagramArrowDirection, type DiagramCalloutType, type DiagramDocument, type DiagramEdge, type DiagramKind, type DiagramLayer, type DiagramNode, type DiagramPoint,
   type DiagramPort, type DiagramSnapshot,
 } from './diagramTypes';
 import {
@@ -399,7 +406,14 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
   const queryClient = useQueryClient();
   const markerBase = `dg${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
-  const [doc, setDocState] = useState<DiagramDocument>(recovered?.document ?? initial.document);
+  const [initialFull] = useState(() => normalizePagesAndLayers(recovered?.document ?? initial.document));
+  const fullRef = useRef<DiagramDocument>(initialFull);
+  const [fullDoc, setFullDoc] = useState<DiagramDocument>(initialFull);
+  const [pageId, setPageIdState] = useState<string | null>(() => firstPageId(initialFull));
+  const pageIdRef = useRef(pageId);
+  const [activeLayerId, setActiveLayerId] = useState<string | null>(null);
+  const activeLayerRef = useRef(activeLayerId);
+  const [doc, setDocState] = useState<DiagramDocument>(() => pageView(initialFull, firstPageId(initialFull)));
   const docRef = useRef(doc);
   const GRID = diagramGridSize(doc.gridSize);
   const [guides, setGuides] = useState<AlignmentGuide[]>([]);
@@ -450,7 +464,24 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
   const pasteCountRef = useRef(0);
   const fittedRef = useRef(false);
 
-  const setDoc = useCallback((next: DiagramDocument) => { docRef.current = next; setDocState(next); }, []);
+  /** Replaces the page view; edits merge into the full document. Page or layer list changes rebuild the view. */
+  const setDoc = useCallback((next: DiagramDocument) => {
+    const prev = docRef.current;
+    const full = mergePageView(fullRef.current, prev, next, pageIdRef.current, activeLayerRef.current);
+    fullRef.current = full; setFullDoc(full);
+    const view = next.pages !== prev.pages || next.layers !== prev.layers ? pageView(full, pageIdRef.current) : next;
+    docRef.current = view; setDocState(view);
+  }, []);
+  /** Replaces the whole document (all pages), e.g. undo, restore or an applied Athena change. */
+  const setFull = useCallback((full: DiagramDocument) => {
+    const normal = normalizePagesAndLayers(full);
+    fullRef.current = normal; setFullDoc(normal);
+    const pages = normal.pages ?? [];
+    if (pageIdRef.current !== null && !pages.some(p => p.id === pageIdRef.current)) { pageIdRef.current = pages[0]?.id ?? null; setPageIdState(pageIdRef.current); }
+    if (pageIdRef.current === null && pages.length > 0) { pageIdRef.current = pages[0]!.id; setPageIdState(pageIdRef.current); }
+    const view = pageView(normal, pageIdRef.current);
+    docRef.current = view; setDocState(view);
+  }, []);
   const setSel = useCallback((next: Selection) => { selRef.current = next; setSelState(next); }, []);
   const setDrag = useCallback((next: Drag | null) => {
     dragRef.current = next; setDragState(next);
@@ -553,7 +584,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
   const persistDraft = useCallback((): void => {
     try {
       if (!draftIdentity || noteDraftIdentity.snapshot() !== draftSession) throw new Error('The signed-in recovery session changed. Reopen this diagram before saving.');
-      const current = docRef.current;
+      const current = fullRef.current;
       const label = pendingLabel.current;
       const document = label === null ? current : {
         ...current,
@@ -585,16 +616,19 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
       setDraftError('The saved diagram is safe, but its local recovery draft could not be cleared.');
     }
   }, [canvasId, draftId, draftIdentity, recovered]);
+  const currentPageName = (fullDoc.pages ?? []).find(p => p.id === pageId)?.name;
+  const currentPageNote = currentPageName === undefined ? ''
+    : `The user is viewing page "${currentPageName}" (id ${pageId ?? ''}) of ${(fullDoc.pages ?? []).length.toString()}; target that page unless asked otherwise. `;
   const athenaContext = useMemo<AthenaPageContext>(() => ({
     type: 'canvas', id: `map:${canvasId}`, title: savedTitle,
     conversationId: parentContext?.conversationId ?? parentContext?.id ?? `map:${canvasId}`,
     ...(parentContext?.designId ? { designId: parentContext.designId, designTab: parentContext.designTab } : {}),
     revision: save.current.rev, saveState: saveStatus,
     selectedIds: { nodes: [...sel.nodes], edges: [...sel.edges] },
-    detail: `${parentContext ? `Inside ${parentContext.title} (${parentContext.id}). Parent context: ${parentContext.detail ?? ''}\n` : ''}Editable diagram. Read its saved shapes and connectors, provided separately. ${saveStatus === 'saved' ? 'All editor changes are saved.' : 'Editor changes are not yet saved; do not assume they are in the saved structure.'}`,
+    detail: `${parentContext ? `Inside ${parentContext.title} (${parentContext.id}). Parent context: ${parentContext.detail ?? ''}\n` : ''}Editable diagram. Read its saved shapes and connectors, provided separately. ${currentPageNote}${saveStatus === 'saved' ? 'All editor changes are saved.' : 'Editor changes are not yet saved; do not assume they are in the saved structure.'}`,
     ...(sel.nodes.length === 1 ? { selectedId: sel.nodes[0]! } : sel.edges.length === 1 ? { selectedId: sel.edges[0]! } : {}),
     ...(canvas?.project != null ? { projectId: canvas.project } : parentContext?.projectId != null ? { projectId: parentContext.projectId } : {}),
-  }), [canvasId, savedTitle, saveStatus, sel.nodes, sel.edges, canvas?.project, parentContext]);
+  }), [canvasId, savedTitle, saveStatus, sel.nodes, sel.edges, canvas?.project, parentContext, currentPageNote]);
 
   const flush = useCallback((): void => {
     const s = save.current;
@@ -603,7 +637,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     if (s.seq === s.savedSeq) { setSaveStatus(pendingLabel.current ? 'pending' : 'saved'); return; }
     const seq = s.seq;
     const raw = draftRaw.current;
-    const submitted = docRef.current;
+    const submitted = fullRef.current;
     setSaveStatus('saving');
     s.inflight = (async () => {
       let problem: ErrorInfo | null = null;
@@ -762,7 +796,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
         if (s.seq <= s.savedSeq || s.blocked === 'conflict') return;
         if (noteDraftIdentity.snapshot() !== draftSession) throw new Error('The signed-in session changed; the final save was withheld.');
         const raw = draftRaw.current;
-        const submitted = docRef.current;
+        const submitted = fullRef.current;
         const r = await api.saveDiagram(canvasId, s.rev, submitted);
         if (!r.success) console.error('Diagram final save failed:', r.error.message);
         else acknowledgeDraft(raw, submitted);
@@ -777,12 +811,26 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
   const commit = useCallback((next: DiagramDocument, before: DiagramDocument = docRef.current) => {
     if (next === before) return;
     const h = history.current;
-    h.past = [...h.past, before].slice(-HISTORY_LIMIT);
+    const beforeFull = before === docRef.current ? fullRef.current
+      : mergePageView(fullRef.current, docRef.current, before, pageIdRef.current, activeLayerRef.current);
+    h.past = [...h.past, beforeFull].slice(-HISTORY_LIMIT);
     h.future = [];
     setHistoryTick((t) => t + 1);
     setDoc(pruneFootnotes(next));
     markDirty(SAVE_DELAY_MS);
   }, [markDirty, setDoc]);
+
+  /** An undoable change to the whole document rather than the current page. */
+  const commitFull = useCallback((next: DiagramDocument) => {
+    const before = fullRef.current;
+    if (next === before) return;
+    const h = history.current;
+    h.past = [...h.past, before].slice(-HISTORY_LIMIT);
+    h.future = [];
+    setHistoryTick((t) => t + 1);
+    setFull(pruneFootnotes(next));
+    markDirty(SAVE_DELAY_MS);
+  }, [markDirty, setFull]);
 
   const pruneSelection = useCallback((d: DiagramDocument) => {
     const ns = new Set(d.nodes.map((n) => n.id));
@@ -803,8 +851,8 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
         const r = await api.previewDiagramChanges(canvasId, expectedRevision, changes);
         if (!r.success) throw new Error(r.error.message);
         if (stale()) throw new Error('The diagram changed while the proposal was being applied. Ask Athena to propose it again.');
-        commit(r.data.document);
-        pruneSelection(r.data.document);
+        commitFull(r.data.document);
+        pruneSelection(docRef.current);
         if (!await saveNow()) throw new Error('The change is on the diagram but hasn’t saved yet. See the save status above the diagram.');
         if (r.data.title !== undefined && r.data.title !== savedTitle) {
           const renamed = await api.updateCanvas(canvasId, { title: r.data.title });
@@ -815,24 +863,24 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
       },
     });
     return () => { clearActiveDiagram(canvasId); };
-  }, [canvasId, commit, pruneSelection, queryClient, saveNow, savedTitle]);
+  }, [canvasId, commitFull, pruneSelection, queryClient, saveNow, savedTitle]);
 
   const stepHistory = useCallback((dir: 'undo' | 'redo') => {
     const h = history.current;
     const from = dir === 'undo' ? h.past : h.future;
     const snapshot = from[from.length - 1];
     if (snapshot === undefined) return;
-    const cur = docRef.current;
+    const cur = fullRef.current;
     if (dir === 'undo') { h.past = h.past.slice(0, -1); h.future = [...h.future, cur]; }
     else { h.future = h.future.slice(0, -1); h.past = [...h.past, cur]; }
     const next = { ...snapshot, viewport: cur.viewport, grid: cur.grid,
       snapToGrid: gridSnapEnabled(cur), snapToShapes: shapeSnapEnabled(cur) };
     setHistoryTick((t) => t + 1);
-    setDoc(next);
-    pruneSelection(next);
+    setFull(next);
+    pruneSelection(docRef.current);
     setEditing(null);
     markDirty(SAVE_DELAY_MS);
-  }, [markDirty, pruneSelection, setDoc]);
+  }, [markDirty, pruneSelection, setFull]);
 
   // ── Viewport ───────────────────────────────────────────────────────────────
 
@@ -1052,11 +1100,160 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     commit(next);
   }
 
+  /** Leaves locked shapes (or shapes on locked layers) out of an edit, saying so when any were skipped. */
+  const unlocked = useCallback((ids: readonly string[], quiet = false): string[] => {
+    const cur = docRef.current;
+    const nodes = new Map(cur.nodes.map(n => [n.id, n] as const));
+    const ok = ids.filter(id => { const n = nodes.get(id); return n === undefined || !isNodeLocked(cur, n); });
+    if (!quiet && ok.length < ids.length) {
+      const skipped = ids.length - ok.length;
+      notify('info', `${skipped === 1 ? 'A locked shape was' : `${skipped.toString()} locked shapes were`} left unchanged. Unlock it from the selection toolbar or the Layers tab first.`, { key: 'locked' });
+    }
+    return ok;
+  }, [notify]);
+
   const updateNodes = useCallback((ids: readonly string[], patch: (n: DiagramNode) => DiagramNode) => {
-    const set = new Set(ids);
+    const set = new Set(unlocked(ids));
+    if (set.size === 0) return;
     const cur = docRef.current;
     commit({ ...cur, nodes: cur.nodes.map((n) => (set.has(n.id) ? patch(n) : n)) });
+  }, [commit, unlocked]);
+
+  /** Locks or unlocks shapes; locking is the one change a locked shape accepts. */
+  const setLocked = useCallback((ids: readonly string[], locked: boolean) => {
+    const set = new Set(ids);
+    const cur = docRef.current;
+    commit({ ...cur, nodes: cur.nodes.map((n) => {
+      if (!set.has(n.id)) return n;
+      if (locked) return { ...n, locked: true };
+      const rest = { ...n };
+      delete rest.locked;
+      return rest;
+    }) });
   }, [commit]);
+
+  // ── Pages and layers ───────────────────────────────────────────────────────
+
+  const [showMinimap, setShowMinimap] = useState(() => localStorage.getItem('diagram-minimap') !== 'off');
+  useEffect(() => { localStorage.setItem('diagram-minimap', showMinimap ? 'on' : 'off'); }, [showMinimap]);
+
+  const switchPage = useCallback((id: string) => {
+    if (id === pageIdRef.current) return;
+    setEditing(null);
+    setSel(EMPTY_SEL);
+    pageIdRef.current = id; setPageIdState(id);
+    const view = pageView(fullRef.current, id);
+    docRef.current = view; setDocState(view);
+    window.requestAnimationFrame(() => { fit(false); });
+  }, [fit, setEditing, setSel]);
+
+  /** The document with an explicit page list; the editor offers a virtual "Page 1" until then. */
+  const pagedFull = useCallback((): DiagramDocument => withPages(fullRef.current, newId), []);
+  const resolvePageId = (full: DiagramDocument, id: string): string => (id === DEFAULT_PAGE_ID ? full.pages![0]!.id : id);
+
+  const addPage = useCallback(() => {
+    const full = pagedFull();
+    const pages = full.pages!;
+    if (pages.length >= MAX_PAGES) { notify('info', `A diagram can have up to ${MAX_PAGES.toString()} pages.`, { key: 'pages' }); return; }
+    const page = { id: newId(), name: nextName('Page', pages) };
+    commitFull({ ...full, pages: [...pages, page] });
+    switchPage(page.id);
+  }, [commitFull, notify, pagedFull, switchPage]);
+
+  const renamePage = useCallback((id: string, name: string) => {
+    const clean = cleanName(name);
+    if (clean === '') return;
+    const full = pagedFull();
+    const target = resolvePageId(full, id);
+    if (full.pages!.find(p => p.id === target)?.name === clean) return;
+    commitFull({ ...full, pages: full.pages!.map(p => (p.id === target ? { ...p, name: clean } : p)) });
+  }, [commitFull, pagedFull]);
+
+  const duplicatePageAt = useCallback((id: string) => {
+    const full = pagedFull();
+    if (full.pages!.length >= MAX_PAGES) { notify('info', `A diagram can have up to ${MAX_PAGES.toString()} pages.`, { key: 'pages' }); return; }
+    const r = duplicatePage(full, resolvePageId(full, id), newId);
+    commitFull(r.doc);
+    switchPage(r.pageId);
+  }, [commitFull, notify, pagedFull, switchPage]);
+
+  const deletePage = useCallback((id: string) => {
+    const full = fullRef.current;
+    const pages = full.pages ?? [];
+    const page = pages.find(p => p.id === id);
+    if (page === undefined || pages.length <= 1) return;
+    const at = pages.indexOf(page);
+    const fallback = pages[at + 1] ?? pages[at - 1]!;
+    if (pageIdRef.current === id) switchPage(fallback.id);
+    commitFull(removePage(full, id));
+    notify('info', `Deleted “${page.name}”. Undo (Ctrl+Z) to restore it.`, { key: 'pages' });
+  }, [commitFull, notify, switchPage]);
+
+  const movePage = useCallback((id: string, delta: -1 | 1) => {
+    const full = fullRef.current;
+    const pages = [...(full.pages ?? [])];
+    const at = pages.findIndex(p => p.id === id);
+    const to = at + delta;
+    if (at < 0 || to < 0 || to >= pages.length) return;
+    [pages[at], pages[to]] = [pages[to]!, pages[at]!];
+    commitFull({ ...full, pages });
+  }, [commitFull]);
+
+  const layeredFull = useCallback((): DiagramDocument => withLayers(fullRef.current, newId), []);
+  const resolveLayerId = (full: DiagramDocument, id: string): string => (id === DEFAULT_LAYER_ID ? full.layers![0]!.id : id);
+
+  const addLayer = useCallback(() => {
+    const full = layeredFull();
+    const layers = full.layers!;
+    if (layers.length >= MAX_LAYERS) { notify('info', `A diagram can have up to ${MAX_LAYERS.toString()} layers.`, { key: 'layers' }); return; }
+    const layer = { id: newId(), name: nextName('Layer', layers), visible: true, locked: false };
+    commitFull({ ...full, layers: [...layers, layer] });
+    setActiveLayerId(layer.id); activeLayerRef.current = layer.id;
+  }, [commitFull, layeredFull, notify]);
+
+  const updateLayer = useCallback((id: string, patch: Partial<Omit<DiagramLayer, 'id'>>) => {
+    const full = layeredFull();
+    const target = resolveLayerId(full, id);
+    const name = patch.name === undefined ? undefined : cleanName(patch.name);
+    if (name === '') return;
+    commitFull({ ...full, layers: full.layers!.map(l => (l.id === target ? { ...l, ...patch, ...(name === undefined ? {} : { name }) } : l)) });
+    if (patch.visible === false) pruneSelection(docRef.current);
+  }, [commitFull, layeredFull, pruneSelection]);
+
+  const deleteLayer = useCallback((id: string) => {
+    const full = fullRef.current;
+    const layers = full.layers ?? [];
+    const layer = layers.find(l => l.id === id);
+    if (layer === undefined || layers.length <= 1) return;
+    const rest = layers.filter(l => l.id !== id);
+    const firstWasDeleted = layers[0]!.id === id;
+    commitFull({
+      ...full, layers: rest,
+      nodes: full.nodes.map((n) => {
+        if (n.layerId !== id && !(firstWasDeleted && n.layerId === rest[0]!.id)) return n;
+        return withoutLayer(n);
+      }),
+    });
+    if (activeLayerRef.current === id) { setActiveLayerId(null); activeLayerRef.current = null; }
+    notify('info', `Deleted “${layer.name}”; its shapes moved to “${rest[0]!.name}”.`, { key: 'layers' });
+  }, [commitFull, notify]);
+
+  const moveSelectionToLayer = useCallback((id: string) => {
+    const ids = new Set(unlocked(selRef.current.nodes));
+    if (ids.size === 0) return;
+    const full = layeredFull();
+    const target = resolveLayerId(full, id);
+    const first = full.layers![0]!.id === target;
+    commitFull({
+      ...full,
+      nodes: full.nodes.map((n) => {
+        if (!ids.has(n.id)) return n;
+        if (!first) return { ...n, layerId: target };
+        return withoutLayer(n);
+      }),
+    });
+    pruneSelection(docRef.current);
+  }, [commitFull, layeredFull, pruneSelection, unlocked]);
 
   const updateEdges = useCallback((ids: readonly string[], patch: (e: DiagramEdge) => DiagramEdge) => {
     const set = new Set(ids);
@@ -1095,20 +1292,25 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     const cur = docRef.current;
     if (s.nodes.length === 1 && s.nodes[0] !== undefined) {
       const n = cur.nodes.find((x) => x.id === s.nodes[0]);
-      if (n !== undefined && n.kind !== 'line') setEditing({ kind: 'node', id: n.id, value: n.label });
+      if (n !== undefined && n.kind !== 'line' && unlocked([n.id]).length > 0) setEditing({ kind: 'node', id: n.id, value: n.label });
     } else if (s.nodes.length === 0 && s.edges.length === 1 && s.edges[0] !== undefined) {
       const e = cur.edges.find((x) => x.id === s.edges[0]);
       if (e !== undefined) setEditing({ kind: 'edge', id: e.id, value: e.label });
     }
-  }, []);
+  }, [setEditing, unlocked]);
 
   const deleteSelected = useCallback(() => {
     const s = selRef.current;
     if (s.nodes.length === 0 && s.edges.length === 0) return;
-    commit(removeSelection(docRef.current, s.nodes, s.edges));
+    const cur = docRef.current;
+    // A shape goes with its contents, so it stays when anything inside it is locked.
+    const nodes = s.nodes.filter(id => unlocked([...withDescendants(cur.nodes, [id])], true).length === withDescendants(cur.nodes, [id]).size);
+    if (nodes.length < s.nodes.length) notify('info', 'Locked shapes (and groups containing them) were not deleted. Unlock them first.', { key: 'locked' });
+    if (nodes.length === 0 && s.edges.length === 0) return;
+    commit(removeSelection(cur, nodes, s.edges));
     setSel(EMPTY_SEL);
     setMenu(null);
-  }, [commit, setSel]);
+  }, [commit, notify, setSel, unlocked]);
 
   const selectionPayload = useCallback((): { nodes: DiagramNode[]; edges: DiagramEdge[] } | null => {
     const s = selRef.current;
@@ -1191,7 +1393,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     commit({ ...cur, nodes: reorderNodes(cur.nodes, selRef.current.nodes, op) });
   }
 
-  function align(mode: AlignMode): void { commit(alignNodes(docRef.current, topLevelSelection(docRef.current.nodes, selRef.current.nodes), mode)); }
+  function align(mode: AlignMode): void { commit(alignNodes(docRef.current, topLevelSelection(docRef.current.nodes, unlocked(selRef.current.nodes)), mode)); }
   function matchSize(dimension: 'width' | 'height'): void {
     const cur = docRef.current;
     const ids = topLevelSelection(cur.nodes, selRef.current.nodes);
@@ -1335,7 +1537,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialFootnote, size.width]);
 
-  function distribute(axis: 'horizontal' | 'vertical'): void { commit(distributeNodes(docRef.current, topLevelSelection(docRef.current.nodes, selRef.current.nodes), axis)); }
+  function distribute(axis: 'horizontal' | 'vertical'): void { commit(distributeNodes(docRef.current, topLevelSelection(docRef.current.nodes, unlocked(selRef.current.nodes)), axis)); }
 
   function toggleGrid(): void {
     const cur = docRef.current;
@@ -1548,7 +1750,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
       }
       case 'line-end': {
         const node = byId.get(id);
-        if (node === undefined) return;
+        if (node === undefined || unlocked([id]).length === 0) return;
         const end = Number(target?.getAttribute('data-end'));
         const points = linePoints(node);
         begin({ kind: 'line-end', pointerId, id, end, before: cur, fixed: points[end === 0 ? 1 : 0] });
@@ -1563,7 +1765,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
       case 'resize': {
         const n = byId.get(id);
         const handle = target?.getAttribute('data-handle') as ResizeHandle | null;
-        if (n === undefined || handle === null) return;
+        if (n === undefined || handle === null || unlocked([id]).length === 0) return;
         begin({ kind: 'resize', pointerId, id, handle, before: cur, origin: nodeRect(n) });
         return;
       }
@@ -1599,7 +1801,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
         } else {
           clickId = id;
         }
-        const ids = topLevelSelection(cur.nodes, nodes);
+        const ids = topLevelSelection(cur.nodes, unlocked(nodes, true));
         const origin = boundsOf(cur.nodes.filter((n) => ids.includes(n.id)).map(nodeRect));
         if (origin === null) return;
         begin({ kind: 'move', pointerId, startScreen: toScreen(e.clientX, e.clientY), start: world, current: world, before: cur, ids, origin, moved: false, clickId });
@@ -1809,7 +2011,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
       const n = byId.get(id);
       if (n === undefined) return;
       setSel({ nodes: [id], edges: [] });
-      if (n.kind === 'line') return;
+      if (n.kind === 'line' || unlocked([id]).length === 0) return;
       setEditing({ kind: 'node', id, value: n.label });
       return;
     }
@@ -1829,7 +2031,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
       const hit = hitTestNode(shown.nodes, world);
       if (hit !== null) {
         setSel({ nodes: [hit.id], edges: [] });
-        if (hit.kind === 'line') return;
+        if (hit.kind === 'line' || unlocked([hit.id]).length === 0) return;
         setEditing({ kind: 'node', id: hit.id, value: hit.label });
         return;
       }
@@ -1894,7 +2096,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
         const step = e.shiftKey ? 10 : 1;
         const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
         const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
-        commit(translateNodes(docRef.current, topLevelSelection(docRef.current.nodes, selRef.current.nodes), dx, dy));
+        commit(translateNodes(docRef.current, topLevelSelection(docRef.current.nodes, unlocked(selRef.current.nodes)), dx, dy));
         return;
       }
       default:
@@ -2032,6 +2234,14 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
   const selNodeSet = new Set(sel.nodes);
   const selEdgeSet = new Set(sel.edges);
   const selectedNodes = doc.nodes.filter((n) => selNodeSet.has(n.id));
+  const pageList = displayPages(fullDoc);
+  const layerList = displayLayers(fullDoc);
+  const activeLayerShown = layerList.some(l => l.id === activeLayerId) ? activeLayerId! : layerList[0]!.id;
+  const layerCounts = new Map<string, number>();
+  for (const n of fullDoc.nodes) {
+    const id = layerOf(fullDoc, n)?.id ?? DEFAULT_LAYER_ID;
+    layerCounts.set(id, (layerCounts.get(id) ?? 0) + 1);
+  }
   const selectedEdges = doc.edges.filter((x) => selEdgeSet.has(x.id));
   const singleNode = selectedNodes.length === 1 && selectedEdges.length === 0 ? selectedNodes[0] : undefined;
   const singleEdge = selectedNodes.length === 0 && selectedEdges.length === 1 ? selectedEdges[0] : undefined;
@@ -2272,20 +2482,21 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
             <IconBtn label="Named versions" pressed={menu === 'versions'} onClick={() => { setMenu(menu === 'versions' ? null : 'versions'); }}><RecentlyViewed size={16} /></IconBtn>
             {menu === 'versions' && (
               <div className="dg-popover dg-popover--end dg-popover--wide" role="dialog" aria-label="Named versions">
-                <DiagramVersions canvasId={canvasId} doc={doc} assets={blobsRef.current} flush={saveNow}
+                <DiagramVersions canvasId={canvasId} doc={fullDoc} assets={blobsRef.current} flush={saveNow}
                   notify={(message) => { notify('info', message, { key: 'versions' }); }}
                   onRestore={(version) => {
                     const cur = docRef.current;
                     const next = { ...normalizeDocument(version.document), viewport: cur.viewport, grid: cur.grid,
                       snapToGrid: gridSnapEnabled(cur), snapToShapes: shapeSnapEnabled(cur) };
-                    commit(next);
-                    pruneSelection(next);
+                    commitFull(next);
+                    pruneSelection(docRef.current);
                     setMenu(null);
                     notify('info', `Restored “${version.name}”. Undo (Ctrl+Z) to go back.`, { key: 'versions' });
                   }} />
               </div>
             )}
           </div>
+          <IconBtn label={showMinimap ? 'Hide overview map' : 'Show overview map'} pressed={showMinimap} onClick={() => { setShowMinimap(!showMinimap); }}><MapIcon size={16} /></IconBtn>
           <IconBtn label="Present" disabled={doc.nodes.length === 0} onClick={startPresentation}><PresentationFile size={16} /></IconBtn>
           </div>
         </div>
@@ -2784,6 +2995,11 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
                 <IconBtn label="Ask Athena about this shape" onClick={() => { askAthena(singleNode.id); }}><Chat size={16} /></IconBtn>
               </>}
               <span className="dg-divider" aria-hidden="true" />
+              {selectedNodes.length > 0 && (() => {
+                const allLocked = selectedNodes.every(n => n.locked === true);
+                return <IconBtn label={allLocked ? 'Unlock (allow moving and editing)' : 'Lock (stop moving and editing)'} pressed={allLocked}
+                  onClick={() => { setLocked(selectedNodes.map(n => n.id), !allLocked); }}>{allLocked ? <Locked size={16} /> : <Unlocked size={16} />}</IconBtn>;
+              })()}
               <IconBtn label="Duplicate (Ctrl+D)" onClick={duplicate}><Copy size={16} /></IconBtn>
               <IconBtn label="Delete (Del)" danger onClick={deleteSelected}><TrashCan size={16} /></IconBtn>
             </div>
@@ -2860,6 +3076,8 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
             />
           )}
 
+          {showMinimap && presenting === null && <DiagramMinimap doc={doc} sheet={size} onPan={(v) => { setView(v); }} />}
+
           <div className="dg-zoom" role="toolbar" aria-label="Zoom">
             <IconBtn label="Zoom out" disabled={z <= MIN_ZOOM} onClick={() => { zoomBy(1 / ZOOM_STEP); }}><ZoomOut size={16} /></IconBtn>
             <button type="button" className="dg-zoom__value" title="Reset zoom to 100%" onClick={() => { setView(zoomAt(view, { x: size.width / 2, y: size.height / 2 }, 1)); }}>{Math.round(z * 100)}%</button>
@@ -2882,6 +3100,9 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
             </div>
           )}
         </div>
+        {presenting === null && <DiagramPageTabs
+          pages={pageList} currentId={pageId ?? DEFAULT_PAGE_ID} disabled={athenaBusy}
+          onSelect={switchPage} onAdd={addPage} onRename={renamePage} onDuplicate={duplicatePageAt} onDelete={deletePage} onMove={movePage} />}
         </div>
       </div>
 
@@ -2936,6 +3157,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
               key={`ai-${singleId}`} node={singleNode} edge={singleEdge} nextLaneOrder={nextLaneOrder(doc)}
               gateConnector={singleEdge !== undefined && doc.nodes.some((n) => (n.id === singleEdge.sourceId || n.id === singleEdge.targetId) && n.flow?.stepType === 'decision_gate')}
               onNodeChange={(next, first) => {
+                if (unlocked([next.id]).length === 0) return;
                 const current = docRef.current;
                 const updated = { ...current, nodes: current.nodes.map((n) => n.id === next.id ? next : n) };
                 if (first) commit(updated);
@@ -3004,6 +3226,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
             if (singleNode !== undefined) updateNodes([singleNode.id], n => ({ ...n, ...alignment }));
           }}
           onChange={(field, value, first) => {
+            if (singleNode !== undefined && unlocked([singleNode.id]).length === 0) return;
             const current = docRef.current;
             const id = singleNode?.id ?? singleEdge?.id;
             const next = singleNode !== undefined
@@ -3074,6 +3297,14 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
           </div>,
         },
         ...(designPanel ? [{ id: 'design', label: 'Design', content: <div className="dg-properties">{designPanel}</div> }] : []),
+        {
+          id: 'layers', label: 'Layers',
+          content: <div className="dg-properties">
+            <DiagramLayers layers={layerList} activeId={activeLayerShown} counts={layerCounts} selectionCount={sel.nodes.length} disabled={athenaBusy}
+              onActivate={(id) => { setActiveLayerId(id); activeLayerRef.current = id; }}
+              onAdd={addLayer} onChange={updateLayer} onDelete={deleteLayer} onMoveSelection={moveSelectionToLayer} />
+          </div>,
+        },
       ]}
     />
     </div>
@@ -3467,6 +3698,12 @@ const NodeShape = React.memo(function NodeShape({ node, shadowId, asset, selecte
       </g>}
       {extra}
       {toggle}
+      {selected && n.locked === true && <g className="dg-lock-badge" pointerEvents="none">
+        <title>Locked</title>
+        <rect x={x + w - 9} y={y - 9} width={18} height={18} rx={9} />
+        <rect x={x + w - 4} y={y - 2} width={8} height={6} rx={1} className="dg-lock-badge__body" />
+        <path d={`M${x + w - 2.5} ${y - 2} v-2 a2.5 2.5 0 0 1 5 0 v2`} className="dg-lock-badge__shackle" />
+      </g>}
     </g>
   );
 });
