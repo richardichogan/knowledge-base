@@ -20,6 +20,8 @@ import {
 } from '../types/diagram.js';
 import { checkAiFlow, EDGE_STYLES, layoutAiFlow, nextLaneOrder, rankFlowNodes, STEP_STYLES } from '../services/aiFlow.js';
 import { layoutGeneralDiagram } from '../services/diagramLayout.js';
+import { tidyDiagram } from '../services/diagramTidy.js';
+import { ValidationError } from '../types/errors.js';
 import { ensureLayers, ensurePages, findLayer, findPage, firstPageId, isLocked, pageDocument, pageIdOf, withPage } from '../services/diagramPages.js';
 import { iconShapeSize } from '../services/diagramIconShapes.js';
 import { DIAGRAM_LIMITS, currentStepType } from '../services/diagramValidation.js';
@@ -433,7 +435,7 @@ export function getAssetToolDefinitions(): LlmToolDefinition[] {
           items: { type: 'object', properties: { nodes: { type: 'array', items: { type: 'string' }, minItems: 3 }, axis: { type: 'string', enum: ['horizontal', 'vertical'] } }, required: ['nodes', 'axis'] },
           description: 'Space shapes with equal gaps between the outermost two.',
         },
-        relayout: { type: 'boolean', description: 'Explicitly rearrange the page into aligned, evenly spaced columns (or swimlanes for an AI flow). Preserves containers and their children. Leave false for content/style edits to keep the user\'s layout.' },
+        relayout: { type: 'boolean', description: 'Explicitly tidy the page as the editor\'s Tidy does: aligned rows and columns, equal gaps, consistent sizes, panels fitted to their cards (swimlanes for an AI flow). Preserves containers and their children. Leave false for content/style edits to keep the user\'s layout.' },
         legend: legendSchema,
         page: { type: 'string', description: 'Page id or name that added shapes, lanes and relayout apply to. Defaults to the first page.' },
         addPages: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] }, description: 'New pages, added after the existing ones.' },
@@ -1068,6 +1070,15 @@ export function addToDiagram(doc: DiagramDocument, nodes: NodeSpec[], edges: Edg
 
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : undefined);
 
+/** The editor's Tidy (the engine Ariadne draws with); a page it cannot read as a grid falls back to plain columns. */
+function tidyOrColumns(doc: DiagramDocument): DiagramDocument {
+  try { return tidyDiagram(doc, { origin: { x: LAYOUT.left, y: LAYOUT.top } }); }
+  catch (err) {
+    if (err instanceof ValidationError) return layoutGeneralDiagram(doc);
+    throw err;
+  }
+}
+
 /** Adds a copied library item to a page: at x/y, or to the right of the page's shapes. Its legend is used when the page has none. */
 function placeFragment(doc: DiagramDocument, fragment: DiagramDocument, x: number | undefined, y: number | undefined): DiagramDocument {
   if (fragment.nodes.length === 0) return doc;
@@ -1489,7 +1500,7 @@ export function applyDiagramUpdate(current: DiagramDocument, args: Record<string
     const locked = pageDocument(doc, page).nodes.find(n => isLocked(doc, n));
     if (args['relayout'] === true && locked !== undefined) problems.push(`Relayout would move locked shapes. ${lockedProblem(locked)}`);
     else if (doc.diagramType === 'ai-flow') doc = withPage(doc, page, layoutAiFlow);
-    else if (args['relayout'] === true) doc = withPage(doc, page, pageDoc => layoutGeneralDiagram(pageDoc));
+    else if (args['relayout'] === true) doc = withPage(doc, page, pageDoc => tidyOrColumns(pageDoc));
   }
   const legend = legendFrom(args['legend'], doc.legend);
   if (legend !== undefined) doc.legend = legend;

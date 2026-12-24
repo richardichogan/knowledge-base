@@ -618,3 +618,27 @@ test('self-links have a visible outside loop and long links route around interme
   assert.equal(out.edges[3]!.waypoints.length, 3);
   assert.ok(out.edges[3]!.waypoints[0]!.x > out.nodes[0]!.x + a.width);
 });
+
+test('Tidy reads a messy page as a grid and redraws it aligned, evenly spaced and one size, keeping every shape', async () => {
+  const { tidyDiagram } = await import('../src/services/diagramTidy.js');
+  const panel = node('Platform', { kind: 'container', x: 0, y: 0, width: 520, height: 260, stroke: '#0f62fe' });
+  const cards = [node('Ingest', { x: 24, y: 70, width: 150 }), node('Store', { x: 196, y: 78, width: 120 }), node('Serve', { x: 352, y: 64, width: 140 })]
+    .map(c => ({ ...c, parentId: panel.id }));
+  const user = node('Users', { x: 210, y: 330, width: 170, height: 70 });
+  const outside = node('Untouched', { x: 900, y: 900 });
+  const page = doc([panel, ...cards, user, outside], [edge(cards[0]!, cards[1]!), edge(cards[1]!, cards[2]!), edge(user, panel)]);
+
+  const tidied = tidyDiagram(page, { look: 'architecture', nodeIds: [panel.id, user.id] });
+  assertTidy(tidied);
+  assert.deepEqual(tidied.nodes.map(n => [n.id, n.label]), page.nodes.map(n => [n.id, n.label]), 'every shape keeps its identity and text');
+  assert.deepEqual(tidied.edges.map(e => e.id), page.edges.map(e => e.id), 'every connector is kept');
+  const inside = tidied.nodes.filter(n => n.parentId === panel.id);
+  assert.equal(new Set(inside.map(n => n.y)).size, 1, 'the cards share one row');
+  assert.equal(new Set(inside.map(n => `${n.width.toString()}x${n.height.toString()}`)).size, 1, 'the cards are one size');
+  const sorted = [...inside].sort((a, b) => a.x - b.x);
+  assert.equal(sorted[1]!.x - right(sorted[0]!), sorted[2]!.x - right(sorted[1]!), 'the gaps are equal');
+  assert.deepEqual([Math.min(...tidied.nodes.filter(n => n.id !== outside.id).map(n => n.x)), Math.min(...tidied.nodes.filter(n => n.id !== outside.id).map(n => n.y))], [0, 0], 'it stays where it was');
+  assert.deepEqual(named(tidied, 'Untouched'), outside, 'shapes outside the selection do not move');
+
+  assert.throws(() => tidyDiagram({ ...page, nodes: page.nodes.map(n => (n.id === user.id ? { ...n, locked: true } : n)) }), /"Users" is locked/);
+});

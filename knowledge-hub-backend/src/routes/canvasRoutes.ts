@@ -305,6 +305,25 @@ canvasRouter.post('/:id/diagram/changes', (req: Request, res: Response, next: Ne
   })();
 });
 
+// Tidies the page the editor sends ({ document, nodeIds?, look?, restyle? }) and returns it for the editor to commit; nothing is saved.
+canvasRouter.post('/:id/diagram/tidy', (req: Request, res: Response, next: NextFunction): void => {
+  void (async (): Promise<void> => {
+    try {
+      const { isDiagramLook, tidyDiagram } = await import('../services/diagramTidy.js');
+      const { validateDiagramDocument } = await import('../services/diagramValidation.js');
+      await requireCanvasType(param(req, 'id'), 'diagram');
+      const b = (typeof req.body === 'object' && req.body !== null ? req.body : {}) as Record<string, unknown>;
+      const raw = (typeof b['document'] === 'object' && b['document'] !== null ? b['document'] : {}) as { nodes?: Array<{ assetId?: unknown }> };
+      const assets = new Set((raw.nodes ?? []).flatMap(n => (typeof n.assetId === 'string' ? [n.assetId] : [])));
+      const document = validateDiagramDocument(b['document'], assets);
+      const nodeIds = Array.isArray(b['nodeIds']) ? b['nodeIds'].filter((id): id is string => typeof id === 'string') : undefined;
+      if (b['look'] !== undefined && !isDiagramLook(b['look'])) throw new ValidationError('look must be process, agentic or architecture', { look: 'invalid' });
+      const look = isDiagramLook(b['look']) ? b['look'] : undefined;
+      res.json({ success: true, data: { document: tidyDiagram(document, { nodeIds, look, restyle: b['restyle'] === true }) } });
+    } catch (err) { next(err); }
+  })();
+});
+
 canvasRouter.post('/:id/assets', (req: Request, res: Response, next: NextFunction): void => {
   void (async (): Promise<void> => {
     try {

@@ -25,7 +25,7 @@ import {
   AlignHorizontalRight, AlignVerticalTop, AlignVerticalCenter, AlignVerticalBottom, DistributeHorizontalCenter,
   DistributeVerticalCenter, Layers, Group, Renew, Reset, CheckmarkFilled, ErrorFilled, WarningAlt, InProgress,
   ChevronDown, ChevronRight, ChevronLeft, PresentationFile, RecentlyViewed, SpellCheck, ListNumbered, Chat, Legend,
-  Bot, Policy, ArrangeVertical, Help, Locked, Unlocked, Map as MapIcon,
+  Bot, Policy, ArrangeVertical, Help, Locked, Unlocked, Map as MapIcon, MagicWand,
 } from '@carbon/icons-react';
 import { api } from '../../services/api';
 import { confirmDialog } from '../../services/appDialogs';
@@ -384,7 +384,7 @@ type Drag =
   | { kind: 'bend'; pointerId: number; edgeId: string; index: number; before: DiagramDocument }
   | { kind: 'label'; pointerId: number; edgeId: string; startScreen: P; start: P; origin: P; before: DiagramDocument; moved: boolean };
 
-type Menu = 'style' | 'arrange' | 'edge-colour' | 'export' | 'image' | 'versions' | 'text-check' | 'ai-step' | 'governance' | 'ai-key' | null;
+type Menu = 'style' | 'arrange' | 'edge-colour' | 'export' | 'image' | 'versions' | 'text-check' | 'ai-step' | 'governance' | 'ai-key' | 'tidy' | null;
 
 interface EditingLabel { kind: 'node' | 'edge'; id: string; value: string }
 
@@ -572,6 +572,9 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
   const metadataSave = useRef<(() => Promise<boolean>) | null>(null);
   const registerMetadataSave = useCallback((handler: (() => Promise<boolean>) | null) => { metadataSave.current = handler; }, []);
   const [athenaBusy, setAthenaBusy] = useState(false);
+  const [tidyLook, setTidyLook] = useState<'auto' | 'process' | 'agentic' | 'architecture'>('auto');
+  const [tidyRestyle, setTidyRestyle] = useState(false);
+  const [tidying, setTidying] = useState(false);
   const athenaBusyRef = useRef(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>(recovered ? 'pending' : 'saved');
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -1395,13 +1398,42 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
   }
 
   function align(mode: AlignMode): void { commit(alignNodes(docRef.current, topLevelSelection(docRef.current.nodes, unlocked(selRef.current.nodes)), mode)); }
-  function matchSize(dimension: 'width' | 'height'): void {
+  function matchSize(dimension: 'width' | 'height' | 'both'): void {
     const cur = docRef.current;
     const ids = topLevelSelection(cur.nodes, selRef.current.nodes);
     const first = cur.nodes.find((n) => n.id === selRef.current.nodes.find((id) => ids.includes(id)));
     if (first === undefined || ids.length < 2) return;
-    const value = first[dimension];
-    updateNodes(ids.filter((id) => id !== first.id), (n) => (n.kind === 'line' ? n : { ...n, [dimension]: value }));
+    const size = dimension === 'both' ? { width: first.width, height: first.height } : { [dimension]: first[dimension] };
+    updateNodes(ids.filter((id) => id !== first.id), (n) => (n.kind === 'line' ? n : { ...n, ...size }));
+  }
+
+  /** Lays out the page, or the selection, with the engine Ariadne draws with; one undoable step. */
+  async function runTidy(selectionOnly: boolean): Promise<void> {
+    if (tidying || athenaBusy) return;
+    const cur = docRef.current;
+    const ids = selectionOnly ? withDescendants(cur.nodes, selRef.current.nodes) : new Set(cur.nodes.map(n => n.id));
+    const locked = cur.nodes.find(n => ids.has(n.id) && isNodeLocked(cur, n));
+    if (locked !== undefined) {
+      notify('info', `“${locked.label.trim() || 'A shape'}” is locked, on its own or by its layer. Unlock it${selectionOnly ? ', or leave it out of the selection,' : ' or tidy a selection without it'} to tidy.`, { key: 'tidy' });
+      return;
+    }
+    setTidying(true);
+    try {
+      const r = await api.tidyDiagram(canvasId, {
+        document: cur, ...(selectionOnly ? { nodeIds: selRef.current.nodes } : {}),
+        ...(tidyLook !== 'auto' ? { look: tidyLook } : {}), restyle: tidyRestyle,
+      });
+      if (!r.success) throw new Error(r.error.message);
+      if (!aliveRef.current) return;
+      if (docRef.current !== cur) { notify('info', 'The diagram changed while it was being tidied, so nothing was moved. Try again.', { key: 'tidy' }); return; }
+      commit({ ...cur, nodes: r.data.document.nodes, edges: r.data.document.edges });
+      setMenu(null);
+      notify('info', 'Tidied. Undo (Ctrl+Z) to go back.', { key: 'tidy' });
+    } catch (err) {
+      notify('error', `Couldn’t tidy: ${describeError(err).message}`, { key: 'tidy' });
+    } finally {
+      if (aliveRef.current) setTidying(false);
+    }
   }
 
   // ── Footnotes, key, collapse, Athena ───────────────────────────────────────
@@ -2536,6 +2568,37 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
             )}
           </div>
           <div className="dg-anchor kh-command-row">
+            <IconBtn label="Tidy layout" pressed={menu === 'tidy'} disabled={doc.nodes.length < 2} onClick={() => { setMenu(menu === 'tidy' ? null : 'tidy'); }}><MagicWand size={16} /></IconBtn>
+            {menu === 'tidy' && (
+              <div className="dg-popover dg-popover--end" role="dialog" aria-label="Tidy layout">
+                <section className="dg-popover__section">
+                  <h3 className="dg-popover__heading">Tidy layout</h3>
+                  <p className="dg-popover__hint">Lines shapes up in even rows and columns with equal gaps, sizes groups to fit what is in them, and re-routes connectors, the way Ariadne draws. Text, colours and links stay. Undo puts everything back.</p>
+                  <label className="dg-field">
+                    <span className="dg-field__label">Layout style</span>
+                    <select className="dg-select" value={tidyLook} onChange={(e) => { setTidyLook(e.target.value as typeof tidyLook); }}>
+                      <option value="auto">Automatic (from the shapes)</option>
+                      <option value="process">Process cards</option>
+                      <option value="agentic">Agentic steps</option>
+                      <option value="architecture">Architecture panels</option>
+                    </select>
+                  </label>
+                  <label className="dg-check">
+                    <input type="checkbox" className="dg-check__input" checked={tidyRestyle} onChange={(e) => { setTidyRestyle(e.target.checked); }} />
+                    <span className="dg-check__label">Also give shapes the style’s sizes and look</span>
+                  </label>
+                  {athenaBusy && <p className="dg-popover__hint" role="status">Athena is working on the saved diagram. Tidy is available when the turn finishes.</p>}
+                  <div className="dg-popover__row">
+                    <button type="button" className="dg-text-btn" disabled={tidying || athenaBusy || doc.nodes.length < 2} onClick={() => { void runTidy(false); }}>
+                      {tidying ? 'Tidying…' : 'Tidy page'}
+                    </button>
+                    {sel.nodes.length > 0 && <button type="button" className="dg-text-btn" disabled={tidying || athenaBusy} onClick={() => { void runTidy(true); }}>Tidy selection</button>}
+                  </div>
+                </section>
+              </div>
+            )}
+          </div>
+          <div className="dg-anchor kh-command-row">
             <IconBtn label="Named versions" pressed={menu === 'versions'} onClick={() => { setMenu(menu === 'versions' ? null : 'versions'); }}><RecentlyViewed size={16} /></IconBtn>
             {menu === 'versions' && (
               <div className="dg-popover dg-popover--end dg-popover--wide" role="dialog" aria-label="Named versions">
@@ -3011,6 +3074,18 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
                         <div className="dg-popover__row">
                           <button type="button" className="dg-text-btn" onClick={() => { matchSize('width'); }}>Same width</button>
                           <button type="button" className="dg-text-btn" onClick={() => { matchSize('height'); }}>Same height</button>
+                          <button type="button" className="dg-text-btn" onClick={() => { matchSize('both'); }}>Same size</button>
+                        </div>
+                      </section>
+                    )}
+                    {(topSelected.length >= 2 || selectedNodes.some(n => (n.kind === 'container' || n.kind === 'swimlane') && doc.nodes.some(c => c.parentId === n.id))) && (
+                      <section className="dg-popover__section">
+                        <h3 className="dg-popover__heading">Tidy</h3>
+                        <p className="dg-popover__hint">Aligns the selection and everything inside it into even rows and columns, using the Tidy settings in the toolbar.</p>
+                        <div className="dg-popover__row">
+                          <button type="button" className="dg-text-btn" disabled={tidying || athenaBusy} onClick={() => { void runTidy(true); }}>
+                            <MagicWand size={16} /> {tidying ? 'Tidying…' : 'Tidy selection'}
+                          </button>
                         </div>
                       </section>
                     )}

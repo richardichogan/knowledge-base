@@ -3187,6 +3187,11 @@ export class KnowledgeHubApi {
       `/api/canvases/import?name=${encodeURIComponent(file.name)}`, file, { headers: { 'Content-Type': 'application/octet-stream' }, timeout: 120_000 })).data;
   }
 
+  /** Tidies a page (or the given shapes) server-side with Ariadne's layout engine; nothing is saved. */
+  async tidyDiagram(id: string, body: { document: DiagramDocument; nodeIds?: string[]; look?: 'process' | 'agentic' | 'architecture'; restyle: boolean }): Promise<ApiResponse<{ document: DiagramDocument }>> {
+    return (await this.client.post<ApiResponse<{ document: DiagramDocument }>>(`/api/canvases/${id}/diagram/tidy`, body)).data;
+  }
+
   /** Re-applies changes Athena proposed to the stored diagram (nothing is saved). */
   async previewDiagramChanges(id: string, revision: number, changes: Array<Record<string, unknown>>): Promise<ApiResponse<{ revision: number; document: DiagramDocument; title?: string }>> {
     return (await this.client.post<ApiResponse<{ revision: number; document: DiagramDocument; title?: string }>>(`/api/canvases/${id}/diagram/changes`, { revision, changes })).data;
