@@ -63,7 +63,7 @@ import { descriptionPlainText, descriptionRuns, formatDescription, styledLines }
 import { DIAGRAM_FILLS as FILLS, DIAGRAM_STROKES as STROKES, DIAGRAM_TEXT_COLOURS as TEXT_COLOURS } from './diagramPalette';
 import { applyDiagramSelectionStyle, applyDiagramEdgeStyle, commonStyleValue, type DiagramNodeStyle, type DiagramEdgeStyle } from './diagramSelectionStyle';
 import { DiagramDrilldown } from './DiagramDrilldown';
-import { exportDiagram, diagramExportBlob, exportFileName, type DiagramExportFormat } from './diagramExport';
+import { exportDiagram, exportDiagramPages, diagramExportBlob, exportFileName, selectionDocument, EXPORT_SCALES, type DiagramExportFormat } from './diagramExport';
 import { ShareEmailModal } from '../../components/ShareEmailModal';
 import type { ShareEmailContent } from '../../types/shareEmail';
 import { diagramMural } from './diagramMural';
@@ -442,6 +442,8 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
   const muralQuery = useQuery({ queryKey: MURAL_QUERY, queryFn: loadMuralStatus, enabled: menu === 'export', staleTime: 0 });
   const [exportBg, setExportBg] = useState<'white' | 'transparent'>('white');
   const [exportGrid, setExportGrid] = useState(false);
+  const [exportScale, setExportScale] = useState<(typeof EXPORT_SCALES)[number]>(2);
+  const [exportScope, setExportScope] = useState<'page' | 'selection' | 'all'>('page');
   const [drilldown, setDrilldown] = useState<{ canvasId: string; shapeTitle: string } | null>(null);
   const [openingDrilldown, setOpeningDrilldown] = useState(false);
   const openingDrilldownRef = useRef(false);
@@ -1706,8 +1708,15 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
   async function runExport(shareDrawio = false, destination?: string): Promise<void> {
     if (exportingRef.current) return;
     setExportError('');
-    const cur = docRef.current;
-    const ids = [...new Set(cur.nodes.flatMap((n) => (n.assetId === null ? [] : [n.assetId])))];
+    const multiPage = exportFormat === 'pdf' || exportFormat === 'pptx' || exportFormat === 'drawio';
+    const scope = shareDrawio || exportFormat === 'mural' ? 'page' : exportScope === 'all' && !multiPage ? 'page' : exportScope;
+    const pageDocs = scope === 'all'
+      ? displayPages(fullRef.current).map(page => ({ name: page.name, document: pageView(fullRef.current, page.id === DEFAULT_PAGE_ID ? null : page.id) }))
+      : [];
+    const cur = scope === 'selection' ? selectionDocument(docRef.current, selRef.current.nodes) : docRef.current;
+    if (scope === 'selection' && cur.nodes.length === 0) { setExportError('Select the shapes to export first.'); return; }
+    const used = scope === 'all' ? pageDocs.flatMap(page => page.document.nodes) : cur.nodes;
+    const ids = [...new Set(used.flatMap((n) => (n.assetId === null ? [] : [n.assetId])))];
     const missing = ids.filter((id) => !blobsRef.current.has(id));
     if (missing.length > 0) {
       const message = `${missing.length} image${missing.length === 1 ? ' is' : 's are'} still loading or failed to load, so the export would be incomplete.`;
@@ -1723,7 +1732,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     setExporting(true);
     setMuralResult('');
     try {
-      const options = { footnotes: exportFootnotes, legend: exportLegend && cur.legend?.visible === true, name: canvas?.title };
+      const options = { footnotes: exportFootnotes, legend: exportLegend && cur.legend?.visible === true, name: canvas?.title, scale: exportScale };
       if (shareDrawio) {
         const blob = await diagramExportBlob(cur, map, 'drawio', 'transparent', false, options);
         if (blob.size > 4 * 1024 * 1024) throw new Error('The draw.io email attachment exceeds 4 MiB. Export a smaller diagram.');
@@ -1739,6 +1748,9 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
         if (!response.success) throw new Error(response.error.message);
         setMuralResult(response.data.boardUrl);
         notify('info', `Added ${response.data.objects} editable objects and ${response.data.connectors} connectors to Mural.`, { key: 'export' });
+      } else if (scope === 'all' && multiPage) {
+        await exportDiagramPages(pageDocs, map, exportFormat, exportBg, exportGrid, options);
+        setMenu(null);
       } else {
         await exportDiagram(cur, map, exportFormat, exportBg, exportGrid, options);
         setMenu(null);
@@ -2634,7 +2646,9 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
                 <div className="dg-export__body">
                 <section className="dg-popover__section">
                   <h3 className="dg-popover__heading">Format</h3>
-                  <Segmented value={exportFormat} onChange={value => { setExportFormat(value); setMuralResult(''); }} options={[{ value: 'png', label: 'PNG' }, { value: 'svg', label: 'SVG' }, { value: 'drawio', label: 'draw.io' }, { value: 'mural', label: 'Mural' }]} label="Export format" />
+                  <Segmented value={exportFormat} onChange={value => { setExportFormat(value); setMuralResult(''); }} options={[{ value: 'png', label: 'PNG' }, { value: 'svg', label: 'SVG' }, { value: 'pdf', label: 'PDF' }, { value: 'pptx', label: 'PowerPoint' }, { value: 'drawio', label: 'draw.io' }, { value: 'mural', label: 'Mural' }]} label="Export format" />
+                  {exportFormat === 'pdf' && <p className="dg-popover__hint">A high-resolution picture of each page, one PDF page per diagram page. Text is not selectable; use SVG for a vector copy.</p>}
+                  {exportFormat === 'pptx' && <p className="dg-popover__hint">One slide per page, with each diagram as a high-resolution picture centred on a widescreen slide. The page name goes in the speaker notes.</p>}
                   {exportFormat === 'drawio' && <p className="dg-popover__hint">An editable file for draw.io (diagrams.net). Shapes, connectors, groups and icons stay editable; footnotes and the key come across as shapes.</p>}
                   {exportFormat === 'mural' && <div className="mural-integration">
                     <p className="dg-export__description">Continue editing in Mural with native shapes, text and attached connectors.</p>
@@ -2655,7 +2669,18 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
                     </>}
                   </div>}
                 </section>
-                {exportFormat !== 'drawio' && exportFormat !== 'mural' && <section className="dg-popover__section">
+                {exportFormat !== 'mural' && <section className="dg-popover__section">
+                  <h3 className="dg-popover__heading">What to export</h3>
+                  <Segmented value={exportScope === 'all' && exportFormat !== 'pdf' && exportFormat !== 'pptx' && exportFormat !== 'drawio' ? 'page' : exportScope} onChange={setExportScope}
+                    options={[{ value: 'page', label: 'This page' }, { value: 'selection', label: 'Selection' },
+                      ...(exportFormat === 'pdf' || exportFormat === 'pptx' || exportFormat === 'drawio' ? [{ value: 'all' as const, label: 'All pages' }] : [])]} label="What to export" />
+                  {exportScope === 'selection' && sel.nodes.length === 0 && <p className="dg-popover__hint">Select the shapes to export. Their contents and the connectors between them come too.</p>}
+                </section>}
+                {exportFormat === 'png' && <section className="dg-popover__section">
+                  <h3 className="dg-popover__heading">Resolution</h3>
+                  <Segmented value={exportScale.toString()} onChange={value => { setExportScale(EXPORT_SCALES.find(s => s.toString() === value) ?? 1); }} options={EXPORT_SCALES.map(s => ({ value: s.toString(), label: `${s.toString()}×` }))} label="PNG resolution" />
+                </section>}
+                {exportFormat !== 'drawio' && exportFormat !== 'mural' && exportFormat !== 'pdf' && <section className="dg-popover__section">
                   <h3 className="dg-popover__heading">Background</h3>
                   <Segmented value={exportBg} onChange={setExportBg} options={[{ value: 'white', label: 'White' }, { value: 'transparent', label: 'Transparent' }]} label="Export background" />
                   <label className="dg-check">
@@ -2678,7 +2703,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
                 <div className="dg-export__actions">
                 {exportError && <p className="connection-tokens__error" role="alert">{exportError}</p>}
                 <button type="button" className="dg-primary-btn" disabled={exporting || doc.nodes.length === 0 || (exportFormat === 'mural' && (!muralQuery.data?.connected || !(muralBoardUrl ?? muralQuery.data.boardUrl).trim()))} onClick={() => { void runExport(); }}>
-                  {exporting ? <><InProgress size={16} className="dg-spin" /> Exporting…</> : <><Download size={16} /> {exportFormat === 'mural' ? 'Send editable diagram to Mural' : `Export ${exportFormat === 'drawio' ? 'draw.io' : exportFormat.toUpperCase()}`}</>}
+                  {exporting ? <><InProgress size={16} className="dg-spin" /> Exporting…</> : <><Download size={16} /> {exportFormat === 'mural' ? 'Send editable diagram to Mural' : `Export ${exportFormat === 'drawio' ? 'draw.io' : exportFormat === 'pptx' ? 'PowerPoint' : exportFormat.toUpperCase()}`}</>}
                 </button>
                 {doc.nodes.length === 0 && <p className="dg-popover__hint">Add something to the diagram to export it.</p>}
                 <button type="button" className="dg-text-btn" disabled={exporting || doc.nodes.length === 0} onClick={() => { void runExport(true); }}>

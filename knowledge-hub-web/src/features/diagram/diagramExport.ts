@@ -80,6 +80,8 @@ export interface DiagramExportOptions {
   name?: string | undefined;
   /** Governance finding markers on AI flow diagrams (default true). */
   aiFindings?: boolean;
+  /** PNG resolution multiplier (default 1). */
+  scale?: number;
 }
 
 const FONT = `font-family="'IBM Plex Sans', system-ui, sans-serif"`;
@@ -228,7 +230,21 @@ export async function diagramSvg(document: DiagramDocument, assets: Map<string, 
   return (await buildSvg(document, assets, background, includeGrid, options)).svg;
 }
 
-export type DiagramExportFormat = 'png' | 'svg' | 'drawio';
+export type DiagramExportFormat = 'png' | 'svg' | 'drawio' | 'pdf' | 'pptx';
+
+/** One page of a multi-page export: the page's view of the diagram and its name. */
+export interface DiagramExportPage { name: string; document: DiagramDocument }
+
+/** Raster scale for PNG and for PDF and PowerPoint pages. */
+export const EXPORT_SCALES = [1, 2, 3] as const;
+const PAGE_RASTER_SCALE = 2;
+const MAX_RASTER_SIDE = 16_384;
+const MAX_RASTER_PIXELS = 64_000_000;
+/** Points per CSS pixel (72 / 96). */
+const PT_PER_PX = 0.75;
+const SLIDE_WIDTH_IN = 13.333;
+const SLIDE_HEIGHT_IN = 7.5;
+const SLIDE_MARGIN_IN = 0.3;
 
 /** A safe file name from the diagram title. */
 export function exportFileName(name: string | undefined, format: DiagramExportFormat): string {
@@ -246,8 +262,66 @@ export function download(blob: Blob, fileName: string): void {
   window.setTimeout(() => { URL.revokeObjectURL(url); }, 30_000);
 }
 
+/**
+ * Only the given shapes, their contents, and the connectors between them
+ * (with their footnotes). Used for "export the selection".
+ */
+export function selectionDocument(doc: DiagramDocument, nodeIds: readonly string[]): DiagramDocument {
+  const ids = new Set(nodeIds);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const n of doc.nodes) {
+      if (!ids.has(n.id) && n.parentId !== null && ids.has(n.parentId)) { ids.add(n.id); grew = true; }
+    }
+  }
+  const nodes = doc.nodes.filter(n => ids.has(n.id)).map(n => (n.parentId !== null && !ids.has(n.parentId) ? { ...n, parentId: null } : n));
+  const edges = doc.edges.filter(e => ids.has(e.sourceId) && ids.has(e.targetId));
+  const targets = new Set([...ids, ...edges.map(e => e.id)]);
+  const view: DiagramDocument = { ...doc, nodes, edges };
+  const footnotes = doc.footnotes?.filter(f => targets.has(f.targetId));
+  if (footnotes !== undefined && footnotes.length > 0) view.footnotes = footnotes; else delete view.footnotes;
+  return view;
+}
+
+/** The largest scale up to `wanted` that keeps the raster within browser canvas limits. */
+function rasterScale(width: number, height: number, wanted: number): number {
+  return Math.min(wanted, MAX_RASTER_SIDE / Math.max(width, height, 1), Math.sqrt(MAX_RASTER_PIXELS / Math.max(width * height, 1)));
+}
+
+interface Raster { blob: Blob; pixelWidth: number; pixelHeight: number }
+
+async function rasterise(svg: string, width: number, height: number, scale: number, type: 'image/png' | 'image/jpeg'): Promise<Raster> {
+  const pixelWidth = Math.max(1, Math.round(width * scale));
+  const pixelHeight = Math.max(1, Math.round(height * scale));
+  const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+  try {
+    const image = new Image();
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => { resolve(); };
+      image.onerror = () => { reject(new Error('Could not render the diagram image. Try SVG export.')); };
+      image.src = url;
+    });
+    const canvas = window.document.createElement('canvas');
+    canvas.width = pixelWidth; canvas.height = pixelHeight;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('The browser could not create an image export surface');
+    if (type === 'image/jpeg') { context.fillStyle = '#ffffff'; context.fillRect(0, 0, pixelWidth, pixelHeight); }
+    context.drawImage(image, 0, 0, pixelWidth, pixelHeight);
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((result) => { if (result) resolve(result); else reject(new Error('Image encoding failed. Try SVG export.')); }, type, 0.92);
+    });
+    return { blob, pixelWidth, pixelHeight };
+  } finally { URL.revokeObjectURL(url); }
+}
+
 export async function exportDiagram(document: DiagramDocument, assets: Map<string, Blob>, format: DiagramExportFormat, background: 'white' | 'transparent', includeGrid = false, options: DiagramExportOptions = {}): Promise<void> {
   const blob = await diagramExportBlob(document, assets, format, background, includeGrid, options);
+  download(blob, exportFileName(options.name, format));
+}
+
+/** Exports several pages into one file (draw.io, PDF or PowerPoint). */
+export async function exportDiagramPages(pages: DiagramExportPage[], assets: Map<string, Blob>, format: 'drawio' | 'pdf' | 'pptx', background: 'white' | 'transparent', includeGrid = false, options: DiagramExportOptions = {}): Promise<void> {
+  const blob = await diagramPagesBlob(pages, assets, format, background, includeGrid, options);
   download(blob, exportFileName(options.name, format));
 }
 
@@ -258,29 +332,66 @@ export async function diagramExportBlob(document: DiagramDocument, assets: Map<s
     const xml = diagramDrawioXml(document, images, options);
     return new Blob([xml], { type: 'application/xml' });
   }
-  const { svg, width, height } = await buildSvg(document, assets, background, includeGrid, options);
-  let blob = new Blob([svg], { type: 'image/svg+xml' });
-  if (format === 'png') {
-    if (width > 16384 || height > 16384 || width * height > 64_000_000) {
-      throw new Error('This diagram exceeds the PNG limit (16,384 pixels per side or 64 megapixels). Export SVG instead.');
-    }
-    const url = URL.createObjectURL(blob);
-    try {
-      const image = new Image();
-      await new Promise<void>((resolve, reject) => {
-        image.onload = () => { resolve(); };
-        image.onerror = () => { reject(new Error('Could not render the diagram image. Try SVG export.')); };
-        image.src = url;
-      });
-      const canvas = window.document.createElement('canvas');
-      canvas.width = width; canvas.height = height;
-      const context = canvas.getContext('2d');
-      if (!context) throw new Error('The browser could not create an image export surface');
-      context.drawImage(image, 0, 0);
-      blob = await new Promise<Blob>((resolve, reject) => {
-        canvas.toBlob((result) => { if (result) resolve(result); else reject(new Error('PNG encoding failed. Try SVG export.')); }, 'image/png');
-      });
-    } finally { URL.revokeObjectURL(url); }
+  if (format === 'pdf' || format === 'pptx') {
+    return diagramPagesBlob([{ name: options.name?.trim() || 'Diagram', document }], assets, format, background, includeGrid, options);
   }
-  return blob;
+  const { svg, width, height } = await buildSvg(document, assets, background, includeGrid, options);
+  if (format === 'svg') return new Blob([svg], { type: 'image/svg+xml' });
+  const scale = options.scale ?? 1;
+  if (width * scale > MAX_RASTER_SIDE || height * scale > MAX_RASTER_SIDE || width * height * scale * scale > MAX_RASTER_PIXELS) {
+    throw new Error('This diagram exceeds the PNG limit (16,384 pixels per side or 64 megapixels). Choose a smaller scale or export SVG or PDF instead.');
+  }
+  return (await rasterise(svg, width, height, scale, 'image/png')).blob;
+}
+
+/** draw.io (one tab per page), PDF (one page per page) or PowerPoint (one slide per page). Empty pages are skipped. */
+export async function diagramPagesBlob(pages: DiagramExportPage[], assets: Map<string, Blob>, format: 'drawio' | 'pdf' | 'pptx', background: 'white' | 'transparent', includeGrid = false, options: DiagramExportOptions = {}): Promise<Blob> {
+  const filled = pages.filter(p => p.document.nodes.length > 0);
+  if (filled.length === 0) throw new Error('There is nothing on these pages to export.');
+  if (format === 'drawio') {
+    const images = new Map<string, string>();
+    for (const [id, blob] of assets) images.set(id, await readDataUrl(blob));
+    const tabs = filled.map((page, i) => {
+      const xml = diagramDrawioXml(page.document, images, { ...options, name: page.name });
+      const start = xml.indexOf('<diagram ');
+      const end = xml.lastIndexOf('</diagram>') + '</diagram>'.length;
+      return xml.slice(start, end).replace('<diagram id="athena"', `<diagram id="athena-${(i + 1).toString()}"`);
+    });
+    return new Blob([`<?xml version="1.0" encoding="UTF-8"?>\n<mxfile host="Athena" type="device">${tabs.join('')}</mxfile>\n`], { type: 'application/xml' });
+  }
+  const rasters: Array<Raster & { width: number; height: number; name: string }> = [];
+  for (const page of filled) {
+    // PDF pages are JPEG, which has no transparency.
+    const { svg, width, height } = await buildSvg(page.document, assets, format === 'pdf' ? 'white' : background, includeGrid, options);
+    const raster = await rasterise(svg, width, height, rasterScale(width, height, PAGE_RASTER_SCALE), format === 'pdf' ? 'image/jpeg' : 'image/png');
+    rasters.push({ ...raster, width, height, name: page.name });
+  }
+  const title = options.name?.trim() || 'Diagram';
+  if (format === 'pdf') {
+    const { buildPdf } = await import('./diagramPdf');
+    const pdfPages = await Promise.all(rasters.map(async r => ({
+      jpeg: new Uint8Array(await r.blob.arrayBuffer()), pixelWidth: r.pixelWidth, pixelHeight: r.pixelHeight,
+      width: r.width * PT_PER_PX, height: r.height * PT_PER_PX,
+    })));
+    return new Blob([buildPdf(pdfPages, title)], { type: 'application/pdf' });
+  }
+  const { default: PptxGenJS } = await import('pptxgenjs');
+  const deck = new PptxGenJS();
+  deck.layout = 'LAYOUT_WIDE';
+  deck.title = title;
+  deck.company = 'Athena';
+  const boxW = SLIDE_WIDTH_IN - SLIDE_MARGIN_IN * 2;
+  const boxH = SLIDE_HEIGHT_IN - SLIDE_MARGIN_IN * 2;
+  for (const r of rasters) {
+    const fit = Math.min(boxW / r.width, boxH / r.height);
+    const w = r.width * fit;
+    const h = r.height * fit;
+    const data = await readDataUrl(r.blob);
+    const slide = deck.addSlide();
+    slide.addImage({ data, x: (SLIDE_WIDTH_IN - w) / 2, y: (SLIDE_HEIGHT_IN - h) / 2, w, h, altText: r.name });
+    slide.addNotes(r.name);
+  }
+  const out = await deck.write({ outputType: 'blob' });
+  if (!(out instanceof Blob)) throw new Error('PowerPoint export did not produce a file.');
+  return out;
 }

@@ -4,7 +4,8 @@
  */
 import type { DiagramDocument, DiagramEdge, DiagramNode } from '../diagramTypes';
 import { diagramDrawioXml, drawioImage } from '../diagramDrawio';
-import { exportFileName } from '../diagramExport';
+import { exportFileName, selectionDocument } from '../diagramExport';
+import { buildPdf, fitPdfPage, PDF_MAX_PAGE_POINTS } from '../diagramPdf';
 
 let failures = 0;
 let passes = 0;
@@ -122,6 +123,36 @@ test('helpers', () => {
   ok(drawioImage('data:image/svg+xml;base64,PHN2Zz4=') === 'data:image/svg+xml,PHN2Zz4=', 'draw.io data URL');
   ok(exportFileName('Imagine: Build/Run?', 'drawio') === 'Imagine Build Run.drawio', exportFileName('Imagine: Build/Run?', 'drawio'));
   ok(exportFileName('  ', 'png') === 'diagram.png', 'fallback name');
+});
+
+test('selection export keeps the chosen shapes, their contents and the connectors between them', () => {
+  const full = doc([node('box'), node('inner', { parentId: 'box' }), node('other'), node('child', { parentId: 'other' })],
+    [edge('in', 'box', 'inner'), edge('out', 'inner', 'other')],
+    { footnotes: [{ id: 'f1', targetId: 'in', source: 'custom', text: 'kept' }, { id: 'f2', targetId: 'out', source: 'custom', text: 'dropped' }] });
+  const view = selectionDocument(full, ['box', 'child']);
+  ok(view.nodes.map(n => n.id).join() === 'box,inner,child', view.nodes.map(n => n.id).join());
+  ok(view.nodes.find(n => n.id === 'child')?.parentId === null, 'orphaned child becomes top level');
+  ok(view.edges.map(e => e.id).join() === 'in', 'only edges inside the selection');
+  ok(view.footnotes?.map(f => f.id).join() === 'f1', 'only footnotes on exported items');
+});
+
+test('PDF writer: one page per image with a valid cross-reference table', () => {
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+  const bytes = buildPdf([
+    { jpeg, pixelWidth: 2, pixelHeight: 1, width: 150, height: 75 },
+    { jpeg, pixelWidth: 1, pixelHeight: 1, width: 40_000, height: 20_000 },
+  ], 'Plan');
+  const text = new TextDecoder('latin1').decode(bytes);
+  ok(text.startsWith('%PDF-1.4'), 'header');
+  ok(text.includes('/Count 2'), 'two pages');
+  ok(text.includes('/MediaBox [0 0 150 75]'), 'first page size');
+  ok(text.includes(`/MediaBox [0 0 ${PDF_MAX_PAGE_POINTS.toString()} 7200]`), 'oversize page scaled to the limit');
+  const xref = Number(/startxref\n(\d+)/.exec(text)?.[1]);
+  ok(text.slice(xref, xref + 4) === 'xref', 'startxref points at xref');
+  const offsets = [...text.slice(xref).matchAll(/^(\d{10}) 00000 n $/gm)].map(m => Number(m[1]));
+  ok(offsets.length === 9, `9 objects, got ${offsets.length.toString()}`);
+  offsets.forEach((at, i) => { ok(text.slice(at).startsWith(`${(i + 1).toString()} 0 obj`), `object ${(i + 1).toString()} offset`); });
+  ok(fitPdfPage(100, 50).width === 100, 'small pages unchanged');
 });
 
 console.log(`${passes} passed, ${failures} failed`);
