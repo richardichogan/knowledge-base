@@ -250,6 +250,16 @@ export async function extractXlsxText(buffer: Buffer): Promise<ExtractionResult>
   }
 }
 
+/** draw.io / Visio: each page's shape labels and connections, so the drawing is searchable and readable. */
+export async function extractDiagramText(buffer: Buffer, filename: string): Promise<ExtractionResult> {
+  try {
+    const { parseDiagramPages } = await import('../../services/diagramFileText.js');
+    return { text: await parseDiagramPages(buffer, filename), error: undefined };
+  } catch (err) {
+    return { text: '', error: `Diagram extraction failed: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
 export async function extractDocumentText(
   buffer: Buffer,
   filename: string,
@@ -271,6 +281,9 @@ export async function extractDocumentText(
     case 'markdown':
     case 'txt':
       return { text: buffer.toString('utf8'), error: undefined };
+    case 'drawio':
+    case 'vsdx':
+      return extractDiagramText(buffer, filename);
     default:
       return {
         text: '',

@@ -149,6 +149,7 @@ const backendFiles = [
   'scripts/graph-atlas-wiring.test.ts',
   'scripts/demo-specification.test.ts',
   'scripts/diagram-layout.test.ts',
+  'scripts/diagram-import.test.ts',
   'scripts/diagram.test.ts',
   'scripts/company-relationships.test.ts',
   'scripts/youtube-discovery.test.ts',

@@ -73,6 +73,7 @@ const LABELS: Record<string, string> = {
   update_diagram: 'Updating a diagram',
   set_diagram_projects: 'Updating a diagram\'s workstreams and tags',
   create_mind_map: 'Creating a mind map',
+  import_diagram_file: 'Importing a diagram file',
   create_image: 'Generating a picture (this can take a minute or two)',
   read_image: 'Reading a picture',
   create_weekly_microsoft_digest: 'Collating this week\'s Microsoft updates',

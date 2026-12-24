@@ -47,7 +47,7 @@ function filesEndpoint(): { url: string; key: string } | null {
   return { url: `${env.AZURE_OPENAI_ENDPOINT_GPT54}/openai/v1/files`, key: env.AZURE_OPENAI_API_KEY_GPT54 };
 }
 
-async function downloadDocument(db: Pool, blobPath: string): Promise<Buffer> {
+export async function downloadDocument(db: Pool, blobPath: string): Promise<Buffer> {
   if (blobPath.startsWith(ONEDRIVE_FILE_PREFIX)) return allianceDownload(db, blobPath.slice(ONEDRIVE_FILE_PREFIX.length));
   const { service } = getAthenaStorage();
   return service.getContainerClient(DOCUMENTS_CONTAINER).getBlockBlobClient(blobPath).downloadToBuffer();

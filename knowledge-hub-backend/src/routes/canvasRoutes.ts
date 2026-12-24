@@ -109,6 +109,19 @@ canvasRouter.post('/', (req: Request, res: Response, next: NextFunction): void =
   })();
 });
 
+// Import a draw.io or Visio file (raw body; ?name=file.drawio&project=…) as new diagrams, one per page.
+canvasRouter.post('/import', (req: Request, res: Response, next: NextFunction): void => {
+  void (async (): Promise<void> => {
+    try {
+      if (!Buffer.isBuffer(req.body)) throw new ValidationError('Send the diagram file as the request body.', { file: 'missing' });
+      const name = typeof req.query['name'] === 'string' ? req.query['name'] : '';
+      const project = typeof req.query['project'] === 'string' && req.query['project'] !== '' ? req.query['project'] : null;
+      const { importDiagramFile } = await import('../services/diagramImportService.js');
+      res.status(HTTP_STATUS.CREATED).json({ success: true, data: await importDiagramFile(req.body, name, project) });
+    } catch (err) { next(err); }
+  })();
+});
+
 canvasRouter.get('/:id', (req: Request, res: Response, next: NextFunction): void => {
   void (async (): Promise<void> => {
     try { res.json({ success: true, data: await requireMap(param(req, 'id')) }); }

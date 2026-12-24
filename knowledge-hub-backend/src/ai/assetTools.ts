@@ -35,7 +35,7 @@ import { toolException } from './chatFailures.js';
 export const ASSET_WRITE_TOOLS = [
   'add_discover_source', 'update_discover_source', 'set_discover_item_state', 'update_spark',
   'create_project', 'update_project', 'update_note', 'set_note_tags', 'attach_document_to_note', 'detach_document_from_note',
-  'create_diagram', 'update_diagram', 'set_diagram_projects', 'create_mind_map',
+  'create_diagram', 'update_diagram', 'set_diagram_projects', 'create_mind_map', 'import_diagram_file',
   'create_weekly_microsoft_digest',
 ] as const;
 type AssetToolName = typeof ASSET_WRITE_TOOLS[number] | 'read_note_tags' | 'read_sparks' | 'read_people';
@@ -435,6 +435,13 @@ export function getAssetToolDefinitions(): LlmToolDefinition[] {
           },
         },
       }, ['title', 'ideas']),
+    fn('import_diagram_file',
+      'Imports a draw.io (.drawio) or Visio (.vsdx) file from the Library (for example one attached in this chat) as new editable diagrams, one per page. Never overwrites an existing diagram. ' +
+        'The result lists each new diagram and anything that could not be matched exactly.',
+      {
+        documentId: { type: 'string', description: 'Library content-item id of the .drawio or .vsdx file.' },
+        projectId: { type: 'string', description: 'Workstream to file the new diagrams under.' },
+      }, ['documentId']),
     fn('create_weekly_microsoft_digest',
       'Queues the saved Weekly Microsoft updates job using its configured prompt, output destinations and approval policy. ' +
         'Covers the previous full Monday–Sunday. For changing schedules, prompts or approvals use manage_scheduled_jobs. Returns a run link; do not claim publishing completed.',
@@ -490,6 +497,7 @@ export async function executeAssetTool(db: Pool, name: AssetToolName, args: Reco
       case 'update_diagram': return await updateDiagram(args);
       case 'set_diagram_projects': return await setDiagramProjects(db, args);
       case 'create_mind_map': return await createMindMap(db, args);
+      case 'import_diagram_file': return await importDiagramFromLibrary(db, args);
       case 'create_weekly_microsoft_digest': {
         if (env.NODE_ENV !== 'production') return { error: 'Scheduled job execution is disabled on development servers.' };
         const { enqueue, getJob } = await import('../jobs/store.js');
@@ -1276,6 +1284,29 @@ async function updateDiagram(args: Record<string, unknown>): Promise<unknown> {
     url: `${env.FRONTEND_BASE_URL}/think?mapId=${id}`,
     note: 'Saved to the database. The open editor reconciles the saved revision after the turn; pending local edits remain protected by conflict handling. This result does not verify editor visibility or visual quality.',
     ...(saved.document.diagramType === 'ai-flow' ? { governance: governanceSummary(saved.document) } : {}),
+  };
+}
+
+async function importDiagramFromLibrary(db: Pool, args: Record<string, unknown>): Promise<unknown> {
+  const documentId = str(args['documentId']);
+  if (documentId === undefined) return { error: 'documentId is required.' };
+  const { rows } = await db.query<{ blob_path: string | null; filename: string | null }>(
+    `SELECT metadata->>'blobPath' AS blob_path, metadata->>'filename' AS filename FROM content_items WHERE id::text = $1`, [documentId]);
+  const row = rows[0];
+  if (row === undefined) return { error: 'That Library document was not found.' };
+  if (row.blob_path === null || row.filename === null || !/\.(drawio|dio|xml|vsdx|vsdm)$/i.test(row.filename)) {
+    return { error: 'That document is not a draw.io or Visio file with a stored original.' };
+  }
+  const projectRef = str(args['projectId']);
+  const project = projectRef !== undefined ? await resolveProjectId(db, projectRef) : null;
+  if (projectRef !== undefined && project === null) return { error: `Workstream "${projectRef}" was not found.` };
+  const { downloadDocument } = await import('./chatFiles.js');
+  const { importDiagramFile } = await import('../services/diagramImportService.js');
+  const diagrams = await importDiagramFile(await downloadDocument(db, row.blob_path), row.filename, project);
+  return {
+    success: true,
+    diagrams: diagrams.map(d => ({ ...d, url: `${env.FRONTEND_BASE_URL}/think?mapId=${d.id}` })),
+    note: 'New diagrams were created; the original file is unchanged. Report the approximations listed in notes.',
   };
 }
 

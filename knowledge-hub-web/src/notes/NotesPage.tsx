@@ -595,6 +595,27 @@ export const NotesPage: React.FC = () => {
     }
   }
 
+  const diagramFileInput = useRef<HTMLInputElement>(null);
+  const [importingDiagram, setImportingDiagram] = useState(false);
+  async function handleImportDiagram(file: File): Promise<void> {
+    setCanvasError(null);
+    setImportingDiagram(true);
+    try {
+      const r = await api.importDiagramFile(file);
+      if (!r.success) throw new Error(r.error.message);
+      await queryClient.invalidateQueries({ queryKey: ['canvases'] });
+      const first = r.data[0];
+      if (first !== undefined) openMap(first.id);
+      const notes = r.data.flatMap(d => d.notes.map(n => (r.data.length > 1 ? `${d.page}: ${n}` : n)));
+      if (r.data.length > 1 || notes.length > 0) {
+        const created = r.data.length > 1 ? `Created ${r.data.length.toString()} diagrams, one per page: ${r.data.map(d => d.title).join(', ')}.` : `Imported “${first?.title ?? file.name}”.`;
+        void alertDialog([created, ...(notes.length > 0 ? ['', 'Not matched exactly:', ...notes.map(n => `• ${n}`)] : [])].join('\n'), { title: 'Diagram imported' });
+      }
+    } catch (err) {
+      setCanvasError(`Could not import ${file.name}: ${err instanceof Error ? err.message : 'Unknown error'}`);
+    } finally { setImportingDiagram(false); }
+  }
+
   async function handleCreateCanvas(canvasType: 'brainstorm' | 'diagram' = 'brainstorm', noteId?: string, diagramType: DiagramType = 'general'): Promise<boolean> {
     setNewMapMenu(null);
     setCanvasError(null);
@@ -973,6 +994,7 @@ export const NotesPage: React.FC = () => {
                 onBlank={() => { setNewMapMenu(null); void handleCreateCanvas(); }}
                 onDiagram={() => { void handleCreateCanvas('diagram'); }}
                 onAiFlow={() => { void handleCreateCanvas('diagram', undefined, 'ai-flow'); }}
+                onImport={() => { setNewMapMenu(null); diagramFileInput.current?.click(); }}
                 onClose={() => { setNewMapMenu(null); }}
               />
             )}
@@ -983,6 +1005,9 @@ export const NotesPage: React.FC = () => {
         onOpenNote={id => { setMode('notes'); setMobilePane('editor'); void handleSelectNote(id); }} />}
       {mode === 'notes' && isError && !isFetchNextPageError && <DataNotice title="Note list is unavailable. Your open note is unchanged." error={listError} onRetry={() => { void refetch(); }} />}
       {canvasError !== null && <p className="mm-canvas-error" role="alert">{canvasError}</p>}
+      {importingDiagram && <p className="mm-canvas-status" role="status">Importing diagram…</p>}
+      <input ref={diagramFileInput} type="file" accept=".drawio,.dio,.xml,.vsdx,.vsdm" hidden aria-hidden="true"
+        onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ''; if (file !== undefined) void handleImportDiagram(file); }} />
       <div className="notes-root" id="think-workspace" role="tabpanel" aria-labelledby={`think-tab-${mode}`}>
         {/* ── Left panel ── */}
         {mode === 'sparks' ? null : listCollapsed && !mobile ? (
@@ -1115,6 +1140,7 @@ export const NotesPage: React.FC = () => {
                       onBlank={() => { setNewMapMenu(null); void handleCreateCanvas(); }}
                       onDiagram={() => { void handleCreateCanvas('diagram'); }}
                       onAiFlow={() => { void handleCreateCanvas('diagram', undefined, 'ai-flow'); }}
+                onImport={() => { setNewMapMenu(null); diagramFileInput.current?.click(); }}
                       onClose={() => { setNewMapMenu(null); }}
                     />
                   )}
@@ -1222,7 +1248,7 @@ const ThinkCanvas: React.FC<React.ComponentProps<typeof CanvasEditor> & { initia
 };
 
 /** The choice offered by "New map" when a note is open. */
-const NewMapMenu: React.FC<{ noteTitle: string | undefined; onPin: () => void; onBlank: () => void; onDiagram: () => void; onAiFlow: () => void; onClose: () => void }> = ({ noteTitle, onPin, onBlank, onDiagram, onAiFlow, onClose }) => {
+const NewMapMenu: React.FC<{ noteTitle: string | undefined; onPin: () => void; onBlank: () => void; onDiagram: () => void; onAiFlow: () => void; onImport: () => void; onClose: () => void }> = ({ noteTitle, onPin, onBlank, onDiagram, onAiFlow, onImport, onClose }) => {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onDown = (e: MouseEvent): void => { if (ref.current !== null && !ref.current.contains(e.target as Node)) onClose(); };
@@ -1248,6 +1274,10 @@ const NewMapMenu: React.FC<{ noteTitle: string | undefined; onPin: () => void; o
       <button type="button" role="menuitem" className="mm-newmap-menu__item" onClick={onAiFlow}>
         <span className="mm-newmap-menu__title">AI flow / governance diagram</span>
         <span className="mm-newmap-menu__desc">Swimlane process flow mapped to agents, tools and governance controls, with built-in governance checks.</span>
+      </button>
+      <button type="button" role="menuitem" className="mm-newmap-menu__item" onClick={onImport}>
+        <span className="mm-newmap-menu__title">Import draw.io or Visio file…</span>
+        <span className="mm-newmap-menu__desc">Open a .drawio or .vsdx file as a new editable diagram, one per page. Anything that can’t be matched exactly is listed afterwards.</span>
       </button>
     </div>
   );

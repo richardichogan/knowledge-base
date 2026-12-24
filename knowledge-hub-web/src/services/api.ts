@@ -3181,6 +3181,12 @@ export class KnowledgeHubApi {
     return (await this.client.put<ApiResponse<DiagramSnapshot>>(`/api/canvases/${id}/diagram`, { revision, document })).data;
   }
 
+  /** Imports a draw.io or Visio file as new diagrams, one per page. */
+  async importDiagramFile(file: File): Promise<ApiResponse<Array<{ id: string; title: string; page: string; shapes: number; connectors: number; notes: string[] }>>> {
+    return (await this.client.post<ApiResponse<Array<{ id: string; title: string; page: string; shapes: number; connectors: number; notes: string[] }>>>(
+      `/api/canvases/import?name=${encodeURIComponent(file.name)}`, file, { headers: { 'Content-Type': 'application/octet-stream' }, timeout: 120_000 })).data;
+  }
+
   /** Re-applies changes Athena proposed to the stored diagram (nothing is saved). */
   async previewDiagramChanges(id: string, revision: number, changes: Array<Record<string, unknown>>): Promise<ApiResponse<{ revision: number; document: DiagramDocument; title?: string }>> {
     return (await this.client.post<ApiResponse<{ revision: number; document: DiagramDocument; title?: string }>>(`/api/canvases/${id}/diagram/changes`, { revision, changes })).data;

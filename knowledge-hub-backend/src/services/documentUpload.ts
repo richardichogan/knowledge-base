@@ -19,7 +19,7 @@ import { localSourceId, type LocalUploadFields } from './localDocuments.js';
 
 /** Blob container for uploaded user documents (docx/xlsx/pptx/pdf/md). */
 export const KB_DOCUMENTS_CONTAINER = 'kb-documents';
-export const UPLOAD_ALLOWED_EXTS = ['pdf', 'docx', 'pptx', 'xlsx', 'csv', 'md', 'markdown', 'txt'];
+export const UPLOAD_ALLOWED_EXTS = ['pdf', 'docx', 'pptx', 'xlsx', 'csv', 'md', 'markdown', 'txt', 'drawio', 'vsdx'];
 export const UPLOAD_SUMMARY_CHARS = 500;
 
 export class UnsupportedDocumentTypeError extends KnowledgeHubError {

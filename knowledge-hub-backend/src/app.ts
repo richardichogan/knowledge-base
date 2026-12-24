@@ -113,6 +113,8 @@ export function createApp(readiness: () => RuntimePhase = () => 'starting'): exp
   // 5 MiB cap); a diagram document of up to 1000 nodes / 2000 edges is well past 1mb of JSON.
   app.use(/^\/api\/canvases\/[^/]+\/assets\/?$/, mapBodyErrors(express.raw({ type: () => true, limit: DIAGRAM_LIMITS.maxAssetBytes })));
   app.use(/^\/api\/canvases\/[^/]+\/diagram\/?$/, mapBodyErrors(express.json({ limit: '8mb' })));
+  // Diagram import: the raw .drawio / .vsdx file.
+  app.use(/^\/api\/canvases\/import\/?$/, mapBodyErrors(express.raw({ type: () => true, limit: '20mb' })));
   app.use(express.json({ limit: '1mb' }));
 
   // ── Rate limiting ─────────────────────────────────────────────────────────

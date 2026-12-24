@@ -1854,10 +1854,10 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     e.target.value = ''; // allow re-selecting the same file later
     if (!file) return;
 
-    if (!isChatImage(file) && !/\.(md|markdown|txt|docx|xlsx|csv|pptx|pdf)$/i.test(file.name)) {
+    if (!isChatImage(file) && !/\.(md|markdown|txt|docx|xlsx|csv|pptx|pdf|drawio|vsdx)$/i.test(file.name)) {
       appendMessage(
         'assistant',
-        '⚠️ Please attach an image (PNG, JPEG, WebP, or GIF), Markdown, text, Word, Excel, CSV, PowerPoint, or PDF file.',
+        '⚠️ Please attach an image (PNG, JPEG, WebP, or GIF), Markdown, text, Word, Excel, CSV, PowerPoint, PDF, draw.io or Visio (.vsdx) file.',
       );
       return;
     }
@@ -1939,6 +1939,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
           if (!res.success) throw new Error(res.error?.message ?? 'upload failed');
           fileText = res.data.text;
           storedIn = `the Documents library under ${res.data.projectName}${calc}`;
+          if (/\.(drawio|vsdx)$/i.test(file.name)) storedIn += ` (Library document id ${res.data.contentItemId}; a diagram file that import_diagram_file can open as editable diagrams)`;
           if (drive !== null) extraNote = ` It was not saved to OneDrive: ${drive.error?.message ?? 'OneDrive is unavailable.'} Tell the user this.`;
           if (res.data.truncated) extraNote += ' The extract below is truncated because the file is large.';
         }
@@ -2910,7 +2911,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif,.md,.markdown,.txt,text/markdown,text/plain,.docx,.xlsx,.csv,text/csv,.pptx,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/pdf"
+            accept="image/png,image/jpeg,image/webp,image/gif,.md,.markdown,.txt,text/markdown,text/plain,.docx,.xlsx,.csv,text/csv,.pptx,.pdf,.drawio,.vsdx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/pdf"
             className="ai-file-input-hidden"
             onChange={handleFileSelected}
           />
