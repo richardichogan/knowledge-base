@@ -6,7 +6,7 @@
 import type { DiagramDocument, DiagramEdge, DiagramNode, DiagramPoint } from '../diagramTypes';
 import {
   alignNodes, arrowShaftRect, arrowShapePath, arrowShapePoints, boundsOf, diagramBounds, edgeLabelLayout, edgePoints, canParent, cloneSelection, containerAt, distributeNodes, edgeRoute, facingPorts, fitSize,
-  fitViewport, hitTestEdge, hitTestNode, insertWaypoint, nearestPort, nodeMap, nodesInRect, normalizeDocument,
+  fitViewport, mostlyEmptyViewport, hitTestEdge, hitTestNode, insertWaypoint, nearestPort, nodeMap, nodesInRect, normalizeDocument,
   orthogonalRoute, pointAlong, portPoint, removeSelection, renderOrder, reorderNodes, resizeRect, setParent,
   simplifyPolyline, topLevelSelection, translateNodes, wrapText, zoomAt, screenToWorld,
 } from '../diagramGeometry';
@@ -45,6 +45,23 @@ test('fitViewport centres and caps zoom at 1', () => {
   eq(v, { x: 450, y: 350, zoom: 1 });
   const big = fitViewport({ x: 0, y: 0, width: 2000, height: 1000 }, 1000, 800, 0, 0.1, 4);
   near(big.zoom, 0.5);
+});
+
+test('opening view fits only when the diagram is mostly outside a mostly empty sheet', () => {
+  const bounds = { x: 0, y: 0, width: 1200, height: 900 };
+  ok(mostlyEmptyViewport(bounds, { x: 0, y: 600, zoom: 1 }, 1000, 800), 'fit a mostly empty sheet');
+  ok(mostlyEmptyViewport(bounds, { x: 1500, y: 0, zoom: 1 }, 1000, 800), 'fit an off-screen diagram');
+  ok(!mostlyEmptyViewport(bounds, { x: -100, y: -100, zoom: 1 }, 1000, 800), 'retain a focused view');
+  ok(!mostlyEmptyViewport({ x: 0, y: 0, width: 100, height: 100 }, { x: 450, y: 350, zoom: 1 }, 1000, 800), 'retain a fully visible small diagram');
+  ok(!mostlyEmptyViewport(null, { x: 0, y: 0, zoom: 1 }, 1000, 800), 'leave an empty diagram alone');
+});
+
+test('connector labels wrap all lines instead of truncating long text', () => {
+  const label = 'Provides agent and orchestration definitions, governance controls and supporting operational context';
+  const layout = edgeLabelLayout(edge('e', 'a', 'b', { label }));
+  ok(layout.lines.length > 3, 'long connector labels can exceed three lines');
+  eq(layout.lines.join(' '), label);
+  ok(layout.height >= layout.lines.length * layout.lineHeight, 'background contains every line');
 });
 
 test('zoomAt keeps the screen point anchored', () => {

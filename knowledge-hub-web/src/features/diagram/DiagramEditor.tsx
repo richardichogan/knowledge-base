@@ -52,7 +52,7 @@ import {
   canParent, setParent, renderOrder, containerAt, translateNodes, resizeRect, snap, distance, edgeRoute, roundedRoutePath, decisionShapePath, hexagonShapePath,
   pointAlong, insertWaypoint, hitTestNode, hitTestEdge, nodesInRect, alignNodes, distributeNodes, reorderNodes,
   cloneSelection, removeSelection, normalizeDocument, screenToWorld, worldToScreen, clampZoom, zoomAt, fitViewport,
-  wrapText, edgeLabelLayout, edgeLabelCenter, fitSize, documentShapePath, arrowShapePath, arrowAxis, lineGeometry, linePoints, type Rect, type ResizeHandle, type AlignMode, type OrderOp, type Viewport,
+  wrapText, edgeLabelLayout, edgeLabelCenter, fitSize, mostlyEmptyViewport, documentShapePath, arrowShapePath, arrowAxis, lineGeometry, linePoints, type Rect, type ResizeHandle, type AlignMode, type OrderOp, type Viewport,
 } from './diagramGeometry';
 import { diagramLineJumpGeometry } from './diagramLineJumps';
 import { DiagramIconPicker } from './DiagramIconPicker';
@@ -493,6 +493,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
   const clipboardRef = useRef<{ nodes: DiagramNode[]; edges: DiagramEdge[] } | null>(null);
   const pasteCountRef = useRef(0);
   const fittedRef = useRef(false);
+  const savedViewportRef = useRef<Viewport | null>(null);
 
   /** Replaces the page view; edits merge into the full document. Page or layer list changes rebuild the view. */
   const setDoc = useCallback((next: DiagramDocument) => {
@@ -617,7 +618,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
   const persistDraft = useCallback((): void => {
     try {
       if (!draftIdentity || noteDraftIdentity.snapshot() !== draftSession) throw new Error('The signed-in recovery session changed. Reopen this diagram before saving.');
-      const current = fullRef.current;
+      const current = savedViewportRef.current === null ? fullRef.current : { ...fullRef.current, viewport: savedViewportRef.current };
       const label = pendingLabel.current;
       const document = label === null ? current : {
         ...current,
@@ -670,7 +671,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     if (s.seq === s.savedSeq) { setSaveStatus(pendingLabel.current ? 'pending' : 'saved'); return; }
     const seq = s.seq;
     const raw = draftRaw.current;
-    const submitted = fullRef.current;
+    const submitted = savedViewportRef.current === null ? fullRef.current : { ...fullRef.current, viewport: savedViewportRef.current };
     setSaveStatus('saving');
     s.inflight = (async () => {
       let problem: ErrorInfo | null = null;
@@ -829,7 +830,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
         if (s.seq <= s.savedSeq || s.blocked === 'conflict') return;
         if (noteDraftIdentity.snapshot() !== draftSession) throw new Error('The signed-in session changed; the final save was withheld.');
         const raw = draftRaw.current;
-        const submitted = fullRef.current;
+        const submitted = savedViewportRef.current === null ? fullRef.current : { ...fullRef.current, viewport: savedViewportRef.current };
         const r = await api.saveDiagram(canvasId, s.rev, submitted);
         if (!r.success) console.error('Diagram final save failed:', r.error.message);
         else acknowledgeDraft(raw, submitted);
@@ -921,6 +922,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     const cur = docRef.current;
     const next = { x: v.x, y: v.y, zoom: clampZoom(v.zoom, MIN_ZOOM, MAX_ZOOM) };
     if (next.x === cur.viewport.x && next.y === cur.viewport.y && next.zoom === cur.viewport.zoom) return;
+    if (persist) savedViewportRef.current = null;
     setDoc({ ...cur, viewport: next });
     if (persist) markDirty(VIEW_SAVE_DELAY_MS);
   }, [markDirty, setDoc]);
@@ -972,11 +974,17 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
   }, []);
 
   useLayoutEffect(() => {
-    if (fittedRef.current || size.width === 0) return;
+    if (fittedRef.current || size.width === 0 || size.height === 0) return;
     fittedRef.current = true;
-    const v = docRef.current.viewport;
-    if (v.x === 0 && v.y === 0 && v.zoom === 1 && docRef.current.nodes.length > 0) fit(false);
-  }, [size.width, fit]);
+    const current = docRef.current;
+    const v = current.viewport;
+    const initialView = v.x === 0 && v.y === 0 && v.zoom === 1;
+    const bounds = documentBounds(current);
+    if (bounds !== null && (initialView || mostlyEmptyViewport(bounds, v, size.width, size.height))) {
+      savedViewportRef.current = v;
+      fit(false);
+    }
+  }, [size.width, size.height, fit]);
 
   const viewCenter = useCallback((): P => screenToWorld({ x: size.width / 2, y: size.height / 2 }, docRef.current.viewport), [size]);
 
@@ -2531,7 +2539,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
                     />
                     {lines.length > 0 && (
                       <g className="dg-edge__label" data-dg={remapped ? undefined : 'edge-label'} data-id={edge.id}>
-                        {!remapped && <title>Drag to move the label</title>}
+                        <title>{descriptionPlainText(edge.label)}{remapped ? '' : '\nDrag to move the label'}</title>
                         <rect x={mid.x - labelW / 2} y={mid.y - labelH / 2} width={labelW} height={labelH} rx={labelH / 2} stroke={appearance.labelBorder} />
                         <text x={mid.x} y={mid.y - labelH / 2 + 3 + labelFont} fontSize={labelFont} fontWeight={600} textAnchor="middle" fill={appearance.label}>
                           {styledTspans(edge.label, lines).map((runs, i) => <tspan key={i} x={mid.x} dy={i === 0 ? 0 : lineHeight}>{runs}</tspan>)}
@@ -3626,7 +3634,7 @@ function DiagramProperties({ item, kind, titleLimit, aiFlow, behaviour, onIconCh
     firstEdit.current = false;
   };
   const titleField = <label className="dg-properties__field">Title
-    <textarea aria-label="Shape or connector title" rows={2} maxLength={titleLimit} value={item.label} spellCheck
+    <textarea aria-label="Shape or connector title" rows={4} maxLength={titleLimit} value={item.label} spellCheck
       onFocus={() => { firstEdit.current = true; }} onChange={(e) => { change('label', e.target.value); }}
       onKeyDown={(e) => { formatTitleKey(e, item.label, titleLimit, (value) => { firstEdit.current = true; change('label', value); }); }} />
   </label>;
@@ -3643,7 +3651,7 @@ function DiagramProperties({ item, kind, titleLimit, aiFlow, behaviour, onIconCh
       }} />
     <p className="dg-properties__hint">{'kind' in item
       ? item.kind === 'line' ? 'Title and description are saved but not displayed on the line.'
-        : 'Title is bold by default. Description appears below it with one blank line, or in Notes when a footnote is added. Text wraps and clips within the existing shape.'
+        : 'The full title is available above. Title is bold by default. Description appears below it with one blank line, or in Notes when a footnote is added. Text wraps and clips within the existing shape.'
       : 'Title is shown on the connector. Add a footnote to show its description in Notes.'} Changes save automatically.</p>
     </section>
     {behaviour}

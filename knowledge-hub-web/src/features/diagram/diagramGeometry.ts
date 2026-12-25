@@ -788,6 +788,19 @@ export function fitViewport(bounds: Rect | null, width: number, height: number, 
   };
 }
 
+/** Keep a fully visible diagram, but fit one that leaves most of the sheet empty. */
+export function mostlyEmptyViewport(bounds: Rect | null, view: Viewport, width: number, height: number): boolean {
+  if (bounds === null || width <= 0 || height <= 0 || view.zoom <= 0) return false;
+  const left = Math.max(0, bounds.x * view.zoom + view.x);
+  const top = Math.max(0, bounds.y * view.zoom + view.y);
+  const right = Math.min(width, (bounds.x + bounds.width) * view.zoom + view.x);
+  const bottom = Math.min(height, (bounds.y + bounds.height) * view.zoom + view.y);
+  if (bounds.x * view.zoom + view.x >= 0 && bounds.y * view.zoom + view.y >= 0
+    && (bounds.x + bounds.width) * view.zoom + view.x <= width
+    && (bounds.y + bounds.height) * view.zoom + view.y <= height) return false;
+  return Math.max(0, right - left) * Math.max(0, bottom - top) < width * height * 0.5;
+}
+
 // ── Text ─────────────────────────────────────────────────────────────────────
 
 /** Approximate word wrap for SVG text (no DOM measuring). */
@@ -879,7 +892,7 @@ export function edgeLabelCenter(route: readonly DiagramPoint[], edge: Pick<Diagr
 export function edgeLabelLayout(edge: Pick<DiagramEdge, 'label' | 'fontSize'>): { fontSize: number; lines: string[]; lineHeight: number; width: number; height: number } {
   const fontSize = edge.fontSize ?? EDGE_LABEL_FONT;
   const text = descriptionPlainText(edge.label).trim();
-  const lines = text === '' ? [] : wrapText(text, EDGE_LABEL_WIDTH, fontSize, 3);
+  const lines = text === '' ? [] : wrapText(text, EDGE_LABEL_WIDTH, fontSize);
   const lineHeight = fontSize * 1.25;
   return {
     fontSize, lines, lineHeight,
