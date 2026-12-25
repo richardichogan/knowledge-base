@@ -6,6 +6,7 @@
  */
 import type { Pool } from 'pg';
 import { getDb } from '../db/db.js';
+import { diagramBlockLine } from '../utils/noteContent.js';
 import { env } from '../config/env.js';
 import { aiWorkflowAttribution } from './aiWorkflow.js';
 import { redactTrace } from './traceRedaction.js';
@@ -111,6 +112,7 @@ export function noteText(content: string): string {
       else if (type === 'checkListItem') lines.push(`${indent}- [${props['checked'] === true ? 'x' : ' '}] ${text}`);
       else if (type === 'codeBlock') lines.push(`\`\`\`${String(props['language'] ?? '')}`, text, '```');
       else if (type === 'sourceCaption') lines.push(`${indent}Source: ${text || '(not given)'}`);
+      else if (type === 'diagram') lines.push(`${indent}${diagramBlockLine(props)}`);
       else if (type === 'table') lines.push(`[table] ${JSON.stringify(b['content']).slice(0, TABLE_TEXT_CHARS)}`);
       else if (text !== '' || type === 'paragraph') lines.push(`${indent}${text}`);
       walk(b['children'], depth + 1);

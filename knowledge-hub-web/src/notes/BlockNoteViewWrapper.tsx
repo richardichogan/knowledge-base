@@ -20,10 +20,11 @@ interface Props {
   editor: any;
   theme: Theme;
   editable?: boolean;
+  slashMenu?: boolean | undefined;
   children?: React.ReactNode;
 }
 
-export const BlockNoteViewWrapper: React.FC<Props> = ({ editor, theme, editable = true, children }) => {
+export const BlockNoteViewWrapper: React.FC<Props> = ({ editor, theme, editable = true, slashMenu = true, children }) => {
   const clipboardHost = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const host = clipboardHost.current;
@@ -74,6 +75,6 @@ export const BlockNoteViewWrapper: React.FC<Props> = ({ editor, theme, editable 
     return editor.onChange(showYouTubeAsText);
   }, [editor]);
   return <div ref={clipboardHost} className="notes-clipboard-host">
-    <BlockNoteView editor={editor} theme={theme} editable={editable} formattingToolbar={false}>{children}</BlockNoteView>
+    <BlockNoteView editor={editor} theme={theme} editable={editable} formattingToolbar={false} slashMenu={slashMenu}>{children}</BlockNoteView>
   </div>;
 };

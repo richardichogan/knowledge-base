@@ -130,6 +130,16 @@ export function blobIdFromUrl(url: string): string {
  * model actually knows what a pasted diagram/screenshot shows instead of
  * just seeing an opaque image reference.
  */
+/** A diagram block holds a reference, so Athena is pointed at the tool that reads the actual diagram. */
+export function diagramBlockLine(props: object | undefined): string {
+  const values = props as Record<string, unknown> | undefined;
+  const canvasId = typeof values?.canvasId === 'string' ? values.canvasId : '';
+  const pageId = typeof values?.pageId === 'string' && values.pageId !== '' ? ` page ${values.pageId}` : '';
+  return canvasId
+    ? `[Diagram block: diagram id ${canvasId}${pageId}. Use read_diagram with this id for the actual shapes and connectors.]`
+    : '[Diagram block: no diagram chosen.]';
+}
+
 export function blocksToTextWithImages(blocks: Block[], visionByBlobId: Map<string, string>, scriptAnnotations = false): string {
   const lines: string[] = [];
   const walk = (list: Block[]): void => {
@@ -137,6 +147,8 @@ export function blocksToTextWithImages(blocks: Block[], visionByBlobId: Map<stri
       if (block.type === 'image' && typeof block.props?.url === 'string') {
         const analysis = visionByBlobId.get(blobIdFromUrl(block.props.url));
         lines.push(analysis ? `[Image: ${analysis}]` : '[Image: no analysis available]');
+      } else if (block.type === 'diagram') {
+        lines.push(diagramBlockLine(block.props));
       } else {
         const table = block.content as { rows?: Array<{ cells?: unknown[] }> } | undefined;
         const text = block.type === 'table' && Array.isArray(table?.rows)

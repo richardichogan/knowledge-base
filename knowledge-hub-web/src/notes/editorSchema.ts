@@ -2,6 +2,7 @@ import { BlockNoteSchema, createBlockSpec, createCodeBlockSpec, createStyleSpecF
 import { codeBlockOptions } from '@blocknote/code-block';
 import { entityMentionSpec, noteMentionSpec } from './EntityMention';
 import { passageTagStyles } from './passageTags';
+import { diagramBlockSpec } from './DiagramBlock';
 import { scriptCueSpec } from './ScriptCue';
 import { scriptHeadingSpec } from './ScriptSection';
 import { sourceCaptionSpec } from './SourceCaption';
@@ -39,6 +40,7 @@ export const editorSchema = BlockNoteSchema.create({
     heading: scriptHeadingSpec,
     codeBlock: codeBlockWithSpelling,
     sourceCaption: sourceCaptionSpec,
+    diagram: diagramBlockSpec,
   },
   inlineContentSpecs: {
     ...defaultInlineContentSpecs,

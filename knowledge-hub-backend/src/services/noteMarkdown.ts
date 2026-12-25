@@ -2,6 +2,7 @@ import { ServerBlockNoteEditor } from '@blocknote/server-util';
 import { getDocument } from '@blocknote/server-util/dom';
 import { parseWriting } from '../utils/noteWriting.js';
 import { ValidationError } from '../types/errors.js';
+import { diagramBlockLine } from '../utils/noteContent.js';
 import { textToBlocks } from '../ai/markdownToNoteBlocks.js';
 import { getDb } from '../db/db.js';
 import { resolveNoteLinks } from './noteLinks.js';
@@ -53,6 +54,9 @@ export function noteMarkdown(content: string, noteId: string): Promise<string> {
             ? [{ type: 'text', text: record.content, styles: {} }] : record.content;
           record = { ...record, type: 'paragraph', props: {},
             content: [{ type: 'text', text: 'Source: ', styles: {} }, ...content] };
+        }
+        if (record.type === 'diagram') {
+          record = { ...record, type: 'paragraph', props: {}, content: [{ type: 'text', text: diagramBlockLine(record.props as Record<string, unknown> | undefined), styles: {} }] };
         }
         const propSchema = typeof record.type === 'string' ? blockSchema[record.type]?.propSchema : undefined;
         const props = propSchema && record.props && typeof record.props === 'object'

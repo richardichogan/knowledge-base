@@ -4,6 +4,7 @@ import {
   type IRunOptions, type ParagraphChild,
 } from 'docx';
 import { inlineText } from './linkLabels';
+import { diagramPicturePng } from './diagramPicture';
 
 type Value = Record<string, unknown>;
 type WordBlock = Paragraph | Table;
@@ -42,7 +43,10 @@ async function image(props: Value): Promise<ImageRun> {
   if (typeof url !== 'string' || !url) throw new Error('An image has no source URL.');
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Could not load an image for Word export (${response.status}).`);
-  const blob = await response.blob();
+  return imageRun(await response.blob());
+}
+
+async function imageRun(blob: Blob): Promise<ImageRun> {
   const bitmap = await createImageBitmap(blob);
   try {
     const width = Math.min(bitmap.width, 600);
@@ -118,6 +122,10 @@ export async function createWordExport(blocks: unknown[], title: string): Promis
         let children: ParagraphChild[] = runs(block['content']);
         if (type === 'image') {
           children = [await image(props)];
+        } else if (type === 'diagram') {
+          const canvasId = props['canvasId'];
+          if (typeof canvasId !== 'string' || !canvasId) throw new Error('A diagram block has no diagram.');
+          children = [await imageRun(await diagramPicturePng(canvasId, typeof props['pageId'] === 'string' ? props['pageId'] : ''))];
         } else if (['file', 'video', 'audio'].includes(String(type))) {
           children = [new TextRun(String(props['caption'] || props['name'] || type))];
         } else if (type === 'sourceCaption') {

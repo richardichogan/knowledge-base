@@ -11,6 +11,7 @@ import '@blocknote/mantine/style.css';
 import { toPng } from 'html-to-image';
 import { ImageViewer, type ImagePreview } from '../components/ImageViewer';
 import { BlockNoteViewWrapper } from './BlockNoteViewWrapper';
+import { DiagramSlashMenu } from './DiagramSlashMenu';
 import { GitHubModal, GitHubConflictModal } from './GitHubModal';
 import { ShareEmailModal } from '../components/ShareEmailModal';
 import type { ShareEmailContent } from '../types/shareEmail';
@@ -1655,8 +1656,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
             <BlockNoteViewWrapper
               editor={editor}
               theme={BLOCKNOTE_G100_THEME}
+              slashMenu={false}
               editable={presenceReady && bodyContent === undefined && !historyBusy && !externalBusy && !(contentType === 'email-draft' && work.data?.status === 'sent')}
             >
+              <DiagramSlashMenu editor={editor}
+                onError={msg => { setNotification({ kind: 'error', msg }); }} />
               <PassageTagManager editor={editor} noteId={doc.id} save={doSave} onError={passageError}
                 githubPublished={publication !== null} />
               <EntityLinkMenu editor={editor} noteId={doc.id} projectId={projectId}
