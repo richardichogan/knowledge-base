@@ -8,6 +8,8 @@ export const MAX_TIDY_SHAPES = 240;
 const MIN_TIDY_SHAPES = 2;
 /** Stands in for an empty label, which a plan does not allow on a card; the real label is put back afterwards. */
 const BLANK = '\u200b';
+/** Card shapes that share one size with their siblings; groups, text, lines and images keep their own. */
+const SIZED_KINDS: ReadonlySet<DiagramNode['kind']> = new Set(['process', 'decision', 'hexagon', 'terminator', 'document']);
 
 export interface TidyOptions {
   /** One of the user's looks; read from the shapes when omitted. */
@@ -45,9 +47,22 @@ export function tidyDiagram(page: DiagramDocument, options: TidyOptions = {}): D
 
   const inScope = page.nodes.filter(n => scope.has(n.id));
   const roots = new Map(inScope.filter(n => n.parentId === null || !scope.has(n.parentId)).map(n => [n.id, n.parentId]));
+  // Cards of one kind side by side in the same group are made one size (the largest), so the tidied group is consistent.
+  const sized = new Map<string, { width: number; height: number }>();
+  for (const n of inScope) {
+    if (!SIZED_KINDS.has(n.kind)) continue;
+    const key = `${roots.has(n.id) ? '' : n.parentId ?? ''}|${n.kind}`;
+    const size = sized.get(key);
+    sized.set(key, { width: Math.max(size?.width ?? 0, n.width), height: Math.max(size?.height ?? 0, n.height) });
+  }
+  const sizeOf = (n: DiagramNode): DiagramNode => {
+    if (!SIZED_KINDS.has(n.kind)) return n;
+    const size = sized.get(`${roots.has(n.id) ? '' : n.parentId ?? ''}|${n.kind}`);
+    return size === undefined ? n : { ...n, ...size };
+  };
   const sub: DiagramDocument = {
     ...page,
-    nodes: inScope.map(n => (roots.has(n.id) ? { ...n, parentId: null } : n)),
+    nodes: inScope.map(n => sizeOf(roots.has(n.id) ? { ...n, parentId: null } : n)),
     edges: page.edges.filter(e => scope.has(e.sourceId) && scope.has(e.targetId)),
   };
   const look = options.look ?? diagramLook(sub);

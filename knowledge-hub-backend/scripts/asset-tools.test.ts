@@ -197,7 +197,10 @@ test('ordinary diagram edits retain positions; relayout is explicit and centres 
   assert.equal(edited.doc.nodes[0]!.x, 999);
   const arranged = applyDiagramUpdate(edited.doc, { relayout: true });
   assert.deepEqual(arranged.problems, []);
-  assert.equal(arranged.doc.nodes[0]!.x, 80);
+  const [start, gate] = arranged.doc.nodes;
+  assert.notEqual(start!.x, 999, 'relayout moves the shapes');
+  assert.equal(Math.min(start!.x, gate!.x), 80, 'the page starts at the layout margin');
+  assert.equal(start!.y + start!.height / 2, gate!.y + gate!.height / 2, 'mixed-height steps share one centre line');
 });
 
 test('Athena can move, resize, regroup, align and evenly space shapes', async () => {
