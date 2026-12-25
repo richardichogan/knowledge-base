@@ -86,6 +86,8 @@ export function describeDiagramChanges(before: DiagramDocument, after: DiagramDo
   const unlocked = changed((o, n) => o.locked === true && n.locked !== true);
   if (repaged.length) lines.push(`Move ${list(repaged)} to ${pageName(after, repaged[0]!.pageId)}`);
   if (relayered.length) lines.push(`Move ${list(relayered)} to another layer`);
+  const relinked = changed((o, n) => o.linkPageId !== n.linkPageId);
+  if (relinked.length) lines.push(`Change the page link of ${list(relinked)}`);
   if (locked.length) lines.push(`Lock ${list(locked)}`);
   if (unlocked.length) lines.push(`Unlock ${list(unlocked)}`);
   const pagesWas = new Map((before.pages ?? []).map(p => [p.id, p.name]));

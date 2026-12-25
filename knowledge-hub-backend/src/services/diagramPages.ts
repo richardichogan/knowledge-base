@@ -65,7 +65,7 @@ export function pageDocument(doc: DiagramDocument, pageId: string | null): Diagr
 export function singlePage(doc: DiagramDocument, pageId: string): DiagramDocument {
   const page = pageDocument(doc, pageId);
   const { pages: _pages, layers: _layers, ...rest } = page;
-  return { ...rest, nodes: page.nodes.map(({ pageId: _p, layerId: _l, ...node }) => node) };
+  return { ...rest, nodes: page.nodes.map(({ pageId: _p, layerId: _l, linkPageId: _k, ...node }) => node) };
 }
 
 /** Runs a whole-document operation on one page only and merges the result back. */

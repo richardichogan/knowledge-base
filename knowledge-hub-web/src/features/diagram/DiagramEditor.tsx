@@ -36,6 +36,7 @@ import {
   MAX_LAYERS, MAX_PAGES, mergePageView, nextName, normalizePagesAndLayers, pageView, removePage, withLayers, withoutLayer, withPages,
 } from './diagramPages';
 import { DiagramPageTabs } from './DiagramPageTabs';
+import { DiagramPageLink } from './DiagramPageLink';
 import { DiagramLayers } from './DiagramLayers';
 import { DiagramMinimap } from './DiagramMinimap';
 import { DiagramChatProvider, DiagramChatTarget, useDiagramChatScope } from './DiagramChatScope';
@@ -1138,6 +1139,19 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     }) });
   }, [commit]);
 
+  /** Links shapes to a page of the diagram (null removes the link); the link badge opens it. */
+  const setPageLink = useCallback((ids: readonly string[], linkPageId: string | null) => {
+    const set = new Set(ids);
+    const cur = docRef.current;
+    commit({ ...cur, nodes: cur.nodes.map((n) => {
+      if (!set.has(n.id)) return n;
+      if (linkPageId !== null) return { ...n, linkPageId };
+      const rest = { ...n };
+      delete rest.linkPageId;
+      return rest;
+    }) });
+  }, [commit]);
+
   // ── Pages and layers ───────────────────────────────────────────────────────
 
   const [showMinimap, setShowMinimap] = useState(() => localStorage.getItem('diagram-minimap') !== 'off');
@@ -1673,7 +1687,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     const dy = centre === null ? 80 - minY : place(centre.y - h / 2) - minY;
     const placed = nodes.map((n) => {
       const copy: DiagramNode = { ...n, x: n.x + dx, y: n.y + dy };
-      delete copy.pageId; delete copy.layerId; delete copy.locked;
+      delete copy.pageId; delete copy.layerId; delete copy.locked; delete copy.linkPageId;
       return copy;
     });
     addNodes(placed, edges.map(e => ({ ...e, waypoints: e.waypoints.map(p => ({ x: p.x + dx, y: p.y + dy })) })));
@@ -2853,7 +2867,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
                 <NodeShape key={n.id} node={n} shadowId={`${markerBase}-shadow`} asset={n.assetId === null ? undefined : assets[n.assetId]} selected={selNodeSet.has(n.id)} editing={editing?.kind === 'node' && editing.id === n.id}
                   footnoted={footnotes.some(footnote => footnote.targetId === n.id)}
                   dimmed={n.kind !== 'line' && keyDim(n.stroke)} hiddenCount={display.hiddenCount.get(n.id) ?? 0}
-                  lineJumpPath={lineJumps.paths.get(n.id)} lineMask={lineJumps.masks.has(n.id) ? `url(#${markerBase}-jump-${n.id})` : undefined} aiFlow={isAiFlow} />
+                  lineJumpPath={lineJumps.paths.get(n.id)} lineMask={lineJumps.masks.has(n.id) ? `url(#${markerBase}-jump-${n.id})` : undefined} aiFlow={isAiFlow} onFollowLink={switchPage} />
               ))}
               {ordered.filter(node => drilldownIds.has(node.id)).map(node => (
                 <g key={`drilldown-${node.id}`} className="dg-drilldown-marker" role="button" tabIndex={0}
@@ -3156,6 +3170,12 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
                 const allLocked = selectedNodes.every(n => n.locked === true);
                 return <IconBtn label={allLocked ? 'Unlock (allow moving and editing)' : 'Lock (stop moving and editing)'} pressed={allLocked}
                   onClick={() => { setLocked(selectedNodes.map(n => n.id), !allLocked); }}>{allLocked ? <Locked size={16} /> : <Unlocked size={16} />}</IconBtn>;
+              })()}
+              {selectedNodes.length > 0 && pageList.length > 1 && (() => {
+                const links = new Set(selectedNodes.map(n => n.linkPageId ?? ''));
+                const common = links.size === 1 ? [...links][0]! : '';
+                return <DiagramPageLink pages={pageList.filter(p => p.id !== (pageId ?? DEFAULT_PAGE_ID))} linkedId={common === '' ? null : common}
+                  anyLinked={selectedNodes.some(n => n.linkPageId !== undefined)} onPick={(target) => { setPageLink(selectedNodes.map(n => n.id), target); }} />;
               })()}
               <IconBtn label="Duplicate (Ctrl+D)" onClick={duplicate}><Copy size={16} /></IconBtn>
               <IconBtn label="Delete (Del)" danger onClick={deleteSelected}><TrashCan size={16} /></IconBtn>
@@ -3722,9 +3742,9 @@ function TextLines({ lines, source, cx, cy, fontSize, color, anchorX, anchor = '
   );
 }
 
-interface NodeShapeProps { node: DiagramNode; shadowId: string; asset: AssetState | undefined; selected: boolean; editing: boolean; footnoted?: boolean; dimmed?: boolean; hiddenCount?: number; lineJumpPath?: string | undefined; lineMask?: string | undefined; aiFlow?: boolean }
+interface NodeShapeProps { node: DiagramNode; shadowId: string; asset: AssetState | undefined; selected: boolean; editing: boolean; footnoted?: boolean; dimmed?: boolean; hiddenCount?: number; lineJumpPath?: string | undefined; lineMask?: string | undefined; aiFlow?: boolean; onFollowLink?: ((pageId: string) => void) | undefined }
 
-const NodeShape = React.memo(function NodeShape({ node, shadowId, asset, selected, editing, footnoted = false, dimmed = false, hiddenCount = 0, lineJumpPath, lineMask, aiFlow = false }: NodeShapeProps): React.ReactElement {
+const NodeShape = React.memo(function NodeShape({ node, shadowId, asset, selected, editing, footnoted = false, dimmed = false, hiddenCount = 0, lineJumpPath, lineMask, aiFlow = false, onFollowLink }: NodeShapeProps): React.ReactElement {
   const textClipId = useId();
   const n = footnoted ? { ...node, description: '' } : node;
   const { x, y, width: w, height: h, fontSize: fs } = n;
@@ -3862,6 +3882,16 @@ const NodeShape = React.memo(function NodeShape({ node, shadowId, asset, selecte
       </g>}
       {extra}
       {toggle}
+      {n.linkPageId !== undefined && onFollowLink !== undefined && (
+        <g className="dg-link-badge" role="button" tabIndex={0} aria-label="Open linked page"
+          onPointerDown={(e) => { e.stopPropagation(); }}
+          onClick={(e) => { e.stopPropagation(); onFollowLink(n.linkPageId!); }}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); onFollowLink(n.linkPageId!); } }}>
+          <title>Open linked page</title>
+          <circle cx={x + w - 4} cy={y + h - 4} r={9} />
+          <path d={`M${x + w - 8} ${y + h - 4} h8 m-3 -3 l3 3 l-3 3`} />
+        </g>
+      )}
       {selected && n.locked === true && <g className="dg-lock-badge" pointerEvents="none">
         <title>Locked</title>
         <rect x={x + w - 9} y={y - 9} width={18} height={18} rx={9} />

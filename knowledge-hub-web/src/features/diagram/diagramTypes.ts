@@ -182,6 +182,8 @@ export interface AiFlowEdge {
   layerId?: string;
   /** Cannot be moved, resized, restyled or deleted until unlocked. */
   locked?: boolean;
+  /** Clicking the shape's link badge opens this page of the diagram. */
+  linkPageId?: string;
 }
 export interface DiagramEdge {
   id: string;

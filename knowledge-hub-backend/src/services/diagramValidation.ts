@@ -191,7 +191,7 @@ function validatePoint(v: unknown, path: string): DiagramPoint {
 }
 
 function validateNode(v: unknown, path: string): DiagramNode {
-  const o = exactObject(v, NODE_KEYS, path, ['description', 'textAlign', 'textVerticalAlign', 'strokeWidth', 'strokeStyle', 'lineStart', 'lineEnd', 'arrowDirection', 'collapsed', 'calloutType', 'flow', 'lane', 'icon', 'header', 'pageId', 'layerId', 'locked']);
+  const o = exactObject(v, NODE_KEYS, path, ['description', 'textAlign', 'textVerticalAlign', 'strokeWidth', 'strokeStyle', 'lineStart', 'lineEnd', 'arrowDirection', 'collapsed', 'calloutType', 'flow', 'lane', 'icon', 'header', 'pageId', 'layerId', 'locked', 'linkPageId']);
   const c = DIAGRAM_LIMITS.maxCoordinate;
   const kind = oneOf(o['kind'], KINDS, `${path}.kind`);
   const assetId = o['assetId'] === null ? null : uuid(o['assetId'], `${path}.assetId`);
@@ -236,6 +236,7 @@ function validateNode(v: unknown, path: string): DiagramNode {
     ...(o['pageId'] !== undefined ? { pageId: uuid(o['pageId'], `${path}.pageId`) } : {}),
     ...(o['layerId'] !== undefined ? { layerId: uuid(o['layerId'], `${path}.layerId`) } : {}),
     ...(o['locked'] !== undefined && bool(o['locked'], `${path}.locked`) ? { locked: true } : {}),
+    ...(o['linkPageId'] !== undefined ? { linkPageId: uuid(o['linkPageId'], `${path}.linkPageId`) } : {}),
   };
 }
 
@@ -513,6 +514,7 @@ export function validateDiagramDocument(input: unknown, knownAssetIds: ReadonlyS
   nodes.forEach((n, i) => {
     if (n.pageId !== undefined && !pageIds.has(n.pageId)) fail(`document.nodes[${i}].pageId`, 'references a missing page');
     if (n.layerId !== undefined && !layerIds.has(n.layerId)) fail(`document.nodes[${i}].layerId`, 'references a missing layer');
+    if (n.linkPageId !== undefined && !pageIds.has(n.linkPageId)) fail(`document.nodes[${i}].linkPageId`, 'references a missing page');
   });
   const byId = new Map<string, DiagramNode>();
   nodes.forEach((n, i) => {

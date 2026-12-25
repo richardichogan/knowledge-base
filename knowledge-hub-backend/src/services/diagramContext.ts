@@ -62,6 +62,7 @@ export function diagramEvidence(document: DiagramDocument, budget = 24_000, sele
       ...(firstPage !== undefined ? { page: (node.pageId !== undefined ? pageNames.get(node.pageId) : undefined) ?? firstPage } : {}),
       ...(node.layerId !== undefined ? { layer: layerNames.get(node.layerId) ?? node.layerId } : {}),
       ...(node.locked === true ? { locked: true } : {}),
+      ...(node.linkPageId !== undefined ? { linkPage: pageNames.get(node.linkPageId) ?? node.linkPageId } : {}),
       ...(node.calloutType !== undefined ? { calloutType: node.calloutType } : {}),
       ...(node.icon !== undefined ? { icon: node.icon } : {}),
       ...(node.header !== undefined ? { header: node.header } : {}),

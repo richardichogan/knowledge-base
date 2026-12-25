@@ -399,6 +399,7 @@ export function getAssetToolDefinitions(): LlmToolDefinition[] {
               page: { type: 'string', description: 'Page id or name to move the shape (and its contents) to. Connectors to shapes left behind are removed.' },
               layer: { type: 'string', description: 'Layer id or name to put the shape on.' },
               locked: { type: 'boolean', description: 'Lock or unlock the shape. Locked shapes (or shapes on a locked layer) cannot otherwise be changed.' },
+              linkPage: { type: 'string', description: 'Page id or name the shape opens when its link badge is clicked, or "none" to remove the link.' },
               ...aiFlowStepProperties,
               owner: { type: 'string', description: 'AI flow lanes only: owning team or persona.' },
               order: { type: 'number', description: 'AI flow lanes only: position, lower is higher up.' },
@@ -1320,6 +1321,7 @@ export function applyDiagramUpdate(current: DiagramDocument, args: Record<string
     doc.pages = doc.pages!.filter(p => p.id !== page.id);
     // Shapes without a pageId lived on the old first page.
     if (firstBefore === page.id) doc.nodes = doc.nodes.map(n => n.pageId === undefined ? { ...n, pageId: doc.pages![0]!.id } : n);
+    doc.nodes = doc.nodes.map(n => { if (n.linkPageId !== page.id) return n; const { linkPageId: _gone, ...rest } = n; return rest; });
   }
   const addLayers = (Array.isArray(args['addLayers']) ? args['addLayers'] as unknown[] : []).flatMap(l => str(record(l)['name']) ?? []);
   if (addLayers.length > 0) {
@@ -1360,6 +1362,13 @@ export function applyDiagramUpdate(current: DiagramDocument, args: Record<string
     if (u['locked'] === false) delete node.locked;
     if (isLocked(doc, node)) { problems.push(lockedProblem(node)); continue; }
     if (u['locked'] === true) node.locked = true;
+    const linkRef = str(u['linkPage']);
+    if (linkRef !== undefined) {
+      const target = linkRef.toLowerCase() === 'none' ? null : findPage(doc, linkRef);
+      if (target === undefined) problems.push(`Page "${linkRef}" not found.`);
+      else if (target === null) delete node.linkPageId;
+      else node.linkPageId = target.id;
+    }
     const layerRef = str(u['layer']);
     if (layerRef !== undefined) {
       doc = ensureLayers(doc);

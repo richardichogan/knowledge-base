@@ -143,7 +143,12 @@ export function removePage(full: DiagramDocument, pageId: string): DiagramDocume
   const footnotes = full.footnotes?.filter(f => targets.has(f.targetId));
   const next: DiagramDocument = {
     ...full, pages: rest, edges,
-    nodes: full.nodes.filter(n => !gone.has(n.id)).map(n => n.pageId === undefined ? { ...n, pageId: rest[0]!.id } : n),
+    nodes: full.nodes.filter(n => !gone.has(n.id)).map(n => {
+      const placed = n.pageId === undefined ? { ...n, pageId: rest[0]!.id } : n;
+      if (placed.linkPageId !== pageId) return placed;
+      const { linkPageId: _link, ...unlinked } = placed;
+      return unlinked;
+    }),
   };
   if (footnotes !== undefined && footnotes.length > 0) next.footnotes = footnotes; else delete next.footnotes;
   return next;
@@ -179,10 +184,15 @@ export function normalizePagesAndLayers(doc: DiagramDocument): DiagramDocument {
     const { pageId, layerId, ...rest } = n;
     return { ...rest, ...(pageId !== undefined && pageIds.has(pageId) ? { pageId } : {}), ...(layerId !== undefined && layerIds.has(layerId) ? { layerId } : {}) };
   });
+  const linked = nodes.map(n => {
+    if (n.linkPageId === undefined || pageIds.has(n.linkPageId)) return n;
+    const { linkPageId: _link, ...rest } = n;
+    return rest;
+  });
   // Children follow their parent's page; connectors must stay on one page.
-  const byId = new Map(nodes.map(n => [n.id, n] as const));
+  const byId = new Map(linked.map(n => [n.id, n] as const));
   const pageOf = (n: DiagramNode | undefined): string | undefined => n?.pageId ?? pages?.[0]?.id;
-  const fixed = nodes.map(n => (n.parentId !== null && pageOf(byId.get(n.parentId)) !== pageOf(n) ? { ...n, parentId: null } : n));
+  const fixed = linked.map(n => (n.parentId !== null && pageOf(byId.get(n.parentId)) !== pageOf(n) ? { ...n, parentId: null } : n));
   const fixedById = new Map(fixed.map(n => [n.id, n] as const));
   const edges = doc.edges.filter(e => pageOf(fixedById.get(e.sourceId)) === pageOf(fixedById.get(e.targetId)));
   const out: DiagramDocument = { ...doc, nodes: fixed, edges };
