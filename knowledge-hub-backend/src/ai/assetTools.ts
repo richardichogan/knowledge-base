@@ -365,7 +365,7 @@ export function getAssetToolDefinitions(): LlmToolDefinition[] {
       {
         title: { type: 'string' }, description: { type: 'string' },
         projectId: { type: 'string', description: 'Workstream to file it under.' },
-        diagramType: { type: 'string', enum: ['general', 'ai-flow'], description: 'ai-flow for an AI flow / governance swimlane diagram. Defaults to general, or ai-flow when lanes are given.' },
+        diagramType: { type: 'string', enum: ['general', 'ai-flow', 'whiteboard'], description: 'ai-flow for an AI flow / governance swimlane diagram; whiteboard for a meeting whiteboard (pen ink, sticky notes, shapes). Defaults to general, or ai-flow when lanes are given.' },
         lanes: laneSchema,
         nodes: { type: 'array', items: diagramNodeSchema },
         edges: { type: 'array', items: diagramEdgeSchema },
@@ -379,7 +379,7 @@ export function getAssetToolDefinitions(): LlmToolDefinition[] {
       'For AI flow diagrams it can also add lanes, move steps between lanes, set step, agent, control and connector metadata, and re-run the swimlane layout (it re-runs automatically when lanes or steps are added or moved).',
       {
         diagramId: { type: 'string' }, title: { type: 'string' },
-        diagramType: { type: 'string', enum: ['general', 'ai-flow'], description: 'Switch the diagram type.' },
+        diagramType: { type: 'string', enum: ['general', 'ai-flow', 'whiteboard'], description: 'Switch the diagram type.' },
         addLanes: laneSchema,
         addNodes: { type: 'array', items: diagramNodeSchema },
         addEdges: { type: 'array', items: diagramEdgeSchema },
@@ -1191,7 +1191,9 @@ async function createDiagram(db: Pool, args: Record<string, unknown>): Promise<u
   if (description !== undefined) await updateCanvas(canvas.id, { description });
   const resolved = await resolveLibraryRefs(canvas.id, { nodes: args['nodes'], insertItems: templateRef !== undefined ? [{ item: templateRef }] : [] });
   const fragment = templateRef !== undefined ? record((resolved.args['insertItems'] as unknown[])[0])[RESOLVED_DOCUMENT] as DiagramDocument | undefined : undefined;
-  const { doc, problems } = build({ ...args, nodes: resolved.args['nodes'] }, fragment);
+  const built = build({ ...args, nodes: resolved.args['nodes'] }, fragment);
+  const doc = args['diagramType'] === 'whiteboard' ? { ...built.doc, diagramType: 'whiteboard' as const } : built.doc;
+  const problems = built.problems;
   problems.unshift(...resolved.problems);
   const current = await getDiagram(canvas.id);
   const saved = await saveDiagram(canvas.id, { revision: current.revision, document: { ...doc, ...(legend !== undefined ? { legend } : {}) } });
@@ -1290,7 +1292,7 @@ export function applyDiagramUpdate(current: DiagramDocument, args: Record<string
   let doc: DiagramDocument = structuredClone(current);
   const problems: string[] = [];
   const type = args['diagramType'];
-  if (type === 'ai-flow') doc.diagramType = 'ai-flow';
+  if (type === 'ai-flow' || type === 'whiteboard') doc.diagramType = type;
   else if (type === 'general') delete doc.diagramType;
   let relayout = args['relayout'] === true;
 

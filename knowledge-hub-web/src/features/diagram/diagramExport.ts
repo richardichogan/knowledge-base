@@ -160,7 +160,12 @@ async function buildSvg(source: DiagramDocument, assets: Map<string, Blob>, back
     const borderStyle = `${dash === undefined ? '' : ` stroke-dasharray="${dash}"`}${node.strokeStyle === 'dotted' ? ' stroke-linecap="round"' : ''}`;
     const colour = `fill="${escapeXml(node.fill)}" stroke="${escapeXml(node.stroke)}" stroke-width="${strokeWidth}"${borderStyle}`;
     let shape = '';
-    if (node.kind === 'line') {
+    if (node.kind === 'stroke') {
+      const pts = node.points ?? [];
+      const w = Math.max(1, ...pts.map(pt => pt.x));
+      const h = Math.max(1, ...pts.map(pt => pt.y));
+      shape = `<polyline fill="none" stroke="${escapeXml(node.stroke)}" stroke-width="${Math.max(2, strokeWidth)}" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" transform="translate(${node.x} ${node.y}) scale(${node.width / w} ${node.height / h})" points="${pts.map(pt => `${pt.x},${pt.y}`).join(' ')}"/>`;
+    } else if (node.kind === 'line') {
       const [start, end] = linePoints(node);
       const jump = lineJumps.paths.get(node.id);
       shape = `<${jump === undefined ? `line x1="${start.x}" y1="${start.y}" x2="${end.x}" y2="${end.y}"` : `path d="${jump}"`} fill="none" stroke="${escapeXml(node.stroke)}" stroke-width="${strokeWidth}"${borderStyle}${maskFor(node.id)}/>`;

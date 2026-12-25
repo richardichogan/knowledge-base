@@ -25,7 +25,7 @@ import {
   AlignHorizontalRight, AlignVerticalTop, AlignVerticalCenter, AlignVerticalBottom, DistributeHorizontalCenter,
   DistributeVerticalCenter, Layers, Group, Renew, Reset, CheckmarkFilled, ErrorFilled, WarningAlt, InProgress,
   ChevronDown, ChevronRight, ChevronLeft, PresentationFile, RecentlyViewed, SpellCheck, ListNumbered, Chat, Legend,
-  Bot, Policy, ArrangeVertical, Help, Locked, Unlocked, Map as MapIcon, MagicWand,
+  Bot, Policy, ArrangeVertical, Help, Locked, Unlocked, Map as MapIcon, MagicWand, Pen, Notebook,
 } from '@carbon/icons-react';
 import { api } from '../../services/api';
 import { confirmDialog } from '../../services/appDialogs';
@@ -125,7 +125,7 @@ const FONT_MAX = 36;
 
 const KIND_LABEL: Record<DiagramKind, string> = {
   process: 'Process', decision: 'Decision', hexagon: 'Hexagon', terminator: 'Start / end', document: 'Document', arrow: 'Arrow', line: 'Line', text: 'Text', image: 'Image',
-  container: 'Container', swimlane: 'Swimlane',
+  container: 'Container', swimlane: 'Swimlane', stroke: 'Pen stroke',
 };
 
 const DEFAULTS: Record<DiagramKind, Pick<DiagramNode, 'label' | 'width' | 'height' | 'fill' | 'stroke' | 'textColor' | 'fontSize'>> = {
@@ -138,6 +138,7 @@ const DEFAULTS: Record<DiagramKind, Pick<DiagramNode, 'label' | 'width' | 'heigh
   line: { label: '', width: 140, height: 24, fill: 'none', stroke: '#525252', textColor: '#161616', fontSize: 16 },
   text: { label: 'Text', width: 140, height: 40, fill: 'none', stroke: 'none', textColor: '#161616', fontSize: 16 },
   image: { label: '', width: 96, height: 96, fill: 'none', stroke: 'none', textColor: '#161616', fontSize: 16 },
+  stroke: { label: '', width: 40, height: 40, fill: 'none', stroke: '#161616', textColor: '#161616', fontSize: 16 },
   container: { label: 'Group', width: 320, height: 220, fill: 'none', stroke: '#525252', textColor: '#161616', fontSize: 18 },
   swimlane: { label: 'Lane', width: 560, height: 180, fill: 'none', stroke: '#525252', textColor: '#161616', fontSize: 18 },
 };
@@ -172,6 +173,29 @@ function makeNode(kind: DiagramKind, center: P, extra: Partial<DiagramNode> = {}
     id: newId(), kind, parentId: null, assetId: null, ...d, ...colours, fontSize: 14, ...extra,
     width, height, x: Math.round(center.x - width / 2), y: Math.round(center.y - height / 2),
   };
+}
+
+/** Builds a pen stroke whose points are stored relative to its own top-left corner, so moving it only changes x/y. */
+function strokeNode(points: P[]): DiagramNode | null {
+  if (points.length < 2) return null;
+  const xs = points.map(pt => pt.x);
+  const ys = points.map(pt => pt.y);
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  const step = Math.max(1, Math.ceil(points.length / 2000));
+  const kept = points.filter((_, i) => i % step === 0 || i === points.length - 1);
+  return {
+    ...makeNode('stroke', { x, y }), x: Math.round(x), y: Math.round(y),
+    width: Math.max(1, Math.round(Math.max(...xs) - x)), height: Math.max(1, Math.round(Math.max(...ys) - y)),
+    points: kept.map(pt => ({ x: Math.round((pt.x - x) * 10) / 10, y: Math.round((pt.y - y) * 10) / 10 })),
+  };
+}
+
+function strokeTransform(n: DiagramNode): string {
+  const pts = n.points ?? [];
+  const w = Math.max(1, ...pts.map(pt => pt.x));
+  const h = Math.max(1, ...pts.map(pt => pt.y));
+  return `translate(${n.x} ${n.y}) scale(${n.width / w} ${n.height / h})`;
 }
 
 function makeEdge(sourceId: string, sourcePort: DiagramPort, targetId: string, targetPort: DiagramPort): DiagramEdge {
@@ -375,6 +399,7 @@ type AssetState = { status: 'loading' } | { status: 'ready'; url: string } | { s
 
 type Drag =
   | { kind: 'draw-line'; pointerId: number; start: P; current: P }
+  | { kind: 'draw-stroke'; pointerId: number; points: P[] }
   | { kind: 'line-end'; pointerId: number; id: string; end: number; before: DiagramDocument; fixed: P }
   | { kind: 'pan'; pointerId: number; start: P; origin: Viewport }
   | { kind: 'marquee'; pointerId: number; start: P; current: P; additive: boolean; base: Selection }
@@ -432,6 +457,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [spaceDown, setSpaceDown] = useState(false);
   const [lineTool, setLineTool] = useState(false);
+  const [penTool, setPenTool] = useState(false);
   const [uploading, setUploading] = useState(0);
   const [exporting, setExporting] = useState(false);
   const exportingRef = useRef(false);
@@ -1810,6 +1836,14 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
       return;
     }
     if (e.button !== 0) return;
+    if (penTool && e.pointerType === 'pen') {
+      begin({ kind: 'draw-stroke', pointerId, points: [world] });
+      return;
+    }
+    if (cur.diagramType === 'whiteboard' && e.pointerType === 'touch' && role === null) {
+      begin({ kind: 'pan', pointerId, start: toScreen(e.clientX, e.clientY), origin: cur.viewport });
+      return;
+    }
     if (lineTool) {
       const start = snapPoint(world, gridSnapEnabled(cur) && !e.altKey);
       begin({ kind: 'draw-line', pointerId, start, current: start });
@@ -1947,6 +1981,9 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
       case 'draw-line':
         setDrag({ ...d, current: snapPoint(world, snapOn) });
         return;
+      case 'draw-stroke':
+        setDrag({ ...d, points: [...d.points, world] });
+        return;
       case 'line-end': {
         const moving = snapPoint(world, snapOn);
         const geometry = d.end === 0 ? lineGeometry(moving, d.fixed) : lineGeometry(d.fixed, moving);
@@ -2047,6 +2084,11 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
         if (distance(d.start, end) * cur.viewport.zoom < DRAG_THRESHOLD_PX) return;
         addNodes([makeNode('line', d.start, lineGeometry(d.start, end))]);
         setLineTool(false);
+        return;
+      }
+      case 'draw-stroke': {
+        const node = strokeNode(d.points);
+        if (node !== null) addNodes([node]);
         return;
       }
       case 'pan':
@@ -2527,7 +2569,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
         />
         <div className="dg-header__type-switch">
           <Segmented compact label="Diagram type" value={doc.diagramType ?? 'general'} onChange={setDiagramType}
-            options={[{ value: 'general', label: 'General' }, { value: 'ai-flow', label: 'AI flow' }]} />
+            options={[{ value: 'general', label: 'General' }, { value: 'ai-flow', label: 'AI flow' }, { value: 'whiteboard', label: 'Whiteboard' }]} />
         </div>
         <SaveIndicator status={saveStatus} uploading={uploading} />
         </div>
@@ -2793,6 +2835,15 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
             onClick={() => { setLineTool(!lineTool); setMenu(null); }}>
             <ShapeGlyph kind="line" />
           </button>
+          <button type="button" className={`dg-palette__item${penTool ? ' dg-palette__item--active' : ''}`}
+            aria-label="Pen" title="Pen - draw with a stylus; a finger pans and the mouse selects" aria-pressed={penTool}
+            onClick={() => { setPenTool(!penTool); setLineTool(false); setMenu(null); }}>
+            <Pen size={20} />
+          </button>
+          <button type="button" className="dg-palette__item" aria-label="Add sticky note" title="Sticky note"
+            onClick={() => { addNodes([makeNode('process', viewCenter(), { label: 'Note', width: 160, height: 120, fill: '#fcf4d6', stroke: '#b28600' })]); }}>
+            <Notebook size={20} />
+          </button>
           {!isAiFlow && <button type="button" className="dg-palette__item" title="Agent - add an AI agent to this standard diagram" aria-label="Add Agent"
             onClick={() => { addAiStep('specialist_agent'); }}><Bot size={20} /></button>}
           {isAiFlow && (
@@ -2860,6 +2911,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
             </defs>
             {doc.grid && <rect className="dg-canvas__grid" x={0} y={0} width="100%" height="100%" fill={`url(#${markerBase}-grid)`} />}
             <g transform={`translate(${view.x} ${view.y}) scale(${z})`}>
+              {drag?.kind === 'draw-stroke' && <polyline className="dg-preview-stroke" fill="none" stroke="#161616" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" points={drag.points.map(pt => `${pt.x},${pt.y}`).join(' ')} />}
               {drag?.kind === 'draw-line' && <line className="dg-preview-line" x1={drag.start.x} y1={drag.start.y}
                 x2={drag.current.x} y2={drag.current.y} />}
               {display.edges.filter((edge) => edge.behind === true).map(renderEdge)}
@@ -3758,6 +3810,11 @@ const NodeShape = React.memo(function NodeShape({ node, shadowId, asset, selecte
   let body: React.ReactNode;
   let text: React.ReactNode = null;
   switch (n.kind) {
+    case 'stroke': {
+      body = <polyline className="dg-node__body" fill="none" stroke={stroke} strokeWidth={Math.max(2, diagramNodeStrokeWidth(n))} strokeLinecap="round" strokeLinejoin="round" pointerEvents="stroke"
+        transform={strokeTransform(n)} vectorEffect="non-scaling-stroke" points={(n.points ?? []).map(pt => `${pt.x},${pt.y}`).join(' ')} />;
+      break;
+    }
     case 'line': {
       const [start, end] = linePoints(n);
       body = lineJumpPath !== undefined ? <>

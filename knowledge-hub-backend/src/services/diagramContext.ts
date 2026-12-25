@@ -73,6 +73,7 @@ export function diagramEvidence(document: DiagramDocument, budget = 24_000, sele
       ...(node.collapsed === true ? { collapsed: true } : {}),
       ...(node.lane !== undefined ? { lane: node.lane } : {}),
       ...(node.flow !== undefined ? { flow: node.flow } : {}),
+      ...(node.kind === 'stroke' ? { strokePoints: node.points?.length ?? 0, note: 'Freehand pen ink: only its position and size are readable.' } : {}),
       ...(node.kind === 'line' ? { lineStart: node.lineStart ?? { x: 0, y: 0.5 }, lineEnd: node.lineEnd ?? { x: 1, y: 0.5 } } : {}),
     });
     if (record !== null) shapes.push(record);

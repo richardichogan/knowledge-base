@@ -50,11 +50,7 @@ Out of scope: data-linked shapes, rulers/exact geometry tools, comments/sharing/
 
 1. **Diagram block in notes: built** (slash menu "Diagram: name", live picture, optional page, click opens the diagram, Athena reads it via `read_diagram`, Word export as a picture). Unverified in a browser.
    - **Page links built**: a shape can open another page (toolbar link control, badge on the shape, Athena `linkPage`). Unverified in a browser.
-2. **Whiteboard (Phase 7)**:
-   - Tools: pen and highlighter, sticky notes, shapes and connectors, meeting timer — which?
-   - Pen and touch: pen draws while finger/mouse pans and selects, *or* everything draws until Select is chosen.
-   - Rendering: reuse the diagram editor's renderer (shared export and Athena tools) *or* a lightweight freehand canvas.
-3. **Links between pages**: not built; needs a design decision on how they look and behave.
+2. **Whiteboard: built** as a diagram type (`whiteboard`, New menu entry and type switch). Pen tool (stylus draws, finger pans, mouse selects) saves `stroke` shapes; sticky note button; shapes and connectors as usual. Athena can create/switch to whiteboards and sees strokes as count and bounds only (ink is not readable). Strokes render in SVG/PNG/PDF/PPTX export (via SVG); draw.io export of strokes is not handled. Unverified in a browser.
 
 Also outstanding: the diagram style-consistency check is still blocked.
 

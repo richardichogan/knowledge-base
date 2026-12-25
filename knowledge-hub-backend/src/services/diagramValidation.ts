@@ -71,7 +71,7 @@ const LABEL_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 // eslint-disable-next-line no-control-regex
 const NAME_CONTROL_RE = /[\u0000-\u001f\u007f]/;
 
-const KINDS: readonly DiagramKind[] = ['process', 'decision', 'hexagon', 'terminator', 'document', 'arrow', 'line', 'text', 'image', 'container', 'swimlane'];
+const KINDS: readonly DiagramKind[] = ['process', 'decision', 'hexagon', 'terminator', 'document', 'arrow', 'line', 'text', 'image', 'container', 'swimlane', 'stroke'];
 const PARENT_KINDS: ReadonlySet<DiagramKind> = new Set<DiagramKind>(['container', 'swimlane']);
 const PORTS: readonly DiagramPort[] = ['top', 'right', 'bottom', 'left'];
 const ROUTES: readonly DiagramEdge['route'][] = ['straight', 'orthogonal'];
@@ -81,6 +81,7 @@ const DOC_KEYS = ['version', 'nodes', 'edges', 'grid', 'viewport'] as const;
 const DOC_OPTIONAL_KEYS = ['footnotes', 'legend', 'notesPanel', 'diagramType', 'gridSize', 'snapToGrid', 'snapToShapes', 'pages', 'layers'] as const;
 const PAGE_KEYS = ['id', 'name'] as const;
 const LAYER_KEYS = ['id', 'name', 'visible', 'locked'] as const;
+const MAX_STROKE_POINTS = 5000;
 const MAX_PAGES = 50;
 const MAX_LAYERS = 20;
 const MAX_PAGE_NAME_CHARS = 80;
@@ -191,7 +192,7 @@ function validatePoint(v: unknown, path: string): DiagramPoint {
 }
 
 function validateNode(v: unknown, path: string): DiagramNode {
-  const o = exactObject(v, NODE_KEYS, path, ['description', 'textAlign', 'textVerticalAlign', 'strokeWidth', 'strokeStyle', 'lineStart', 'lineEnd', 'arrowDirection', 'collapsed', 'calloutType', 'flow', 'lane', 'icon', 'header', 'pageId', 'layerId', 'locked', 'linkPageId']);
+  const o = exactObject(v, NODE_KEYS, path, ['description', 'textAlign', 'textVerticalAlign', 'strokeWidth', 'strokeStyle', 'lineStart', 'lineEnd', 'points', 'arrowDirection', 'collapsed', 'calloutType', 'flow', 'lane', 'icon', 'header', 'pageId', 'layerId', 'locked', 'linkPageId']);
   const c = DIAGRAM_LIMITS.maxCoordinate;
   const kind = oneOf(o['kind'], KINDS, `${path}.kind`);
   const assetId = o['assetId'] === null ? null : uuid(o['assetId'], `${path}.assetId`);
@@ -205,9 +206,14 @@ function validateNode(v: unknown, path: string): DiagramNode {
     const point = exactObject(value, POINT_KEYS, `${path}.${field}`);
     return { x: num(point['x'], `${path}.${field}.x`, 0, 1), y: num(point['y'], `${path}.${field}.y`, 0, 1) };
   };
+  const strokePoints = (value: unknown): DiagramPoint[] => {
+    if (kind !== 'stroke') fail(`${path}.points`, 'is only allowed on freehand strokes');
+    return array(value, `${path}.points`, MAX_STROKE_POINTS).map((point, i) => validatePoint(point, `${path}.points[${i}]`));
+  };
   return {
     id: uuid(o['id'], `${path}.id`),
     kind,
+    ...(o['points'] !== undefined ? { points: strokePoints(o['points']) } : {}),
     ...(o['lineStart'] !== undefined ? { lineStart: linePoint(o['lineStart'], 'lineStart') } : {}),
     ...(o['lineEnd'] !== undefined ? { lineEnd: linePoint(o['lineEnd'], 'lineEnd') } : {}),
     ...(o['arrowDirection'] !== undefined ? { arrowDirection: oneOf(o['arrowDirection'], DIAGRAM_ARROW_DIRECTIONS, `${path}.arrowDirection`) } : {}),

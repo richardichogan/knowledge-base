@@ -5,7 +5,7 @@
  */
 export interface DiagramPoint { x: number; y: number }
 export type DiagramPort = 'top' | 'right' | 'bottom' | 'left';
-export type DiagramKind = 'process' | 'decision' | 'hexagon' | 'terminator' | 'document' | 'arrow' | 'line' | 'text' | 'image' | 'container' | 'swimlane';
+export type DiagramKind = 'process' | 'decision' | 'hexagon' | 'terminator' | 'document' | 'arrow' | 'line' | 'text' | 'image' | 'container' | 'swimlane' | 'stroke';
 export const DIAGRAM_ICON_NAMES = ['user', 'user-admin', 'bot', 'tool-kit', 'data-base', 'system', 'code', 'task', 'document', 'folder', 'cloud', 'chat', 'idea', 'locked', 'decision-tree', 'flow', 'rocket', 'checkmark'] as const;
 export type DiagramIconName = typeof DIAGRAM_ICON_NAMES[number];
 export const DIAGRAM_ICON_KINDS: readonly DiagramKind[] = ['process', 'decision', 'hexagon', 'terminator', 'document'];
@@ -14,7 +14,7 @@ export type DiagramArrowDirection = typeof DIAGRAM_ARROW_DIRECTIONS[number];
 export const DIAGRAM_CALLOUT_TYPES = ['question', 'risk', 'issue', 'assumption', 'decision', 'action'] as const;
 export type DiagramCalloutType = typeof DIAGRAM_CALLOUT_TYPES[number];
 /** A diagram's semantic mode. Absent means 'general'. */
-export const DIAGRAM_TYPES = ['general', 'ai-flow'] as const;
+export const DIAGRAM_TYPES = ['general', 'ai-flow', 'whiteboard'] as const;
 export type DiagramType = typeof DIAGRAM_TYPES[number];
 export const AI_FLOW_STEP_TYPES = ['channel_interaction', 'human_task', 'digital_steward', 'digital_worker', 'specialist_agent', 'decision_gate', 'decision_rules', 'integration', 'data_operation', 'external_party'] as const;
 export type AiFlowStepType = typeof AI_FLOW_STEP_TYPES[number];
@@ -164,6 +164,8 @@ export interface AiFlowEdge {
   strokeStyle?: 'solid' | 'dashed' | 'dotted';
   lineStart?: DiagramPoint;
   lineEnd?: DiagramPoint;
+  /** Freehand strokes only: the ink path in world coordinates. */
+  points?: DiagramPoint[];
   /** Arrow shapes only; absent means 'right'. */
   arrowDirection?: DiagramArrowDirection;
   textColor: string;

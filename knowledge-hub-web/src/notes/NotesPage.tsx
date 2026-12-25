@@ -621,21 +621,21 @@ export const NotesPage: React.FC = () => {
     setNewMapMenu(null);
     setCanvasError(null);
     try {
-      const diagramTitle = diagramType === 'ai-flow' ? 'Untitled AI flow' : 'Untitled diagram';
+      const diagramTitle = diagramType === 'ai-flow' ? 'Untitled AI flow' : diagramType === 'whiteboard' ? 'Untitled whiteboard' : 'Untitled diagram';
       const r = await api.createCanvas({
         title: canvasType === 'diagram' ? (noteId !== undefined && openDoc?.id === noteId ? `${openDoc.title} diagram` : diagramTitle) : 'Untitled brainstorm', canvasType,
         ...(canvasType === 'brainstorm' ? { rootLabel: 'New idea' } : {}),
         ...(canvasType === 'diagram' && noteId !== undefined ? { noteId } : {}),
       });
       if (!r.success) throw new Error(r.error.message);
-      if (canvasType === 'diagram' && diagramType === 'ai-flow') {
+      if (canvasType === 'diagram' && diagramType !== 'general') {
         try {
           const snap = await api.getDiagram(r.data.id);
           if (!snap.success) throw new Error(snap.error.message);
-          const saved = await api.saveDiagram(r.data.id, snap.data.revision, { ...snap.data.document, diagramType: 'ai-flow' });
+          const saved = await api.saveDiagram(r.data.id, snap.data.revision, { ...snap.data.document, diagramType });
           if (!saved.success) throw new Error(saved.error.message);
         } catch (err) {
-          setCanvasError(`Created the diagram, but could not make it an AI flow diagram (${err instanceof Error ? err.message : 'Unknown error'}). Use the AI flow switch in the diagram header.`);
+          setCanvasError(`Created the diagram, but could not set its diagram type (${err instanceof Error ? err.message : 'Unknown error'}). Use the type switch in the diagram header.`);
         }
       }
       await queryClient.invalidateQueries({ queryKey: ['canvases'] });
@@ -995,6 +995,7 @@ export const NotesPage: React.FC = () => {
                 onBlank={() => { setNewMapMenu(null); void handleCreateCanvas(); }}
                 onDiagram={() => { void handleCreateCanvas('diagram'); }}
                 onAiFlow={() => { void handleCreateCanvas('diagram', undefined, 'ai-flow'); }}
+                onWhiteboard={() => { void handleCreateCanvas('diagram', undefined, 'whiteboard'); }}
                 onImport={() => { setNewMapMenu(null); diagramFileInput.current?.click(); }}
                 onClose={() => { setNewMapMenu(null); }}
               />
@@ -1141,6 +1142,7 @@ export const NotesPage: React.FC = () => {
                       onBlank={() => { setNewMapMenu(null); void handleCreateCanvas(); }}
                       onDiagram={() => { void handleCreateCanvas('diagram'); }}
                       onAiFlow={() => { void handleCreateCanvas('diagram', undefined, 'ai-flow'); }}
+                onWhiteboard={() => { void handleCreateCanvas('diagram', undefined, 'whiteboard'); }}
                 onImport={() => { setNewMapMenu(null); diagramFileInput.current?.click(); }}
                       onClose={() => { setNewMapMenu(null); }}
                     />
@@ -1249,7 +1251,7 @@ const ThinkCanvas: React.FC<React.ComponentProps<typeof CanvasEditor> & { initia
 };
 
 /** The choice offered by "New map" when a note is open. */
-const NewMapMenu: React.FC<{ noteTitle: string | undefined; onPin: () => void; onBlank: () => void; onDiagram: () => void; onAiFlow: () => void; onImport: () => void; onClose: () => void }> = ({ noteTitle, onPin, onBlank, onDiagram, onAiFlow, onImport, onClose }) => {
+const NewMapMenu: React.FC<{ noteTitle: string | undefined; onPin: () => void; onBlank: () => void; onDiagram: () => void; onAiFlow: () => void; onWhiteboard: () => void; onImport: () => void; onClose: () => void }> = ({ noteTitle, onPin, onBlank, onDiagram, onAiFlow, onWhiteboard, onImport, onClose }) => {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onDown = (e: MouseEvent): void => { if (ref.current !== null && !ref.current.contains(e.target as Node)) onClose(); };
@@ -1275,6 +1277,10 @@ const NewMapMenu: React.FC<{ noteTitle: string | undefined; onPin: () => void; o
       <button type="button" role="menuitem" className="mm-newmap-menu__item" onClick={onAiFlow}>
         <span className="mm-newmap-menu__title">AI flow / governance diagram</span>
         <span className="mm-newmap-menu__desc">Swimlane process flow mapped to agents, tools and governance controls, with built-in governance checks.</span>
+      </button>
+      <button type="button" role="menuitem" className="mm-newmap-menu__item" onClick={onWhiteboard}>
+        <span className="mm-newmap-menu__title">Whiteboard</span>
+        <span className="mm-newmap-menu__desc">Meeting whiteboard with pen ink, sticky notes, shapes and connectors.</span>
       </button>
       <button type="button" role="menuitem" className="mm-newmap-menu__item" onClick={onImport}>
         <span className="mm-newmap-menu__title">Import draw.io or Visio file…</span>
