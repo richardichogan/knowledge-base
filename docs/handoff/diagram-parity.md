@@ -4,7 +4,7 @@ Start here if you are picking this work up in a new session (for example on the 
 
 ## Where the work is
 
-- Branch: `richardichogan-diagram-ai-build-style` on `origin` (pushed, **not merged to `main`, not deployed**).
+- Branch: `richardichogan-diagram-ai-build-style` on `origin` (merged to `main`; **not deployed**).
 - Production runs backend `kh-prod-api:v443` / web build `my0c7m7v` from commit `edf847aa` (the Brainstorm makeover). Nothing below is live.
 
 ```bash
@@ -48,7 +48,8 @@ Out of scope: data-linked shapes, rulers/exact geometry tools, comments/sharing/
 
 ## Open decisions (ask the owner; do not decide)
 
-1. **Diagram block in notes**: proposed as a "Diagram" block in the note slash menu showing a saved diagram (or one page), updating live, opening the diagram on click, readable by Athena, exported to Word as a picture. Build now or hold?
+1. **Diagram block in notes: built** (slash menu "Diagram: name", live picture, optional page, click opens the diagram, Athena reads it via `read_diagram`, Word export as a picture). Unverified in a browser.
+   - **Page links built**: a shape can open another page (toolbar link control, badge on the shape, Athena `linkPage`). Unverified in a browser.
 2. **Whiteboard (Phase 7)**:
    - Tools: pen and highlighter, sticky notes, shapes and connectors, meeting timer — which?
    - Pen and touch: pen draws while finger/mouse pans and selects, *or* everything draws until Select is chosen.
