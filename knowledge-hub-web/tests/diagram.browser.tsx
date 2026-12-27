@@ -177,11 +177,12 @@ api.startChatTurn = async () => {
 const root = createRoot(window.document.getElementById('root')!);
 // `?contextMenu` mounts Athena's global right-click menu, for spelling-in-label probes.
 const withContextMenu = new URLSearchParams(location.search).has('contextMenu');
-function mountEditor(): void {
+function mountEditor(canvasPopup = false, onEmptyCanvasClick?: () => void): void {
   const editor = (
     <div className="kh-content" style={{ height: '100vh', padding: '24px' }}>
       <div className="notes-editor-area notes-editor-area--map" style={{ height: '100%' }}>
-        <DiagramEditor canvasId={canvasId} onDeleted={() => undefined} onOpenNote={(id) => { openedNote = id; }} />
+        <DiagramEditor canvasId={canvasId} onDeleted={() => undefined} onOpenNote={(id) => { openedNote = id; }}
+          canvasPopup={canvasPopup} onEmptyCanvasClick={onEmptyCanvasClick} />
       </div>
       <div hidden><NoteMaps noteId={noteId} onOpenMap={() => undefined} /></div>
     </div>
@@ -191,6 +192,39 @@ function mountEditor(): void {
       {withContextMenu ? <GlobalContextMenuProvider>{editor}</GlobalContextMenuProvider> : editor}
     </QueryClientProvider></MemoryRouter>,
   );
+}
+async function runCanvasSpaceChecks(): Promise<string[]> {
+  root.render(null);
+  await delay(100);
+  queryClient.clear();
+  localStorage.setItem('kh_diagram-side_collapsed', 'false');
+  localStorage.setItem('diagram-minimap', 'on');
+  snapshot = { revision: 0, document: { ...structuredClone(doc), legend: { visible: true, position: 'bottom-right', entries: [] } } };
+  let emptyClicks = 0;
+  mountEditor(true, () => { emptyClicks++; });
+  await waitFor(() => document.querySelector('.dg-minimap--left') !== null);
+  const sheet = document.querySelector<SVGSVGElement>('svg.dg-canvas')!;
+  const shape = document.querySelector<SVGGElement>(`g.dg-node[data-id="${workforce.id}"]`)!;
+  shape.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1 }));
+  sheet.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1 }));
+  check(emptyClicks === 0, 'Selecting a shape does not collapse the panels');
+  sheet.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1, clientX: 10, clientY: 10 }));
+  sheet.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1, clientX: 10, clientY: 10 }));
+  await waitFor(() => emptyClicks === 1 && document.querySelector('[aria-label="Open diagram side panel"]') !== null);
+  shape.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1 }));
+  sheet.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1 }));
+  check(document.querySelector('[aria-label="Open diagram side panel"]') !== null, 'Selecting a shape leaves Properties collapsed');
+  clickButton('Open Athena');
+  await waitFor(() => document.querySelector('.ai-float-panel textarea') !== null);
+  const composer = document.querySelector<HTMLTextAreaElement>('.ai-float-panel textarea')!;
+  clickButton('Close Athena');
+  await waitFor(() => document.querySelector('[aria-label="Open Athena"]') !== null);
+  clickButton('Open Athena');
+  await waitFor(() => document.querySelector('[aria-label="Close Athena"]') !== null);
+  check(document.querySelector('.ai-float-panel textarea') === composer, 'Closing Athena preserves the mounted conversation');
+  check(snapshot.document.legend?.position === 'bottom-right', 'Moving the preview does not change the saved key');
+  return ['Empty canvas clicks collapse the panels; shape selection leaves Properties collapsed',
+    'Athena popup retains the conversation; the preview leaves the saved key in place'];
 }
 mountEditor();
 
@@ -1398,7 +1432,7 @@ async function runDiagramChecks(): Promise<string[]> {
     'Bundled Microsoft icon picker loads and embeds an official icon', 'Save and reopen retain labels and icons',
     'Missing diagram displays an explicit load error', 'No horizontal page overflow'];
 }
-Object.assign(window, { runDiagramMuralChecks, runDiagramChecks, runDiagramAppearanceChecks, runDiagramPropertiesChecks, runDiagramAiFlowChecks, runDiagramDrilldownChecks, runDiagramLineJumpChecks, diagramFixture: {
+Object.assign(window, { runCanvasSpaceChecks, runDiagramMuralChecks, runDiagramChecks, runDiagramAppearanceChecks, runDiagramPropertiesChecks, runDiagramAiFlowChecks, runDiagramDrilldownChecks, runDiagramLineJumpChecks, diagramFixture: {
   snapshot: () => structuredClone(snapshot), saves: () => saves, conflict: (value: boolean) => { conflict = value; },
   waitFor, clickButton,
 } });

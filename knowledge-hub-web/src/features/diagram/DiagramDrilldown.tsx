@@ -5,7 +5,7 @@ import type { DiagramEditorProps } from './DiagramEditor';
 import type { AthenaPageContext } from '../../context/AthenaContext';
 
 /** A separate editable canvas; the parent stays mounted with its selection and viewport intact. */
-export function DiagramDrilldown({ Editor, canvasId, shapeTitle, parentTitle, parentContext, onClose, onOpenNote }: {
+export function DiagramDrilldown({ Editor, canvasId, shapeTitle, parentTitle, parentContext, onClose, onOpenNote, canvasPopup, onEmptyCanvasClick }: {
   Editor: React.ComponentType<DiagramEditorProps>;
   canvasId: string;
   shapeTitle: string;
@@ -13,6 +13,8 @@ export function DiagramDrilldown({ Editor, canvasId, shapeTitle, parentTitle, pa
   parentContext?: AthenaPageContext | undefined;
   onClose: () => void;
   onOpenNote?: ((id: string) => void) | undefined;
+  canvasPopup?: boolean | undefined;
+  onEmptyCanvasClick?: (() => void) | undefined;
 }): React.ReactElement {
   const dialog = useRef<HTMLDialogElement>(null);
   const saveChild = useRef<(() => Promise<boolean>) | null>(null);
@@ -67,7 +69,7 @@ export function DiagramDrilldown({ Editor, canvasId, shapeTitle, parentTitle, pa
       </header>
       {error !== null && <p className="dg-drilldown__error" role="alert">{error}</p>}
       <div className="dg-drilldown__body">
-        <Editor canvasId={canvasId} parentContext={parentContext} onSaveReady={registerSave} onDeleted={onClose}
+        <Editor canvasId={canvasId} parentContext={parentContext} onSaveReady={registerSave} onDeleted={onClose} canvasPopup={canvasPopup} onEmptyCanvasClick={onEmptyCanvasClick}
           onOpenNote={onOpenNote === undefined ? undefined : id => { void close(() => { onOpenNote(id); }); }} />
       </div>
     </dialog>, document.body);

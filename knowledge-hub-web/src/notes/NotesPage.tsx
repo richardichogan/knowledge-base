@@ -1183,6 +1183,7 @@ export const NotesPage: React.FC = () => {
                 onOpenNote={openNoteFromMap}
                 onNoteChanged={refreshNoteIfOpen}
                 onDeleted={() => { setSelectedCanvasId(null); }}
+                onDiagramEmptyClick={() => { setListCollapsed(true); }}
               />
             ) : (
               <div className="notes-empty-state">Select a canvas, start a new one, or use “Canvas” on any note</div>
@@ -1233,7 +1234,7 @@ export const NotesPage: React.FC = () => {
   );
 };
 
-const ThinkCanvas: React.FC<React.ComponentProps<typeof CanvasEditor> & { initialFootnote?: number | undefined }> = ({ initialFootnote, ...props }) => {
+const ThinkCanvas: React.FC<React.ComponentProps<typeof CanvasEditor> & { initialFootnote?: number | undefined; onDiagramEmptyClick?: (() => void) | undefined }> = ({ initialFootnote, onDiagramEmptyClick, ...props }) => {
   const { data, isLoading, isError, refetch } = useQuery<CanvasFullApi>({
     queryKey: ['canvas', props.canvasId],
     queryFn: async () => {
@@ -1246,7 +1247,8 @@ const ThinkCanvas: React.FC<React.ComponentProps<typeof CanvasEditor> & { initia
   if (isLoading) return <InlineLoading description="Loading canvas..." />;
   if (isError || !data) return <p className="mm-canvas-error" role="alert">Could not load canvas. <button type="button" onClick={() => { void refetch(); }}>Retry</button></p>;
   return data.canvasType === 'diagram'
-    ? <DiagramEditor canvasId={props.canvasId} onDeleted={props.onDeleted} onOpenNote={props.onOpenNote} initialFootnote={initialFootnote} />
+    ? <DiagramEditor canvasId={props.canvasId} onDeleted={props.onDeleted} onOpenNote={props.onOpenNote} initialFootnote={initialFootnote}
+        canvasPopup onEmptyCanvasClick={onDiagramEmptyClick} />
     : <CanvasEditor {...props} />;
 };
 

@@ -271,6 +271,8 @@ export interface DiagramEditorProps {
   /** Footnote number to show when the diagram opens (from a /think?mapId=…&footnote=n link). */
   initialFootnote?: number | undefined;
   onSaveReady?: ((save: (() => Promise<boolean>) | null) => void) | undefined;
+  canvasPopup?: boolean | undefined;
+  onEmptyCanvasClick?: (() => void) | undefined;
 }
 
 type LoadState =
@@ -289,10 +291,10 @@ function notesBlockOf(d: DiagramDocument, hidden: boolean): FootnoteBlock | null
 
 export const DiagramEditor: React.FC<DiagramEditorProps> = props => {
   const scope = useDiagramChatScope();
-  return scope ? <DiagramEditorBody {...props} /> : <DiagramChatProvider><DiagramEditorBody {...props} /></DiagramChatProvider>;
+  return scope ? <DiagramEditorBody {...props} /> : <DiagramChatProvider popup={props.canvasPopup === true}><DiagramEditorBody {...props} /></DiagramChatProvider>;
 };
 
-const DiagramEditorBody: React.FC<DiagramEditorProps> = ({ canvasId, onDeleted, onOpenNote, initialFootnote, onSaveReady, parentContext, designPanel }) => {
+const DiagramEditorBody: React.FC<DiagramEditorProps> = ({ canvasId, onDeleted, onOpenNote, initialFootnote, onSaveReady, parentContext, designPanel, canvasPopup, onEmptyCanvasClick }) => {
   const [load, setLoad] = useState<LoadState>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
   const [drafts, setDrafts] = useState<DiagramDraft[]>([]);
@@ -377,7 +379,7 @@ const DiagramEditorBody: React.FC<DiagramEditorProps> = ({ canvasId, onDeleted, 
       <button type="button" className="dg-text-btn" onClick={() => { setDrafts([]); }}>Open saved diagram without deleting drafts</button>
     </div>;
   }
-  return <DiagramSurface key={`${canvasId}:${attempt}`} canvasId={canvasId} initial={load.snapshot} recovered={recovered} onReload={reload} onDeleted={onDeleted} onOpenNote={onOpenNote} initialFootnote={initialFootnote} onSaveReady={onSaveReady} parentContext={parentContext} designPanel={designPanel} />;
+  return <DiagramSurface key={`${canvasId}:${attempt}`} canvasId={canvasId} initial={load.snapshot} recovered={recovered} onReload={reload} onDeleted={onDeleted} onOpenNote={onOpenNote} initialFootnote={initialFootnote} onSaveReady={onSaveReady} parentContext={parentContext} designPanel={designPanel} canvasPopup={canvasPopup} onEmptyCanvasClick={onEmptyCanvasClick} />;
 };
 
 // ── Surface ───────────────────────────────────────────────────────────────────
@@ -425,12 +427,15 @@ interface SurfaceProps {
   onOpenNote?: ((id: string) => void) | undefined;
   initialFootnote?: number | undefined;
   onSaveReady?: DiagramEditorProps['onSaveReady'];
+  canvasPopup?: boolean | undefined;
+  onEmptyCanvasClick?: (() => void) | undefined;
 }
 
 const LABEL_OFFSET_MAX = 10000;
 
-const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, onReload, onDeleted, onOpenNote, initialFootnote, onSaveReady, parentContext, designPanel }) => {
+const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, onReload, onDeleted, onOpenNote, initialFootnote, onSaveReady, parentContext, designPanel, canvasPopup, onEmptyCanvasClick }) => {
   const queryClient = useQueryClient();
+  const chatScope = useDiagramChatScope();
   const markerBase = `dg${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
   const [initialFull] = useState(() => normalizePagesAndLayers(recovered?.document ?? initial.document));
@@ -475,7 +480,11 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
   const [openingDrilldown, setOpeningDrilldown] = useState(false);
   const openingDrilldownRef = useRef(false);
   const [tabRequest, setTabRequest] = useState<{ id: string; seq: number } | undefined>(undefined);
-  const requestTab = useCallback((id: string) => { setTabRequest((r) => ({ id, seq: (r?.seq ?? 0) + 1 })); }, []);
+  const [collapseRequest, setCollapseRequest] = useState(0);
+  const requestTab = useCallback((id: string) => {
+    if (canvasPopup && id === 'athena') chatScope?.open();
+    else setTabRequest((r) => ({ id, seq: (r?.seq ?? 0) + 1 }));
+  }, [canvasPopup, chatScope]);
   const [athenaPrompt, setAthenaPrompt] = useState<{ prompt: string; sequence: number } | undefined>(undefined);
   const [notesHidden, setNotesHidden] = useState(false);
   const [keyFilter, setKeyFilter] = useState<string | null>(null);
@@ -599,6 +608,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     rev: recovered?.baseRevision ?? initial.revision, seq: recovered ? 1 : 0, savedSeq: 0, inflight: null as Promise<void> | null,
     timer: null as number | null, blocked: null as 'error' | 'conflict' | null, discard: false,
   });
+  const [savedRevision, setSavedRevision] = useState(recovered?.baseRevision ?? initial.revision);
   const metadataSave = useRef<(() => Promise<boolean>) | null>(null);
   const registerMetadataSave = useCallback((handler: (() => Promise<boolean>) | null) => { metadataSave.current = handler; }, []);
   const [athenaBusy, setAthenaBusy] = useState(false);
@@ -657,12 +667,12 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     type: 'canvas', id: `map:${canvasId}`, title: savedTitle,
     conversationId: parentContext?.conversationId ?? parentContext?.id ?? `map:${canvasId}`,
     ...(parentContext?.designId ? { designId: parentContext.designId, designTab: parentContext.designTab } : {}),
-    revision: save.current.rev, saveState: saveStatus,
+    revision: savedRevision, saveState: saveStatus,
     selectedIds: { nodes: [...sel.nodes], edges: [...sel.edges] },
     detail: `${parentContext ? `Inside ${parentContext.title} (${parentContext.id}). Parent context: ${parentContext.detail ?? ''}\n` : ''}Editable diagram. Read its saved shapes and connectors, provided separately. ${currentPageNote}${saveStatus === 'saved' ? 'All editor changes are saved.' : 'Editor changes are not yet saved; do not assume they are in the saved structure.'}`,
     ...(sel.nodes.length === 1 ? { selectedId: sel.nodes[0]! } : sel.edges.length === 1 ? { selectedId: sel.edges[0]! } : {}),
     ...(canvas?.project != null ? { projectId: canvas.project } : parentContext?.projectId != null ? { projectId: parentContext.projectId } : {}),
-  }), [canvasId, savedTitle, saveStatus, sel.nodes, sel.edges, canvas?.project, parentContext, currentPageNote]);
+  }), [canvasId, savedTitle, savedRevision, saveStatus, sel.nodes, sel.edges, canvas?.project, parentContext, currentPageNote]);
 
   const flush = useCallback((): void => {
     const s = save.current;
@@ -679,7 +689,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
         if (noteDraftIdentity.snapshot() !== draftSession) throw new Error('The signed-in session changed. Reopen this diagram before saving.');
         const r = await api.saveDiagram(canvasId, s.rev, submitted);
         if (r.success) {
-          s.rev = r.data.revision; s.savedSeq = Math.max(s.savedSeq, seq); acknowledgeDraft(raw, submitted);
+          s.rev = r.data.revision; setSavedRevision(r.data.revision); s.savedSeq = Math.max(s.savedSeq, seq); acknowledgeDraft(raw, submitted);
           void queryClient.invalidateQueries({ queryKey: ['diagram-versions', canvasId] });
         }
         else problem = failure(r.error.code, r.error.message);
@@ -801,6 +811,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
       const r = await api.getDiagram(canvasId);
       if (!r.success) throw new Error(r.error.message);
       save.current.rev = r.data.revision;
+      setSavedRevision(r.data.revision);
       save.current.blocked = null;
       persistDraft();
       flush();
@@ -2100,7 +2111,12 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
         return;
       }
       case 'pan':
+        return;
       case 'marquee':
+        if (canvasPopup && distance(d.start, world) * cur.viewport.zoom < DRAG_THRESHOLD_PX) {
+          setCollapseRequest(value => value + 1);
+          onEmptyCanvasClick?.();
+        }
         return;
       case 'move': {
         if (!d.moved) {
@@ -3313,7 +3329,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
             />
           )}
 
-          {showMinimap && presenting === null && <DiagramMinimap doc={doc} sheet={size} onPan={(v) => { setView(v); }} />}
+          {showMinimap && presenting === null && <DiagramMinimap doc={doc} sheet={size} avoidLegend={canvasPopup === true} onPan={(v) => { setView(v); }} />}
 
           <div className="dg-zoom" role="toolbar" aria-label="Zoom">
             <IconBtn label="Zoom out" disabled={z <= MIN_ZOOM} onClick={() => { zoomBy(1 / ZOOM_STEP); }}><ZoomOut size={16} /></IconBtn>
@@ -3357,20 +3373,23 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
         }}
       />
       {drilldown !== null && <DiagramDrilldown Editor={DiagramEditor} canvasId={drilldown.canvasId} shapeTitle={drilldown.shapeTitle}
-        parentTitle={savedTitle} parentContext={athenaContext} onOpenNote={onOpenNote} onClose={() => {
+        parentTitle={savedTitle} parentContext={athenaContext} onOpenNote={onOpenNote} canvasPopup={canvasPopup} onEmptyCanvasClick={onEmptyCanvasClick} onClose={() => {
           setDrilldown(null);
           void queryClient.invalidateQueries({ queryKey: ['diagram-drilldowns', canvasId] });
           rootRef.current?.focus({ preventScroll: true });
         }} />}
     </div>
+    {canvasPopup && <DiagramChatTarget context={athenaContext} prompt={athenaPrompt} visible popup />}
     <SideTabsPanel
       storageKey="diagram-side"
       label="Diagram side panel"
       defaultTab="properties"
       width={CANVAS_SIDE_WIDTH}
       selectTab={tabRequest}
+      collapseRequest={canvasPopup ? collapseRequest : undefined}
+      keyboardShortcut={!canvasPopup}
       tabs={[
-        {
+        ...(!canvasPopup ? [{
           id: 'athena', label: 'Athena', keepMounted: true, fill: true,
           content: <div className="dg-athena">
             <p className="dg-athena__hint">{saveStatus === 'saved'
@@ -3378,7 +3397,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
               : 'Changes are not saved yet. Athena can only read the last saved diagram.'}</p>
             <DiagramChatTarget context={athenaContext} prompt={athenaPrompt} visible />
           </div>,
-        },
+        }] : []),
         {
           id: 'properties', label: 'Properties', keepMounted: true,
           content: <div className="dg-properties">

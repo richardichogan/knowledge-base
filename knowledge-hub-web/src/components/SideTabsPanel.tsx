@@ -37,9 +37,11 @@ interface SideTabsPanelProps {
   selectTab?: { id: string; seq: number } | undefined;
   /** Start collapsed until the user (or selectTab) opens it. */
   defaultCollapsed?: boolean;
+  collapseRequest?: number | undefined;
+  keyboardShortcut?: boolean;
 }
 
-export const SideTabsPanel: React.FC<SideTabsPanelProps> = ({ storageKey, tabs, defaultTab, width: widthOptions, label, selectTab, defaultCollapsed = false }) => {
+export const SideTabsPanel: React.FC<SideTabsPanelProps> = ({ storageKey, tabs, defaultTab, width: widthOptions, label, selectTab, defaultCollapsed = false, collapseRequest, keyboardShortcut = true }) => {
   const tabIds = tabs.map((t) => t.id);
   const [storedTab, setTab] = usePersistedChoice<string>(`kh_${storageKey}_tab`, tabIds, defaultTab);
   const tab = tabIds.includes(storedTab) ? storedTab : (tabIds[0] ?? defaultTab);
@@ -58,6 +60,7 @@ export const SideTabsPanel: React.FC<SideTabsPanelProps> = ({ storageKey, tabs, 
   }, [hasAthena, registerAthenaLauncher, setTab, setCollapsed]);
 
   useEffect(() => {
+    if (!keyboardShortcut) return;
     const onKey = (e: KeyboardEvent): void => {
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'j') {
         e.preventDefault();
@@ -66,7 +69,13 @@ export const SideTabsPanel: React.FC<SideTabsPanelProps> = ({ storageKey, tabs, 
     };
     window.addEventListener('keydown', onKey);
     return () => { window.removeEventListener('keydown', onKey); };
-  }, [setCollapsed]);
+  }, [setCollapsed, keyboardShortcut]);
+
+  useEffect(() => {
+    if (collapseRequest !== undefined && collapseRequest > 0) setCollapsed(true);
+    // The sequence changes only for an explicit collapse request.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [collapseRequest]);
 
   useEffect(() => {
     if (selectTab === undefined) return;

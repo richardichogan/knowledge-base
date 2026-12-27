@@ -10,10 +10,11 @@ interface Props {
   doc: DiagramDocument;
   sheet: { width: number; height: number };
   onPan: (view: Viewport) => void;
+  avoidLegend?: boolean;
 }
 
 /** Overview of the current page with the visible area; click or drag to move the view. */
-export function DiagramMinimap({ doc, sheet, onPan }: Props): React.ReactElement | null {
+export function DiagramMinimap({ doc, sheet, onPan, avoidLegend = false }: Props): React.ReactElement | null {
   const svgRef = useRef<SVGSVGElement>(null);
   const dragging = useRef(false);
   const v = doc.viewport;
@@ -40,7 +41,7 @@ export function DiagramMinimap({ doc, sheet, onPan }: Props): React.ReactElement
 
   const containers = new Set(['container', 'swimlane']);
   return (
-    <div className="dg-minimap" aria-label="Diagram overview" role="group">
+    <div className={`dg-minimap${avoidLegend && doc.legend?.visible && doc.legend.position.endsWith('right') ? ' dg-minimap--left' : ''}`} aria-label="Diagram overview" role="group">
       <svg
         ref={svgRef} width={WIDTH} height={HEIGHT} viewBox={`0 0 ${WIDTH.toString()} ${HEIGHT.toString()}`}
         onPointerDown={(e) => { e.stopPropagation(); dragging.current = true; e.currentTarget.setPointerCapture(e.pointerId); panTo(e); }}

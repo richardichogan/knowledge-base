@@ -77,6 +77,10 @@ $dg-ink: #161616;
   }
 }
 .dg-chat-target, .dg-chat-host { display: flex; flex: 1; flex-direction: column; min-height: 0; width: 100%; }
+.dg-chat-target--popup { position: absolute; width: 0; height: 0; }
+.dg-popup-chat { display: flex; flex-direction: column; min-height: 0; }
+.dg-popup-chat .dg-athena__hint { margin: 0; padding: 0.75rem 1rem 0; }
+.dg-popup-chat .think-athena-panel { flex: 1; min-height: 0; }
 .dg-popover[popover]:popover-open {
   position: fixed; inset: auto; margin: 0; overflow: auto; z-index: 1;
   color: var(--cds-text-primary); background: var(--cds-layer-01);
@@ -1112,6 +1116,7 @@ $dg-ink: #161616;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
   backdrop-filter: blur(6px);
 
+  &--left { right: auto; left: 0.75rem; }
   svg { display: block; background: $dg-sheet-bg; cursor: pointer; touch-action: none; }
   &__shape { fill: #c6c6c6; }
   &__group { fill: none; stroke: #a8a8a8; stroke-width: 1; }
