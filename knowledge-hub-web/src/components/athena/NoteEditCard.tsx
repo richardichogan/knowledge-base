@@ -27,6 +27,7 @@ const ACTION_LABEL: Record<NoteEdit['action'], string> = {
   set_script_visuals: 'Update section visuals',
   set_script_demo: 'Update demo walkthrough cues',
   set_script_direction: 'Update presenter directions',
+  set_script_storyboard: 'Update storyboard',
 };
 
 const LONG_PREVIEW_WORDS = 220;
@@ -74,7 +75,7 @@ export const NoteEditCard: React.FC<{ edits: NoteEdit[]; noteId: string; result?
     try {
       await prepareEntityLinkExport(editor.document);
       const protect = edits.some(edit => ['replace_all', 'replace_section', 'replace_text', 'delete_section',
-        'set_script_visuals', 'set_script_demo', 'set_script_direction'].includes(edit.action));
+        'set_script_visuals', 'set_script_demo', 'set_script_direction', 'set_script_storyboard'].includes(edit.action));
       let failed: string[] = [];
       await runNoteAction(noteId, protect, () => {
         const outcome = applyNoteEdits(editor, edits, { script: isActiveScriptEditor(), resolveMention: resolveMentionText });

@@ -477,7 +477,7 @@ export function buildDemoPackageNote(files: { manifest: unknown; script: unknown
   for (const [index, section] of plan.sections.entries()) {
     const heading: VisualScriptBlock = { id: newId(), type: 'heading',
       props: { ...TEXT_STYLE, level: 2, isToggleable: false, scriptSection: true, scriptDirection: section.directions,
-        scriptVisuals: '', scriptDemo: '', scriptKind: 'demo', scriptTheme: '' },
+        scriptVisuals: '', scriptDemo: '', scriptKind: 'demo', scriptTheme: '', scriptLocked: false, scriptPace: 0 },
       content: inline(section.title),
       children: script[index]!.paragraphs.map(paragraph => ({ id: newId(), type: 'paragraph', props: { ...TEXT_STYLE }, content: inline(paragraph), children: [] })) };
     if (section.actions.length) {

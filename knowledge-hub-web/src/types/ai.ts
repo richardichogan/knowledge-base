@@ -280,7 +280,7 @@ export interface DiagramChange {
 export interface NoteEdit {
   expectedRevision?: number;
   delivery?: 'apply' | 'preview';
-  action: 'append' | 'prepend' | 'add_to_section' | 'replace_section' | 'delete_section' |   'replace_text' | 'replace_all' | 'format_blocks' | 'move_section' | 'replace_every' | 'set_script_visuals' | 'set_script_demo' | 'set_script_direction';
+  action: 'append' | 'prepend' | 'add_to_section' | 'replace_section' | 'delete_section' |   'replace_text' | 'replace_all' | 'format_blocks' | 'move_section' | 'replace_every' | 'set_script_visuals' | 'set_script_demo' | 'set_script_direction' | 'set_script_storyboard';
   formats?: Array<{ blockId: string; style: 'paragraph' | 'h1' | 'h2' | 'h3' | 'bullet' | 'numbered' | 'checklist' | 'quote'; stripMarker?: boolean }>;
   wholeWord?: boolean;
   moves?: Array<{ blockId: string; beforeId?: string }>;
@@ -291,6 +291,10 @@ export interface NoteEdit {
   expectedDemo?: string;
   direction?: string;
   expectedDirection?: string;
+  pace?: number;
+  expectedPace?: number;
+  locked?: boolean;
+  expectedLocked?: boolean;
     heading?: string;
     find?: string;
     markdown?: string;

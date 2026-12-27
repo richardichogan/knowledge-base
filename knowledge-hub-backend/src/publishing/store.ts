@@ -8,6 +8,7 @@ import { getLinkedInMember } from '../integrations/social/linkedin.js';
 import { microsoftRelevanceSql } from '../utils/microsoftRelevance.js';
 import { MS_PER_HOUR } from '../config/constants.js';
 import { parsePolicy, PUBLISH_LIMITS, uuid, type PublishingFeed, type Topic, type Source, type Draft, type Delivery, type FeedId } from './contracts.js';
+import { enqueueEditorialTopic } from './editorialQueue.js';
 
 export const topicColumns = `id,title,fingerprint,event_key AS "eventKey",rationale,priority,state,error,created_at::text AS "createdAt",assessed_at::text AS "assessedAt"`;
 export const sourceColumns = `item_id AS "itemId",topic_id AS "topicId",title,url,body,read_at::text AS "readAt",discovered_at::text AS "discoveredAt"`;
@@ -256,6 +257,10 @@ export async function decideDraft(db: Pool, id: string, version: unknown, action
     await c.query(`UPDATE publishing_drafts SET approval=$2,held=$3,reason=$4,updated_at=NOW() WHERE id=$1`,
       [id, action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : d.approval, action === 'hold' || action === 'reject', reason]);
     if (action === 'approve') await c.query('UPDATE publishing_versions SET approved_by=$3,approved_at=NOW() WHERE draft_id=$1 AND version=$2', [id, version, actor]);
+    if (action === 'resume') {
+      await c.query("UPDATE publishing_topics SET state='ready',error=NULL WHERE id=$1 AND state='held'", [d.topicId]);
+      if (d.review === 'pending' && d.approval === 'pending') await enqueueEditorialTopic(c, d.topicId, actor);
+    }
     await event(c, d.topicId, actor, `draft-${action}`, { id, version, reason });
   });
 }
@@ -327,6 +332,7 @@ export async function requestRegeneration(db: Pool, id: string, actor: string): 
       reason=CASE WHEN review='pass' OR approval='approved' THEN reason ELSE $2 END,updated_at=NOW()
       WHERE topic_id=$1 AND approval<>'rejected' AND (held OR approval='pending' AND review<>'pass')`, [id, REGENERATION_REQUEST]);
     await event(c, id, actor, 'regeneration-requested', {});
+    if (actor !== 'publishing-auto-regenerate') await enqueueEditorialTopic(c, id, actor);
     return true;
   });
 }
@@ -360,8 +366,24 @@ export async function releaseTopic(db: Pool, id: string, actor: string): Promise
       reason=CASE WHEN review='pass' OR approval='approved' THEN reason ELSE 'Preparation retried.' END,updated_at=NOW()
       WHERE topic_id=$1 AND approval<>'rejected' AND (held OR approval='pending' AND review<>'pass')`, [id]);
     await event(c, id, actor, 'topic-retried', {});
+    if (actor !== 'publishing-auto-retry') await enqueueEditorialTopic(c, id, actor);
     return true;
   });
+}
+const AUTO_RETRY_LIMIT = 3;
+export async function retryStoppedPackages(db: Pool): Promise<void> {
+  const stopped = (await db.query<{ id: string }>(`SELECT t.id FROM publishing_topics t WHERE t.state='held' AND t.error IS NOT NULL
+    AND EXISTS(SELECT 1 FROM publishing_drafts WHERE topic_id=t.id)
+    AND NOT EXISTS(SELECT 1 FROM publishing_drafts WHERE topic_id=t.id AND approval='rejected')
+    AND NOT EXISTS(SELECT 1 FROM publishing_schedule s JOIN publishing_drafts d ON d.id=s.draft_id AND d.version=s.version
+      WHERE d.topic_id=t.id AND s.scheduled_at IS NOT NULL)
+    AND NOT EXISTS(SELECT 1 FROM publishing_deliveries WHERE topic_id=t.id)
+    AND (SELECT COUNT(*) FROM publishing_events e WHERE e.topic_id=t.id AND e.event='topic-retried' AND e.actor='publishing-auto-retry')<$1
+    AND EXISTS(SELECT 1 FROM (SELECT event,actor,created_at FROM publishing_events WHERE topic_id=t.id
+      AND event IN ('topic-held','topic-rejected','topic-retried','draft-hold','draft-reject','draft-resume','cold-drafts-held','draft-refresh-error','draft-recovery-error') ORDER BY id DESC LIMIT 1) last
+      WHERE (last.event IN ('draft-refresh-error','draft-recovery-error') OR (last.event='topic-held' AND last.actor IN ('review-worker','editorial-worker')))
+        AND last.created_at<NOW()-INTERVAL '30 minutes') ORDER BY t.created_at DESC LIMIT 20`, [AUTO_RETRY_LIMIT])).rows;
+  for (const topic of stopped) if (await releaseTopic(db, topic.id, 'publishing-auto-retry')) break;
 }
 // Packages that can never ship are closed so they leave Drafts instead of waiting on the user: a package with a rejected destination, and held leftovers of a topic already published.
 export async function closeDeadPackages(db: Pool): Promise<number> {
@@ -406,14 +428,14 @@ export async function holdTopic(db: Pool, id: string, rejected: boolean, actor: 
   });
 }
 export async function reassessTopic(db: Pool, id: string, actor: string): Promise<boolean> {
-  const changed = await db.query(`UPDATE publishing_topics SET state='pending',error=NULL
+  return transaction(db, async c => {
+    const changed = await c.query(`UPDATE publishing_topics SET state='pending',error=NULL
         WHERE id=$1 AND state IN ('held','rejected') AND NOT EXISTS(SELECT 1 FROM publishing_drafts WHERE topic_id=$1) RETURNING id`, [id]);
-  if (!changed.rowCount) return false;
-  await event(db, id, actor, 'reassessment-requested', {});
-  return true;
-}
-export async function resumeHeldTopic(db: Pool, draftId: string): Promise<void> {
-  await db.query("UPDATE publishing_topics SET state='ready',error=NULL WHERE id=(SELECT topic_id FROM publishing_drafts WHERE id=$1) AND state='held'", [draftId]);
+    if (!changed.rowCount) return false;
+    await event(c, id, actor, 'reassessment-requested', {});
+    await enqueueEditorialTopic(c, id, actor);
+    return true;
+  });
 }
 export async function requestDraftReview(db: Pool, rawId: unknown, version: unknown, actor: string): Promise<void> {
   await transaction(db, async c => {
@@ -425,6 +447,7 @@ export async function requestDraftReview(db: Pool, rawId: unknown, version: unkn
         reason='Review requested.',updated_at=NOW() WHERE id=$1`, [draft.id]);
     await c.query("UPDATE publishing_topics SET state='ready',error=NULL WHERE id=$1 AND state IN ('held','rejected')", [draft.topicId]);
     await event(c, draft.topicId, actor, 'review-requested', { id: draft.id, version });
+    await enqueueEditorialTopic(c, draft.topicId, actor);
   });
 }
 export async function listDeliveryHistory(db: Pool, offset: number): Promise<Delivery[]> {

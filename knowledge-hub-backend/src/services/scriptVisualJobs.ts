@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from 'pg';
 import { getAgentJob, handOff, type AgentJob, type HandOffResult } from '../agents/engine.js';
 import type { SpecialistContext, SpecialistResult } from '../agents/registry.js';
 import { NotFoundError, ValidationError } from '../types/errors.js';
+import { scriptSectionLocked } from '../utils/scriptSections.js';
 import { parseNoteContent } from '../utils/noteContent.js';
 import { scriptThemeOf, visualSourceBlocks, visualSpokenText, SCRIPT_VISUAL_INSTRUCTION_LIMIT, type ScriptVisualScene, type VisualScriptBlock } from '../utils/scriptVisuals.js';
 import { parseScriptVisualJobResult, SCRIPT_VISUAL_MAX_SECTIONS, SCRIPT_VISUAL_SPECIALIST, scriptVisualSnapshot, type ScriptVisualDraft, type ScriptVisualJobResult } from '../utils/scriptVisualJobs.js';
@@ -69,8 +70,11 @@ export function scriptVisualRequest(all: VisualScriptBlock[], sectionId?: string
   sections: VisualScriptBlock[]; skipped: string[]; openingSectionId: string; closingSectionId: string;
 } {
   const spoken = all.filter(section => visualSourceBlocks(section).length);
-  const sections = sectionId ? all.filter(section => section.id === sectionId) : spoken;
+  // Locked sections keep their approved slides; they still anchor the opening title and the end page.
+  const sections = sectionId ? all.filter(section => section.id === sectionId) : spoken.filter(section => !scriptSectionLocked(section));
   if (!sectionId && !spoken.length) throw new ValidationError('Add spoken text to the script before generating visuals.');
+  if (sectionId && scriptSectionLocked(sections[0])) throw new ValidationError('This section is locked. Unlock it in the Storyboard before redesigning its visuals.');
+  if (!sectionId && !sections.length) throw new ValidationError('Every spoken section is locked. Unlock a section in the Storyboard to redesign it.');
   return { sections, openingSectionId: spoken[0]?.id ?? '', closingSectionId: spoken.at(-1)?.id ?? '',
     skipped: sectionId ? [] : all.filter(section => !spoken.includes(section))
       .map(section => (visualSpokenText(section.content).trim() || 'Untitled section').slice(0, SKIPPED_NAME_LIMIT)) };

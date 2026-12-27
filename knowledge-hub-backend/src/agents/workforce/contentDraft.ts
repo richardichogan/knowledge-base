@@ -90,8 +90,27 @@ export async function writeEditorialDestinations(brief: EditorialDraftBrief, tra
     selected.has('bluesky') && copyAllowance && promptGuidance('content-draft-link-allowance', { copyAllowance }, db),
     brief.guidance,
   ]);
+  let schema = brief.schema;
+  if (brief.package) {
+    const properties = schema.schema.properties;
+    if (!properties || typeof properties !== 'object' || Array.isArray(properties)) {
+      throw new ValidationError('The editorial package schema does not define its destinations.');
+    }
+    const selectedProperties: Record<string, unknown> = { ...properties };
+    for (const destination of selected) {
+      const field = selectedProperties[destination];
+      if (!field || typeof field !== 'object' || !('anyOf' in field) || !Array.isArray(field.anyOf)) {
+        throw new ValidationError(`The editorial package schema does not define ${destination}.`);
+      }
+      const required = field.anyOf.filter((option: unknown) =>
+        option && typeof option === 'object' && 'type' in option && option.type !== 'null');
+      if (required.length !== 1) throw new ValidationError(`The editorial package schema for ${destination} is invalid.`);
+      selectedProperties[destination] = required[0];
+    }
+    schema = { ...schema, schema: { ...schema.schema, properties: selectedProperties } };
+  }
   const generated = await createStructuredDraft({ db, formats: destinations.map(value => value === 'blog' ? 'quick-blog' : value),
-    evidence: { ...brief.context, sources }, tokens: brief.tokens, schema: brief.schema, requirements: requirements.filter(Boolean).join('\n') }, transport);
+    evidence: { ...brief.context, sources }, tokens: brief.tokens, schema, requirements: requirements.filter(Boolean).join('\n') }, transport);
   const blog = brief.package ? generated.blog : generated;
   if (selected.has('blog') && blog && typeof blog === 'object' && 'title' in blog && typeof blog.title === 'string'
     && 'content' in blog && typeof blog.content === 'string') {

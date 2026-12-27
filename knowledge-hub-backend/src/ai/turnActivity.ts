@@ -49,6 +49,8 @@ const LABELS: Record<string, string> = {
   set_script_demo: 'Adjusting demo walkthrough cues',
   read_script_directions: 'Reading presenter directions',
   set_script_directions: 'Updating presenter directions',
+  read_script_storyboard: 'Reading the script storyboard',
+  set_script_storyboard: 'Updating the script storyboard',
   design_script_visuals: 'Queuing Ariadne’s background visual design',
   apply_script_visuals: 'Applying reviewed script visuals',
   read_freeform_look: 'Reading the shared Freeform look',

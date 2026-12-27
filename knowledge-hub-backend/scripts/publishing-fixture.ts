@@ -21,11 +21,17 @@ export async function addPublishingSchema(pg: PGlite): Promise<void> {
 export async function publishingFixture(): Promise<{ pg: PGlite; db: Pool; close: () => Promise<void> }> {
   const pg = new PGlite();
   await pg.exec(readFileSync(new URL('../src/db/migrations/099_managed_jobs.sql', import.meta.url), 'utf8'));
+  await pg.exec(readFileSync(new URL('../src/db/migrations/110_agent_jobs.sql', import.meta.url), 'utf8'));
+  await pg.exec(`ALTER TABLE agent_jobs ADD COLUMN protocol_version INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE agent_jobs ADD COLUMN assignment_id UUID;
+    CREATE TABLE scheduled_job_claims(job TEXT NOT NULL,period TEXT NOT NULL,status TEXT NOT NULL,
+      environment TEXT,started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),finished_at TIMESTAMPTZ,PRIMARY KEY(job,period));`);
   await addPublishingSchema(pg);
   // Publishing prompt wording is seeded guidance; load it so model calls see the shipped prompts.
   await pg.exec('ALTER TABLE athena_memories ADD COLUMN IF NOT EXISTS origin TEXT');
   await pg.exec(readFileSync(new URL('../src/db/migrations/220_publishing_creative_prompt_guidance.sql', import.meta.url), 'utf8'));
   await pg.exec(readFileSync(new URL('../src/db/migrations/223_editorial_rewrites_and_headlines.sql', import.meta.url), 'utf8'));
+  await pg.exec(readFileSync(new URL('../src/db/migrations/279_publishing_editorial_tasks.sql', import.meta.url), 'utf8'));
   let queue = Promise.resolve();
   async function acquire(): Promise<() => void> {
     const previous = queue;
@@ -35,7 +41,7 @@ export async function publishingFixture(): Promise<{ pg: PGlite; db: Pool; close
     return release;
   }
   const raw = async (sql: string, values?: unknown[]) => {
-    if (/pg_advisory_(?:xact_)?lock|pg_advisory_unlock|pg_try_advisory_lock/.test(sql)) return { rows: [{ locked: true }], rowCount: 1 };
+    if (/pg_advisory_(?:xact_)?lock|pg_advisory_unlock|pg_try_advisory_(?:xact_)?lock/.test(sql)) return { rows: [{ locked: true }], rowCount: 1 };
     const result = await pg.query(sql, values);
     return { ...result, rowCount: result.rows.length || result.affectedRows || 0 };
   };

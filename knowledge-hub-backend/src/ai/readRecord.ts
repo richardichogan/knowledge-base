@@ -260,7 +260,7 @@ const DESIGN_KINDS: Readonly<Record<string, string>> = {
   read_design_workflow: 'design-workflow', read_design_package: 'design-package', read_imagine_harness: 'imagine-harness',
 };
 const NOTE_PART_KINDS: Readonly<Record<string, string>> = {
-  read_script_demo: 'script-demo', read_script_directions: 'script-directions', read_script_visuals: 'script-visuals', read_freeform_look: 'freeform-look',
+  read_script_demo: 'script-demo', read_script_directions: 'script-directions', read_script_storyboard: 'script-storyboard', read_script_visuals: 'script-visuals', read_freeform_look: 'freeform-look',
 };
 
 /** Reader results that recorded nothing: failures, missing items, and pages withheld for lack of context. */
@@ -445,6 +445,7 @@ function observe(tool: string, args: Record<string, unknown>, result: Record<str
       return read(tool, { kind: 'image', id: result['imageId'] ?? args['imageId'], title: result['title'], completeness: 'full' });
     case 'read_script_demo':
     case 'read_script_directions':
+    case 'read_script_storyboard':
     case 'read_script_visuals':
     case 'read_freeform_look':
       return read(tool, { kind: NOTE_PART_KINDS[tool] ?? tool, id: context.noteId, completeness: 'full' });

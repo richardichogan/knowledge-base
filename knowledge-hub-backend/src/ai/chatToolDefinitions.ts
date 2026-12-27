@@ -969,6 +969,27 @@ export async function getToolDefinitions({ script, guidance, external = true }: 
     {
       type: 'function',
       function: {
+        name: 'read_script_storyboard',
+        description: 'Read the open Script\'s Storyboard: the saved speaking pace (words per minute), total running time, and for each section its id, title, spoken word count, estimated duration, scene count and whether its slides are locked. Locked sections keep their approved slides: whole-deck regeneration and theme changes skip them, and a locked section cannot be redesigned until unlocked.',
+        parameters: { type: 'object', properties: {}, additionalProperties: false },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'set_script_storyboard',
+        description: 'On explicit request, change the open Script\'s speaking pace and/or lock or unlock sections\' slides. Read the storyboard first. Never changes narration, visuals, demo cues or directions. Changes use protected editor delivery; accepted is not a save receipt.',
+        parameters: { type: 'object', properties: {
+          pace: { type: 'integer', minimum: 80, maximum: 260, description: 'Speaking pace in words per minute used for duration estimates.' },
+          locks: { type: 'array', minItems: 1, maxItems: 40, items: { type: 'object', properties: {
+            sectionId: { type: 'string' }, locked: { type: 'boolean' },
+          }, required: ['sectionId', 'locked'], additionalProperties: false } },
+        }, additionalProperties: false },
+      },
+    },
+    {
+      type: 'function',
+      function: {
         name: 'read_script_visuals',
         description: 'Read actual saved Script visuals, cue state and background visual jobs. Omit sectionId to list sections and recent jobs. Supply jobId to read a pending result (sectionId retrieves its full scenes, source and cues). A template "close" scene is the end page: subtitle is the setup line, title the closing statement, items are emphasised phrases from them, and the renderer adds the "Thank you" sign-off. Scene compositions are complete: node kind "asset" draws a named vector graphic, nodes may carry a hero/secondary role and timed build states, and composition.frame keeps a scene around the presenter video; the result includes a grammar guide for these fields. An Imagine or Freeform scene with "html" is the actual animated slide page: slideText gives its visible words, items are its build steps in spoken order, visualSummary describes its content shape, and it is changed only by asking Ariadne (design_script_visuals) for a named change to that scene. Never infer content from titles; a job result is in the script only when its application is matches-current.',
         parameters: { type: 'object', properties: { sectionId: { type: 'string' }, jobId: { type: 'string' } } },

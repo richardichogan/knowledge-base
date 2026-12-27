@@ -9,7 +9,7 @@ import { nextMatch, tableRowSpan, tableRowSpanOffset } from './textMatches.js';
 import { passageTagKeys } from './passageTagModel.js';
 import { scriptInlineContent } from '../podcasts/scriptAnnotations.js';
 import { scriptNoteBlocks, scriptSectionMarkdown } from './scriptNoteContent.js';
-import { groupScriptSections, mergeEmptyScriptSections, ungroupScriptSections, SCRIPT_KINDS, SCRIPT_THEMES, splitScriptSectionTail, splitScriptTitle, type ScriptSectionBlock as Block } from './scriptSections.js';
+import { DEFAULT_SCRIPT_PACE, groupScriptSections, scriptPace, scriptSectionLocked, validScriptPace, mergeEmptyScriptSections, ungroupScriptSections, SCRIPT_KINDS, SCRIPT_THEMES, splitScriptSectionTail, splitScriptTitle, type ScriptSectionBlock as Block } from './scriptSections.js';
 import { parseScriptVisuals, scriptThemeOf, visualSourceCurrent, type ScriptVisuals } from './scriptVisuals.js';
 import { parseScriptDemo, type ScriptDemo } from './scriptDemo.js';
 import { parseScriptDirection } from './scriptDirections.js';
@@ -68,6 +68,10 @@ export interface ApplicableNoteEdit {
   expectedDemo?: string | undefined;
   direction?: string | undefined;
   expectedDirection?: string | undefined;
+  pace?: number | undefined;
+  expectedPace?: number | undefined;
+  locked?: boolean | undefined;
+  expectedLocked?: boolean | undefined;
   formats?: Array<{ blockId: string; style: 'paragraph' | 'h1' | 'h2' | 'h3' | 'bullet' | 'numbered' | 'checklist' | 'quote'; stripMarker?: boolean | undefined }> | undefined;
   moves?: Array<{ blockId: string; beforeId?: string | undefined }> | undefined;
   wholeWord?: boolean | undefined;
@@ -336,6 +340,21 @@ function validatedScriptDirectionEdit(blocks: EditorBlock[], edit: NoteEdit, scr
   return { section, direction: parseScriptDirection(edit.direction) };
 }
 
+/** Storyboard settings: the script's speaking pace and whether one section's slides are locked. */
+function validatedStoryboardEdit(blocks: EditorBlock[], edit: NoteEdit, script: boolean): { section?: EditorBlock; pace?: number } {
+  if (!script || (edit.pace === undefined && edit.locked === undefined)) throw new Error('Choose a speaking pace or a section to lock or unlock.');
+  const pace = edit.pace === undefined ? undefined : validScriptPace(edit.pace);
+  if (pace !== undefined && scriptPace(blocks) !== edit.expectedPace) {
+    throw new Error('The speaking pace changed since this request. Nothing was overwritten; read the storyboard again.');
+  }
+  if (edit.locked === undefined) return pace === undefined ? {} : { pace };
+  const section = blocks.find(block => block.id === edit.sectionId && block.props?.scriptSection);
+  if (!section || typeof edit.locked !== 'boolean' || scriptSectionLocked(section) !== edit.expectedLocked) {
+    throw new Error('The script section was removed or its lock changed. Nothing was overwritten; read the storyboard again.');
+  }
+  return pace === undefined ? { section } : { section, pace };
+}
+
 const FORMAT_TARGETS: Record<NonNullable<NoteEdit['formats']>[number]['style'], { type: string; props: Record<string, unknown> }> = {
   paragraph: { type: 'paragraph', props: {} },
   h1: { type: 'heading', props: { level: 1 } },
@@ -374,6 +393,19 @@ function applyOne(editor: Editor, edit: NoteEdit, titleBlock: Block | undefined,
     case 'set_script_direction': {
       const { section, direction } = validatedScriptDirectionEdit(blocks, edit, script);
       editor.updateBlock(section, { props: { ...section.props, scriptDirection: direction } });
+      return;
+    }
+    case 'set_script_storyboard': {
+      const { section, pace } = validatedStoryboardEdit(blocks, edit, script);
+      if (pace !== undefined) {
+        for (const block of editor.document) {
+          if (block.type === 'heading' && block.props?.scriptSection) editor.updateBlock(block, { props: { ...block.props, scriptPace: pace } });
+        }
+      }
+      if (section) {
+        const current = editor.document.find(block => block.id === section.id) ?? section;
+        editor.updateBlock(current, { props: { ...current.props, scriptLocked: edit.locked === true } });
+      }
       return;
     }
     case 'append': {
@@ -595,6 +627,9 @@ function applyOne(editor: Editor, edit: NoteEdit, titleBlock: Block | undefined,
   }
 }
 
+/** Edits that change a section's settings, never its wording or the card structure. */
+const SCRIPT_SETTING_ACTIONS: ReadonlySet<string> = new Set(['set_script_visuals', 'set_script_demo', 'set_script_direction', 'set_script_storyboard']);
+
 /** The kind chosen in Script tools, which is stored on the script's section headings. */
 function chosenScriptKind(blocks: Block[]): string | undefined {
   for (const block of blocks) {
@@ -616,11 +651,11 @@ export function applyNoteEdits(
   const failed: string[] = [];
   const outcomes: NoteEditOutcome[] = [];
   let applied = 0;
-  if (edits.length && edits.every(edit => edit.action === 'set_script_visuals'
-    || edit.action === 'set_script_demo' || edit.action === 'set_script_direction')) {
+  if (edits.length && edits.every(edit => SCRIPT_SETTING_ACTIONS.has(edit.action))) {
     try { edits.forEach(edit => {
       if (edit.action === 'set_script_visuals') validatedVisualEdit(editor.document, edit, options.script === true);
       else if (edit.action === 'set_script_demo') validatedDemoEdit(editor.document, edit, options.script === true);
+      else if (edit.action === 'set_script_storyboard') validatedStoryboardEdit(editor.document, edit, options.script === true);
       else validatedScriptDirectionEdit(editor.document, edit, options.script === true);
     }); }
     catch (error) {
@@ -631,9 +666,9 @@ export function applyNoteEdits(
   const run = (): void => {
     const sectionCards = options.script === true && editor.document.some(block => block.props?.scriptSection);
     const cards = sectionCards
-      && edits.some(edit => edit.action !== 'replace_text' && edit.action !== 'replace_every'
-        && edit.action !== 'set_script_visuals' && edit.action !== 'set_script_demo' && edit.action !== 'set_script_direction');
+      && edits.some(edit => edit.action !== 'replace_text' && edit.action !== 'replace_every' && !SCRIPT_SETTING_ACTIONS.has(edit.action));
     const kind = cards ? chosenScriptKind(editor.document) : undefined;
+    const pace = cards ? scriptPace(editor.document) : DEFAULT_SCRIPT_PACE;
     // The theme is kept the same way. A script whose slides predate the stored choice is in their theme, so that is
     // what its new sections keep: a rewrite that removes the slides no longer loses the theme with them.
     const theme = cards ? scriptThemeOf(editor.document) : 'carbon';
@@ -666,8 +701,9 @@ export function applyNoteEdits(
         if (block.type !== 'heading' || !block.props?.scriptSection) return block;
         const keepKind = kind !== undefined && !SCRIPT_KINDS.some(item => item === block.props?.scriptKind);
         const keepTheme = theme !== 'carbon' && !SCRIPT_THEMES.some(item => item === block.props?.scriptTheme);
-        return keepKind || keepTheme ? { ...block, props: { ...block.props,
-          ...(keepKind && { scriptKind: kind }), ...(keepTheme && { scriptTheme: theme }) } } : block;
+        const keepPace = pace !== DEFAULT_SCRIPT_PACE && block.props?.scriptPace !== pace;
+        return keepKind || keepTheme || keepPace ? { ...block, props: { ...block.props,
+          ...(keepKind && { scriptKind: kind }), ...(keepTheme && { scriptTheme: theme }), ...(keepPace && { scriptPace: pace }) } } : block;
       });
       editor.replaceBlocks(current, [...sections, ...tail]);
     }

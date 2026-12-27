@@ -1,7 +1,7 @@
 export interface NoteContentBlock {
   id?: string;
   type?: string;
-  props?: { [key: string]: unknown; level?: number; scriptSection?: boolean; scriptDirection?: string; scriptVisuals?: string; scriptDemo?: string };
+  props?: { [key: string]: unknown; level?: number; scriptSection?: boolean; scriptDirection?: string; scriptVisuals?: string; scriptDemo?: string; scriptLocked?: boolean; scriptPace?: number };
   content?: unknown;
   children?: NoteContentBlock[];
 }

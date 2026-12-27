@@ -1,30 +1,36 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { assessTopic, editorialServices, readSources, reviewDraft, type EditorialServices } from './editorial.js';
-import { draftColumns, event, intake, listTopics, regenerateStoppedPackages, topicColumns, writtenPublishingSourcesSql } from './store.js';
+import { draftColumns, event, intake, listTopics, regenerateStoppedPackages, retryStoppedPackages, topicColumns, writtenPublishingSourcesSql } from './store.js';
 import { PUBLISH_LIMITS, type Draft, type Topic } from './contracts.js';
 import { microsoftRelevanceSql } from '../utils/microsoftRelevance.js';
-import { ConflictError } from '../types/errors.js';
 import { withAiWorkflow } from '../ai/aiWorkflow.js';
+import { enqueueManualEditorialRefresh, EDITORIAL_SPECIALIST, recoverInterruptedAssessments } from './editorialQueue.js';
+import { workerPool } from '../agents/workerPool.js';
+import { ConflictError } from '../types/errors.js';
+import { rethrowAssignmentControl } from '../agents/workforce/modelBudget.js';
 
 const key = 'athena-discover-publishing';
-export async function refreshPublishingDrafts(db: Pool, services: EditorialServices = editorialServices, actor = 'content-sync', heldLock?: PoolClient): Promise<void> {
+interface RefreshResult { failedTopics: number; reviewedDrafts: number; assessedTopics: number }
+export async function refreshPublishingDrafts(db: Pool, services: EditorialServices = editorialServices, actor = 'content-sync', heldLock?: PoolClient): Promise<RefreshResult> {
   return withAiWorkflow(db, { feature: 'discovery-draft-refresh', purpose: actor === 'content-sync' ? 'scheduled' : 'user', independent: true },
     () => refreshDrafts(db, services, actor, heldLock));
 }
 
-async function refreshDrafts(db: Pool, services: EditorialServices, actor: string, heldLock?: PoolClient): Promise<void> {
+async function refreshDrafts(db: Pool, services: EditorialServices, actor: string, heldLock?: PoolClient): Promise<RefreshResult> {
   const lock = heldLock ?? await db.connect();
   let acquired = heldLock !== undefined;
   try {
     if (!acquired) await lock.query('SELECT pg_advisory_lock(hashtext($1))', [key]);
     acquired = true;
+    await recoverInterruptedAssessments(db);
     await event(db, null, actor, 'draft-refresh-started', { limit: PUBLISH_LIMITS.draftShortlist });
     const auditStart = (await db.query<{ id: string }>('SELECT MAX(id)::text AS id FROM publishing_events')).rows[0]!.id;
     const assessed = new Set<string>();
     let assessmentAttempts = 0;
     let savedReviewAttempts = 0;
     const processed: Topic[] = [];
+    await retryStoppedPackages(db);
     await regenerateStoppedPackages(db);
     await intake(db);
     const initialShortlist = await listTopics(db, 0, true);
@@ -48,6 +54,7 @@ async function refreshDrafts(db: Pool, services: EditorialServices, actor: strin
         AND NOT EXISTS(SELECT 1 FROM publishing_schedule s JOIN publishing_drafts d ON d.id=s.draft_id AND d.version=s.version
           WHERE d.topic_id=t.id AND s.scheduled_at IS NOT NULL)
         AND NOT EXISTS(SELECT 1 FROM publishing_deliveries p WHERE p.topic_id=t.id)
+        AND NOT EXISTS(SELECT 1 FROM publishing_editor_presence editor WHERE editor.topic_id=t.id)
       ) SELECT ${topicColumns} FROM candidates t
       WHERE position<=CASE WHEN saved THEN $3::int ELSE $1::int END
       ORDER BY saved DESC,
@@ -80,7 +87,11 @@ async function refreshDrafts(db: Pool, services: EditorialServices, actor: strin
           assessmentAttempts++;
           await event(db, topic.id, actor, 'preparation-started', {});
           try { await assessTopic(db, claimed.rows[0]!, services); assessed.add(topic.id); }
-          finally { await db.query('UPDATE publishing_topics SET lease=NULL,lease_until=NULL WHERE id=$1 AND lease=$2', [topic.id, lease]); }
+          finally {
+            await db.query(`UPDATE publishing_topics SET lease=NULL,lease_until=NULL,
+              state=CASE WHEN state='assessing' THEN CASE WHEN EXISTS(SELECT 1 FROM publishing_drafts WHERE topic_id=$1)
+                THEN 'ready' ELSE 'pending' END ELSE state END WHERE id=$1 AND lease=$2`, [topic.id, lease]);
+          }
         } else {
           savedReviewAttempts++;
           const sources = await readSources(db, topic.id, services, true);
@@ -99,6 +110,11 @@ async function refreshDrafts(db: Pool, services: EditorialServices, actor: strin
           }
         }
       } catch (error) {
+        rethrowAssignmentControl(error);
+        if (error instanceof ConflictError && error.code === 'PUBLISHING_EDITOR') {
+          await event(db, topic.id, actor, 'draft-refresh-skipped', { reason: error.message });
+          continue;
+        }
         const reason = error instanceof Error ? error.message : 'Draft refresh failed.';
         console.error('[Publishing] Content-sync draft refresh failed:', reason);
         await db.query(`UPDATE publishing_topics SET state='held',error=$2 WHERE id=$1
@@ -117,13 +133,15 @@ async function refreshDrafts(db: Pool, services: EditorialServices, actor: strin
     const reviews = outcomes.filter(outcome => ['review-pass', 'review-revise', 'review-hold'].includes(outcome.event));
     const reviewed = new Set(reviews.map(outcome => outcome.topicId));
     const failed = new Set(outcomes.filter(outcome => outcome.event.endsWith('-error')).map(outcome => outcome.topicId));
+    const reviewedDrafts = new Set(reviews.flatMap(outcome => outcome.draftId ? [outcome.draftId] : [])).size;
     await event(db, null, actor, 'draft-refresh-completed', {
       limit: PUBLISH_LIMITS.draftShortlist, selectedTopics: processed.length, assessmentAttempts, assessedTopics: assessed.size,
-      reviewedTopics: reviewed.size, reviewedDrafts: new Set(reviews.flatMap(outcome => outcome.draftId ? [outcome.draftId] : [])).size,
+      reviewedTopics: reviewed.size, reviewedDrafts,
       failedTopics: failed.size,
       skippedTopics: processed.filter(topic => !assessed.has(topic.id) && !reviewed.has(topic.id) && !failed.has(topic.id)).length,
       drafts: shortlist.map(t => t.id),
     });
+    return { failedTopics: failed.size, reviewedDrafts, assessedTopics: assessed.size };
   } catch (error) {
     await event(db, null, actor, 'draft-refresh-error', { reason: error instanceof Error ? error.message : 'Draft refresh failed.' });
     throw error;
@@ -135,19 +153,7 @@ async function refreshDrafts(db: Pool, services: EditorialServices, actor: strin
 }
 
 export async function startPublishingDraftRefresh(db: Pool, actor: string): Promise<void> {
-  const lock = await db.connect();
-  let acquired = false;
-  try {
-    acquired = (await lock.query<{ locked: boolean }>('SELECT pg_try_advisory_lock(hashtext($1)) AS locked', [key])).rows[0]?.locked === true;
-    if (!acquired) throw new ConflictError('Publishing is already working. Wait for it to finish before refreshing drafts.', 'PUBLISHING_BUSY');
-  } catch (error) {
-    lock.release();
-    throw error;
-  }
-  // The refresh owns and releases this connection; it never runs the delivery worker.
-  void refreshPublishingDrafts(db, editorialServices, actor, lock).catch(error => {
-    console.error('[Publishing] Manual draft refresh failed:', error);
-  });
+  await enqueueManualEditorialRefresh(db, actor);
 }
 
 export async function publishingRefreshStatus(db: Pool): Promise<{ running: boolean; message: string; updatedAt: string | null }> {
@@ -155,13 +161,15 @@ export async function publishingRefreshStatus(db: Pool): Promise<{ running: bool
   let available = false;
   try {
     available = (await lock.query<{ locked: boolean }>('SELECT pg_try_advisory_lock(hashtext($1)) AS locked', [key])).rows[0]?.locked === true;
+    const queued = await lock.query(`SELECT id FROM agent_jobs WHERE specialist=$1 AND worker_pool=$2
+      AND subject_type='publishing-refresh' AND status IN ('queued','running') LIMIT 1`, [EDITORIAL_SPECIALIST, workerPool()]);
     const last = (await lock.query<{ event: string; detail: { assessedTopics?: number; reviewedDrafts?: number; failedTopics?: number; drafts?: string[]; reason?: string }; at: string }>(
       `SELECT event,detail,created_at::text AS at FROM publishing_events WHERE topic_id IS NULL
         AND event IN ('draft-refresh-started','draft-refresh-completed','draft-refresh-error') ORDER BY id DESC LIMIT 1`,
     )).rows[0];
     return {
-      running: !available, updatedAt: last?.at ?? null,
-      message: !available ? 'Publishing is working. New reviewed drafts will appear here; approved and scheduled posts are unchanged.'
+      running: !available || Boolean(queued.rowCount), updatedAt: last?.at ?? null,
+      message: !available || queued.rowCount ? 'Publishing is working. New reviewed drafts will appear here; approved and scheduled posts are unchanged.'
         : !last ? 'Refresh prepares new candidates from the latest discovered articles. It does not publish anything.'
           : last.event === 'draft-refresh-error' ? `Refresh failed: ${last.detail.reason ?? 'See Publishing Audit for details.'}`
             : last.event === 'draft-refresh-started' ? 'The last refresh was interrupted. Refresh again to continue; saved posts are unchanged.'

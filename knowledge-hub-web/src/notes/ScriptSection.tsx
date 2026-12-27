@@ -19,7 +19,7 @@ type HeadingProps = Omit<typeof defaultBlockSpecs.heading.config.propSchema, 'is
 const nativeHeading = defaultBlockSpecs.heading as BlockSpec<'heading', HeadingProps, 'inline'>;
 const config = { ...nativeHeading.config, propSchema: { ...nativeHeading.config.propSchema,
   scriptSection: { default: false }, scriptDirection: { default: '' }, scriptVisuals: { default: '' }, scriptDemo: { default: '' }, scriptKind: { default: '' },
-  scriptTheme: { default: '' } } } as const;
+  scriptTheme: { default: '' }, scriptLocked: { default: false }, scriptPace: { default: 0 } } } as const;
 
 const DEMO_LABELS = ['Open Scope list', 'Select Jobs', 'Open first job'];
 const PILOT_PHRASES = ['Scope list', 'Jobs tab', 'Open one job'];

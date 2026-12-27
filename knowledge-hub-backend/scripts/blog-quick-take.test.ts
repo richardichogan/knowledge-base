@@ -74,18 +74,50 @@ test('manual and package headline repairs preserve the article, source, slug and
   assert.deepEqual(await candidate(raw), { ...unchanged, title });
   for (const mode of ['initial', 'missing', 'regenerate'] as const) {
     const blog = { ...JSON.parse(raw), sourceUrl: source.url, slug: 'plugin-registry', postType: 'quick' };
-    const generated = mode === 'initial' ? { blog, linkedin: 'An independent companion.', bluesky: null } : blog;
+    const generated = mode === 'initial' ? { blog, linkedin: { copy: 'An independent companion.' }, bluesky: null } : blog;
+    const nullable = { anyOf: [{ type: 'object', properties: {} }, { type: 'null' }] };
     const result = await writeEditorialDestinations({ destinations: mode === 'initial' ? ['blog', 'linkedin'] : ['blog'],
-      package: mode === 'initial', mode, sources: [source], context: {}, guidance: '', tokens: 4000, schema: { name: 'fixture', schema: {} } },
+      package: mode === 'initial', mode, sources: [source], context: {}, guidance: '', tokens: 4000,
+      schema: { name: 'fixture', schema: { properties: { blog: nullable, linkedin: nullable, bluesky: nullable } } } },
     { model: 'structured', complete: async (_system, _evidence, _tokens, schema) =>
       schema.name === 'blog_headline' ? { title } : structuredClone(generated) });
     assert.deepEqual(result, mode === 'initial' ? { ...generated, blog: { ...blog, title } } : { ...blog, title });
   }
 });
 
+test('editorial packages require every selected destination without requiring unselected destinations', async t => {
+  useBlogGuidance(t, new Map([['bluesky-source-comment', 'Fixture source guidance']]));
+  const blog = { title: 'A practical update', content: '<p>Source facts.</p>' };
+  const nullable = { anyOf: [{ type: 'object', properties: {} }, { type: 'null' }] };
+  const originalSchema = { name: 'package', schema: { properties: { blog: nullable, linkedin: nullable, bluesky: nullable } } };
+  let calls = 0;
+  for (const allDestinations of [true, false]) {
+    const result = await writeEditorialDestinations({
+      destinations: allDestinations ? ['blog', 'linkedin', 'bluesky'] : ['blog', 'linkedin'],
+      package: true, mode: 'initial', sources: [source], copyAllowance: 200,
+      context: {}, guidance: '', tokens: 500, schema: originalSchema,
+    }, { model: 'structured', complete: async (_system, _evidence, _tokens, schema) => {
+      calls++;
+      assert.deepEqual(schema.schema.properties, {
+        blog: nullable.anyOf[0], linkedin: nullable.anyOf[0], bluesky: allDestinations ? nullable.anyOf[0] : nullable,
+      });
+      return { blog, linkedin: { copy: 'A companion.' }, bluesky: allDestinations ? { copy: 'A post.' } : null };
+    } });
+    assert.deepEqual(result, { blog, linkedin: { copy: 'A companion.' }, bluesky: allDestinations ? { copy: 'A post.' } : null });
+  }
+  assert.equal(calls, 2);
+  assert.deepEqual(originalSchema.schema.properties, { blog: nullable, linkedin: nullable, bluesky: nullable });
+});
+
 test('related links are not treated as source evidence', () => {
   const source = { title: 'Source', body: 'Source facts.', earlierPosts: [{ title: 'Related', url: 'https://example.test/related' }] };
   assert.deepEqual(JSON.parse(blogEvidence(JSON.stringify(source))), { title: source.title, body: source.body });
+});
+
+test('style checks ignore source URLs but still flag surrounding prose', () => {
+  const url = 'https://example.test/news/quietly-announced';
+  assert.deepEqual(findTropes(url), []);
+  assert.deepEqual(findTropes(`The service quietly changed. ${url}`), ['stock AI phrasing: "quietly"']);
 });
 
 test('direct generation sends only the flagged sentence to the editor', async () => {

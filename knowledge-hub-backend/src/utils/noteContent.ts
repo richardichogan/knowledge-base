@@ -12,7 +12,7 @@ import { annotateScriptText, scriptHeadingPrefix } from '../podcasts/scriptAnnot
 import { parseScriptDirection } from './scriptDirections.js';
 
 interface BlockContent { text?: string }
-interface BlockProps { url?: string; level?: number; scriptSection?: boolean; scriptDirection?: string; scriptVisuals?: string; scriptDemo?: string }
+interface BlockProps { url?: string; level?: number; scriptSection?: boolean; scriptDirection?: string; scriptVisuals?: string; scriptDemo?: string; scriptLocked?: boolean; scriptPace?: number }
 export interface Block { id?: string; type?: string; content?: unknown; children?: Block[]; props?: BlockProps }
 interface NoteContentWrapper { title?: string; contentType?: string; contentJson?: string }
 

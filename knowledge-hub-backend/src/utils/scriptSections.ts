@@ -49,6 +49,60 @@ export function chosenScriptTheme(blocks: ReadonlyArray<{ type?: string | undefi
   return undefined;
 }
 
+export const DEFAULT_SCRIPT_PACE = 150;
+export const MIN_SCRIPT_PACE = 80;
+export const MAX_SCRIPT_PACE = 260;
+
+/** Speaking pace in words per minute, set in the Storyboard header and stored on every section heading like the kind. */
+export function scriptPace(blocks: ReadonlyArray<{ type?: string | undefined; props?: Record<string, unknown> | undefined }>): number {
+  for (const block of blocks) {
+    if (block.type !== 'heading' || !block.props?.['scriptSection']) continue;
+    const pace = block.props['scriptPace'];
+    if (typeof pace === 'number' && Number.isFinite(pace) && pace > 0) return pace;
+  }
+  return DEFAULT_SCRIPT_PACE;
+}
+
+export function validScriptPace(pace: unknown): number {
+  if (typeof pace !== 'number' || !Number.isInteger(pace) || pace < MIN_SCRIPT_PACE || pace > MAX_SCRIPT_PACE) {
+    throw new Error(`Choose a speaking pace between ${MIN_SCRIPT_PACE} and ${MAX_SCRIPT_PACE} words per minute.`);
+  }
+  return pace;
+}
+
+/** A locked section keeps its approved slides: whole-deck regeneration and theme changes leave it alone. */
+export function scriptSectionLocked(section: { props?: Record<string, unknown> | undefined } | undefined): boolean {
+  return section?.props?.['scriptLocked'] === true;
+}
+
+function inlineWords(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.map(item => {
+    if (typeof item !== 'object' || item === null) return '';
+    const { type, text, content: nested } = item as { type?: unknown; text?: unknown; content?: unknown };
+    if (type === 'scriptCue') return ' ';
+    return typeof text === 'string' ? text : inlineWords(nested);
+  }).join('');
+}
+
+/** Words spoken in a section: its non-heading body text, without pause and beat cues. */
+interface WordBlock { type?: string | undefined; content?: unknown; children?: readonly WordBlock[] | undefined }
+export function scriptSectionWordCount(section: WordBlock): number {
+  const walk = (blocks: readonly WordBlock[]): number => blocks.reduce((total, block) => total
+    + (block.type === 'heading' ? 0 : (inlineWords(block.content).match(/\S+/g) ?? []).length) + walk(block.children ?? []), 0);
+  return walk(section.children ?? []);
+}
+
+export function scriptSecondsFor(words: number, pace: number): number {
+  return Math.round(words / Math.max(pace, 1) * 60);
+}
+
+export function formatScriptDuration(seconds: number): string {
+  const whole = Math.max(0, Math.round(seconds));
+  return `${Math.floor(whole / 60).toString()}:${(whole % 60).toString().padStart(2, '0')}`;
+}
+
 /** BlockNote requires an empty root paragraph after a nonempty final card. */
 export function splitScriptSectionTail<T extends ScriptSectionBlock>(blocks: T[]): { body: T[]; tail: T[] } {
   const last = blocks.at(-1);
@@ -97,14 +151,14 @@ export function mergeEmptyScriptSections<T extends ScriptSectionBlock>(blocks: T
   if (!blocks.some(block => isSection(block) && !hasSpokenText(block.children ?? []))) return blocks;
   const inner = (section: T): T[] => {
     const heading = inlineHasText(section.content)
-      ? [{ ...section, props: { ...section.props, level: 3, scriptSection: false, scriptDirection: '', scriptVisuals: '', scriptDemo: '', scriptKind: '', scriptTheme: '' }, children: [] } as T]
+      ? [{ ...section, props: { ...section.props, level: 3, scriptSection: false, scriptDirection: '', scriptVisuals: '', scriptDemo: '', scriptKind: '', scriptTheme: '', scriptLocked: false, scriptPace: 0 }, children: [] } as T]
       : [];
     return [...heading, ...((section.children ?? []) as T[])];
   };
   const absorb = (target: T, empties: T[]): T => {
     const props = { ...target.props };
     for (const empty of empties) {
-      for (const key of ['scriptKind', 'scriptTheme'] as const) if (!props[key] && empty.props?.[key]) props[key] = empty.props[key];
+      for (const key of ['scriptKind', 'scriptTheme', 'scriptPace'] as const) if (!props[key] && empty.props?.[key]) props[key] = empty.props[key];
     }
     const directions = [...empties.map(empty => empty.props?.scriptDirection), props.scriptDirection]
       .filter((text): text is string => typeof text === 'string' && text.trim() !== '').map(text => text.trim());

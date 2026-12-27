@@ -88,7 +88,7 @@ export async function startTier1Sync(db: Pool, claimKey?: string): Promise<{ run
   try {
     const run = await createSyncRun(db, claimKey);
     if (run === null) throw new ConflictError('Sync is running or this scheduled occurrence has already been claimed.', 'SYNC_CLAIMED');
-    const completion = runTier1SyncInner(db, run.id).catch(async (error: unknown) => {
+    const completion = runTier1SyncInner(db, run.id, claimKey).catch(async (error: unknown) => {
       await db.query("UPDATE sync_runs SET status='failed', finished_at=NOW() WHERE id=$1 AND status='running'", [run.id]);
       throw error;
     }).finally(() => {
@@ -108,12 +108,13 @@ export async function runTier1Sync(db: Pool, claimKey?: string): Promise<Orchest
   return completion;
 }
 
-async function runTier1SyncInner(db: Pool, runId: string): Promise<OrchestratorResult> {
+async function runTier1SyncInner(db: Pool, runId: string, claimKey?: string): Promise<OrchestratorResult> {
+  const managedRunId = /^managed:([0-9a-f-]{36}):\d+$/i.exec(claimKey ?? '')?.[1];
   const sources: Array<{ name: string; sync: (db: Pool) => Promise<{ indexed: number; errors: number; failures?: SyncFailure[] }> }> = [
     { name: 'note-github-publications', sync: syncNotePublications },
     { name: 'github-content-store', sync: syncContentStore },
     { name: 'cms',              sync: indexAllPosts },
-    { name: 'discovered-articles', sync: syncDiscoveryFeeds },
+    { name: 'discovered-articles', sync: sourceDb => syncDiscoveryFeeds(sourceDb, managedRunId) },
     { name: 'gitlab-commits',   sync: syncGitLabCommits },
     { name: 'gitlab-mrs',       sync: syncGitLabMergeRequests },
     { name: 'gitlab-issues',    sync: syncGitLabIssues },

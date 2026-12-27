@@ -27,7 +27,7 @@ export type NoteEditAction =
   | 'format_blocks'    // change how existing blocks are styled (heading, list, quote…); never changes wording
   | 'replace_every'    // replace every exact occurrence of `find` with `markdown` throughout the note (title excluded)
   | 'move_section'     // move a heading and its content before another heading (or to the end); never changes wording
-  | 'set_script_visuals' | 'set_script_demo' | 'set_script_direction';
+  | 'set_script_visuals' | 'set_script_demo' | 'set_script_direction' | 'set_script_storyboard';
 
 export const NOTE_FORMAT_STYLES = ['paragraph', 'h1', 'h2', 'h3', 'bullet', 'numbered', 'checklist', 'quote'] as const;
 export type NoteFormatStyle = typeof NOTE_FORMAT_STYLES[number];
@@ -52,6 +52,10 @@ export interface NoteEditProposal {
   expectedDemo?: string;
   direction?: string;
   expectedDirection?: string;
+  pace?: number;
+  expectedPace?: number;
+  locked?: boolean;
+  expectedLocked?: boolean;
   layout?: Array<{ n: number; to?: number; as: NoteFormatStyle; stripMarker?: boolean }>;
   formats?: NoteBlockFormat[];
   move?: { n: number; before?: number };

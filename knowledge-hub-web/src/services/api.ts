@@ -1268,8 +1268,8 @@ export class KnowledgeHubApi {
     };
   }
 
-  async queueScriptVisuals(noteId: string, instruction: string): Promise<ApiResponse<ScriptVisualQueueResult>> {
-    return (await this.client.post(`/api/notes/${encodeURIComponent(noteId)}/script-visuals/jobs`, { instruction })).data;
+  async queueScriptVisuals(noteId: string, instruction: string, sectionId?: string): Promise<ApiResponse<ScriptVisualQueueResult>> {
+    return (await this.client.post(`/api/notes/${encodeURIComponent(noteId)}/script-visuals/jobs`, { instruction, ...(sectionId ? { sectionId } : {}) })).data;
   }
 
   async listScriptVisualJobs(noteId: string): Promise<ApiResponse<AgentJob[]>> {

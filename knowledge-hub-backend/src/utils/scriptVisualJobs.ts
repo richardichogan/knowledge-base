@@ -1,4 +1,5 @@
 import { parseScriptVisuals, scriptVisualSource, visualSourceCurrent, SCRIPT_VISUAL_SOURCE_BUDGET, type ScriptVisuals, type VisualScriptBlock } from './scriptVisuals.js';
+import { scriptSectionLocked } from './scriptSections.js';
 
 /** True when the script was edited after this result was designed; it still applies. */
 export function scriptVisualResultOutdated(result: ScriptVisualJobResult, blocks: VisualScriptBlock[]): boolean {
@@ -81,6 +82,8 @@ export function scriptVisualJobEdits(result: ScriptVisualJobResult, blocks: Visu
   return result.sections.flatMap(draft => {
     const section = blocks.find(block => block.id === draft.section.id && block.props?.scriptSection);
     if (!section) throw new Error('A source section was removed. The pending result is retained; generate a new result for the current script.');
+    // A section locked after the request keeps its approved slides.
+    if (scriptSectionLocked(section)) return [];
     const current = section.props?.scriptVisuals ?? '';
     // A result designed before the script was edited still applies; its cues are checked only against the text they were designed for.
     const visuals = parseScriptVisuals(draft.visuals, visualSourceCurrent(draft.visuals.source, section) ? section : undefined);

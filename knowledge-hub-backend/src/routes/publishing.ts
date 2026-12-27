@@ -6,7 +6,7 @@ import type { AuthenticatedRequest } from '../middleware/auth.js';
 import { env } from '../config/env.js';
 import { object, text } from '../jobs/contracts.js';
 import { ValidationError } from '../types/errors.js';
-import { approvePackage, decideDraft, discardDraft, rejectDraftTopic, feeds, holdTopic, listDeliveryHistory, listPublishingAudit, listTopics, reassessTopic, releaseTopic, requestDraftReview, requestRegeneration, resumeHeldTopic, saveFeed, topicDetail } from '../publishing/store.js';
+import { approvePackage, decideDraft, discardDraft, rejectDraftTopic, feeds, holdTopic, listDeliveryHistory, listPublishingAudit, listTopics, reassessTopic, releaseTopic, requestDraftReview, requestRegeneration, saveFeed, topicDetail } from '../publishing/store.js';
 import { feedId, PUBLISH_LIMITS, uuid } from '../publishing/contracts.js';
 import { assignDraftAccount, editDraft } from '../publishing/editorial.js';
 import { reconcilePublishing } from '../publishing/reconcile.js';
@@ -170,9 +170,6 @@ export function createPublishingRouter(getDb: () => Pool = defaultGetDb): Router
     const reason = text(b.reason ?? '', 'reason', PUBLISH_LIMITS.maxGuidance);
     await decideDraft(getDb(), id, b.version, action, actor(req), reason);
     recordAiDecision(getDb(), { kind: action, fallbackAgent: 'publishing', targetType: 'publishing-draft', targetId: id, note: reason, details: { version: b.version } });
-    if (action === 'resume') {
-      await resumeHeldTopic(getDb(), id);
-    }
     await refreshSchedule(getDb());
     return { saved: true };
   }));

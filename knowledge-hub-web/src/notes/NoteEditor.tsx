@@ -65,7 +65,7 @@ import { DocumentReview } from '../components/DocumentReview';
 import { applyReviewedNoteText } from '../utils/noteEditApplier';
 import { runNoteAction } from '../utils/activeBlockNoteEditor';
 import { PassageTagManager } from './PassageTagManager';
-import { ScriptTools } from './ScriptTools';
+import { ScriptTools, type ScriptView } from './ScriptTools';
 import { scriptMarkdown } from './scriptMarkdown';
 import { BlogTools } from './BlogTools';
 import { consumePassageNavigation, passageNavigationSnapshot, subscribePassageNavigation } from './passageNavigation';
@@ -402,6 +402,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
   const editorRef = useRef(editor);
   const historyBusyRef = useRef(false);
   const [historyBusy, setHistoryBusy] = useState(false);
+  // Each note opens in Write view.
+  const [scriptViewState, setScriptViewState] = useState<{ noteId: string; view: ScriptView }>({ noteId: doc.id, view: 'write' });
+  const scriptView: ScriptView = scriptViewState.noteId === doc.id ? scriptViewState.view : 'write';
+  const setScriptView = (view: ScriptView): void => { setScriptViewState({ noteId: doc.id, view }); };
   const [historyRefresh, setHistoryRefresh] = useState(0);
   const suppressChangesRef = useRef(false);
   const [links] = useState(() => new LiveNoteLinks(editor, doc.id, doc.namedLinkVersion === 1));
@@ -1644,7 +1648,12 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
           {!showingHtml && bodyContent}
           {!showingHtml && contentType === 'email-draft' && <EmailDraftFields work={work} disabled={historyBusy || externalBusy || work.busy || work.recoveryConflict} />}
           <div className={`notes-editor-inner${contentType === 'script' ? ' notes-editor-inner--script' : ''}${contentType === 'deal-desk' ? ' notes-editor-inner--deal-desk' : ''}`} hidden={showingHtml || bodyContent !== undefined}>
-            {contentType === 'script' && <ScriptTools editor={editor} disabled={historyBusy || externalBusy} ready={presenceReady} noteId={doc.id} save={doSave} onPresent={onPresent} onPlayback={onPlayback} onOpenDemo={onOpenDemo} onOpenVisuals={onOpenVisuals} onStopPresenting={onStopPresenting}
+            {contentType === 'script' && <ScriptTools editor={editor} disabled={historyBusy || externalBusy} ready={presenceReady} noteId={doc.id} save={doSave}
+              view={scriptView} onViewChange={view => {
+                setScriptView(view);
+                // Athena's page context records which view the owner is looking at.
+                queueMicrotask(() => { window.dispatchEvent(new Event('athena:script-visual-context')); });
+              }} onPresent={onPresent} onPlayback={onPlayback} onOpenDemo={onOpenDemo} onOpenVisuals={onOpenVisuals} onStopPresenting={onStopPresenting}
               demoAppName={demoManifest?.app.name}
               onImportDemoPackage={onDemoPackageImported ? async file => {
                 const files = readDemoPackageZip(new Uint8Array(await file.arrayBuffer()));
@@ -1653,6 +1662,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
               } : undefined} />}
             {contentType === 'blog' && <BlogTools noteId={doc.id} title={doc.title} disabled={historyBusy || externalBusy} save={doSave} />}
             <DemoManifestContext.Provider value={demoManifest}>
+            <div className="notes-editor-inner__write" hidden={contentType === 'script' && scriptView === 'storyboard'}>
             <BlockNoteViewWrapper
               editor={editor}
               theme={BLOCKNOTE_G100_THEME}
@@ -1666,6 +1676,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
               <EntityLinkMenu editor={editor} noteId={doc.id} projectId={projectId}
                 onError={msg => { setNotification({ kind: 'error', msg }); }} />
             </BlockNoteViewWrapper>
+            </div>
             </DemoManifestContext.Provider>
           </div>
           {!showingHtml && !bodyContent && footerContent}

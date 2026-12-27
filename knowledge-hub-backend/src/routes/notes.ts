@@ -131,8 +131,10 @@ router.post('/:id/script-visuals/jobs', (req, res, next) => {
     try {
       const body: unknown = req.body;
       const instruction = body && typeof body === 'object' && 'instruction' in body ? body.instruction : undefined;
+      const sectionId = body && typeof body === 'object' && 'sectionId' in body ? body.sectionId : undefined;
       if (typeof instruction !== 'string' || !req.params['id']) throw new ValidationError('Provide a script and visual design request.');
-      const result = await queueScriptVisuals(getDb(), req.params['id'], instruction, { requestedBy: 'app' });
+      if (sectionId !== undefined && (typeof sectionId !== 'string' || !sectionId)) throw new ValidationError('Choose a script section.');
+      const result = await queueScriptVisuals(getDb(), req.params['id'], instruction, { requestedBy: 'app', ...(sectionId ? { sectionId } : {}) });
       res.status(HTTP_STATUS.ACCEPTED).json({ success: true, data: result });
     } catch (error) { next(error); }
   })();

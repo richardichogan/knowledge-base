@@ -80,6 +80,12 @@ export const env = {
   AZURE_OPENAI_API_KEY_STANDARD: optional('AZURE_OPENAI_API_KEY_STANDARD'),
   AZURE_OPENAI_DEPLOYMENT_GPT4O: optionalWithDefault('AZURE_OPENAI_DEPLOYMENT_GPT4O', 'gpt-4o'),
   AZURE_OPENAI_DEPLOYMENT_GPT4O_MINI: optionalWithDefault('AZURE_OPENAI_DEPLOYMENT_GPT4O_MINI', 'gpt-4o-mini'),
+  // The image model is not offered on the default resource's region, so it has its own endpoint.
+  AZURE_OPENAI_IMAGE_ENDPOINT: optionalWithDefault('AZURE_OPENAI_IMAGE_ENDPOINT', 'https://aif-foundryiq.services.ai.azure.com'),
+  AZURE_OPENAI_IMAGE_DEPLOYMENT: optionalWithDefault('AZURE_OPENAI_IMAGE_DEPLOYMENT', 'gpt-image-2.5-sunburst'),
+  AZURE_OPENAI_EMBEDDING_ENDPOINT: optional('AZURE_OPENAI_EMBEDDING_ENDPOINT'),
+  AZURE_OPENAI_EMBEDDING_API_KEY: optional('AZURE_OPENAI_EMBEDDING_API_KEY'),
+  AZURE_OPENAI_EMBEDDING_DEPLOYMENT: optionalWithDefault('AZURE_OPENAI_EMBEDDING_DEPLOYMENT', 'text-embedding-3-small'),
   AZURE_OPENAI_API_VERSION: optionalWithDefault('AZURE_OPENAI_API_VERSION', '2024-08-01-preview'),
 
   // Separate Azure AI Foundry/OpenAI route for reasoning-model personas.

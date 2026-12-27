@@ -332,7 +332,6 @@ async function fixture() {
   const f = await publishingFixture();
   await f.pg.exec(`CREATE TABLE notes(id UUID PRIMARY KEY,content TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 1,status TEXT NOT NULL DEFAULT 'active');
     CREATE FUNCTION note_list_metadata(value TEXT) RETURNS JSONB LANGUAGE SQL IMMUTABLE AS 'SELECT value::jsonb';
-    CREATE TABLE agent_jobs(id UUID PRIMARY KEY,assignment_id UUID,subject_type TEXT,subject_id TEXT,input JSONB NOT NULL DEFAULT '{}',created_at TIMESTAMPTZ NOT NULL DEFAULT now());
     CREATE TABLE podcast_episodes(note_id UUID, show_notes_note_id UUID);
     UPDATE publishing_feeds SET enabled=true,policy=policy || '{"startHour":0,"endHour":24}'::jsonb;`);
   await f.pg.exec(readFileSync(new URL('../src/db/migrations/113_podcast_campaigns.sql', import.meta.url), 'utf8'));

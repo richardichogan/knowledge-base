@@ -192,7 +192,8 @@ export function useScriptVisualJobs({ editor, noteId, save, disabled, ready, aut
       setParams(next, { replace: true });
     }
   };
-  const generate = (theme?: string): void => {
+  /** Queues the whole script, or only `sectionId` (a Storyboard card's Regenerate). Locked sections are skipped by the server. */
+  const generate = (theme?: string, sectionId?: string): void => {
     if (submittingRef.current || active || disabled) return;
     submittingRef.current = true; setSubmitting(true); setError(null);
     requestCompletionNotifications();
@@ -203,11 +204,12 @@ export function useScriptVisualJobs({ editor, noteId, save, disabled, ready, aut
       if (merged !== current) editor.transact(transaction => { preserveScriptSelection(transaction, () => { editor.replaceBlocks(current, merged); }); });
       if (!await save()) throw new Error('Save the current script successfully before queuing visuals.');
       if (getActiveNoteId() !== noteId || getActiveBlockNoteEditor() !== editor) throw new Error('The open script changed. No visual job was queued.');
+      if (sectionId && !editor.document.some(block => block.id === sectionId)) throw new Error('That section was merged into the next spoken section. Regenerate the merged card instead.');
       const queued = requireApiData(await api.queueScriptVisuals(noteId, theme === 'freeform'
         ? 'Design every requested section as Freeform slides in the shared Freeform theme: tell the story and golden thread visually, one bold statement per slide, built in step with the narration. Include a distinct opening title for the first script section only. Preserve the spoken script.'
         : theme === 'imagine'
         ? ''
-        : 'Design fresh visuals for the requested sections using structured Carbon patterns (cycle, tree, tiers, converge, flow, compare, hub, branch, stack) with drawn graphics, icons, panels or tiered blocks that best explain each section\'s concepts, varying the pattern across sections. Use sparse labels, not the talk track. Do not mix static images into animated scenes. Imagery is optional and only for a purposeful separate full-screen or blended static header. Include a distinct opening title for the first script section only. Preserve the spoken script.'));
+        : 'Design fresh visuals for the requested sections using structured Carbon patterns (cycle, tree, tiers, converge, flow, compare, hub, branch, stack) with drawn graphics, icons, panels or tiered blocks that best explain each section\'s concepts, varying the pattern across sections. Use sparse labels, not the talk track. Do not mix static images into animated scenes. Imagery is optional and only for a purposeful separate full-screen or blended static header. Include a distinct opening title for the first script section only. Preserve the spoken script.', sectionId));
       if (queued.status === 'needs_confirmation') throw new Error(queued.message);
       for (const job of queued.jobs ?? [queued.job]) { rememberAgentJob(job); watchedRef.current.add(job.id); }
       if (queued.failed?.length) setError(`Ariadne could not start ${queued.failed.length === 1 ? 'one section' : `${queued.failed.length} sections`}: ${queued.failed.map(item => `“${item.section}” (${item.error})`).join('; ')}`);

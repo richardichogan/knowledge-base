@@ -21,6 +21,8 @@ private source: knowledge-hub-web/src/notes/ScriptSection.tsx -> knowledge-hub-b
 private source: knowledge-hub-web/src/notes/ScriptSection.tsx -> knowledge-hub-backend/src/utils/scriptDirections.ts
 private source: knowledge-hub-web/src/notes/ScriptSection.tsx -> knowledge-hub-backend/src/utils/scriptSections.ts
 private source: knowledge-hub-web/src/notes/ScriptSection.tsx -> knowledge-hub-backend/src/utils/scriptVisuals.ts
+private source: knowledge-hub-web/src/notes/ScriptStoryboard.tsx -> knowledge-hub-backend/src/utils/scriptSections.ts
+private source: knowledge-hub-web/src/notes/ScriptStoryboard.tsx -> knowledge-hub-backend/src/utils/scriptVisuals.ts
 private source: knowledge-hub-web/src/notes/ScriptTools.tsx -> knowledge-hub-backend/src/utils/scriptSections.ts
 private source: knowledge-hub-web/src/notes/ScriptTools.tsx -> knowledge-hub-backend/src/utils/scriptVisuals.ts
 private source: knowledge-hub-web/src/notes/ScriptVisualJobs.tsx -> knowledge-hub-backend/src/utils/scriptSections.ts

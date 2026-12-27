@@ -5,7 +5,7 @@ import type { BlockNoteEditor } from '@blocknote/core';
 import type { editorSchema } from './editorSchema';
 import { SCRIPT_COLOURS } from '../features/podcasts/scriptAnnotations';
 import { SCRIPT_COLOUR_VALUES } from '../features/podcasts/scriptRichText';
-import { chosenScriptTheme, groupScriptSections, SCRIPT_KINDS, SCRIPT_KIND_LABELS, SCRIPT_THEMES, SCRIPT_THEME_LABELS, scriptKind, scriptKindShows, splitScriptSectionTail, splitScriptTitle, type ScriptKind, type ScriptTheme } from '../../../knowledge-hub-backend/src/utils/scriptSections';
+import { chosenScriptTheme, DEFAULT_SCRIPT_PACE, groupScriptSections, scriptPace, scriptSectionLocked, SCRIPT_KINDS, SCRIPT_KIND_LABELS, SCRIPT_THEMES, SCRIPT_THEME_LABELS, scriptKind, scriptKindShows, splitScriptSectionTail, splitScriptTitle, type ScriptKind, type ScriptTheme } from '../../../knowledge-hub-backend/src/utils/scriptSections';
 import { preserveScriptSelection } from './scriptSectionSelection';
 import { markdownToNoteBlocks, plainTextToNoteBlocks } from './markdownToBlocks';
 import { applyNoteEdits } from '../utils/noteEditApplier';
@@ -15,6 +15,9 @@ import { readSectionVisuals } from '../../../knowledge-hub-backend/src/utils/scr
 import { useScriptVisualJobs } from './ScriptVisualJobs';
 import { createScriptCueMarkerPlugin, scriptCueMarkerKey } from './scriptCueMarkers';
 import { setScriptVideoMode, useScriptVideoState } from '../features/autocue/scriptVideoState';
+import { ScriptStoryboard } from './ScriptStoryboard';
+
+export type ScriptView = 'write' | 'storyboard';
 
 type Editor = BlockNoteEditor<typeof editorSchema.blockSchema, typeof editorSchema.inlineContentSchema, typeof editorSchema.styleSchema>;
 
@@ -26,8 +29,10 @@ function ScriptToolButton({ title, disabled, ...props }: React.ButtonHTMLAttribu
   </Tooltip>;
 }
 
-export function ScriptTools({ editor, disabled, ready, noteId, save, onPresent, onPlayback, onOpenDemo, onOpenVisuals, onStopPresenting, onImportDemoPackage, demoAppName }: {
+export function ScriptTools({ editor, disabled, ready, noteId, save, view, onViewChange, onPresent, onPlayback, onOpenDemo, onOpenVisuals, onStopPresenting, onImportDemoPackage, demoAppName }: {
   editor: Editor; disabled: boolean; noteId: string; save: () => Promise<boolean>;
+  /** Write edits the script text; Storyboard shows one card per section. The editor stays mounted in both. */
+  view: ScriptView; onViewChange: (view: ScriptView) => void;
   /** The editor holds the latest saved script and can take changes. */
   ready: boolean;
   onPresent?: (() => void) | undefined; onStopPresenting?: (() => void) | undefined;
@@ -139,7 +144,7 @@ export function ScriptTools({ editor, disabled, ready, noteId, save, onPresent, 
         if (sectionBody.length && sectionBody.every(block => block.type === 'heading' && block.props.scriptSection && block.children.length > 0)) return;
         const sections = groupScriptSections(body, (): Editor['document'][number] => ({
           id: crypto.randomUUID(), type: 'heading', props: {
-            level: 2, isToggleable: false, scriptSection: true, scriptDirection: '', scriptVisuals: '', scriptDemo: '', scriptKind: '', scriptTheme: '',
+            level: 2, isToggleable: false, scriptSection: true, scriptDirection: '', scriptVisuals: '', scriptDemo: '', scriptKind: '', scriptTheme: '', scriptLocked: false, scriptPace: 0,
             textColor: 'default', backgroundColor: 'default', textAlignment: 'left',
           }, content: [], children: [],
         })).map(section => section.type !== 'heading' || !section.props.scriptSection || section.children.length ? section : { ...section, children: [{
@@ -182,9 +187,10 @@ export function ScriptTools({ editor, disabled, ready, noteId, save, onPresent, 
     setPendingScript({ name: file.name, blocks });
   };
   const replaceScript = (blocks: unknown[]): void => {
-    // Keep the kind and theme chosen for this script; the new sections take them.
+    // Keep the kind, theme and pace chosen for this script; the new sections take them.
     const kind = scriptKind(editor.document);
     const theme = chosenScriptTheme(editor.document);
+    const pace = scriptPace(editor.document);
     editor.transact(() => {
       const { tail } = splitScriptSectionTail(editor.document);
       editor.replaceBlocks(editor.document, [...blocks, ...tail] as Parameters<Editor['replaceBlocks']>[1]);
@@ -192,16 +198,22 @@ export function ScriptTools({ editor, disabled, ready, noteId, save, onPresent, 
       const split = splitScriptSectionTail(current);
       const sections = groupScriptSections(split.body, (): Editor['document'][number] => ({
         id: crypto.randomUUID(), type: 'heading', props: {
-          level: 2, isToggleable: false, scriptSection: true, scriptDirection: '', scriptVisuals: '', scriptDemo: '', scriptKind: '', scriptTheme: '',
+          level: 2, isToggleable: false, scriptSection: true, scriptDirection: '', scriptVisuals: '', scriptDemo: '', scriptKind: '', scriptTheme: '', scriptLocked: false, scriptPace: 0,
           textColor: 'default', backgroundColor: 'default', textAlignment: 'left',
         }, content: [], children: [],
       })).map(block => block.type === 'heading' && block.props.scriptSection
-        ? { ...block, props: { ...block.props, scriptKind: kind === 'plain' ? '' : kind, scriptTheme: theme ?? '' } } : block);
+        ? { ...block, props: { ...block.props, scriptKind: kind === 'plain' ? '' : kind, scriptTheme: theme ?? '', scriptPace: pace === DEFAULT_SCRIPT_PACE ? 0 : pace } } : block);
       editor.replaceBlocks(current, [...sections, ...split.tail]);
     });
   };
+  const storyboard = view === 'storyboard';
   return <>
-  <div className="kh-script-tools kh-script-tools--sticky kh-script-tools--icons" role="group" aria-label="Script presentation, emphasis and delivery cues">
+  <div className="kh-script-tools kh-script-tools--sticky kh-script-tools--icons" role="group" aria-label="Script presentation, emphasis and delivery cues"
+    data-script-view={view}>
+    <div className="kh-script-tools__view" role="group" aria-label="Script view">
+      {(['write', 'storyboard'] as const).map(item => <button key={item} type="button" className="kh-btn-ghost" aria-pressed={view === item}
+        onClick={() => { if (view !== item) onViewChange(item); }}>{item === 'write' ? 'Write' : 'Storyboard'}</button>)}
+    </div>
     <label className="kh-script-tools__style kh-script-tools__kind">Kind
       <select aria-label="Script kind" value={kind} disabled={disabled}
         onChange={event => {
@@ -253,7 +265,8 @@ export function ScriptTools({ editor, disabled, ready, noteId, save, onPresent, 
             const edits = editor.document.flatMap(block => {
               if (block.type !== 'heading' || !block.props.scriptSection) return [];
               const visuals = readSectionVisuals(block);
-              if (!visuals?.scenes.length) return [];
+              // A locked section keeps its approved slides through a theme change.
+              if (!visuals?.scenes.length || scriptSectionLocked(block)) return [];
               redesign = true;
               // Pack layouts exist only in Imagine; those sections keep their slides until Ariadne redesigns them.
               if (theme !== 'imagine' && visuals.scenes.some(scene => scene.composition?.deck)) return [];
@@ -279,7 +292,7 @@ export function ScriptTools({ editor, disabled, ready, noteId, save, onPresent, 
             }
             setVisualTheme(chosen);
             setSectionError(null);
-            // Every section is redesigned in the new theme; current slides stay until hers arrive and History keeps them.
+            // Every unlocked section is redesigned in the new theme; current slides stay until hers arrive and History keeps them.
             if (redesign) visualJobs.generate(chosen);
           } catch (error) {
             setSectionError(error instanceof Error ? error.message : 'Could not change the visual theme.');
@@ -376,12 +389,13 @@ export function ScriptTools({ editor, disabled, ready, noteId, save, onPresent, 
             props: { level: 2, scriptSection: true, scriptDirection: '' }, content: '',
             children: [{ type: 'paragraph', content: '' }] }], last, 'after');
           if (!section) throw new Error('The new section could not be created.');
-          editor.setTextCursorPosition(section, 'start'); editor.focus();
+          if (!storyboard) { editor.setTextCursorPosition(section, 'start'); editor.focus(); }
           setSectionError(null);
         } catch (error) {
           setSectionError(error instanceof Error ? error.message : 'Could not add a script section.');
         }
       }}><Add size={18} aria-hidden="true" /></ScriptToolButton>
+    {!storyboard && <>
     {SCRIPT_COLOURS.map(item => <ScriptToolButton key={item} type="button" className={`kh-btn-ghost kh-script-text--${item}`}
       title={`Colour selected text ${item}`}
       disabled={disabled || !selected} aria-label={`Colour selected text ${item}`} aria-pressed={colour === SCRIPT_COLOUR_VALUES[item]}
@@ -398,6 +412,7 @@ export function ScriptTools({ editor, disabled, ready, noteId, save, onPresent, 
         editor.focus();
         editor.insertInlineContent([{ type: 'scriptCue', props: { cue } }]);
       }}>{cue === 'pause' ? <Pause size={18} aria-hidden="true" /> : <Time size={18} aria-hidden="true" />}</ScriptToolButton>)}
+    </>}
   </div>
   <p className="kh-script-tools__hint" role="status">{visualJobs.status ?? 'Each card is a section. Titles are editor-only; the text inside each card is read on the autocue.'}</p>
   {presenterLayout && <p className="kh-script-tools__hint" role="status">{video.loading ? 'Reading video mode…'
@@ -427,5 +442,19 @@ export function ScriptTools({ editor, disabled, ready, noteId, save, onPresent, 
   </div>}
   {visualJobs.dialog}
   {sectionError && <p className="kh-script-section__error" role="alert">{sectionError}</p>}
+  {storyboard && <ScriptStoryboard editor={editor} disabled={disabled} ready={ready} showsPresentation={showsPresentation} theme={visualTheme}
+    designing={designing} regenerate={(theme, sectionId) => { visualJobs.generate(theme, sectionId); }}
+    onEditInWrite={blockId => {
+      onViewChange('write');
+      // The editor becomes visible on the next frame; the cursor can only land once it is shown.
+      requestAnimationFrame(() => {
+        try {
+          if (!editor.getBlock(blockId)) throw new Error('That paragraph is no longer in the script.');
+          editor.setTextCursorPosition(blockId, 'start'); editor.focus();
+        } catch (error) {
+          setSectionError(error instanceof Error ? error.message : 'Could not open that paragraph in Write view.');
+        }
+      });
+    }} />}
   </>;
 }

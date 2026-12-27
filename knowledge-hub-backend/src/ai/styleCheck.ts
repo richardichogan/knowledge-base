@@ -52,6 +52,7 @@ function styleOccurrences(texts: string[], article = false): StyleOccurrence[] {
   return texts.map(text => text
     .replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, ' citation ')
     .replace(/\[[^\n]*?\]\(https?:\/\/[^)\s]+\)/g, ' citation ')
+    .replace(/https?:\/\/[^\s<>"']+/gi, ' citation ')
     .replace(/<blockquote\b[^>]*>[\s\S]*?<\/blockquote>|<q\b[^>]*>[\s\S]*?<\/q>/gi, ' quotation ')
     .replace(/"[^"\n]+"|“[^”\n]+”|‘[^’\n]+’/g, ' quotation '))
     .flatMap((text, field) => text.split(/<\/(?:p|h[1-6]|li)>|\n\s*\n/i).flatMap((blockText, block) =>

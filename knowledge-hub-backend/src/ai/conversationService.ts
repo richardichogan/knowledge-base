@@ -253,6 +253,7 @@ WRITE_TOOLS.add('design_script_visuals');
 WRITE_TOOLS.add('apply_script_visuals');
 WRITE_TOOLS.add('set_script_demo');
 WRITE_TOOLS.add('set_script_directions');
+WRITE_TOOLS.add('set_script_storyboard');
 WRITE_TOOLS.add('update_freeform_look');
 WRITE_TOOLS.add('publish_blog_note');
 WRITE_TOOLS.add('update_podcast_recording_teaser');
@@ -841,7 +842,7 @@ async function conversationTurn(
       ...DESIGN_CHAT_TOOLS.map(tool => tool.function.name), ...PODCAST_CHAT_TOOLS.map(tool => tool.function.name),
       ...BUILD_CHAT_TOOLS.map(tool => tool.function.name), ...USE_CASE_CHAT_TOOLS.map(tool => tool.function.name),
       'propose_note_edit', 'read_note_layout', 'read_script_visuals', 'design_script_visuals', 'apply_script_visuals', 'read_freeform_look', 'update_freeform_look',
-      'propose_map_changes', 'read_map_topic', 'read_open_watchlist_draft',
+      'read_script_storyboard', 'set_script_storyboard', 'propose_map_changes', 'read_map_topic', 'read_open_watchlist_draft',
     ].includes(t.function.name))
     .filter(t => hooks.allowedTools === undefined || hooks.allowedTools.includes(t.function.name))
     .filter(t => hooks.allowedWriteTools === undefined || !WRITE_TOOLS.has(t.function.name) || hooks.allowedWriteTools.includes(t.function.name))
@@ -854,7 +855,7 @@ async function conversationTurn(
     .filter((t) => t.function.name !== 'read_open_watchlist_draft' || pageContext?.type === 'watchlist' && !!pageContext.watchlistDraft)
     .filter((t) => t.function.name !== 'read_open_company' || !!openCompanyId)
     .filter((t) => !['publish_blog_note', 'read_note_blog_publication'].includes(t.function.name) || noteOpen && !design && !toolContext.podcastOwner)
-    .filter((t) => !['read_script_visuals', 'design_script_visuals', 'apply_script_visuals', 'read_freeform_look', 'update_freeform_look'].includes(t.function.name) || noteOpen && !design && (!toolContext.podcastOwner || linkedScript))
+    .filter((t) => !['read_script_visuals', 'design_script_visuals', 'apply_script_visuals', 'read_freeform_look', 'update_freeform_look', 'read_script_storyboard', 'set_script_storyboard'].includes(t.function.name) || noteOpen && !design && (!toolContext.podcastOwner || linkedScript))
     .filter((t) => !['propose_map_changes', 'read_map_topic'].includes(t.function.name) || mapOutlineResult !== null);
   const catalog = new ToolCatalog(permittedTools);
   if (/\bhttps?:\/\//i.test(userMessage)) catalog.loadPermitted(['fetch_web_page']);

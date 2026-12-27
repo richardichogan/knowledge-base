@@ -4,6 +4,9 @@ import { after, test, type TestContext } from 'node:test';
 process.env.DATABASE_URL = 'postgresql://isolated.invalid/model-call-control';
 process.env.AZURE_OPENAI_ENDPOINT = 'https://models.fixture.invalid';
 process.env.AZURE_OPENAI_API_KEY = 'fixture-not-a-secret';
+delete process.env.AZURE_OPENAI_EMBEDDING_ENDPOINT;
+delete process.env.AZURE_OPENAI_EMBEDDING_API_KEY;
+process.env.AZURE_OPENAI_EMBEDDING_DEPLOYMENT = 'text-embedding-3-small';
 process.env.AZURE_OPENAI_ENDPOINT_GPT54 = 'https://bulk.fixture.invalid';
 process.env.AZURE_OPENAI_API_KEY_GPT54 = 'fixture-not-a-secret';
 process.env.AZURE_OPENAI_GPT54_API = 'responses';
@@ -463,15 +466,54 @@ test('checkpoint summarisation and reduction pass their cancellation signal to t
 test('embeddings stay batched and ordered, with an explicit request deadline', async t => {
   const records = usage(t);
   const limits: number[] = [];
+  const deployment = env.AZURE_OPENAI_EMBEDDING_DEPLOYMENT;
+  Object.assign(env, { AZURE_OPENAI_EMBEDDING_DEPLOYMENT: 'configured-embedding' });
+  t.after(() => { Object.assign(env, { AZURE_OPENAI_EMBEDDING_DEPLOYMENT: deployment }); });
   t.mock.method(AbortSignal, 'timeout', (ms: number) => { limits.push(ms); return new AbortController().signal; });
-  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+  t.mock.method(globalThis, 'fetch', async (url: unknown, init: RequestInit) => {
+    assert.equal(String(url), `${env.AZURE_OPENAI_ENDPOINT}/openai/deployments/configured-embedding/embeddings?api-version=2024-06-01`);
     assert.deepEqual(JSON.parse(String(init.body)).input, ['first', 'second']);
     assert.ok(init.signal);
     return Response.json({ data: [{ index: 1, embedding: [0, 1] }, { index: 0, embedding: [1, 0] }] });
   });
   assert.deepEqual(await embedBatch(['first', 'second']), [[1, 0], [0, 1]]);
   assert.deepEqual(limits, [60000]);
+  assert.equal(records[0]![5], 'configured-embedding');
   assert.equal(records[0]![12], true);
+});
+
+test('embeddings use their separate endpoint and key when other model calls move', async t => {
+  const records = usage(t);
+  const previous = {
+    AZURE_OPENAI_EMBEDDING_ENDPOINT: env.AZURE_OPENAI_EMBEDDING_ENDPOINT,
+    AZURE_OPENAI_EMBEDDING_API_KEY: env.AZURE_OPENAI_EMBEDDING_API_KEY,
+  };
+  Object.assign(env, {
+    AZURE_OPENAI_EMBEDDING_ENDPOINT: 'https://embeddings.fixture.invalid/',
+    AZURE_OPENAI_EMBEDDING_API_KEY: 'embedding-fixture',
+  });
+  t.after(() => { Object.assign(env, previous); });
+  t.mock.method(globalThis, 'fetch', async (url: unknown, init: RequestInit) => {
+    assert.equal(String(url), 'https://embeddings.fixture.invalid/openai/deployments/text-embedding-3-small/embeddings?api-version=2024-06-01');
+    assert.equal((init.headers as Record<string, string>)['api-key'], 'embedding-fixture');
+    return Response.json({ data: [{ index: 0, embedding: [1, 0] }] });
+  });
+  assert.deepEqual(await embedBatch(['source']), [[1, 0]]);
+  assert.equal(records[0]![5], 'text-embedding-3-small');
+  assert.equal(records[0]![12], true);
+});
+
+test('partial separate embedding configuration fails without calling either resource', async t => {
+  usage(t);
+  const previous = {
+    AZURE_OPENAI_EMBEDDING_ENDPOINT: env.AZURE_OPENAI_EMBEDDING_ENDPOINT,
+    AZURE_OPENAI_EMBEDDING_API_KEY: env.AZURE_OPENAI_EMBEDDING_API_KEY,
+  };
+  Object.assign(env, { AZURE_OPENAI_EMBEDDING_ENDPOINT: 'https://embeddings.fixture.invalid', AZURE_OPENAI_EMBEDDING_API_KEY: undefined });
+  t.after(() => { Object.assign(env, previous); });
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected request'); });
+  await assert.rejects(embedBatch(['source']), /AZURE_OPENAI_EMBEDDING_ENDPOINT and AZURE_OPENAI_EMBEDDING_API_KEY/);
+  assert.equal(fetch.mock.callCount(), 0);
 });
 
 test('embedding failures appear in usage telemetry', async t => {

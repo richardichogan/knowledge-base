@@ -19,7 +19,7 @@ import { scoreUnscored } from '../cms/discoveredArticlesSync.js';
 import { runProjectFitPass, PROJECT_PROTECT_BOOST } from './projectFit.js';
 import { youtubeVideoId } from './youtube.js';
 import { enrichPendingYouTubeVideos } from './youtubeEvidence.js';
-import { refreshPublishingDrafts } from '../../publishing/refresh.js';
+import { enqueueDailyEditorialRefresh } from '../../publishing/editorialQueue.js';
 import { MS_PER_DAY } from '../../config/constants.js';
 
 const SYNC_STATE_KEY = 'discovered-articles';
@@ -243,7 +243,7 @@ function startBackgroundWork(db: Pool): void {
   })().finally(() => { backgroundWork = null; });
 }
 
-export async function syncDiscoveryFeeds(db: Pool): Promise<{ indexed: number; errors: number }> {
+export async function syncDiscoveryFeeds(db: Pool, managedRunId?: string): Promise<{ indexed: number; errors: number }> {
   let indexed = 0;
   let errors = 0;
 
@@ -278,7 +278,9 @@ export async function syncDiscoveryFeeds(db: Pool): Promise<{ indexed: number; e
     console.warn(`[Discovery] Archived ${archived.low.toString()} low-value article(s) over ${LOW_VALUE_ARCHIVE_DAYS.toString()} days and ${archived.aged.toString()} over ${ARCHIVE_DAYS.toString()} days`);
   }
 
-  try { await refreshPublishingDrafts(db); }
+  try {
+    if (sources.length > errors) await enqueueDailyEditorialRefresh(db, managedRunId);
+  }
   catch (error) {
     errors++;
     console.error('[Discovery] Publishing draft refresh failed:', error);

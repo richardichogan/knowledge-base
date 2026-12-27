@@ -13,7 +13,7 @@
 
 import { env } from '../config/env.js';
 import type { ContentItem } from '../types/index.js';
-import { embed } from './embeddings.js';
+import { embed, isEmbeddingConfigured } from './embeddings.js';
 import { EXTERNAL_FETCH_TIMEOUT_MS } from '../config/constants.js';
 
 const SEARCH_API_VERSION = '2024-07-01';
@@ -43,7 +43,7 @@ interface IndexingResponse {
 /** True when both Foundry IQ Search and the embedding model are configured. */
 export function canIndexToFoundryIq(): boolean {
   return Boolean(
-    env.FOUNDRY_IQ_SEARCH_ENDPOINT && env.FOUNDRY_IQ_SEARCH_ADMIN_KEY && env.AZURE_OPENAI_ENDPOINT && env.AZURE_OPENAI_API_KEY,
+    env.FOUNDRY_IQ_SEARCH_ENDPOINT && env.FOUNDRY_IQ_SEARCH_ADMIN_KEY && isEmbeddingConfigured(),
   );
 }
 

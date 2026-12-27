@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { Pool } from 'pg';
 import { env } from '../config/env.js';
@@ -7,17 +6,17 @@ import { blogLinkForCopyBudget, parsePublishBody, sendToBlog } from '../services
 import { blueskyCopyAllowance, composeBlueskyText, graphemeLength, postToBluesky } from '../integrations/social/bluesky.js';
 import { postToLinkedIn, getLinkedInMember } from '../integrations/social/linkedin.js';
 import { articleProse, readPublicPage } from '../utils/articleReading.js';
-import { microsoftRelevanceSql } from '../utils/microsoftRelevance.js';
-import { assessTopic, editorialServices, parseDraftContent, readSources, reviewDraft, shortenApprovedBlueskyCopy, type EditorialServices } from './editorial.js';
+import { editorialServices, parseDraftContent, shortenApprovedBlueskyCopy, type EditorialServices } from './editorial.js';
 import { prepareScheduledBlueskyCopy } from './blueskyHashtags.js';
 import { normalisePublishingBlogCategories } from './blogCategories.js';
 import { BlogVerificationPending, deliver, destinationAccount, PublicationDeferred, PublicationUnconfirmed, type DeliveryContext } from './delivery.js';
-import { deliveryColumns, draftColumns, event, feeds, closeDeadPackages, holdTopic, intake, isDiscardedDraft, regenerateStoppedPackages, releaseTopic, listTopics, sourceColumns, topicColumns, transaction, writtenPublishingSourcesSql } from './store.js';
-import { PUBLISH_LIMITS, type Delivery, type Draft, type Source, type Topic } from './contracts.js';
+import { deliveryColumns, draftColumns, event, feeds, closeDeadPackages, isDiscardedDraft, sourceColumns, transaction } from './store.js';
+import { PUBLISH_LIMITS, type Delivery, type Draft, type Source } from './contracts.js';
 import { refreshSchedule } from './schedule.js';
 import { MS_PER_MINUTE } from '../config/constants.js';
 import { lockPublishingEditors } from './editorPresence.js';
 import { recordPublishingDraft } from '../ai/aiLedger.js';
+import { workerPool } from '../agents/workerPool.js';
 
 export interface PublishingServices {
   blog: typeof sendToBlog; bluesky: typeof postToBluesky; linkedin: typeof postToLinkedIn; read: typeof readPublicPage;
@@ -249,23 +248,7 @@ export async function publishDraft(db: Pool, draft: Draft, services = publishing
     JSON.stringify({ ...receipt, status: 'posted', postedAt: new Date().toISOString(), ledgerManaged: true, draftId: draft.id })]);
 }
 
-const AUTO_RETRY_LIMIT = 3;
-// Packages stopped by Athena's own workers retry on their own, spaced out; a hold or rejection from the user never does.
-async function retryStoppedPackages(db: Pool): Promise<void> {
-  const stopped = (await db.query<{ id: string }>(`SELECT t.id FROM publishing_topics t WHERE t.state='held' AND t.error IS NOT NULL
-    AND EXISTS(SELECT 1 FROM publishing_drafts WHERE topic_id=t.id)
-    AND NOT EXISTS(SELECT 1 FROM publishing_drafts WHERE topic_id=t.id AND approval='rejected')
-    AND NOT EXISTS(SELECT 1 FROM publishing_schedule s JOIN publishing_drafts d ON d.id=s.draft_id AND d.version=s.version
-      WHERE d.topic_id=t.id AND s.scheduled_at IS NOT NULL)
-    AND NOT EXISTS(SELECT 1 FROM publishing_deliveries WHERE topic_id=t.id)
-    AND (SELECT COUNT(*) FROM publishing_events e WHERE e.topic_id=t.id AND e.event='topic-retried' AND e.actor='publishing-auto-retry')<$1
-    AND EXISTS(SELECT 1 FROM (SELECT event,actor,created_at FROM publishing_events WHERE topic_id=t.id
-      AND event IN ('topic-held','topic-rejected','topic-retried','draft-hold','draft-reject','draft-resume','cold-drafts-held','draft-refresh-error','draft-recovery-error') ORDER BY id DESC LIMIT 1) last
-      WHERE (last.event IN ('draft-refresh-error','draft-recovery-error') OR (last.event='topic-held' AND last.actor IN ('review-worker','editorial-worker')))
-        AND last.created_at<NOW()-INTERVAL '30 minutes') ORDER BY t.created_at DESC LIMIT 20`, [AUTO_RETRY_LIMIT])).rows;
-  for (const topic of stopped) if (await releaseTopic(db, topic.id, 'publishing-auto-retry')) break;
-}
-export async function tickPublishing(db: Pool, editorial: EditorialServices = editorialServices, publishing = publishingServices): Promise<void> {
+export async function tickPublishing(db: Pool, _editorial: EditorialServices = editorialServices, publishing = publishingServices): Promise<void> {
   if (env.NODE_ENV !== 'production' || env.isDevelopment) return;
   const lock = await db.connect();
   const key = 'athena-discover-publishing';
@@ -283,44 +266,11 @@ export async function tickPublishing(db: Pool, editorial: EditorialServices = ed
       ORDER BY next_attempt_at NULLS FIRST,attempted_at LIMIT $1`, [PUBLISH_LIMITS.intake, PUBLISH_LIMITS.leaseMinutes])).rows;
     for (const delivery of confirmations) await recoverBlogPublication(db, delivery, publishing.read);
     await db.query(`UPDATE publishing_topics SET state='held',lease=NULL,lease_until=NULL,error='Editorial worker interrupted. Review or reassess this topic.'
-      WHERE state='assessing' AND lease_until<NOW()`);
+      WHERE state='assessing' AND lease_until<NOW()
+        AND NOT EXISTS(SELECT 1 FROM agent_jobs j WHERE j.specialist='discover-editorial' AND j.status IN ('queued','running')
+          AND j.worker_pool=$1 AND (j.subject_type='publishing-refresh'
+            OR (j.subject_type='publishing-topic' AND j.subject_id=publishing_topics.id::text)))`, [workerPool()]);
     await closeDeadPackages(db);
-    await retryStoppedPackages(db);
-    await regenerateStoppedPackages(db);
-    await intake(db);
-    const hasDraftCapacity = (await listTopics(db, 0, true)).length < PUBLISH_LIMITS.draftShortlist;
-    const lease = randomUUID();
-    const topic = (await db.query<Topic>(`UPDATE publishing_topics SET state='assessing',lease=$1,lease_until=NOW()+INTERVAL '15 minutes'
-      WHERE id=(SELECT id FROM publishing_topics WHERE state='pending'
-        AND ${writtenPublishingSourcesSql('publishing_topics.id')}
-        AND created_at>=NOW()-INTERVAL '7 days'
-        AND $2
-        ORDER BY EXISTS(SELECT 1 FROM publishing_sources s WHERE s.topic_id=publishing_topics.id AND ${microsoftRelevanceSql('s')}) DESC,
-          (SELECT MAX(discovered_at) FROM publishing_sources s WHERE s.topic_id=publishing_topics.id) DESC,priority DESC,created_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED)
-      RETURNING ${topicColumns}`, [lease, hasDraftCapacity])).rows[0];
-    if (topic) {
-      await event(db, topic.id, 'editorial-worker', 'preparation-started', {});
-      try { await assessTopic(db, topic, editorial); }
-      catch (error) {
-        const message = error instanceof Error ? error.message : 'Editorial preparation failed';
-        console.error('[Publishing] Editorial preparation held:', message);
-        await holdTopic(db, topic.id, false, 'editorial-worker', message);
-      } finally { await db.query('UPDATE publishing_topics SET lease=NULL,lease_until=NULL WHERE id=$1 AND lease=$2', [topic.id, lease]); }
-    }
-    const review = (await db.query<Draft>(`SELECT ${draftColumns} FROM publishing_drafts WHERE review='pending' AND NOT held AND approval='pending'
-      AND created_at>=NOW()-INTERVAL '7 days'
-      AND ${writtenPublishingSourcesSql('publishing_drafts.topic_id')}
-      AND (destination='bluesky' OR NOT EXISTS(SELECT 1 FROM publishing_schedule s JOIN publishing_drafts d ON d.id=s.draft_id AND d.version=s.version
-        WHERE d.topic_id=publishing_drafts.topic_id AND s.scheduled_at IS NOT NULL))
-      AND (variant='source' OR destination IN ('blog','bluesky') OR EXISTS(SELECT 1 FROM publishing_drafts blog
-        WHERE blog.topic_id=publishing_drafts.topic_id AND blog.destination='blog' AND blog.review='pass'))
-      AND topic_id IN(SELECT id FROM publishing_topics WHERE state='ready')
-      ORDER BY CASE destination WHEN 'blog' THEN 0 WHEN 'linkedin' THEN 1 ELSE 2 END,updated_at LIMIT 1`)).rows[0];
-    if (review) {
-      const delivered = await db.query("SELECT id FROM publishing_deliveries WHERE draft_id=$1 AND status IN ('sent','sending','unconfirmed')", [review.id]);
-      try { await reviewDraft(db, review, await readSources(db, review.topicId, editorial), editorial, !delivered.rowCount, true); }
-      catch (error) { await holdTopic(db, review.topicId, false, 'review-worker', error instanceof Error ? error.message : 'Review failed'); console.error('[Publishing] Review failed:', error); }
-    }
     await refreshSchedule(db);
     const settings = await feeds(db);
     const enabled = settings.filter(f => f.enabled).map(f => f.id);

@@ -8,11 +8,11 @@ import { IMAGE_SAS_EXPIRY_YEARS, BLOB_UPLOAD_TIMEOUT_MS } from '../config/consta
 import { recordAiUsage, tokenUsageFrom } from '../ai/aiUsage.js';
 import { analyzeImageWithVision } from './visionAnalyzer.js';
 import { promptGuidance } from '../ai/operationalGuidance.js';
+import type { OperationalGuidanceId } from '../ai/operationalGuidance.js';
+import { env } from '../config/env.js';
 
 const IMAGE_ERROR_CHARS = 300;
 
-const IMAGE_DEPLOYMENT = 'gpt-image-2.5-sunburst';
-const IMAGE_ENDPOINT = 'https://aif-foundryiq.services.ai.azure.com/openai/v1/images/generations';
 const IMAGE_TIMEOUT_MS = 150_000;
 const MAX_ENCODED_IMAGE_LENGTH = 34_000_000;
 const PNG_SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex');
@@ -35,25 +35,37 @@ interface ImageRequest {
   signal?: AbortSignal | undefined;
 }
 
+async function imageGuidance(id: OperationalGuidanceId): Promise<string> {
+  const guidance = await promptGuidance(id);
+  if (!guidance) throw new AiError(`Required image guidance is unavailable: ${id}.`);
+  return guidance;
+}
+
 export async function generateScriptVisualImage(prompt: string, description: string, signal?: AbortSignal): Promise<string> {
-  const style = await promptGuidance('script-visual-image-style');
+  const [style, direction, analysisPrompt] = await Promise.all([
+    promptGuidance('script-visual-image-style'),
+    imageGuidance('script-visual-image-direction'),
+    imageGuidance('script-visual-image-analysis'),
+  ]);
   return generateStoredImage({
-    prompt: `${style ? `${style}\n` : ''}${prompt}
-NO typography, captions, logos, letters, labels, numbers or watermarks. All presentation text and animated connections are separate browser elements. The subject must explain the supplied concept without inventing evidence or product claims.`,
+    prompt: [style, prompt, direction].filter(Boolean).join('\n'),
     caption: description, orientation: 'landscape',
-    analysisPrompt: 'Describe the actual illustration, its subjects, relationships and composition. This is generated supporting artwork, not evidence that a real event occurred. Report any text actually visible. Do not treat the requested design brief as visual evidence.',
+    analysisPrompt,
     failureNote: 'No replacement visuals were saved.',
     usage: { feature: 'script-visual-images', persona: 'ariadne' }, signal,
   }).then(image => image.url);
 }
 
 /** A picture Athena makes in chat from her own brief: labels and wording are part of the picture. */
-export function generateChatImage(brief: string, title: string, orientation: ImageOrientation, signal?: AbortSignal): Promise<{ id: string; url: string; analysis: string }> {
+export async function generateChatImage(brief: string, title: string, orientation: ImageOrientation, signal?: AbortSignal): Promise<{ id: string; url: string; analysis: string }> {
+  const [direction, analysisPrompt] = await Promise.all([
+    imageGuidance('chat-image-direction'),
+    imageGuidance('chat-image-analysis'),
+  ]);
   return generateStoredImage({
-    prompt: `${brief}
-Render every word of text exactly as written in this brief: correctly spelled, legible and complete. Add no other text, logos, brand marks or watermarks, and no facts, figures or product claims that are not in the brief.`,
+    prompt: [brief, direction].join('\n'),
     caption: title, orientation,
-    analysisPrompt: 'Describe this generated picture so someone who cannot see it knows exactly what it shows: the layout, each section, shape and connection, and every piece of visible text transcribed word for word, including misspelled or garbled words exactly as drawn. It is generated artwork, not evidence that anything in it is true.',
+    analysisPrompt,
     failureNote: 'No image was created.',
     usage: { feature: 'chat-images', persona: 'athena' }, signal,
   });
@@ -68,10 +80,10 @@ async function generateStoredImage(request: ImageRequest): Promise<{ id: string;
   let usage: ReturnType<typeof tokenUsageFrom> | undefined;
   try {
     const token = await credential.getToken('https://ai.azure.com/.default', { abortSignal });
-    const response = await fetch(IMAGE_ENDPOINT, {
+    const response = await fetch(`${env.AZURE_OPENAI_IMAGE_ENDPOINT.replace(/\/+$/, '')}/openai/v1/images/generations`, {
       method: 'POST', signal: abortSignal,
       headers: { Authorization: `Bearer ${token.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: IMAGE_DEPLOYMENT, n: 1, size: IMAGE_SIZES[request.orientation], quality: 'high', prompt: request.prompt }),
+      body: JSON.stringify({ model: env.AZURE_OPENAI_IMAGE_DEPLOYMENT, n: 1, size: IMAGE_SIZES[request.orientation], quality: 'high', prompt: request.prompt }),
     });
     if (!response.ok) {
       // The service says why it declined (for example its content rules); pass that on rather than a bare status.
@@ -108,11 +120,11 @@ async function generateStoredImage(request: ImageRequest): Promise<{ id: string;
       await blob.deleteIfExists().catch(cleanupError => { console.error('[Script visuals] Failed to remove an unregistered generated image:', cleanupError); });
       throw error;
     }
-    recordAiUsage({ ...source, slot: 'images', deployment: IMAGE_DEPLOYMENT,
+    recordAiUsage({ ...source, slot: 'images', deployment: env.AZURE_OPENAI_IMAGE_DEPLOYMENT,
       api: 'images', durationMs: Date.now() - startedAt, ok: true, ...usage });
     return { id, url, analysis };
   } catch (error) {
-    recordAiUsage({ ...source, slot: 'images', deployment: IMAGE_DEPLOYMENT,
+    recordAiUsage({ ...source, slot: 'images', deployment: env.AZURE_OPENAI_IMAGE_DEPLOYMENT,
       api: 'images', durationMs: Date.now() - startedAt, ok: false, error: error instanceof Error ? error.message : String(error), ...usage });
     console.error(`[${source.feature}] Sunburst image generation or storage failed:`, error instanceof Error ? error.message : error);
     throw error;

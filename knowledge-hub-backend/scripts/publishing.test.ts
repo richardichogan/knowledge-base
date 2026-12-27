@@ -20,6 +20,7 @@ const { verifyBlog, tickPublishing, publishDraft, recoverBlogPublication } = awa
 const { refreshSchedule, listSchedule, planSchedule } = await import('../src/publishing/schedule.js');
 const { setPublishingEditorPresence, publishingEditorSnapshot, releasePublishingEditors } = await import('../src/publishing/editorPresence.js');
 const { refreshPublishingDrafts, publishingRefreshStatus } = await import('../src/publishing/refresh.js');
+const { enqueueDailyEditorialRefresh, EDITORIAL_SPECIALIST, recordEditorialJobOutcome, recoverInterruptedAssessments } = await import('../src/publishing/editorialQueue.js');
 const { jobPublishingPosts } = await import('../src/publishing/content.js');
 const { IntegrationError, AiOutputLimitError } = await import('../src/types/errors.js');
 const { getNoteBlogPublication, assertNoteBlogNotPublished } = await import('../src/services/noteBlogPackage.js');
@@ -57,6 +58,127 @@ async function draft(db: Pool, id: string, destination: Draft['destination'] = '
 const context = (d: Draft) => ({ identity: `draft:${d.id}:v${d.version}`, topicId: d.topicId, draftId: d.id, version: d.version, feed: d.destination === 'bluesky' ? 'bluesky' as const : 'blog-linkedin' as const,
   now: new Date() });
 async function enable(db: Pool): Promise<void> { await db.query(`UPDATE publishing_feeds SET enabled=TRUE,policy=policy || '{"startHour":0,"endHour":24}'::jsonb`); }
+
+test('daily editorial work is queued once per London weekday after a successful fetch', async () => {
+  const f = await publishingFixture();
+  const { env } = await import('../src/config/env.js');
+  const mode = env.NODE_ENV;
+  Object.assign(env, { NODE_ENV: 'production' });
+  try {
+    assert.equal(await enqueueDailyEditorialRefresh(f.db, undefined, new Date('2026-03-30T04:59:00Z')), false);
+    assert.equal(await enqueueDailyEditorialRefresh(f.db, undefined, new Date('2026-03-29T12:00:00Z')), false);
+    assert.equal(await enqueueDailyEditorialRefresh(f.db, undefined, new Date('2026-03-30T05:30:00Z')), true);
+    assert.equal(await enqueueDailyEditorialRefresh(f.db, undefined, new Date('2026-03-30T12:30:00Z')), false);
+    const jobs = await f.db.query<{ input: { period: string } }>('SELECT input FROM agent_jobs WHERE specialist=$1', [EDITORIAL_SPECIALIST]);
+    assert.equal(jobs.rows.length, 1);
+    assert.equal(jobs.rows[0]!.input.period, '2026-03-30');
+  } finally { Object.assign(env, { NODE_ENV: mode }); await f.close(); }
+});
+
+test('a later successful fetch queues editorial work after the morning sync failed', async () => {
+  const f = await publishingFixture();
+  const { env } = await import('../src/config/env.js');
+  const mode = env.NODE_ENV;
+  Object.assign(env, { NODE_ENV: 'production' });
+  try {
+    const runId = randomUUID();
+    const morning = '2026-03-30T05:00:00.000Z';
+    await f.db.query(`UPDATE managed_jobs SET next_at='2026-03-30T12:00:00Z'
+      WHERE id='a7000000-0000-4000-8000-000000000001'`);
+    await f.db.query(`INSERT INTO managed_job_runs(id,job_id,revision,definition,scheduled_at,deadline,occurrence_key,status)
+      VALUES($1,'a7000000-0000-4000-8000-000000000001',1,'{"kind":"content-sync"}',$2::text::timestamptz,'2026-03-30T12:00:00Z',$2::text,'running')`,
+    [runId, morning]);
+    assert.equal(await enqueueDailyEditorialRefresh(f.db, undefined, new Date('2026-03-30T08:00:00Z')), false);
+    await f.db.query("UPDATE managed_job_runs SET status='failed' WHERE id=$1", [runId]);
+    assert.equal(await enqueueDailyEditorialRefresh(f.db, undefined, new Date('2026-03-30T08:01:00Z')), true);
+  } finally { Object.assign(env, { NODE_ENV: mode }); await f.close(); }
+});
+
+test('a missed morning occurrence does not block the next successful fetch', async () => {
+  const f = await publishingFixture();
+  const { env } = await import('../src/config/env.js');
+  const mode = env.NODE_ENV;
+  Object.assign(env, { NODE_ENV: 'production' });
+  try {
+    await f.db.query(`UPDATE managed_jobs SET next_at='2026-03-30T05:00:00Z'
+      WHERE id='a7000000-0000-4000-8000-000000000001'`);
+    assert.equal(await enqueueDailyEditorialRefresh(f.db, undefined, new Date('2026-03-30T08:00:00Z')), false);
+    assert.equal(await enqueueDailyEditorialRefresh(f.db, undefined, new Date('2026-03-30T12:01:00Z')), true);
+    assert.equal(await enqueueDailyEditorialRefresh(f.db, undefined, new Date('2026-03-30T12:02:00Z')), false);
+  } finally { Object.assign(env, { NODE_ENV: mode }); await f.close(); }
+});
+
+test('daily claim follows the durable job outcome, including a terminal interruption', async () => {
+  const f = await publishingFixture();
+  const client = await f.db.connect();
+  try {
+    await client.query("INSERT INTO scheduled_job_claims(job,period,status) VALUES('discover-daily-editorial','2026-03-30','running')");
+    const job = { specialist: EDITORIAL_SPECIALIST, input: { kind: 'refresh', period: '2026-03-30' } };
+    await recordEditorialJobOutcome(client, { ...job, status: 'failed' });
+    const failed = await client.query<{ status: string; finished_at: Date | null }>(
+      "SELECT status,finished_at FROM scheduled_job_claims WHERE job='discover-daily-editorial'");
+    assert.equal(failed.rows[0]?.status, 'failed');
+    assert.ok(failed.rows[0]?.finished_at);
+    await recordEditorialJobOutcome(client, { ...job, status: 'queued' });
+    const resumed = await client.query<{ status: string; finished_at: Date | null }>(
+      "SELECT status,finished_at FROM scheduled_job_claims WHERE job='discover-daily-editorial'");
+    assert.equal(resumed.rows[0]?.status, 'running');
+    assert.equal(resumed.rows[0]?.finished_at, null);
+  } finally { client.release(); await f.close(); }
+});
+
+test('interrupted assessments recover without discarding saved drafts or changing other topics', async () => {
+  const f = await publishingFixture();
+  try {
+    const empty = await topic(f.db);
+    const saved = await topic(f.db);
+    await store.saveDraft(f.db, saved.id, 'bluesky', 'source',
+      { copy: 'Saved copy.', account: 'fixture.bsky.social' }, new Date(Date.now() + 3600000).toISOString(), false);
+    await f.db.query(`UPDATE publishing_topics SET state='assessing',lease=$1,lease_until=NOW()+INTERVAL '15 minutes'
+      WHERE id=ANY($2::uuid[])`, [randomUUID(), [empty.id, saved.id]]);
+    await recoverInterruptedAssessments(f.db, empty.id);
+    const before = await f.db.query<{ id: string; state: string }>('SELECT id,state FROM publishing_topics WHERE id=ANY($1::uuid[])', [[empty.id, saved.id]]);
+    assert.equal(before.rows.find(row => row.id === empty.id)?.state, 'pending');
+    assert.equal(before.rows.find(row => row.id === saved.id)?.state, 'assessing');
+    await recoverInterruptedAssessments(f.db);
+    const after = await f.db.query<{ state: string }>('SELECT state FROM publishing_topics WHERE id=$1', [saved.id]);
+    const copies = await f.db.query<{ content: { copy: string } }>('SELECT content FROM publishing_drafts WHERE topic_id=$1', [saved.id]);
+    assert.equal(after.rows[0]?.state, 'ready');
+    assert.equal(copies.rows[0]?.content.copy, 'Saved copy.');
+  } finally { await f.close(); }
+});
+
+test('editing a draft atomically queues editorial work and a stale edit does not queue another job', async () => {
+  const f = await publishingFixture();
+  try {
+    const item = await topic(f.db);
+    await source(f.db, item.id);
+    await store.saveDraft(f.db, item.id, 'bluesky', 'source',
+      { copy: 'Original copy.', account: 'fixture.bsky.social' }, new Date(Date.now() + 3600000).toISOString(), false);
+    const saved = (await f.db.query<Draft>(`SELECT ${store.draftColumns} FROM publishing_drafts WHERE topic_id=$1`, [item.id])).rows[0]!;
+    await editorial.editDraft(f.db, saved.id, saved.version, { copy: 'Updated copy.' }, 'human');
+    await assert.rejects(editorial.editDraft(f.db, saved.id, saved.version, { copy: 'Stale copy.' }, 'human'), /changed/);
+    const jobs = await f.db.query('SELECT id FROM agent_jobs WHERE specialist=$1 AND subject_id=$2', [EDITORIAL_SPECIALIST, item.id]);
+    assert.equal(jobs.rows.length, 1);
+    const current = (await f.db.query<Draft>(`SELECT ${store.draftColumns} FROM publishing_drafts WHERE id=$1`, [saved.id])).rows[0]!;
+    assert.equal(current.content.copy, 'Updated copy.');
+  } finally { await f.close(); }
+});
+
+test('an edit is rolled back if its editorial request cannot be queued', async () => {
+  const f = await publishingFixture();
+  try {
+    const item = await topic(f.db);
+    await store.saveDraft(f.db, item.id, 'bluesky', 'source',
+      { copy: 'Original copy.', account: 'fixture.bsky.social' }, new Date(Date.now() + 3600000).toISOString(), false);
+    const saved = (await f.db.query<Draft>(`SELECT ${store.draftColumns} FROM publishing_drafts WHERE topic_id=$1`, [item.id])).rows[0]!;
+    await f.pg.exec('DROP TABLE agent_jobs');
+    await assert.rejects(editorial.editDraft(f.db, saved.id, saved.version, { copy: 'Updated copy.' }, 'human'));
+    const current = (await f.db.query<Draft>(`SELECT ${store.draftColumns} FROM publishing_drafts WHERE id=$1`, [saved.id])).rows[0]!;
+    assert.equal(current.version, saved.version);
+    assert.equal(current.content.copy, 'Original copy.');
+  } finally { await f.close(); }
+});
 
 test('published weekly notes cannot be sent again, including legacy runs without an approval timestamp', async t => {
   const f = await publishingFixture();
@@ -443,6 +565,31 @@ test('publishing accuracy and voice checks run concurrently on the same saved dr
     });
     assert.equal(seen.length, 2);
     assert.deepEqual(seen[0], seen[1]);
+  } finally { await f.close(); }
+});
+
+test('a trope in the source URL does not trigger a rewrite of a passed blog', async () => {
+  const f = await publishingFixture();
+  try {
+    const t = await topic(f.db);
+    const s = await source(f.db, t.id);
+    s.url = 'https://source.fixture.invalid/quietly-announced';
+    await f.db.query('UPDATE publishing_sources SET url=$2 WHERE item_id=$1', [s.itemId, s.url]);
+    const d = await draft(f.db, t.id, 'blog', 'blog');
+    const content = { ...d.content, postType: 'quick', slug: 'a-practical-administration-change', sourceUrl: s.url };
+    await f.db.query('DELETE FROM publishing_schedule WHERE draft_id=$1', [d.id]);
+    await f.db.query("UPDATE publishing_drafts SET review='pending',content=$2 WHERE id=$1", [d.id, JSON.stringify(content)]);
+    await f.db.query('UPDATE publishing_versions SET content=$2 WHERE draft_id=$1 AND version=1', [d.id, JSON.stringify(content)]);
+    d.review = 'pending'; d.content = content;
+    let calls = 0;
+    await editorial.reviewDraft(f.db, d, [s], { ...editorial.editorialServices, preferences: async () => '',
+      chat: async () => { calls++; return { outcome: 'pass', findings: [] }; },
+    });
+    const saved = (await f.db.query<Draft>(`SELECT ${store.draftColumns} FROM publishing_drafts WHERE id=$1`, [d.id])).rows[0]!;
+    assert.equal(saved.review, 'pass');
+    assert.equal(saved.version, 1);
+    assert.deepEqual(saved.content, content);
+    assert.equal(calls, 2);
   } finally { await f.close(); }
 });
 
@@ -1821,7 +1968,7 @@ test('legacy manual and Jobs successes count towards the same account ledger', a
     assert.equal((await f.db.query("SELECT * FROM publishing_deliveries WHERE identity LIKE 'discover:%'")).rows.length, 1);
   } finally { await f.close(); }
 });
-test('preparation has no daily allowance; enabling alone never posts before exact-version human approval', async () => {
+test('delivery does not prepare drafts; explicit refresh and exact-version approval remain required', async () => {
   const f = await publishingFixture();
   const { env } = await import('../src/config/env.js');
   const mode = env.NODE_ENV; Object.assign(env, { NODE_ENV: 'production' });
@@ -1843,8 +1990,10 @@ test('preparation has no daily allowance; enabling alone never posts before exac
     } };
     await tickPublishing(f.db, editorialServices, services);
     assert.equal(sends, 0);
+    assert.equal((await store.listTopics(f.db)).length, 0, 'delivery ticks do not automatically prepare topics');
+    await refreshPublishingDrafts(f.db, editorialServices);
     const prepared = await store.listTopics(f.db);
-    assert.equal(prepared[0]!.state, 'ready', 'prior daily assessments never block new preparation');
+    assert.equal(prepared[0]!.state, 'ready');
     assert.equal(prepared[0]!.drafts[0]!.review, 'pass');
     await enable(f.db);
     await tickPublishing(f.db, editorialServices, services);

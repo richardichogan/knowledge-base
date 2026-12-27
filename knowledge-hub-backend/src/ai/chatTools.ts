@@ -40,6 +40,7 @@ import { readSectionVisuals, scriptVisualSource, visualSourceBlocks, visualSourc
 import { APP_DEMO_VERSION, NAVIGATION_VERSION, WALKTHROUGH_VERSION, readScriptDemo, scriptAppDemoFromPhrases, scriptDemoFromPhrases, scriptNavigationFromPhrase, scriptWalkthroughFromPhrases, SCRIPT_DEMO_STEPS, TURNAROUND_ROUTES, type ScriptDemo } from '../utils/scriptDemo.js';
 import { appDemoActionLabel, demoOriginKind, parseDemoManifest, validateScriptAppDemo, type DemoManifest } from '../utils/scriptDemoPackage.js';
 import { parseScriptDirection } from '../utils/scriptDirections.js';
+import { formatScriptDuration, scriptPace, scriptSecondsFor, scriptSectionLocked, scriptSectionWordCount, validScriptPace } from '../utils/scriptSections.js';
 import { getDiscoverPicks, refreshDiscoverPicks } from '../services/discoverPicks.js';
 import { executePublishingTool } from './publishingTools.js';
 import { executeDecideTool, executeGoalsTool, executeProactiveTool } from './goalTools.js';
@@ -135,6 +136,7 @@ const IMAGE_TITLE_CHARS = 120;
 const SHARED_DRAFT_PAGE_CHARS = 8_000;
 const MAX_DIRECTION_UPDATES = 20;
 const SECTION_PREVIEW_CHARS = 100;
+const MAX_STORYBOARD_LOCKS = 40;
 const NOTE_LAYOUT_PAGE_BLOCKS = 250;
 const MAX_REJECTED_REWRITES = 2;
 const SKILL_CONFIG_PAGE_CHARS = 8_000;
@@ -1118,6 +1120,80 @@ export async function executeToolCall(
           return toolException(error, 'The presenter directions operation failed.');
         }
       }
+      case 'read_script_storyboard':
+      case 'set_script_storyboard': {
+        try {
+          if (!turn.noteId || turn.designOwner || turn.podcastOwner) throw new ValidationError('Open a Script note in Think first.');
+          if (turn.exclusionsFailed) return EXCLUSIONS_UNAVAILABLE_RESULT;
+          if (turn.retrievalScope && Object.keys(turn.retrievalScope.filter).length) {
+            throw new ValidationError('Storyboard operations are outside the enforced collection scope.');
+          }
+          const access = await executeReadKnowledgeRecord(db, { kind: 'note', id: turn.noteId, maxChars: 256 }, turn);
+          if (!access || typeof access !== 'object' || !('record' in access)) return access;
+          let pace: number | undefined;
+          let locks: Array<{ sectionId: string; locked: boolean }> = [];
+          if (name === 'set_script_storyboard') {
+            if (turn.readOnly || !turn.noteEdits || turn.noteEdits.length) throw new ValidationError('Finish pending editor changes before changing the storyboard.');
+            if (args['pace'] !== undefined) {
+              try { pace = validScriptPace(args['pace']); } catch (error) { throw new ValidationError(error instanceof Error ? error.message : 'Invalid pace.'); }
+            }
+            const rawLocks = args['locks'];
+            if (rawLocks !== undefined) {
+              if (!Array.isArray(rawLocks) || rawLocks.length > MAX_STORYBOARD_LOCKS) throw new ValidationError(`Provide 1 to ${MAX_STORYBOARD_LOCKS} section locks.`);
+              const seen = new Set<string>();
+              locks = rawLocks.map((raw: unknown) => {
+                const entry = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+                if (typeof entry['sectionId'] !== 'string' || typeof entry['locked'] !== 'boolean' || seen.has(entry['sectionId'])) {
+                  throw new ValidationError('Each lock needs a unique sectionId and a locked true or false.');
+                }
+                seen.add(entry['sectionId']);
+                return { sectionId: entry['sectionId'], locked: entry['locked'] };
+              });
+            }
+            if (pace === undefined && !locks.length) throw new ValidationError('Provide a pace, section locks, or both.');
+            await turn.beforeNoteEdit?.();
+          }
+          const saved = await loadNoteBlocks(db, turn.noteId, turn.excludedIds);
+          if (!saved?.script) throw new ValidationError('The current saved note is not a Script.');
+          const blocks = saved.blocks as VisualScriptBlock[];
+          const sections = blocks.filter(block => block.props?.scriptSection && block.id);
+          const currentPace = scriptPace(blocks);
+          if (name === 'read_script_storyboard') {
+            const rows = sections.map(section => {
+              const words = scriptSectionWordCount(section);
+              let scenes = 0;
+              try { scenes = readSectionVisuals(section)?.scenes.length ?? 0; } catch { scenes = 0; }
+              return { sectionId: section.id, title: visualSpokenText(section.content), wordCount: words,
+                seconds: scriptSecondsFor(words, currentPace), duration: formatScriptDuration(scriptSecondsFor(words, currentPace)),
+                scenes, locked: scriptSectionLocked(section) };
+            });
+            const total = rows.reduce((sum, row) => sum + row.seconds, 0);
+            return { pace: currentPace, totalSeconds: total, totalDuration: formatScriptDuration(total), sections: rows,
+              note: 'Durations are estimates from spoken word count at the saved pace. Locked sections keep their approved slides.' };
+          }
+          const pending = turn.noteEdits!;
+          let proposed = 0;
+          if (pace !== undefined && pace !== currentPace) {
+            pending.push({ action: 'set_script_storyboard', expectedRevision: saved.revision, pace, expectedPace: currentPace,
+              summary: `Set speaking pace to ${pace} words per minute`, delivery: 'apply' });
+            proposed++;
+          }
+          for (const lock of locks) {
+            const section = sections.find(item => item.id === lock.sectionId);
+            if (!section?.id) throw new ValidationError('Choose an existing stable script section id.');
+            if (scriptSectionLocked(section) === lock.locked) continue;
+            const title = visualSpokenText(section.content).slice(0, SECTION_PREVIEW_CHARS) || 'script section';
+            pending.push({ action: 'set_script_storyboard', expectedRevision: saved.revision, sectionId: section.id,
+              locked: lock.locked, expectedLocked: !lock.locked, summary: `${lock.locked ? 'Lock' : 'Unlock'} slides for ${title}`, delivery: 'apply' });
+            proposed++;
+          }
+          if (!proposed) return { proposed: 0, note: 'The saved storyboard already matches; nothing changed.' };
+          return { proposed, note: 'Accepted for protected editor delivery. This is not a save receipt.' };
+        } catch (error) {
+          console.error('[Script storyboard] Athena operation failed:', error);
+          return toolException(error, 'The storyboard operation failed.');
+        }
+      }
       case 'read_script_visuals':
       case 'apply_script_visuals':
       case 'design_script_visuals': {
@@ -1159,7 +1235,7 @@ export async function executeToolCall(
           const sectionId = args['sectionId'];
           const section = sections.find(block => block.id === sectionId);
           if (name === 'read_script_visuals' && !sectionId) return { sections: sections.map(block => ({
-            sectionId: block.id, title: block.content, hasVisuals: !!block.props?.scriptVisuals,
+            sectionId: block.id, title: block.content, hasVisuals: !!block.props?.scriptVisuals, locked: scriptSectionLocked(block),
           })), jobs: (await listAgentJobs(db, { subjectType: 'script-visuals', subjectId: turn.noteId, limit: 100 }))
             .filter(job => job.specialist === SCRIPT_VISUAL_SPECIALIST)
             .map(job => ({ jobId: job.id, sectionIds: job.scopes, status: job.status, progress: job.progress.at(-1), summary: job.summary, error: job.error })),
@@ -1237,7 +1313,7 @@ export async function executeToolCall(
     }
     case 'propose_note_edit': {
       if (turn.noteEdits?.some(edit => edit.action === 'set_script_visuals'
-        || edit.action === 'set_script_demo' || edit.action === 'set_script_direction')) {
+        || edit.action === 'set_script_demo' || edit.action === 'set_script_direction' || edit.action === 'set_script_storyboard')) {
         return { error: 'Finish the pending visual, demo or presenter-direction edits before changing spoken text in a separate turn.' };
       }
       if (turn.noteId === undefined || turn.noteId === '' || turn.noteId.startsWith('doc:') || turn.noteId.startsWith('map:')) {

@@ -11,13 +11,12 @@
  */
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { hostname } from 'node:os';
 import type { Pool, PoolClient } from 'pg';
-import { env } from '../config/env.js';
 import { ConflictError, KnowledgeHubError, NotFoundError, ValidationError } from '../types/errors.js';
 import { currentTurnTraceId } from '../ai/turnTrace.js';
 import { getSpecialist, listSpecialists, type Prerequisite } from './registry.js';
 import { withAiWorkflow } from '../ai/aiWorkflow.js';
+import { recordEditorialJobOutcome } from '../publishing/editorialQueue.js';
 import { withAgentAttempt } from './attempt.js';
 import { AGENT_HEARTBEAT_MS, AGENT_LEASE_MS, AGENT_MAX_ATTEMPTS, AGENT_PROTOCOL_VERSION, contentSignature } from './workforce/contracts.js';
 import { claimConfiguredAssignment, recoverConfiguredAssignments, runConfiguredAssignment } from './workforce/dispatcher.js';
@@ -28,6 +27,9 @@ import { assignTaskAgent, recordTaskAgentActivity } from '../work/taskAgentActiv
 import { syncTaskToTimeline, type Task } from '../services/taskRecords.js';
 import { assertAgentRetryPause, checkAgentLoop, resolveCompletedAgentRetries, type LoopPause } from '../goals/loopBreaker.js';
 import { failureReason } from '../utils/failureReason.js';
+import { workerPool } from './workerPool.js';
+
+export { workerPool } from './workerPool.js';
 
 export type AgentJobStatus = 'queued' | 'running' | 'done' | 'failed';
 
@@ -86,11 +88,6 @@ const MAX_PROGRESS_CHARS = 300;
 
 export const agentJobEvents = new EventEmitter();
 agentJobEvents.setMaxListeners(MAX_LISTENERS);
-
-export function workerPool(): string {
-  if (env.ATHENA_AGENT_POOL) return env.ATHENA_AGENT_POOL;
-  return env.isProduction ? 'production' : `local-${hostname()}`;
-}
 
 function toJob(row: JobRow): AgentJob {
   const result = row.result;
@@ -512,6 +509,7 @@ const RECORD_ATTEMPTS = 4;
 const RECORD_BACKOFF_MS = 2_000;
 
 async function taskJobOutcome(client: PoolClient, row: JobRow): Promise<void> {
+  await recordEditorialJobOutcome(client, row);
   const summary = typeof row.result?.['summary'] === 'string' ? row.result['summary'] : '';
   await recordTaskAgentActivity(client, row, getSpecialist(row.specialist)?.name ?? row.specialist,
     row.status === 'failed' ? 'agent-blocked' : row.status === 'done' ? 'agent-finished' : 'agent-waiting',

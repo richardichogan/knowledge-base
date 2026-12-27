@@ -18,7 +18,7 @@ import { QuickSparkModal } from '../components/sparks/QuickSparkModal';
 import { fetchNotesPage, fetchNote, createNote, deleteNote, extractNoteBlockText, buildPreview } from './noteStorage';
 import { preparePresentationScript } from '../features/autocue/preparePresentationScript';
 import { appDemoNeedsControls } from '../features/autocue/presentationScript';
-import { SCRIPT_KIND_LABELS, SCRIPT_THEME_LABELS, scriptKind, scriptKindShows, type ScriptSectionBlock } from '../../../knowledge-hub-backend/src/utils/scriptSections';
+import { formatScriptDuration, SCRIPT_KIND_LABELS, SCRIPT_THEME_LABELS, scriptKind, scriptKindShows, scriptPace, scriptSecondsFor, scriptSectionLocked, scriptSectionWordCount, type ScriptSectionBlock } from '../../../knowledge-hub-backend/src/utils/scriptSections';
 import { scriptThemeOf } from '../../../knowledge-hub-backend/src/utils/scriptVisuals';
 import { openPresentationVisuals, presentedVisualIssue, recordPresentedVisuals, desktopVisualIssue } from '../features/autocue/presentedVisuals';
 import { scriptVideoContext } from '../features/autocue/scriptVideoState';
@@ -800,7 +800,8 @@ export const NotesPage: React.FC = () => {
         const bodyText = Array.isArray(currentBlocks)
           ? extractNoteBlockText(currentBlocks as NoteContentBlock[], athenaLinkText, openDoc.contentType === 'script').slice(0, NOTE_CONTEXT_MAX_CHARS)
           : '';
-        const focusedId = document.activeElement?.closest('.bn-block-outer')?.getAttribute('data-id');
+        const focusedId = document.activeElement?.closest('.bn-block-outer')?.getAttribute('data-id')
+          ?? document.activeElement?.closest('[data-section-id]')?.getAttribute('data-section-id');
         const selection = editor ? scriptSectionContext(editor.document,
           focusedId ?? editor.getTextCursorPosition().block.id,
           document.activeElement instanceof HTMLTextAreaElement ? '' : editor.getSelectedText()) : '';
@@ -821,12 +822,22 @@ export const NotesPage: React.FC = () => {
           : '';
         const scriptBlocks = (liveScriptEditor()?.document ?? (Array.isArray(blocks) ? blocks : [])) as ScriptSectionBlock[];
         const presentation = doc.contentType === 'script' && scriptKindShows(scriptKind(scriptBlocks)).presentation;
+        const storyboard = ((): string => {
+          if (doc.contentType !== 'script') return '';
+          const pace = scriptPace(scriptBlocks);
+          const sections = scriptBlocks.filter(block => block.type === 'heading' && block.props?.['scriptSection']);
+          const seconds = sections.reduce((total, section) => total + scriptSecondsFor(scriptSectionWordCount(section), pace), 0);
+          const locked = sections.filter(section => scriptSectionLocked(section)).map(section => section.id);
+          const view = document.querySelector('[data-script-view]')?.getAttribute('data-script-view') === 'storyboard' ? 'Storyboard' : 'Write';
+          return `. Script view: ${view}. Speaking pace: ${pace.toString()} wpm; estimated running time ${formatScriptDuration(seconds)}`
+            + `. Sections with locked visuals: ${locked.length ? locked.join(', ') : 'none'} (read_script_storyboard has per-section timings; set_script_storyboard changes pace and locks)`;
+        })();
         setAthenaContext({
           type: 'note',
           title: doc.title,
           detail: `Content type: ${doc.contentType}${imageNote}${doc.contentType === 'script'
             ? `. Script kind: ${SCRIPT_KIND_LABELS[scriptKind(scriptBlocks)]} (chosen in Script tools; it decides whether the visuals and demo areas are shown, and hidden areas keep their saved content)`
-            : ''}${presentation
+            : ''}${storyboard}${presentation
             ? `. Visual theme: ${SCRIPT_THEME_LABELS[scriptThemeOf(scriptBlocks)]} (chosen in Script tools, not by you or Ariadne; new slides are designed in it)`
             : ''}${doc.contentType === 'script'
             ? '. Script section cards: headings are editor-only titles; their nested child blocks are the spoken body. Each card has a stable block id, included below. Titles are excluded from the autocue. Preserve heading levels when editing. [colour=teal|yellow|pink]...[/colour] describes visual emphasis; [pause]/[beat] are nonspoken delivery cues. For replace_text, find the exact visible wording without colour markers; replacement may use these annotations. Read the saved note for full content if this context is partial.'
