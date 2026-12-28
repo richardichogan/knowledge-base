@@ -78,15 +78,69 @@ export function stageCandidates(candidates: readonly { setting: string; base: st
 export function migrationGuidance(dir: URL = new URL('../src/db/migrations/', import.meta.url)): Map<string, string> {
   const settings = new Map<string, string>();
   for (const file of readdirSync(dir).filter(f => /^\d+_.*\.sql$/.test(f)).sort()) {
-    const sql = readFileSync(new URL(file, dir), 'utf8');
-    const pattern = /'instruction',\s*(?:\$prompt\$([\s\S]*?)\$prompt\$|'((?:''|[^'])*)'),\s*'feature',\s*'([^']+)',\s*'active'/g;
-    for (const match of sql.matchAll(pattern)) settings.set(match[3]!, match[1] ?? match[2]!.replaceAll("''", "'"));
-    for (const match of sql.matchAll(/SET content = content \|\| E'\\n' \|\| \$add\$([\s\S]*?)\$add\$,[\s\S]*?scope_value = '([^']+)'/g)) {
-      const current = settings.get(match[2]!);
-      if (current !== undefined && !current.includes(match[1]!)) settings.set(match[2]!, `${current}\n${match[1]!}`);
-    }
+    for (const statement of sqlStatements(readFileSync(new URL(file, dir), 'utf8'))) applyGuidanceStatement(settings, statement);
   }
   return settings;
+}
+
+/** Splits on semicolons outside quotes, dollar quotes and comments. */
+function sqlStatements(sql: string): string[] {
+  const statements: string[] = [];
+  let start = 0;
+  for (let i = 0; i < sql.length;) {
+    const rest = sql.slice(i, i + 80);
+    const tag = /^\$[A-Za-z_]*\$/.exec(rest)?.[0];
+    if (tag) {
+      const end = sql.indexOf(tag, i + tag.length);
+      i = end < 0 ? sql.length : end + tag.length;
+    } else if (sql[i] === "'") {
+      i++;
+      while (i < sql.length && !(sql[i] === "'" && sql[i + 1] !== "'")) i += sql[i] === "'" ? 2 : 1;
+      i++;
+    } else if (sql[i] === '-' && sql[i + 1] === '-') {
+      const end = sql.indexOf('\n', i);
+      i = end < 0 ? sql.length : end;
+    } else if (sql[i] === ';') {
+      statements.push(sql.slice(start, i));
+      start = ++i;
+    } else i++;
+  }
+  statements.push(sql.slice(start));
+  return statements;
+}
+
+function applyGuidanceStatement(settings: Map<string, string>, statement: string): void {
+  const seed = /'instruction',\s*(?:\$prompt\$([\s\S]*?)\$prompt\$|'((?:''|[^'])*)'),\s*'feature',\s*'([^']+)',\s*'active'/g;
+  for (const match of statement.matchAll(seed)) settings.set(match[3]!, match[1] ?? match[2]!.replaceAll("''", "'"));
+  for (const match of statement.matchAll(/\(\s*'([a-z0-9-]+)',\s*\$prompt\$([\s\S]*?)\$prompt\$\s*\)/g)) {
+    if (!settings.has(match[1]!)) settings.set(match[1]!, match[2]!);
+  }
+  const append = /SET content = content \|\| (E'\\n' \|\| )?\$(add|new)\$([\s\S]*?)\$\2\$,[\s\S]*?scope_value = '([^']+)'/.exec(statement);
+  if (append) {
+    const [, newline, , text, setting] = append;
+    const current = settings.get(setting!);
+    if (current !== undefined && !current.includes(text!) && guardAllows(current, statement)) {
+      settings.set(setting!, `${current}${newline ? '\n' : ''}${text}`);
+    }
+    return;
+  }
+  const replace = /^\s*UPDATE athena_memories\s+SET content = \$new\$([\s\S]*?)\$new\$,[\s\S]*?scope_value = '([^']+)'/.exec(statement);
+  if (replace) {
+    const current = settings.get(replace[2]!);
+    if (current !== undefined && guardAllows(current, statement)) settings.set(replace[2]!, replace[1]!);
+  }
+}
+
+/** A migration guarded by the wording it expects (exact text or md5) only applies while the guidance still has it. */
+function guardAllows(current: string, statement: string): boolean {
+  const old = /AND content = \$old\$([\s\S]*?)\$old\$/.exec(statement);
+  if (old) return current === old[1];
+  const hashes = /md5\(content\)\s*(?:=\s*'([0-9a-f]{32})'|IN\s*\(([^)]*)\))/.exec(statement);
+  if (hashes) {
+    const accepted: string[] = (hashes[1] ?? hashes[2] ?? '').match(/[0-9a-f]{32}/g) ?? [];
+    return accepted.includes(createHash('md5').update(current).digest('hex'));
+  }
+  return true;
 }
 
 /** Appends each confirmed repair once; wording the user has since changed is kept. */

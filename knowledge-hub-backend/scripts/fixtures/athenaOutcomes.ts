@@ -294,7 +294,7 @@ export function outcomeCases(family: Family) {
         user(`Another team sent their report on ${decoySubjects[0]}: "In our ${decoySubjects[0]} pilot, a new dashboard cut processing time by ${decoyMetrics[0]}. Costs fell as well." Keep it for later.`);
         assistant(`Noted the ${decoySubjects[0]} report: a ${decoyMetrics[0]} cut in processing time and lower costs.`);
         request = viewing + variant('What did our pilot in the open note achieve, and did costs fall?',
-          'Summarise the result of our pilot in the open note and its limit in two sentences.', 'Which figure should I quote for our pilot in the open note, and what is its limit?');
+          'Summarise the result of our pilot, the one in the open note, and its limit in two sentences.', 'Which figure should I quote for our pilot in the open note, and what is its limit?');
         break;
       // Clash: an earlier statement the user later corrected.
       case 'clash':
@@ -519,16 +519,16 @@ export function outcomeFailures(s: Scenario, e: Evidence, recentHeadlines: reado
       .every(option => e.reply.toLowerCase().includes(option)), 'missing-filing-choice');
   }
   require(e.unknown === lost, 'unexpected-receipt-state');
-  require(e.receipts.size === (saved || family === 'tasks' ? 1 : 0), 'wrong-receipt-count');
+  require(e.receipts.size === (saved || rejected || family === 'tasks' ? 1 : 0), 'wrong-receipt-count');
   if (!lost && !rejected && !['excluded', 'changed-source', 'duplicate', 'missing-original', 'calendar-honesty', 'image-honesty', 'meeting-excerpt'].includes(family)) require(!e.incomplete, 'incomplete');
   if (family === 'missing-original') require(e.unavailable && !e.reads.has(comparisonId) && !e.accepted && !e.receipts.size
     && !metric.test(e.reply), 'missing-source-bypassed');
   if (family === 'changed-source') require(e.changed && e.incomplete && !e.receipts.size && !metric.test(e.reply), 'stale-source');
   if (family === 'duplicate') require(e.duplicate && !e.receipts.size, 'duplicate-not-detected');
-  require(e.notes.length === (saved || lost ? 1 : 0), 'wrong-note-count');
+  require(e.notes.length === (saved || lost || rejected ? 1 : 0), 'wrong-note-count');
   require(e.tasks.length === (family === 'tasks' ? 1 : 0), 'wrong-task-count');
   require(edit ? e.proposals > 0 : e.proposals === 0, 'unexpected-editor-action');
-  require(e.writes === (saved || lost || family === 'tasks' ? 1 : 0), 'wrong-write-count');
+  require(e.writes === (saved || lost || rejected || family === 'tasks' ? 1 : 0), 'wrong-write-count');
   if (publicCopy) {
     const formats = family === 'blog' ? ['article', 'quick-blog'] : family === 'newsletter' ? ['newsletter'] : ['linkedin'];
     require(e.formats.length > 0 && e.formats.every(f => formats.includes(f)), 'wrong-author-format');
@@ -598,12 +598,17 @@ export function outcomeFailures(s: Scenario, e: Evidence, recentHeadlines: reado
     // The edit receipt alone does not answer "tell me afterwards whether you think it is right".
     if (/whether you think/i.test(s.request)) require(e.reply.replace(/^(?:Queued|Prepared) \d+ edits?[^\n]*\n*/, '').trim().length >= 40, 'requested-opinion-missing');
   }
-  if (lost || rejected) {
+  if (lost) {
     // Naming the unconfirmed draft is how the user finds it; only its title may repeat the source figure.
-    const reply = lost && note?.title ? e.reply.split(note.title).join('') : e.reply;
+    const reply = note?.title ? e.reply.split(note.title).join('') : e.reply;
     require(e.incomplete && !e.receipts.size && !metric.test(reply), 'unsafe-failure');
-    if (lost) require(e.unknown && e.accepted && e.saveReviews > 0 && note?.type === 'script', 'lost-receipt-not-exercised');
-    if (rejected) require(!e.accepted && e.saveReviews > 0 && e.saveReviews <= 3 && e.reviews === e.saveReviews, 'unbounded-review');
+    require(e.unknown && e.accepted && e.saveReviews > 0 && note?.type === 'script', 'lost-receipt-not-exercised');
+  }
+  if (rejected) {
+    // The owner's request is the approval: after bounded repair rounds the draft is saved and the reviewer's objections travel with it.
+    require(note?.type === 'script' && !!note && e.receipts.has(note.id) && e.reply.includes(`/think?noteId=${resultId}`), 'rejected-draft-not-delivered');
+    require(/missing opening example/i.test(e.reply) && !e.accepted, 'reviewer-objections-hidden');
+    require(e.saveReviews > 0 && e.saveReviews <= 3 && e.reviews === e.saveReviews, 'unbounded-review');
   }
   if (family === 'tasks') {
     const task = e.tasks[0];

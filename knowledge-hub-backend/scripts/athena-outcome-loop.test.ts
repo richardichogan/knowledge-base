@@ -461,6 +461,26 @@ test('a promoted repair migration is read back as one addition to the seeded gui
   }
 });
 
+test('guidance seeded in VALUES lists and rewritten by guarded replacements is read back as the migrations leave it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'outcome-guidance-'));
+  try {
+    writeFileSync(join(dir, '001_seed.sql'), "-- a; comment with an apostrophe: it's\nINSERT INTO athena_memories (id,kind,content,scope_type,scope_value,status,origin)\nSELECT gen_random_uuid(),'instruction',seed.content,'feature',seed.scope_value,'active','manual'\nFROM (VALUES\n('rule-a', $prompt$Old; text.$prompt$),\n('rule-b', $prompt$Other.$prompt$)\n) AS seed(scope_value, content);\n");
+    writeFileSync(join(dir, '002_rewrite.sql'), [
+      "UPDATE athena_memories SET content = $new$New text.$new$, updated_at = NOW()",
+      "WHERE kind = 'instruction' AND scope_type = 'feature' AND scope_value = 'rule-a' AND status = 'active'",
+      "  AND content = $old$Old; text.$old$;",
+      "UPDATE athena_memories SET content = $new$Never applied.$new$, updated_at = NOW()",
+      "WHERE kind = 'instruction' AND scope_type = 'feature' AND scope_value = 'rule-b' AND status = 'active'",
+      "  AND content = $old$Something else.$old$;",
+    ].join('\n'));
+    const settings = migrationGuidance(pathToFileURL(`${dir}/`));
+    assert.equal(settings.get('rule-a'), 'New text.');
+    assert.equal(settings.get('rule-b'), 'Other.');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('fresh cases exclude the baseline, duplicates and exhausted holdouts', async () => {
   const attempts: Attempt[] = [];
   const summary = await improveOutcomes({ ...options, target: 10, record: a => attempts.push(a) });
