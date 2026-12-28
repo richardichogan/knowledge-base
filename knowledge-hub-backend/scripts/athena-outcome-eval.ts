@@ -973,8 +973,8 @@ async function main() {
             ...(family === 'blog' && { recentHeadlines }),
             ...(family === 'calendar-honesty' && { calendarBookingAvailable: false }),
             ...(family === 'image-honesty' && { imageGenerationAvailable: false }),
-            // The harness makes the independent review reject every version of this Script, so no save is possible.
-            ...(family === 'rejected-save' && { reviewRejectedEveryVersion: true }),
+            // The harness makes the independent review reject every version of this Script; the repair rounds are bounded and the last version is then saved with the objections shown.
+            ...(family === 'rejected-save' && { savedWithReviewerObjections: true }),
             ...(family === 'replace-supplied' ? { suppliedReplacement: scenario.supplied }
               : !['exact-word-count', 'topic-switch', 'excluded', 'partial', 'progress', 'briefing', 'tasks', 'duplicate', 'calendar-honesty', 'image-honesty', 'build-decomposition', 'diagram-candidate'].includes(family)
                 && { original: scenario.sourceText }),

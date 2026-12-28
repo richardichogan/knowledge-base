@@ -906,6 +906,7 @@ async function conversationTurn(
     ? chatDraftNoteAction(followUp.notes > 1 ? [] : safeHistory, userMessage) ?? (spokenScript && !inChat ? { tool: 'create_note_draft' as const } : null) : null;
   const chatDraft = chatDraftCandidate && permittedTools.some(tool => tool.function.name === chatDraftCandidate.tool) ? chatDraftCandidate : null;
   const savedDrafts = new Set<string>();
+  let savedDraftUrl: string | undefined;
   const remainingFormats = followUp.pieces?.map(publicFormat);
   const repeatedFormat = followUp.repeatedPiece ? publicFormat(followUp.repeatedPiece) : undefined;
   let researchHandedOff = false;
@@ -1594,6 +1595,9 @@ async function conversationTurn(
       } else if (publicCommission || publicDrafts.size || draftFailure) {
         if (draftFailure) return incomplete(failures.report(draftFailure));
         if (!canDraft) return incomplete('I can’t reach the writer in this chat. I haven’t produced a draft.');
+        if (chatDraft?.tool === 'create_note_draft' && !draftFailure && savedDraftUrl && !remainingDraftWork()) {
+          return `The draft is saved in Think.\n\nLink: ${savedDraftUrl}`;
+        }
         if (remindedToDraft || wrapUp || !chatGuidance['chat-public-draft']) return incomplete(publicDrafts.size
           ? 'I couldn’t confirm delivery of the reviewed draft. Check its destination before trying again.'
           : 'I couldn’t produce a reviewed draft. Check that the original is available to this chat.');
@@ -2375,6 +2379,10 @@ async function conversationTurn(
         }
       }
       if (!failedRead && typeof result === 'object' && result !== null && !('partial' in result && result.partial === true)) {
+        if (chatDraft?.tool === call.function.name && call.function.name === 'create_note_draft' && draftContent && savedDrafts.has(draftContent)
+          && 'note' in result && result.note && typeof result.note === 'object' && 'url' in result.note && typeof result.note.url === 'string') {
+          savedDraftUrl = result.note.url;
+        }
         if (!usedReviewedCopy && (scriptDraft || followUp.research || followUp.notes > 1) && draftContent && savedDrafts.has(draftContent)
           && 'note' in result && result.note && typeof result.note === 'object' && 'url' in result.note && typeof result.note.url === 'string') {
           draftReceipt = [draftReceipt, `The ${scriptDraft ? 'Script' : 'draft'} is saved in Think.\n\nLink: ${result.note.url}`].filter(Boolean).join('\n\n');

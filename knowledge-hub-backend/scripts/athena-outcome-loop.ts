@@ -81,6 +81,19 @@ export function migrationGuidance(dir: URL = new URL('../src/db/migrations/', im
     const sql = readFileSync(new URL(file, dir), 'utf8');
     const pattern = /'instruction',\s*(?:\$prompt\$([\s\S]*?)\$prompt\$|'((?:''|[^'])*)'),\s*'feature',\s*'([^']+)',\s*'active'/g;
     for (const match of sql.matchAll(pattern)) settings.set(match[3]!, match[1] ?? match[2]!.replaceAll("''", "'"));
+    if (/INSERT INTO athena_memories[\s\S]*?'feature'/.test(sql)) {
+      // Multi-row seeds place the setting id before or after each $prompt$ body; a seed never replaces an existing setting.
+      for (const match of sql.matchAll(/\$prompt\$([\s\S]*?)\$prompt\$/g)) {
+        const before = /\(\s*(?:gen_random_uuid\(\)\s*,\s*)?'([a-z0-9-]+)'\s*,\s*$/.exec(sql.slice(Math.max(0, match.index! - 120), match.index!));
+        const after = /^\s*,\s*'([a-z0-9-]+)'/.exec(sql.slice(match.index! + match[0].length));
+        const id = before?.[1] ?? after?.[1];
+        if (id && !settings.has(id)) settings.set(id, match[1]!);
+      }
+    }
+    // A guarded rewrite applies only to the wording it was written against, as in the migration.
+    for (const match of sql.matchAll(/SET content = \$new\$([\s\S]*?)\$new\$,[\s\S]*?scope_value = '([^']+)'[\s\S]*?AND content = \$old\$([\s\S]*?)\$old\$/g)) {
+      if (settings.get(match[2]!) === match[3]) settings.set(match[2]!, match[1]!);
+    }
     for (const match of sql.matchAll(/SET content = content \|\| E'\\n' \|\| \$add\$([\s\S]*?)\$add\$,[\s\S]*?scope_value = '([^']+)'/g)) {
       const current = settings.get(match[2]!);
       if (current !== undefined && !current.includes(match[1]!)) settings.set(match[2]!, `${current}\n${match[1]!}`);
