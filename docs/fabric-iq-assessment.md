@@ -1,5 +1,7 @@
 # Fabric, Fabric IQ and Fabric data agents: assessment for Athena
 
+> Historical record: it describes the former Alliance Tenant Reporting estate. Since 2026-12-29 Athena runs in `rg-imagine-demo-sandbox` (see `docs/handoff/hosting-move.md`).
+
 Status: **assessment only. Do not implement.** Recorded on 18 October 2026 for future reference.
 
 Update, 22 October 2026: the database was upgraded on 21 October to General

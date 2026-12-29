@@ -17,7 +17,7 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 node --import tsx/esm .\scripts\athena-outcome-eval.ts --live --case=all --streak=5 --repairs=10 --max-calls=1000 --report=".\athena-outcomes-$stamp.jsonl"
 ```
 
-To use the production model settings, run the same evaluator through `scripts\athena-outcome-live.ps1`. It reads the Azure OpenAI settings from the production container app into that process only, so it needs `az login` with access to the Alliance Tenant Reporting subscription:
+To use the production model settings, run the same evaluator through `scripts\athena-outcome-live.ps1`. It reads the Azure OpenAI settings from the production container app into that process only, so it needs `az login` with access to the sub-ibmc-projImagine-sandbox subscription:
 
 ```powershell
 .\scripts\athena-outcome-live.ps1 -Cases blog,newsletter -Report ".\athena-outcomes-$stamp.jsonl" -Streak 5 -MaxCalls 400 -Repairs 2 -Diagnostics

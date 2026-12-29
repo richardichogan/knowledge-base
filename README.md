@@ -2,7 +2,7 @@
 
 > **Product spec:** [docs/athena-spec.md](docs/athena-spec.md) (purpose, use cases, areas, principles). This README is the detailed feature reference.
 
-> Formerly "Personal Knowledge Hub". The product is now called **Athena**; code, folders (`knowledge-hub-*`) and Azure resources (`kh-prod-*`) keep their original names.
+> Formerly "Personal Knowledge Hub". The product is now called **Athena**; code and folders (`knowledge-hub-*`) keep their original names; Azure resources are now named `imagine-demo-sandbox-*`.
 
 The browser favicon and installable-app icons use the teal Athena "A". Their
 versioned URLs prevent browsers from retaining the former KH icon after an update.
@@ -1897,7 +1897,7 @@ against the UUID-backed image table.
 | `JWT_SECRET` | Secret for signing/verifying JWT tokens |
 | `AZURE_BLOB_ACCOUNT_URL` | CMS/blog storage account URL (Managed Identity auth); not used for Athena files |
 | `AZURE_STORAGE_CONNECTION_STRING` | CMS/blog blob authentication; not used for Athena files |
-| `ATHENA_STORAGE_ACCOUNT_NAME` | Dedicated Athena storage account for `kb-documents`, `kb-images` and `chat-screens`; production: `khprodr6mgdnys` in Alliance Tenant Reporting |
+| `ATHENA_STORAGE_ACCOUNT_NAME` | Dedicated Athena storage account for `kb-documents`, `kb-images` and `chat-screens`; production: `imaginedemosandboxst` in sub-ibmc-projImagine-sandbox |
 | `ATHENA_STORAGE_ACCOUNT_KEY` | Dedicated Athena account key; use a Container Apps secret reference. No fallback to CMS credentials |
 | `AZURE_OPENAI_ENDPOINT` | Azure AI Foundry endpoint |
 | `AZURE_OPENAI_API_KEY` | Azure AI Foundry API key |
@@ -1946,14 +1946,15 @@ shell with the Azure CLI. The Azure MCP tools must not be used for this; they ha
 
 | Purpose | Resource | Resource group |
 |---|---|---|
-| Backend container app | `kh-prod-api-vnet` | `rg-knowledge-hub-prod` |
-| Container registry | `cad79107555facr` (image `kh-prod-api`) | `rg-knowledge-hub-prod` |
-| Frontend static web app | `kh-prod-web` | `rg-knowledge-hub-prod` |
+| Backend container app | `imagine-demo-sandbox-api` | `rg-imagine-demo-sandbox` |
+| Container registry | `imaginedemosandboxacr` (image `imagine-demo-sandbox-api`) | `rg-imagine-demo-sandbox` |
+| Frontend static web app (serves the custom domain) | `kh-prod-web-v2` | `rg-knowledge-hub-prod` (Alliance Tenant Reporting) |
+| Frontend static web app (replacement, same build) | `imagine-demo-sandbox-web` | `rg-imagine-demo-sandbox` |
 
-Subscription: **Alliance Tenant Reporting**.
+Subscription: **sub-ibmc-projImagine-sandbox** (moved from Alliance Tenant Reporting
+on 2026-12-29; see `docs/handoff/hosting-move.md`). The full resource list is in
+`.github/copilot-instructions.md`.
 Live site: <https://athena.themicrosoftcloudblog.com>
-(the underlying Static Web Apps hostname `nice-mud-0f780fb03.7.azurestaticapps.net`
-also still resolves).
 
 ### Before deploying anything
 
@@ -1969,23 +1970,23 @@ changes are silently ignored.
 ### Backend
 
 ```bash
-az account set --subscription "Alliance Tenant Reporting"
+az account set --subscription "sub-ibmc-projImagine-sandbox"
 
 # 1. Find the tag currently deployed and pick the next one.
-az containerapp show --name kh-prod-api-vnet --resource-group rg-knowledge-hub-prod \
+az containerapp show --name imagine-demo-sandbox-api --resource-group rg-imagine-demo-sandbox \
   --query "properties.template.containers[0].image" -o tsv
 
 # 2. Build the image from the pushed branch (note the #branch:subdir syntax).
-az acr build --registry cad79107555facr --image kh-prod-api:v<NN> \
+az acr build --registry imaginedemosandboxacr --image imagine-demo-sandbox-api:v<NN> \
   --file Dockerfile \
   "https://github.com/richardichogan/knowledge-base.git#<branch>:knowledge-hub-backend"
 
 # 3. Roll the container app onto it.
-az containerapp update --name kh-prod-api-vnet --resource-group rg-knowledge-hub-prod \
-  --image cad79107555facr.azurecr.io/kh-prod-api:v<NN>
+az containerapp update --name imagine-demo-sandbox-api --resource-group rg-imagine-demo-sandbox \
+  --image imaginedemosandboxacr.azurecr.io/imagine-demo-sandbox-api:v<NN>
 
 # 4. Verify — do not consider the deploy done until the new revision is Healthy.
-az containerapp revision list --name kh-prod-api-vnet --resource-group rg-knowledge-hub-prod \
+az containerapp revision list --name imagine-demo-sandbox-api --resource-group rg-imagine-demo-sandbox \
   --query "[?properties.active].{name:name,health:properties.healthState,running:properties.runningState,image:properties.template.containers[0].image}" \
   -o table
 ```
@@ -1995,7 +1996,7 @@ The new revision takes a minute or two to go from `Activating` to
 guessing:
 
 ```bash
-az containerapp logs show --name kh-prod-api-vnet --resource-group rg-knowledge-hub-prod --tail 50
+az containerapp logs show --name imagine-demo-sandbox-api --resource-group rg-imagine-demo-sandbox --tail 50
 ```
 
 ### Frontend
@@ -2004,9 +2005,13 @@ az containerapp logs show --name kh-prod-api-vnet --resource-group rg-knowledge-
 cd knowledge-hub-web
 npm run build   # loads .env.production — bakes in VITE_API_URL and the password gate
 
-$token = az staticwebapp secrets list --name kh-prod-web \
-  --resource-group rg-knowledge-hub-prod --query "properties.apiKey" -o tsv
+# Deploy the same build to both web apps.
+$token = az staticwebapp secrets list --name kh-prod-web-v2 --resource-group rg-knowledge-hub-prod \
+  --subscription "Alliance Tenant Reporting" --query "properties.apiKey" -o tsv
+npx --yes @azure/static-web-apps-cli deploy ./dist --deployment-token $token --env production
 
+$token = az staticwebapp secrets list --name imagine-demo-sandbox-web --resource-group rg-imagine-demo-sandbox \
+  --subscription "sub-ibmc-projImagine-sandbox" --query "properties.apiKey" -o tsv
 npx --yes @azure/static-web-apps-cli deploy ./dist --deployment-token $token --env production
 ```
 
@@ -2015,7 +2020,7 @@ npx --yes @azure/static-web-apps-cli deploy ./dist --deployment-token $token --e
 Non-secret settings are plain env vars:
 
 ```bash
-az containerapp update --name kh-prod-api-vnet --resource-group rg-knowledge-hub-prod \
+az containerapp update --name imagine-demo-sandbox-api --resource-group rg-imagine-demo-sandbox \
   --set-env-vars SOME_VAR=value
 ```
 
@@ -2023,9 +2028,9 @@ Secrets must go through the secret store and be referenced indirectly — never 
 literal env var value:
 
 ```bash
-az containerapp secret set --name kh-prod-api-vnet --resource-group rg-knowledge-hub-prod \
+az containerapp secret set --name imagine-demo-sandbox-api --resource-group rg-imagine-demo-sandbox \
   --secrets my-key=<value>
-az containerapp update --name kh-prod-api-vnet --resource-group rg-knowledge-hub-prod \
+az containerapp update --name imagine-demo-sandbox-api --resource-group rg-imagine-demo-sandbox \
   --set-env-vars MY_KEY=secretref:my-key
 ```
 
@@ -2036,8 +2041,8 @@ origins. Adding or changing a front-end domain requires updating it, otherwise t
 site loads but every API call is blocked by the browser and the app appears empty:
 
 ```bash
-az containerapp update --name kh-prod-api-vnet --resource-group rg-knowledge-hub-prod \
-  --set-env-vars "CORS_ORIGIN=https://athena.themicrosoftcloudblog.com,https://nice-mud-0f780fb03.7.azurestaticapps.net"
+az containerapp update --name imagine-demo-sandbox-api --resource-group rg-imagine-demo-sandbox \
+  --set-env-vars "CORS_ORIGIN=https://athena.themicrosoftcloudblog.com,https://delightful-river-0077e0b03.3.azurestaticapps.net,https://victorious-bay-0b32aa303.6.azurestaticapps.net"
 ```
 
 A new front-end domain does **not** require a frontend rebuild — `VITE_API_URL`

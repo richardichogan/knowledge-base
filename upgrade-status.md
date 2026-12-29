@@ -1,5 +1,7 @@
 # PostgreSQL capacity upgrade
 
+> Historical record: it describes the former Alliance Tenant Reporting estate. Since 2026-12-29 Athena runs in `rg-imagine-demo-sandbox` (see `docs/handoff/hosting-move.md`).
+
 - Status: Completed and verified, 2026-10-21 at 22:00 UTC.
 - Resource: kh-prod-pg-r6mgdn, rg-knowledge-hub-prod, Alliance Tenant Reporting,
   UK South.

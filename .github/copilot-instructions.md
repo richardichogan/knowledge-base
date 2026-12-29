@@ -111,7 +111,7 @@ Production is deployed to Azure Container Apps (backend) + Azure Static Web Apps
 
 ### Resources
 
-Athena's hosting runs in `rg-imagine-demo-sandbox` (UK South) in subscription `sub-ibmc-projImagine-sandbox` (`a0e87231-62ce-41da-aaad-0fea0e4af991`). It was rebuilt there on 2026-12-29. The former estate in `rg-knowledge-hub-prod` (Alliance Tenant Reporting) is stopped and kept only for rollback; do not deploy to it.
+Athena's hosting runs in `rg-imagine-demo-sandbox` (UK South) in subscription `sub-ibmc-projImagine-sandbox` (`a0e87231-62ce-41da-aaad-0fea0e4af991`). It was rebuilt there on 2026-12-29; open items and local-development setup are in `docs/handoff/hosting-move.md`. The former estate in `rg-knowledge-hub-prod` (Alliance Tenant Reporting) is stopped and kept only for rollback; do not deploy to it.
 
 | Purpose | Resource | Resource Group | Subscription |
 |---|---|---|---|

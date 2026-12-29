@@ -4,8 +4,8 @@ Start here if you are picking this work up in a new session (for example on the 
 
 ## Where the work is
 
-- Branch: `richardichogan-diagram-ai-build-style` on `origin` (merged to `main`; **not deployed**).
-- Production runs backend `kh-prod-api:v443` / web build `my0c7m7v` from commit `edf847aa` (the Brainstorm makeover). Nothing below is live.
+- Branch: `richardichogan-diagram-ai-build-style` on `origin` (merged to `main` and deployed).
+- Production runs backend `imagine-demo-sandbox-api:v448` built from `main` at the 2026-12-29 hosting move, so everything below up to that commit is live. Hosting details: `docs/handoff/hosting-move.md`.
 
 ```bash
 git fetch origin

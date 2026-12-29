@@ -2,7 +2,7 @@
 
 `main.bicep` describes a provisioning template, **not** the deployed estate or
 the production release procedure. In particular its `${prefix}-api` and
-`${prefix}-web` names and Free site tier do not describe `kh-prod-api-vnet`
+`${prefix}-web` names and Free site tier do not describe `imagine-demo-sandbox-api`
 and `kh-prod-web-v2` (Standard). Do not apply it for an application release.
 Use the [manual runbook](../.github/copilot-instructions.md#azure-deployment-runbook)
 and [operations guide](../docs/operations.md).
