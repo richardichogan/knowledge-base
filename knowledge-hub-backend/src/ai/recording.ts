@@ -27,7 +27,7 @@ export interface RecordingContext {
   active: { folder: string; title: string; noteId: string | null; startedAt: number | null; tracks: RecordingTrackContext[] } | null;
   recent: RecordingSummaryContext[];
   /** The sources last chosen in the recording dialog, used when Athena starts a recording. */
-  usualSources: { camera: string | null; microphone: string | null; screens: Array<{ label: string; role: string }> } | null;
+  usualSources: { camera: string | null; microphone: string | null; screens: Array<{ kind: 'screen' | 'window'; label: string; role: string }> } | null;
 }
 
 export interface RecordingActionProposal {
@@ -77,7 +77,7 @@ export function parseRecordingContext(value: unknown): RecordingContext | undefi
       camera: strOrNull(usual['camera'], 200), microphone: strOrNull(usual['microphone'], 200),
       screens: (Array.isArray(usual['screens']) ? usual['screens'] : []).slice(0, 3)
         .filter((s): s is Record<string, unknown> => !!s && typeof s === 'object')
-        .map(s => ({ label: str(s['label'], 200), role: ROLES.has(String(s['role'])) ? String(s['role']) : 'screen' })),
+        .map(s => ({ kind: s['kind'] === 'window' ? 'window' : 'screen', label: str(s['label'], 200), role: ROLES.has(String(s['role'])) ? String(s['role']) : 'screen' })),
     },
   };
 }

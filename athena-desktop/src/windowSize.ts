@@ -1,0 +1,30 @@
+/** Pixel size of a window offered for capture (Windows), so the Record dialog can show it. */
+import * as koffi from 'koffi';
+
+type Bounds = (hwnd: number, attribute: number, rect: Record<string, number>, size: number) => number;
+const DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+const RECT_SIZE = 16;
+let bounds: Bounds | null | undefined;
+
+function load(): Bounds | null {
+  if (bounds !== undefined) return bounds;
+  try {
+    koffi.struct('AthenaRecordRect', { left: 'int32_t', top: 'int32_t', right: 'int32_t', bottom: 'int32_t' });
+    bounds = koffi.load('dwmapi.dll').func('int __stdcall DwmGetWindowAttribute(intptr_t hwnd, uint32_t attribute, _Out_ AthenaRecordRect *rect, uint32_t size)') as Bounds;
+  } catch { bounds = null; }
+  return bounds;
+}
+
+/** The visible size of a "window:<hwnd>:<n>" capture source, in screen pixels; null when it cannot be read. */
+export function windowPixelSize(sourceId: string): { width: number; height: number } | null {
+  if (process.platform !== 'win32') return null;
+  const hwnd = Number(/^window:(\d+):/.exec(sourceId)?.[1]);
+  const read = load();
+  if (!read || !Number.isSafeInteger(hwnd) || hwnd <= 0) return null;
+  try {
+    const rect: Record<string, number> = {};
+    if (read(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, rect, RECT_SIZE) !== 0) return null;
+    const width = (rect['right'] ?? 0) - (rect['left'] ?? 0), height = (rect['bottom'] ?? 0) - (rect['top'] ?? 0);
+    return width > 0 && height > 0 ? { width, height } : null;
+  } catch { return null; }
+}

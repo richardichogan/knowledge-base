@@ -44,7 +44,8 @@ export interface RecordingManifest {
   tracks: ManifestTrack[];
 }
 
-export interface ScreenChoice { displayId: number; role: ScreenRole }
+/** A whole display, or one window (desktopCapturer window source ID) recorded at its own size. */
+export type ScreenChoice = { displayId: number; role: ScreenRole } | { windowId: string; role: ScreenRole };
 
 export interface RecordingRequest {
   noteId: string | null;
@@ -93,8 +94,8 @@ function device(value: unknown): { deviceId: string; label: string } | null {
   return { deviceId, label: text(v['label'], 200) || 'Unnamed device' };
 }
 
-/** Validates a start request from the Athena page. */
-export function parseRecordingRequest(value: unknown, displayIds: readonly number[]): RecordingRequest {
+/** Validates a start request from the Athena page against the connected displays and open windows. */
+export function parseRecordingRequest(value: unknown, displayIds: readonly number[], windowIds: readonly string[] = []): RecordingRequest {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid recording request.');
   const v = value as Record<string, unknown>;
   const noteId = text(v['noteId'], 100);
@@ -102,18 +103,25 @@ export function parseRecordingRequest(value: unknown, displayIds: readonly numbe
   const camera = device(v['camera']);
   const microphone = device(v['microphone']);
   const rawScreens = Array.isArray(v['screens']) ? v['screens'] : [];
-  if (rawScreens.length > MAX_SCREENS) throw new Error(`Choose up to ${MAX_SCREENS.toString()} screens.`);
+  if (rawScreens.length > MAX_SCREENS) throw new Error(`Choose up to ${MAX_SCREENS.toString()} screens or windows.`);
   const screens: ScreenChoice[] = [];
   for (const raw of rawScreens) {
     const s = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
     const displayId = s['displayId'];
+    const windowId = s['windowId'];
     const role = s['role'];
+    if (typeof role !== 'string' || !(SCREEN_ROLES as readonly string[]).includes(role)) throw new Error('Choose Slides, Teleprompter or Screen for each screen or window.');
+    if (typeof windowId === 'string') {
+      if (!windowIds.includes(windowId)) throw new Error('A chosen window has closed. Refresh the sources.');
+      if (screens.some(item => 'windowId' in item && item.windowId === windowId)) throw new Error('Each window can be recorded once.');
+      screens.push({ windowId, role: role as ScreenRole });
+      continue;
+    }
     if (typeof displayId !== 'number' || !displayIds.includes(displayId)) throw new Error('A chosen screen is no longer connected. Refresh the sources.');
-    if (screens.some(item => item.displayId === displayId)) throw new Error('Each screen can be recorded once.');
-    if (typeof role !== 'string' || !(SCREEN_ROLES as readonly string[]).includes(role)) throw new Error('Choose Slides, Teleprompter or Screen for each screen.');
+    if (screens.some(item => 'displayId' in item && item.displayId === displayId)) throw new Error('Each screen can be recorded once.');
     screens.push({ displayId, role: role as ScreenRole });
   }
-  if (!camera && screens.length === 0) throw new Error('Choose a camera or at least one screen to record.');
+  if (!camera && screens.length === 0) throw new Error('Choose a camera or at least one screen or window to record.');
   if (microphone && !camera) throw new Error('The microphone is recorded with the camera. Choose a camera too.');
   return { noteId: noteId || null, title: text(v['title'], 200) || 'Recording', camera, microphone, screens };
 }

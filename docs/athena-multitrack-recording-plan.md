@@ -47,8 +47,11 @@ The owner approved these recommendations:
 3. **Files.** A folder is chosen once per PC. Video is captured at up to
    1920×1080 and 30 fps, preferring MP4 (H.264/AAC) and falling back to WebM.
    Each recording gets its own folder with a timing manifest.
-4. **Screens.** Up to three screens are captured, each with a role (Slides,
-   Teleprompter or Screen), and Show Runner accepts four feeds.
+4. **Screens and windows.** Up to three screens or windows are captured, each
+   with a role (Slides, Teleprompter or Screen), and Show Runner accepts four
+   feeds. A single window, such as a browser sized to about 1920×1080 on the
+   widescreen monitor, can be recorded instead of a whole display. The owner
+   sizes the window himself.
 5. **Athena access.** Athena can read the status, the usual sources and the
    saved files. She can propose start or stop; it happens only when the owner
    confirms. Media is not uploaded or analysed.
@@ -68,6 +71,14 @@ The owner approved these recommendations:
     source with 1-second chunks, which are streamed to the main process and
     appended to disk.
   - Screens are matched to displays through `desktopCapturer` `display_id`.
+  - Windows come from `desktopCapturer` window sources. Windows under
+    200×150, untitled windows and the recorder itself are excluded, and the
+    rest are listed largest first with their pixel size from
+    `src/windowSize.ts` (DWM extended frame bounds). A window is captured at up
+    to 1920×1080, keeping its aspect ratio. If it closes, its track ends and
+    the recording is marked partial while the others continue. A window keeps
+    its capture ID only while it stays open, so the dialog and Athena's start
+    fall back to matching a remembered window by its title.
   - Pure rules live in `src/recordingPlan.ts`: names, request validation,
     offsets and status.
   - The window close handler and `before-quit` ask before stopping a

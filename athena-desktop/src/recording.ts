@@ -13,7 +13,8 @@ import {
   extensionFor, finalStatus, isManifest, markInterrupted, newManifest, parseRecordingRequest, ROLE_LABELS,
   sessionFolderName, trackFileName, withOffsets, type RecordingManifest, type TrackKind, type TrackRole,
 } from './recordingPlan';
-import type { RecordingDevice, RecordingSources, RecordingState, RecordingSummary } from './recordingProtocol';
+import type { RecordingDevice, RecordingSources, RecordingState, RecordingSummary, RecordingWindow } from './recordingProtocol';
+import { windowPixelSize } from './windowSize';
 
 const GB = 1024 ** 3;
 const MIN_START_BYTES = 5 * GB;
@@ -117,6 +118,7 @@ export class RecordingManager {
     const primary = screen.getPrimaryDisplay().id;
     return {
       cameras: devices.cameras ?? [], microphones: devices.microphones ?? [], folder: this.settings.folder,
+      windows: await captureWindows(),
       screens: screen.getAllDisplays().map((d, i) => ({
         displayId: d.id, label: d.label || `Display ${(i + 1).toString()}`, width: Math.round(d.size.width * d.scaleFactor),
         height: Math.round(d.size.height * d.scaleFactor), primary: d.id === primary,
@@ -141,7 +143,8 @@ export class RecordingManager {
     const root = this.settings.folder;
     if (root === null) throw new Error('Choose a folder for recordings first.');
     const displays = screen.getAllDisplays();
-    const request = parseRecordingRequest(raw, displays.map(d => d.id));
+    const windows = await captureWindows();
+    const request = parseRecordingRequest(raw, displays.map(d => d.id), windows.map(w => w.windowId));
     this.status = 'starting';
     this.error = null;
     this.emit();
@@ -161,11 +164,18 @@ export class RecordingManager {
       if (request.screens.length) {
         const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
         request.screens.forEach((choice, i) => {
+          const id = `screen-${(i + 1).toString()}`;
+          if ('windowId' in choice) {
+            const win = windows.find(w => w.windowId === choice.windowId);
+            specs.push({ id, kind: 'screen', role: choice.role, sourceId: choice.windowId,
+              label: `${ROLE_LABELS[choice.role]} · ${win?.label ?? 'Window'}` });
+            return;
+          }
           const source = sources.find(s => s.display_id === choice.displayId.toString())
             ?? (sources.length === 1 && displays.length === 1 ? sources[0] : undefined);
           if (!source) throw new Error('Windows did not offer one of the chosen screens for capture. Refresh the sources and try again.');
           const index = displays.findIndex(d => d.id === choice.displayId);
-          specs.push({ id: `screen-${(i + 1).toString()}`, kind: 'screen', role: choice.role, sourceId: source.id,
+          specs.push({ id, kind: 'screen', role: choice.role, sourceId: source.id,
             label: `${ROLE_LABELS[choice.role]} · ${displays[index]?.label || `Display ${(index + 1).toString()}`}` });
         });
       }
@@ -359,6 +369,19 @@ export class RecordingManager {
   private async save(): Promise<void> {
     await writeJson(this.settingsPath, this.settings);
   }
+}
+
+/** Open windows that can be captured, largest first (the recorder itself is hidden and not offered). */
+async function captureWindows(): Promise<RecordingWindow[]> {
+  const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 0, height: 0 } });
+  return sources
+    .filter(s => s.name.trim() !== '' && s.name !== 'Athena recorder')
+    .map(s => {
+      const size = windowPixelSize(s.id);
+      return { windowId: s.id, label: s.name.trim().slice(0, 200), width: size?.width ?? null, height: size?.height ?? null };
+    })
+    .filter(w => w.width === null || (w.width >= 200 && w.height !== null && w.height >= 150))
+    .sort((a, b) => (b.width ?? 0) * (b.height ?? 0) - (a.width ?? 0) * (a.height ?? 0));
 }
 
 function summarise(manifestPath: string, m: RecordingManifest): RecordingSummary {

@@ -196,6 +196,9 @@ describe('recording plan', () => {
     assert.throws(() => parseRecordingRequest({ screens: [1, 2, 3, 4].map(displayId => ({ displayId, role: 'screen' })) }, [1, 2, 3, 4]), /up to 3/);
     assert.throws(() => parseRecordingRequest({}, [1]), /camera or at least one screen/);
     assert.deepEqual(parseRecordingRequest({ title: 'T', screens: [{ displayId: 2, role: 'teleprompter' }] }, [1, 2]).screens, [{ displayId: 2, role: 'teleprompter' }]);
+    assert.deepEqual(parseRecordingRequest({ screens: [{ windowId: 'window:42:0', role: 'screen' }, { displayId: 1, role: 'slides' }] }, [1], ['window:42:0']).screens,
+      [{ windowId: 'window:42:0', role: 'screen' }, { displayId: 1, role: 'slides' }]);
+    assert.throws(() => parseRecordingRequest({ screens: [{ windowId: 'window:7:0', role: 'screen' }] }, [1], ['window:42:0']), /window has closed/);
   });
 
   it('times every track against the camera', () => {

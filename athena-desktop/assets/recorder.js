@@ -65,7 +65,7 @@ async function prepare(specs) {
       let stream;
       try { stream = await acquire(spec); }
       catch (error) {
-        const what = spec.kind === 'camera' ? (spec.audioDeviceId ? 'the camera or microphone' : 'the camera') : `the ${spec.label} screen`;
+        const what = spec.kind === 'camera' ? (spec.audioDeviceId ? 'the camera or microphone' : 'the camera') : `the ${spec.label} capture`;
         throw new Error(`Could not start ${what}: ${error && error.message ? error.message : error}. Check it is connected and that Windows allows access.`);
       }
       const withAudio = stream.getAudioTracks().length > 0;
@@ -108,7 +108,7 @@ function begin() {
     for (const media of track.stream.getVideoTracks()) {
       media.addEventListener('ended', () => {
         if (recorder.state === 'inactive') return;
-        track.endedEarly = track.kind === 'screen' ? 'The screen was disconnected or stopped sharing.' : 'The camera stopped or was disconnected.';
+        track.endedEarly = track.kind === 'screen' ? 'The screen or window was disconnected or closed.' : 'The camera stopped or was disconnected.';
         recorder.stop();
       });
     }

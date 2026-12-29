@@ -3,12 +3,13 @@
  * panel and Athena's chat context. Absent outside a recording-capable desktop.
  */
 import { useSyncExternalStore } from 'react';
-import { getDesktop, type DesktopRecording, type RecordingState, type ScreenRole } from '../types/desktop';
+import { getDesktop, type DesktopRecording, type RecordingSourceChoice, type RecordingState, type ScreenRole } from '../types/desktop';
 
 export interface UsualSources {
   camera: { deviceId: string; label: string } | null;
   microphone: { deviceId: string; label: string } | null;
-  screens: Array<{ displayId: number; label: string; role: ScreenRole }>;
+  /** Displays by ID; windows by capture ID, which lasts only while that window stays open. */
+  screens: Array<{ displayId?: number; windowId?: string; label: string; role: ScreenRole }>;
 }
 
 const USUAL_KEY = 'athena.recording.sources';
@@ -65,9 +66,15 @@ export async function startWithUsualSources(noteId: string | null, title: string
   const sources = await recording.sources();
   const camera = usual.camera && sources.cameras.some(c => c.deviceId === usual.camera?.deviceId) ? usual.camera : null;
   const microphone = camera && usual.microphone && sources.microphones.some(m => m.deviceId === usual.microphone?.deviceId) ? usual.microphone : null;
-  const screens = usual.screens.filter(s => sources.screens.some(d => d.displayId === s.displayId)).map(s => ({ displayId: s.displayId, role: s.role }));
+  const screens: RecordingSourceChoice[] = [];
+  for (const s of usual.screens) {
+    if (s.windowId !== undefined) {
+      const open = sources.windows.find(w => w.windowId === s.windowId) ?? sources.windows.find(w => w.label === s.label);
+      if (open !== undefined) screens.push({ windowId: open.windowId, role: s.role });
+    } else if (s.displayId !== undefined && sources.screens.some(d => d.displayId === s.displayId)) screens.push({ displayId: s.displayId, role: s.role });
+  }
   if ((usual.camera && !camera) || screens.length < usual.screens.length) {
-    throw new Error('Some of the usual sources are not connected. Choose the sources again from Record in the script toolbar.');
+    throw new Error('Some of the usual sources are not connected or the window has closed. Choose the sources again from Record in the script toolbar.');
   }
   return recording.start({ noteId, title, camera, microphone, screens });
 }
@@ -83,7 +90,7 @@ export async function recordingChatContext(): Promise<Record<string, unknown> | 
     status: state.status, folder: state.folder, error: state.error, active: state.active, recent: state.recent.slice(0, 10),
     usualSources: usual === null ? null : {
       camera: usual.camera?.label ?? null, microphone: usual.microphone?.label ?? null,
-      screens: usual.screens.map(s => ({ label: s.label, role: s.role })),
+      screens: usual.screens.map(s => ({ kind: s.windowId !== undefined ? 'window' : 'screen', label: s.label, role: s.role })),
     },
   };
 }

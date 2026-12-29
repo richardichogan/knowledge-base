@@ -13,7 +13,7 @@ const ROLES: Array<{ id: ScreenRole; label: string }> = [
 ];
 const MAX_SCREENS = 3;
 
-interface ScreenPick { displayId: number; label: string; on: boolean; role: ScreenRole }
+interface ScreenPick { key: string; kind: 'display' | 'window'; displayId?: number; windowId?: string; label: string; detail: string; on: boolean; role: ScreenRole }
 
 export function RecordingDialog({ noteId, title, onClose }: { noteId: string; title: string; onClose: () => void }): React.ReactElement {
   const recording = desktopRecording();
@@ -40,12 +40,22 @@ export function RecordingDialog({ noteId, title, onClose }: { noteId: string; ti
       setCamera(usual === null ? found.cameras[0]?.deviceId ?? '' : usualCamera?.deviceId ?? '');
       const usualMic = usual?.microphone ? found.microphones.find(m => m.deviceId === usual.microphone?.deviceId) : undefined;
       setMicrophone(usual === null ? found.microphones[0]?.deviceId ?? '' : usualMic?.deviceId ?? '');
-      setScreens(found.screens.map((s, i) => {
+      const displays = found.screens.map((s, i): ScreenPick => {
         const saved = usual?.screens.find(u => u.displayId === s.displayId);
-        const label = `${s.label} · ${s.width.toString()}×${s.height.toString()}${s.primary ? ' · main' : ''}`;
-        if (usual !== null) return { displayId: s.displayId, label, on: saved !== undefined, role: saved?.role ?? 'screen' };
-        return { displayId: s.displayId, label, on: i < MAX_SCREENS, role: ROLES[Math.min(i, ROLES.length - 1)]!.id };
-      }));
+        const base = { key: `display:${s.displayId.toString()}`, kind: 'display' as const, displayId: s.displayId, label: s.label,
+          detail: `${s.width.toString()}×${s.height.toString()}${s.primary ? ' · main' : ''}` };
+        if (usual !== null) return { ...base, on: saved !== undefined, role: saved?.role ?? 'screen' };
+        return { ...base, on: i < MAX_SCREENS, role: ROLES[Math.min(i, ROLES.length - 1)]!.id };
+      });
+      // A window keeps its capture ID only while it stays open, so a reopened window is matched by its title.
+      const windows = found.windows.map((w): ScreenPick => {
+        const saved = usual?.screens.find(u => u.windowId === w.windowId) ?? usual?.screens.find(u => u.windowId !== undefined && u.label === w.label);
+        return { key: w.windowId, kind: 'window', windowId: w.windowId, label: w.label,
+          detail: w.width !== null && w.height !== null ? `${w.width.toString()}×${w.height.toString()}` : 'Size unknown',
+          on: saved !== undefined, role: saved?.role ?? 'screen' };
+      });
+      let chosen = 0;
+      setScreens([...displays, ...windows].map(p => { const on = p.on && chosen < MAX_SCREENS; if (on) chosen += 1; return { ...p, on }; }));
     } catch (err) {
       setLoadError(desktopErrorMessage(err));
     } finally {
@@ -85,9 +95,10 @@ export function RecordingDialog({ noteId, title, onClose }: { noteId: string; ti
       const picked = {
         camera: cameraDevice ? { deviceId: cameraDevice.deviceId, label: cameraDevice.label } : null,
         microphone: micDevice ? { deviceId: micDevice.deviceId, label: micDevice.label } : null,
-        screens: chosenScreens.map(s => ({ displayId: s.displayId, label: s.label, role: s.role })),
+        screens: chosenScreens.map(s => ({ ...(s.windowId !== undefined ? { windowId: s.windowId } : { displayId: s.displayId! }), label: s.label, role: s.role })),
       };
-      await recording.start({ noteId, title, camera: picked.camera, microphone: picked.microphone, screens: picked.screens.map(s => ({ displayId: s.displayId, role: s.role })) });
+      await recording.start({ noteId, title, camera: picked.camera, microphone: picked.microphone,
+        screens: chosenScreens.map(s => s.windowId !== undefined ? { windowId: s.windowId, role: s.role } : { displayId: s.displayId!, role: s.role }) });
       saveUsualSources(picked);
       onClose();
     } catch (err) {
@@ -97,7 +108,7 @@ export function RecordingDialog({ noteId, title, onClose }: { noteId: string; ti
     }
   }
 
-  return <AppDialog title="Record" label={title} onClose={onClose} className="kh-recording" actions={<>
+  return <AppDialog title="Record" label={title} onClose={onClose} className="kh-recording" wide actions={<>
     <button type="button" className="kh-dialog__button" onClick={onClose}>Cancel</button>
     <button type="button" className="kh-dialog__button kh-dialog__button--primary" data-dialog-autofocus
       disabled={loading || loadError !== null || nothing || busy !== null} aria-busy={busy === 'start'} onClick={() => { void start(); }}>
@@ -127,24 +138,33 @@ export function RecordingDialog({ noteId, title, onClose }: { noteId: string; ti
           </select>
         </div>
       </div>
-      <fieldset className="kh-recording__screens">
-        <legend>Screens <span>(up to three)</span></legend>
-        {screens.length === 0 && <p className="kh-recording__status">No screens were found.</p>}
-        {screens.map(s => {
+      {(['display', 'window'] as const).map(kind => {
+        const group = screens.filter(s => s.kind === kind);
+        return <fieldset key={kind} className="kh-recording__screens">
+          <legend>
+            {kind === 'display' ? 'Whole screens' : 'Windows'} <span>(up to three screens and windows in total)</span>
+            {kind === 'window' && <button type="button" className="kh-recording__refresh" disabled={busy !== null}
+              onClick={() => { void load(); }}><Renew size={16} aria-hidden="true" />Refresh</button>}
+          </legend>
+          {kind === 'window' && <p className="kh-recording__note">Record a single window, such as a browser sized to 1920×1080, instead of a whole widescreen monitor. Keep it uncovered while recording.</p>}
+          {group.length === 0 && <p className="kh-recording__status">{kind === 'display' ? 'No screens were found.' : 'No open windows were found.'}</p>}
+          {group.map(s => {
           const blocked = !s.on && chosenScreens.length >= MAX_SCREENS;
-          return <div key={s.displayId} className={`kh-recording__screen${s.on ? ' kh-recording__screen--on' : ''}`}>
+          return <div key={s.key} className={`kh-recording__screen${s.on ? ' kh-recording__screen--on' : ''}`}>
             <label className="kh-recording__check">
               <input type="checkbox" checked={s.on} disabled={blocked}
-                onChange={e => { const on = e.target.checked; setScreens(list => list.map(item => item.displayId === s.displayId ? { ...item, on } : item)); }} />
-              <span>{s.label}</span>
+                onChange={e => { const on = e.target.checked; setScreens(list => list.map(item => item.key === s.key ? { ...item, on } : item)); }} />
+              <span className="kh-recording__source" title={s.label}>{s.label}</span>
+              <span className="kh-recording__size">{s.detail}</span>
             </label>
             <select aria-label={`Role for ${s.label}`} value={s.role} disabled={!s.on}
-              onChange={e => { const role = e.target.value as ScreenRole; setScreens(list => list.map(item => item.displayId === s.displayId ? { ...item, role } : item)); }}>
+              onChange={e => { const role = e.target.value as ScreenRole; setScreens(list => list.map(item => item.key === s.key ? { ...item, role } : item)); }}>
               {ROLES.map(r => <option key={r.id} value={r.id}>{r.label}</option>)}
             </select>
           </div>;
         })}
-      </fieldset>
+      </fieldset>;
+      })}
       <div className="kh-dialog__field">
         <span className="kh-dialog__field-label">Save to</span>
         <div className="kh-recording__folder">
@@ -154,7 +174,7 @@ export function RecordingDialog({ noteId, title, onClose }: { noteId: string; ti
           </button>
         </div>
       </div>
-      {nothing && <p className="kh-recording__hint">Choose a camera or at least one screen.</p>}
+      {nothing && <p className="kh-recording__hint">Choose a camera or at least one screen or window.</p>}
     </>}
     {error !== null && <p className="kh-dialog__error" role="alert">{error}</p>}
   </AppDialog>;

@@ -14,7 +14,10 @@ export type ScreenRole = 'slides' | 'teleprompter' | 'screen';
 export type TrackRole = 'camera' | ScreenRole;
 export interface RecordingDevice { deviceId: string; label: string }
 export interface RecordingScreen { displayId: number; label: string; width: number; height: number; primary: boolean }
-export interface RecordingSources { cameras: RecordingDevice[]; microphones: RecordingDevice[]; screens: RecordingScreen[]; folder: string | null }
+export interface RecordingWindow { windowId: string; label: string; width: number | null; height: number | null }
+export interface RecordingSources { cameras: RecordingDevice[]; microphones: RecordingDevice[]; screens: RecordingScreen[]; windows: RecordingWindow[]; folder: string | null }
+/** A whole display or one window, with its Show Runner role. */
+export type RecordingSourceChoice = { displayId: number; role: ScreenRole } | { windowId: string; role: ScreenRole };
 export interface RecordingTrackSummary {
   file: string; kind: 'camera' | 'screen'; role: TrackRole; label: string; bytes: number; offsetMs: number | null; endedEarly: string | null;
 }
@@ -41,7 +44,7 @@ export interface DesktopRecording {
     noteId: string | null; title: string;
     camera: { deviceId: string; label: string } | null;
     microphone: { deviceId: string; label: string } | null;
-    screens: Array<{ displayId: number; role: 'slides' | 'teleprompter' | 'screen' }>;
+    screens: RecordingSourceChoice[];
   }): Promise<RecordingState>;
   stop(): Promise<RecordingState>;
   showFolder(path: string): Promise<void>;

@@ -17,7 +17,17 @@ export interface RecordingSources {
   cameras: RecordingDevice[];
   microphones: RecordingDevice[];
   screens: RecordingScreen[];
+  /** Open windows that can be recorded on their own, e.g. a browser sized to 1920×1080. */
+  windows: RecordingWindow[];
   folder: string | null;
+}
+
+export interface RecordingWindow {
+  windowId: string;
+  label: string;
+  /** Visible size in pixels; null when Windows does not report it. */
+  width: number | null;
+  height: number | null;
 }
 
 export interface RecordingTrackSummary {
