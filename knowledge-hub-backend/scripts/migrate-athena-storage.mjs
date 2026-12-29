@@ -13,8 +13,12 @@ import pg from 'pg';
 
 export const ATHENA_CONTAINERS = Object.freeze(['kb-documents', 'kb-images', 'chat-screens']);
 const TABLES = new Set(['content_items', 'kb_images', 'notes', 'note_versions', 'ai_chat_messages', 'athena_feedback']);
-const SOURCE = 'mscloudblogs2026';
-const DESTINATION = 'khprodr6mgdnys';
+// Reviewed source -> destination pairs. The second is the move into the Imagine sandbox subscription.
+const REVIEWED_PAIRS = Object.freeze({ mscloudblogs2026: 'khprodr6mgdnys', khprodr6mgdnys: 'imaginedemosandboxst' });
+const SOURCE = process.env.SOURCE_ATHENA_STORAGE_ACCOUNT ?? 'mscloudblogs2026';
+const DESTINATION = REVIEWED_PAIRS[SOURCE] ?? 'khprodr6mgdnys';
+// The whole estate moves together, so every stored reference to the old account is rewritten.
+const ESTATE_MOVE = SOURCE === 'khprodr6mgdnys';
 
 export function athenaUrlPattern(account = SOURCE) {
   if (!/^[a-z0-9]+$/.test(account)) throw new Error('Invalid account name');
@@ -155,10 +159,10 @@ async function references(db) {
     const count = await db.query(`SELECT count(*)::int AS count FROM ${table} WHERE ${field}::text ~ $1`,
       [athenaUrlPattern().source]);
     if (count.rows[0].count === 0) continue;
-    if (!TABLES.has(column.table_name)) throw new Error(`Unreviewed Athena references in ${column.table_name}.${column.column_name}`);
-    const { rows } = await db.query(`SELECT id::text AS id, ${field} AS value FROM ${table}
+    if (!ESTATE_MOVE && !TABLES.has(column.table_name)) throw new Error(`Unreviewed Athena references in ${column.table_name}.${column.column_name}`);
+    const { rows } = await db.query(`SELECT ctid::text AS id, ${field} AS value FROM ${table}
       WHERE ${field}::text ~ $1`, [athenaUrlPattern().source]);
-    if (column.table_name === 'content_items') {
+    if (column.table_name === 'content_items' && !ESTATE_MOVE) {
       const { rows: unexpected } = await db.query(`SELECT DISTINCT source FROM content_items
         WHERE ${field}::text ~ $1 AND source NOT IN ('user-upload', 'note')`, [athenaUrlPattern().source]);
       if (unexpected.length > 0) throw new Error('Non-Athena content source contains an Athena URL; review required');
@@ -173,6 +177,7 @@ async function rewriteReferences(db, destination, manifest) {
   const { writingFingerprint } = await import('../src/services/noteVersionService.ts');
   const groups = await references(db);
   const replacements = new Map();
+  let danglingReferences = 0;
   for (const group of groups) {
     for (const row of group.rows) {
       const text = typeof row.value === 'string' ? row.value : JSON.stringify(row.value);
@@ -180,7 +185,14 @@ async function rewriteReferences(db, destination, manifest) {
         const raw = match[0];
         if (replacements.has(raw)) continue;
         const identity = blobIdentity(raw);
-        if (!manifest.has(`${identity.container}/${identity.name}`)) throw new Error('A database reference has no verified destination blob');
+        if (!manifest.has(`${identity.container}/${identity.name}`)) {
+          if (!ESTATE_MOVE) throw new Error('A database reference has no verified destination blob');
+          // Deleted upload still named in history: repoint it, unsigned, since it exists in neither account.
+          const dangling = new URL(raw.replaceAll('&amp;', '&'));
+          replacements.set(raw, `https://${DESTINATION}.blob.core.windows.net${dangling.pathname}`);
+          danglingReferences += 1;
+          continue;
+        }
         const original = new URL(raw.replaceAll('&amp;', '&'));
         const expiry = original.searchParams.get('se');
         const expiresOn = expiry ? new Date(expiry) : new Date(Date.now() + 3_600_000);
@@ -192,12 +204,16 @@ async function rewriteReferences(db, destination, manifest) {
     }
   }
   await db.query('BEGIN');
+  // An UPDATE gives the row a new ctid, so track where each row now lives.
+  const currentRow = new Map();
   try {
     for (const group of groups) {
       const table = identifier(group.table_name);
       const field = identifier(group.column_name);
       const json = ['jsonb', 'json'].includes(group.data_type);
       for (const row of group.rows) {
+        const key = `${group.table_name}:${row.id}`;
+        const location = currentRow.get(key) ?? row.id;
         const before = json ? JSON.stringify(row.value) : row.value;
         const after = replaceAthenaUrls(before, (url) => {
           const replacement = replacements.get(url);
@@ -208,9 +224,10 @@ async function rewriteReferences(db, destination, manifest) {
           ? writingFingerprint(JSON.parse(after)) : null;
         const update = await db.query(`UPDATE ${table} SET ${field} = $1${json ? `::${group.data_type}` : ''}
           ${fingerprint ? ', fingerprint = $4' : ''}
-          WHERE id = $2 AND ${field}${json ? '::jsonb' : ''} = $3${json ? '::jsonb' : ''}`,
-        fingerprint ? [after, row.id, before, fingerprint] : [after, row.id, before]);
+          WHERE ctid = $2::tid AND ${field}${json ? '::jsonb' : ''} = $3${json ? '::jsonb' : ''} RETURNING ctid::text AS ctid`,
+        fingerprint ? [after, location, before, fingerprint] : [after, location, before]);
         if (update.rowCount !== 1) throw new Error('Data changed concurrently; transaction rolled back. Retry.');
+        currentRow.set(key, update.rows[0].ctid);
       }
     }
     await db.query('COMMIT');
@@ -218,7 +235,7 @@ async function rewriteReferences(db, destination, manifest) {
     await db.query('ROLLBACK');
     throw error;
   }
-  console.log(JSON.stringify({ rewrittenUrls: replacements.size, sourceDeleted: false, cmsChanged: false }));
+  console.log(JSON.stringify({ rewrittenUrls: replacements.size, danglingReferences, sourceDeleted: false, cmsChanged: false }));
 }
 
 async function updateSearch(db) {
