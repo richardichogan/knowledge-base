@@ -17,6 +17,8 @@ export function installElgato(
   origin: string,
   createController: (path: string) => BrowserWindow,
   open: (mode: 'workspace' | 'chat') => BrowserWindow,
+  /** True while quitting is on hold (a recording is asking first), so presentation output is kept. */
+  holdQuit: () => boolean = () => false,
 ): () => void {
   let controller: BrowserWindow | null = null;
   let output: BrowserWindow | null = null;
@@ -648,7 +650,7 @@ export function installElgato(
     }
     output.setBounds(display.bounds);
   });
-  app.on('before-quit', () => { demo.close(); visuals.close(); void bridge.stop(); if (awake !== null) powerSaveBlocker.stop(awake); });
+  app.on('before-quit', () => { if (holdQuit()) return; demo.close(); visuals.close(); void bridge.stop(); if (awake !== null) powerSaveBlocker.stop(awake); });
   configLoaded = (async () => {
     try {
       const parsed: unknown = JSON.parse(await readFile(configPath, 'utf8'));

@@ -11,6 +11,7 @@ import { isIndexable, Scanner } from './scanner';
 import { installElgato } from './elgato';
 import { createClipboardSourceReader } from './clipboardSource';
 import { createMicrophoneMonitor } from './microphone';
+import { RecordingManager } from './recording';
 
 const ATHENA_URL = process.env.ATHENA_URL ?? 'https://athena.themicrosoftcloudblog.com';
 const ATHENA_ORIGIN = new URL(ATHENA_URL).origin;
@@ -23,6 +24,8 @@ const scanner = new Scanner();
 const watchers = new Map<string, FSWatcher>();
 const desktopNoticeClaims = new Set<string>();
 let changeTimer: NodeJS.Timeout | null = null;
+let recording: RecordingManager | null = null;
+let quitAfterRecording = false;
 
 process.on('unhandledRejection', (reason: unknown) => { console.error('Unhandled promise rejection in Athena Desktop:', reason); });
 
@@ -44,8 +47,29 @@ if (!app.requestSingleInstanceLock()) {
 async function start(): Promise<void> {
   registry = new FolderRegistry(join(app.getPath('userData'), 'local-folders.json'));
   await registry.load();
+  recording = new RecordingManager(
+    join(app.getPath('userData'), 'recording.json'),
+    join(app.getAppPath(), 'assets', 'recorder.html'),
+    join(__dirname, 'recorderPreload.js'),
+    state => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (isAthenaFrame(win.webContents.getURL(), ATHENA_ORIGIN)) win.webContents.send('recording:state', state);
+      }
+    },
+  );
+  await recording.load();
   registerIpc();
-  const openPresentation = installElgato(ATHENA_ORIGIN, path => createWindow(new URL(path, ATHENA_ORIGIN).href), openExperience);
+  app.on('before-quit', (event) => {
+    if (quitAfterRecording || !recording?.isActive()) return;
+    event.preventDefault();
+    void confirmStopRecording(BrowserWindow.getFocusedWindow() ?? mainWindow).then(stopped => {
+      if (!stopped) return;
+      quitAfterRecording = true;
+      app.quit();
+    });
+  });
+  const openPresentation = installElgato(ATHENA_ORIGIN, path => createWindow(new URL(path, ATHENA_ORIGIN).href), openExperience,
+    () => !quitAfterRecording && recording?.isActive() === true);
   watchFolders(await registry.folders());
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     {
@@ -117,8 +141,26 @@ function openExperience(mode: LaunchMode, path?: string): BrowserWindow {
   const target = chatPath ?? path;
   const win = createWindow(target === undefined ? ATHENA_URL : new URL(target, ATHENA_ORIGIN).href);
   mainWindow = win;
+  win.on('close', (event) => {
+    if (!recording?.isActive()) return;
+    event.preventDefault();
+    void confirmStopRecording(win).then(stopped => { if (stopped && !win.isDestroyed()) win.close(); });
+  });
   win.on('closed', () => { mainWindow = null; });
   return win;
+}
+
+/** Asks before a recording is stopped by closing Athena; true once it has stopped and its files are saved. */
+async function confirmStopRecording(owner: BrowserWindow | null): Promise<boolean> {
+  const options: Electron.MessageBoxOptions = {
+    type: 'warning', title: 'Recording in progress', message: 'Athena is recording.',
+    detail: 'Stop the recording and save its files before closing? Choose Keep recording to carry on.',
+    buttons: ['Stop and close', 'Keep recording'], defaultId: 1, cancelId: 1,
+  };
+  const { response } = owner && !owner.isDestroyed() ? await dialog.showMessageBox(owner, options) : await dialog.showMessageBox(options);
+  if (response !== 0) return false;
+  await recording?.stop().catch(() => undefined);
+  return true;
 }
 
 function athenaPreferences(): Electron.WebPreferences {
@@ -201,6 +243,12 @@ function registerIpc(): void {
   const microphoneUsers = createMicrophoneMonitor(process.execPath);
   handle('desktop:idle-seconds', async () => powerMonitor.getSystemIdleTime());
   handle('desktop:microphone-in-use', async () => microphoneUsers().length > 0);
+  handle('recording:state', async () => recording!.state());
+  handle('recording:sources', async () => recording!.sources());
+  handle('recording:choose-folder', async () => recording!.chooseFolder(BrowserWindow.getFocusedWindow() ?? mainWindow));
+  handle('recording:start', async (value: unknown) => recording!.start(value));
+  handle('recording:stop', async () => recording!.stop());
+  handle('recording:show-folder', async (path: unknown) => recording!.showFolder(path));
   handle('desktop:claim-notice', async (key: string) => {
     if (typeof key !== 'string' || key.trim() === '' || key.length > 256) throw new Error('A valid notification key is required.');
     if (desktopNoticeClaims.has(key)) return false;

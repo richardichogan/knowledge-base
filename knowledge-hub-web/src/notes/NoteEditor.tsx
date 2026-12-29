@@ -1648,7 +1648,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
           {!showingHtml && bodyContent}
           {!showingHtml && contentType === 'email-draft' && <EmailDraftFields work={work} disabled={historyBusy || externalBusy || work.busy || work.recoveryConflict} />}
           <div className={`notes-editor-inner${contentType === 'script' ? ' notes-editor-inner--script' : ''}${contentType === 'deal-desk' ? ' notes-editor-inner--deal-desk' : ''}`} hidden={showingHtml || bodyContent !== undefined}>
-            {contentType === 'script' && <ScriptTools editor={editor} disabled={historyBusy || externalBusy} ready={presenceReady} noteId={doc.id} save={doSave}
+            {contentType === 'script' && <ScriptTools editor={editor} disabled={historyBusy || externalBusy} ready={presenceReady} noteId={doc.id} title={doc.title} save={doSave}
               view={scriptView} onViewChange={view => {
                 setScriptView(view);
                 // Athena's page context records which view the owner is looking at.

@@ -70,7 +70,7 @@ import {
   stripActionDirective, conversationProjectId } from '../chat/composerIntent';
 import type { ComposerAction } from '../chat/composerIntent';
 import { stripHistoryContextPrefixes } from '../chat/contextPrefix';
-import type { ChatMessage, WriteActionProposal, AthenaPersona, SavedMemory, NoteEdit, MapChange, DiagramChange, LocalFileWrite, OutputChange, ChatScreen, ChatRequest, ChatAlternate, ModelChoiceApi, ContextUsedApi, ApiResponse, BackgroundChatTask, UsedSourceApi } from '../types';
+import type { ChatMessage, WriteActionProposal, AthenaPersona, SavedMemory, NoteEdit, MapChange, DiagramChange, LocalFileWrite, RecordingAction, OutputChange, ChatScreen, ChatRequest, ChatAlternate, ModelChoiceApi, ContextUsedApi, ApiResponse, BackgroundChatTask, UsedSourceApi } from '../types';
 import { JobChatConfirmations } from '../components/jobs/JobReview';
 
 import { useAthenaContext, type AthenaPageContext, type ChatLaunch } from '../context/AthenaContext';
@@ -82,6 +82,7 @@ import { chatHref, requestChatLink } from '../chat/chatLinks';
 import { ChatMessageView, type ChatImage } from '../components/athena/ChatMessageView';
 import { desktopErrorMessage, getDesktop } from '../types/desktop';
 import { useDesktopCommand } from '../services/desktopCommands';
+import { recordingChatContext } from '../services/desktopRecording';
 import { appendVoiceTranscript, canSendVoiceInterruption, isVoiceExitRequest, submitVoiceTranscript } from '../services/voiceTranscript';
 import { briefingSeenToday, markBriefingSeen } from '../utils/morningBriefing';
 import { ChatMentionSuggestions } from '../chat/ChatMentionSuggestions';
@@ -943,6 +944,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
       mapChangesFor: result.data.mapChangesFor,
       diagramChanges: result.data.diagramChanges,
       localFileWrites: result.data.localFileWrites,
+      recordingActions: result.data.recordingActions,
       outputsChanged: result.data.outputsChanged,
       id: result.data.assistantMessageId,
       contextUsed: result.data.contextUsed,
@@ -1145,6 +1147,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
           throw new Error(`Could not read the folders on this PC: ${desktopErrorMessage(err)}`);
         }
       }
+      const recording = desktop !== null && resumeTurnId === undefined ? await recordingChatContext() : undefined;
       const result = resumeTurnId !== undefined
           ? await followChatTurn(resumeTurnId, handlers, signal, { sessionId: requestSessionId })
           : await sendChatTurn(
@@ -1164,6 +1167,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
             outputsPanel: (standalone || floating) && !isMobile,
             ...(streamedSpeech !== null && { spokenReply: true }),
             ...(localFolders.length > 0 && { localFolders }),
+            ...(recording !== undefined && { recording }),
           },
           handlers,
           signal,
@@ -1559,6 +1563,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
       mapChangesFor?: string | null | undefined;
       diagramChanges?: DiagramChange[] | undefined;
       localFileWrites?: LocalFileWrite[] | undefined;
+      recordingActions?: RecordingAction[] | undefined;
       outputsChanged?: OutputChange[] | undefined;
       id?: string | undefined;
       contextUsed?: ContextUsedApi | undefined;
@@ -1580,6 +1585,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
         ...(meta.mapChanges !== undefined && meta.mapChanges.length > 0 && typeof meta.mapChangesFor === 'string' && { mapChanges: meta.mapChanges, mapChangesFor: meta.mapChangesFor }),
         ...(meta.diagramChanges !== undefined && meta.diagramChanges.length > 0 && { diagramChanges: meta.diagramChanges }),
         ...(meta.localFileWrites !== undefined && meta.localFileWrites.length > 0 && { localFileWrites: meta.localFileWrites }),
+        ...(meta.recordingActions !== undefined && meta.recordingActions.length > 0 && { recordingActions: meta.recordingActions }),
         ...(meta.outputsChanged !== undefined && meta.outputsChanged.length > 0 && { outputsChanged: meta.outputsChanged }),
         ...(meta.id !== undefined && meta.id !== '' && { id: meta.id }),
         ...(meta.contextUsed !== undefined && { contextUsed: meta.contextUsed }),

@@ -104,6 +104,8 @@ export interface ChatRequest {
   outputsPanel?: boolean;
   /** Athena Desktop: the folders on his PC Athena may read and propose changes to. */
   localFolders?: Array<{ name: string; path: string }>;
+  /** Athena Desktop: the recorder's state, so Athena can read and propose recordings. */
+  recording?: Record<string, unknown>;
   /** The reply will be read aloud, so Athena writes it to be spoken. */
   spokenReply?: boolean;
 }
@@ -135,6 +137,8 @@ export interface ChatMessage {
   outputsChanged?: OutputChange[];
   /** Changes Athena proposed to files on his PC (Athena Desktop; written on Apply). */
   localFileWrites?: LocalFileWrite[];
+  /** Recording start/stop Athena proposed (Athena Desktop; runs on Confirm). */
+  recordingActions?: RecordingAction[];
   /** What the reply drew on (the "Used:" line). */
   contextUsed?: ContextUsedApi;
   /** Suggested next steps (buttons under the latest reply). */
@@ -261,6 +265,14 @@ export interface LocalFileWrite {
   summary: string;
 }
 
+/** A recording start or stop Athena proposed; Athena Desktop acts only on Confirm. */
+export interface RecordingAction {
+  action: 'start' | 'stop';
+  noteId: string | null;
+  title: string;
+  reason: string;
+}
+
 /** One change Athena proposes to the open mind map (a summary plus the ops that make it). */
 export interface MapChange {
   expectedUpdatedAt?: string;
@@ -379,6 +391,7 @@ export interface ChatResponse {
   mapChangesFor?: string | null;
   diagramChanges?: DiagramChange[];
   localFileWrites?: LocalFileWrite[];
+  recordingActions?: RecordingAction[];
   outputsChanged?: OutputChange[];
   /** The saved reply's id (for "Ask another model"). */
   assistantMessageId?: string;

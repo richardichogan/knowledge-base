@@ -8,6 +8,7 @@ import { readText, writeText } from '../src/fileAccess';
 import { otherMicrophoneUsers } from '../src/microphone';
 import { appLinkPath, chatLinkPath, classifyUrl, isAthenaFrame, launchMode } from '../src/navigation';
 import { Scanner } from '../src/scanner';
+import { finalStatus, markInterrupted, newManifest, parseRecordingRequest, sessionFolderName, trackFileName, withOffsets, type ManifestTrack } from '../src/recordingPlan';
 
 const ORIGIN = 'https://athena.example.com';
 
@@ -169,5 +170,48 @@ describe('microphone', () => {
       { active: true, exe: 'C:\\Program Files\\WindowsApps\\MSTeams_x64\\ms-teams.exe' },
       { active: true, exe: null },
     ], own), ['ms-teams.exe', 'an unidentified program']);
+  });
+});
+
+describe('recording plan', () => {
+  const request = { noteId: 'n1', title: 'Demo', camera: { deviceId: 'cam', label: 'Cam' }, microphone: null, screens: [] };
+  const track = (id: string, kind: 'camera' | 'screen', startedAt: number | null, extra: Partial<ManifestTrack> = {}): ManifestTrack => ({
+    id, file: `${id}.mp4`, kind, role: kind === 'camera' ? 'camera' : 'slides', label: id, mimeType: 'video/mp4',
+    startedAt, firstChunkAt: null, stoppedAt: null, bytes: 10, offsetMs: null, endedEarly: null, ...extra,
+  });
+
+  it('names the folder after the script without unsafe characters', () => {
+    assert.equal(sessionFolderName('Q3: "Launch" / demo?.', new Date(2026, 0, 2, 3, 4, 5)), 'Q3 Launch demo 2026-01-02 03.04.05');
+    assert.equal(sessionFolderName('  ', new Date(2026, 0, 2, 3, 4, 5)), 'Recording 2026-01-02 03.04.05');
+  });
+
+  it('names files by role only, numbering repeated roles', () => {
+    assert.equal(trackFileName('slides', 'mp4', new Set()), 'slides.mp4');
+    assert.equal(trackFileName('slides', 'mp4', new Set(['slides.mp4'])), 'slides-2.mp4');
+  });
+
+  it('rejects unknown screens, a microphone without a camera and more than three screens', () => {
+    assert.throws(() => parseRecordingRequest({ screens: [{ displayId: 9, role: 'slides' }] }, [1]), /no longer connected/);
+    assert.throws(() => parseRecordingRequest({ microphone: { deviceId: 'm', label: 'Mic' }, screens: [{ displayId: 1, role: 'slides' }] }, [1]), /Choose a camera too/);
+    assert.throws(() => parseRecordingRequest({ screens: [1, 2, 3, 4].map(displayId => ({ displayId, role: 'screen' })) }, [1, 2, 3, 4]), /up to 3/);
+    assert.throws(() => parseRecordingRequest({}, [1]), /camera or at least one screen/);
+    assert.deepEqual(parseRecordingRequest({ title: 'T', screens: [{ displayId: 2, role: 'teleprompter' }] }, [1, 2]).screens, [{ displayId: 2, role: 'teleprompter' }]);
+  });
+
+  it('times every track against the camera', () => {
+    const manifest = { ...newManifest(request, new Date()), tracks: [track('screen-1', 'screen', 1_000), track('camera', 'camera', 1_250), track('screen-2', 'screen', null)] };
+    const timed = withOffsets(manifest);
+    assert.equal(timed.referenceTrack, 'camera');
+    assert.deepEqual(timed.tracks.map(t => t.offsetMs), [-250, 0, null]);
+    assert.equal(timed.startedAt, 1_000);
+  });
+
+  it('marks a recording partial when a track ended early, and interrupted when the app never finished it', () => {
+    const base = newManifest(request, new Date());
+    assert.equal(finalStatus({ ...base, tracks: [track('camera', 'camera', 1)] }, null), 'complete');
+    assert.equal(finalStatus({ ...base, tracks: [track('camera', 'camera', 1, { endedEarly: 'unplugged' })] }, null), 'partial');
+    assert.equal(finalStatus({ ...base, tracks: [track('camera', 'camera', 1)] }, 'Disk space ran low'), 'partial');
+    assert.equal(markInterrupted({ ...base, tracks: [track('camera', 'camera', 1)] }).status, 'interrupted');
+    assert.equal(markInterrupted({ ...base, status: 'complete' }).status, 'complete');
   });
 });

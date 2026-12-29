@@ -70,6 +70,7 @@ export { textToBlocks } from './markdownToNoteBlocks.js';
 import { getFoundryClient } from './foundryClient.js';
 import { AGENT_TOOL_NAMES, executeAgentTool } from './agentTools.js';
 import { executeLocalFileTool, LOCAL_FILE_TOOL_NAMES, type LocalFileWriteProposal, type LocalFolder } from './localFiles.js';
+import { executeRecordingTool, RECORDING_TOOL_NAMES, type RecordingActionProposal, type RecordingContext } from './recording.js';
 export { getKnowledgeBaseItems, interleaveUnique } from './knowledgeMatches.js';
 import { searchFilterSql } from '../services/knowledge/search.js';
 import { isOutsideCollectionTool, type RetrievalScope, type RetrievalAudit } from './knowledge/retrievalScope.js';
@@ -237,6 +238,8 @@ export async function executeToolCall(
     diagramChanges?: DiagramChangeProposal[];
     /** Folders on the user's PC (Athena Desktop) and a collector for proposed file writes. */
     localFolders?: LocalFolder[]; localFileWrites?: LocalFileWriteProposal[];
+    /** Athena Desktop's recorder state and a collector for proposed start/stop actions. */
+    recording?: RecordingContext | undefined; recordingActions?: RecordingActionProposal[];
     /** Intro/exit demo pages to append to this reply (create_demo_bookends). */
     demoBookends?: DemoBookends[];
     /** Pictures generated this turn, appended to the reply (create_image). */
@@ -507,6 +510,7 @@ export async function executeToolCall(
   }
   if (isAssetTool(name)) return executeAssetTool(db, name, contextualArgs, turn.noteId, turn.sessionId, turn.directory);
   if (LOCAL_FILE_TOOL_NAMES.has(name)) return executeLocalFileTool(db, name, args, turn.localFolders ?? [], turn.localFileWrites);
+  if (RECORDING_TOOL_NAMES.has(name)) return executeRecordingTool(name, args, turn.recording, turn.recordingActions, turn.noteId);
 
   switch (name) {
     case 'read_note_blog_publication': {

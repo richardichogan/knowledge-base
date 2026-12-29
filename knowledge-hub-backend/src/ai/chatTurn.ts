@@ -34,6 +34,7 @@ import type { TaskStatusProposal } from '../work/taskStatusChange.js';
 import type { MapChangeProposal } from './mapEdits.js';
 import type { DiagramChangeProposal } from './diagramProposals.js';
 import { parseLocalFolders, type LocalFileWriteProposal } from './localFiles.js';
+import { parseRecordingContext, type RecordingActionProposal } from './recording.js';
 import { demoBookendsBlock, type DemoBookends } from '../utils/demoBookends.js';
 import { appendChatImages, type ChatImage } from '../utils/chatImages.js';
 import { ValidationError } from '../types/errors.js';
@@ -76,6 +77,8 @@ export interface ChatTurnResult {
   mapChangesFor: string | null;
   diagramChanges?: DiagramChangeProposal[];
   localFileWrites: LocalFileWriteProposal[];
+  /** Recording start/stop Athena proposed in Athena Desktop, run only when the user confirms. */
+  recordingActions?: RecordingActionProposal[];
   /** Outputs saved or revised this turn (chips on the reply, opening the Outputs panel). */
   outputsChanged: Array<{ id: string; title: string; version: number }>;
   /** The saved reply's id (for "Ask another model"). */
@@ -239,6 +242,8 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
   const demoBookends: DemoBookends[] = [];
   const chatImages: ChatImage[] = [];
   const localFolders = parseLocalFolders(requestedLocalFolders);
+  const recording = parseRecordingContext(reqBody['recording']);
+  const recordingActions: RecordingActionProposal[] = [];
   let openNoteId = typeof noteId === 'string' && noteId.trim() !== '' ? noteId.trim() : undefined;
   let designOwner: string | undefined;
   let podcastOwner: string | undefined;
@@ -333,7 +338,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
     db, modelHistory, message, effectiveModel, persona, effectiveSessionId, alreadyHeld ? undefined : pageContext,
     (toolName) => { toolsUsed.add(toolName); },
     { userId, browserOrigin, noteId: openNoteId, designOwner, designState, podcastOwner, podcastState, workState,
-      buildSpecId, buildState, useCaseId, useCaseState, taskStatusChanges, noteEdits, mapChanges, diagramChanges, localFolders, localFileWrites, demoBookends, chatImages, beforeNoteEdit, memoryTurn },
+      buildSpecId, buildState, useCaseId, useCaseState, taskStatusChanges, noteEdits, mapChanges, diagramChanges, localFolders, localFileWrites, recording, recordingActions, demoBookends, chatImages, beforeNoteEdit, memoryTurn },
     { ...hooks, contextUsed, onAudit: (row) => { audit.row = row; }, onToolResult: (name, result) => {
       if (name === 'load_tools' && result && typeof result === 'object' && 'enforcedScope' in result) scopedLookup = true;
       hooks.onToolResult?.(name, result);
@@ -494,6 +499,7 @@ export async function runChatTurn(reqBody: Record<string, unknown>, hooks: TurnH
       ...(diagramChanges.length ? { diagramChanges } : {}),
       // Proposed writes to files on the user's PC, applied by Athena Desktop on "Apply".
       localFileWrites,
+      ...(recordingActions.length ? { recordingActions } : {}),
       ...(designOwner && designState.changedNoteIds.length > 0 ? { designChanged: { parentNoteId: designOwner, noteIds: [...new Set(designState.changedNoteIds)] } } : {}),
       ...(podcastOwner && podcastState.changed ? { podcastChanged: { noteId: podcastOwner } } : {}),
       ...(podcastState.publishingChanged ? { publishingChanged: true } : {}),

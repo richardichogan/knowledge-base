@@ -10,6 +10,43 @@ export type {
   DesktopCommand, CommandRequest, DesktopCommandState, PresentationDisplay, PresentationRun,
   PresentationVideoState, PresentationVisualScene,
 } from '../../../athena-desktop/src/elgatoProtocol';
+export type ScreenRole = 'slides' | 'teleprompter' | 'screen';
+export type TrackRole = 'camera' | ScreenRole;
+export interface RecordingDevice { deviceId: string; label: string }
+export interface RecordingScreen { displayId: number; label: string; width: number; height: number; primary: boolean }
+export interface RecordingSources { cameras: RecordingDevice[]; microphones: RecordingDevice[]; screens: RecordingScreen[]; folder: string | null }
+export interface RecordingTrackSummary {
+  file: string; kind: 'camera' | 'screen'; role: TrackRole; label: string; bytes: number; offsetMs: number | null; endedEarly: string | null;
+}
+/** A saved recording, read from its manifest by Athena Desktop (athena-desktop/src/recordingProtocol.ts). */
+export interface RecordingSummary {
+  folder: string; title: string; noteId: string | null; status: 'recording' | 'complete' | 'partial' | 'interrupted';
+  createdAt: string; durationMs: number | null; reason: string | null; tracks: RecordingTrackSummary[];
+}
+export interface RecordingState {
+  status: 'idle' | 'starting' | 'recording' | 'stopping';
+  folder: string | null;
+  active: (Omit<RecordingSummary, 'status' | 'durationMs' | 'reason'> & { startedAt: number | null }) | null;
+  recent: RecordingSummary[];
+  error: string | null;
+}
+
+/** Multi-track recording (Athena Desktop 0.1.43+): camera with microphone plus up to three screens, one file each. */
+export interface DesktopRecording {
+  state(): Promise<RecordingState>;
+  sources(): Promise<RecordingSources>;
+  /** Opens a folder picker; null when cancelled. */
+  chooseFolder(): Promise<string | null>;
+  start(value: {
+    noteId: string | null; title: string;
+    camera: { deviceId: string; label: string } | null;
+    microphone: { deviceId: string; label: string } | null;
+    screens: Array<{ displayId: number; role: 'slides' | 'teleprompter' | 'screen' }>;
+  }): Promise<RecordingState>;
+  stop(): Promise<RecordingState>;
+  showFolder(path: string): Promise<void>;
+  onState(listener: (state: RecordingState) => void): () => void;
+}
 
 export interface DesktopPresentation {
   scriptAnnotations?: boolean;
@@ -91,6 +128,7 @@ export interface AthenaDesktopBridge {
   notify?(value: { title: string; body: string; path: string }): Promise<boolean>;
   clipboardSource?(text: string): Promise<{ app: string | null; document: string | null; url: string | null } | null>;
   presentation?: DesktopPresentation;
+  recording?: DesktopRecording;
   onCommand?(listener: (request: CommandRequest) => Promise<void>): () => void;
   voiceState?(value: { recording: boolean; transcribing: boolean }): Promise<void>;
   device(): Promise<{ deviceId: string; deviceName: string }>;

@@ -1,7 +1,9 @@
 # Athena multi-track recording for Show Runner
 
-Status: planning only; recording is not implemented. This is a hand-off for
-work on the Windows PC.
+Status: implemented in Athena Desktop, the Athena site and the backend, and
+four-feed support has been added to Show Runner (`745ae2d`). Recording reaches the
+desktop app only in the next desktop release. The hardware proofs below have
+not been run yet.
 
 ## Goal and agreed workflow
 
@@ -24,32 +26,79 @@ Do not assume the streams have identical start times or remain in sync.
   `assets/visualVideo.js` uses camera capture. These are useful integration
   points, not an existing recording feature. The desktop preload exposes
   origin-checked, sandboxed IPC (`src/preload.ts`).
-- Show Runner's Videos workflow accepts **three recordings total**: normally
-  camera plus two screens. It uses voice as the timeline and exposes per-feed
-  offsets. A camera plus three screens needs changes in Show Runner, including
-  its selection limits, source handling, layouts, preview, rendering and
-  editing. Do not silently drop a screen.
+- Show Runner's Videos workflow originally accepted **three recordings total**,
+  normally camera plus two screens; it now accepts four. It uses voice as the
+  timeline and exposes per-feed offsets.
 - Show Runner's optional watch folder recognises Riverside files; it is not an
   Athena import mechanism. The agreed hand-off is manual file selection, so
   do not rely on that watcher or create projects automatically.
 - The previous suggestion to save only a separate audio file is superseded:
   the camera file needs the microphone for the existing Show Runner workflow.
 
-## Decisions to confirm before implementation
+## Agreed decisions
 
-Follow the repository's clarification rules and ask before choosing:
+The owner approved these recommendations:
 
-- Where recording controls belong in Athena, how they relate to the existing
-  presentation experience, and what remains available during recording.
-- Whether system audio is needed, and if so which sources and how it should be
-  recorded without doubling the voice or changing the manual hand-off.
-- Output folder selection, filenames, preferred video format and quality, and
-  what should happen when recording stops or the application closes.
-- Whether to implement the optional third screen now, including the necessary
-  Show Runner changes, or defer it while retaining support for two screens.
-- What Athena can read or control for a recording, including any transcript or
-  frame analysis. Local media must not be uploaded or analysed without the
-  owner's approval.
+1. **Controls.** A Record button sits beside Stop presenting in the script
+   Present flow. It opens a source picker, then becomes Stop with the elapsed
+   time. Recordings take the script's title and note ID.
+2. **Audio.** There is no system audio. The microphone is recorded only in the
+   camera file.
+3. **Files.** A folder is chosen once per PC. Video is captured at up to
+   1920×1080 and 30 fps, preferring MP4 (H.264/AAC) and falling back to WebM.
+   Each recording gets its own folder with a timing manifest.
+4. **Screens.** Up to three screens are captured, each with a role (Slides,
+   Teleprompter or Screen), and Show Runner accepts four feeds.
+5. **Athena access.** Athena can read the status, the usual sources and the
+   saved files. She can propose start or stop; it happens only when the owner
+   confirms. Media is not uploaded or analysed.
+6. **Stopping.** Stop finalises every file. Closing the window or quitting
+   while recording asks first. A crash leaves playable partial files, flagged
+   in the manifest.
+
+## As built
+
+- **Desktop** (`athena-desktop`):
+  - `src/recording.ts` (RecordingManager) owns the settings in
+    `userData\recording.json`, the session folders, the file writes, the
+    manifest, free-space checks (at least 5 GB to start; recording stops and
+    saves below 1 GB) and the `recording:*` IPC.
+  - Capture runs in a hidden recorder window (`assets/recorder.html`,
+    `recorder.js`, `src/recorderPreload.ts`). It uses one MediaRecorder per
+    source with 1-second chunks, which are streamed to the main process and
+    appended to disk.
+  - Screens are matched to displays through `desktopCapturer` `display_id`.
+  - Pure rules live in `src/recordingPlan.ts`: names, request validation,
+    offsets and status.
+  - The window close handler and `before-quit` ask before stopping a
+    recording. Stream Deck and presentation shutdown wait for that answer.
+- **Files:** each recording folder is named `<script title> <yyyy-mm-dd hh.mm.ss>`.
+  - Files are named by role only (`camera.mp4`, `slides.mp4`,
+    `teleprompter.mp4`, `screen.mp4`), so Show Runner's name-based role guess
+    assigns presenter, slides, teleprompter and screen correctly.
+  - `manifest.json` records each track's file, role, label, MIME type, start
+    time, first-chunk time, stop time, bytes and early-end reason, plus its
+    `offsetMs` from the camera.
+  - The manifest status is `recording`, `complete`, `partial` or
+    `interrupted`. A manifest still marked `recording` when the app starts is
+    marked `interrupted`.
+- **Site** (`knowledge-hub-web`):
+  - Record button: `RecordButton` in `notes/ScriptTools.tsx`.
+  - Source picker: `notes/RecordingDialog.tsx`, which remembers the usual
+    sources on this PC.
+  - Shared state: `services/desktopRecording.ts`.
+  - The live recording and the five latest saved recordings appear in the
+    Updates panel (`BackgroundWork.tsx`), which also passes them to Athena's
+    background-work context.
+- **Athena:** every chat turn from Athena Desktop sends the recorder state.
+  - `knowledge-hub-backend/src/ai/recording.ts` adds `read_recording_status`
+    and `propose_recording`.
+  - A proposal returns as `recordingActions` and is shown as a
+    `RecordingActionCard` with Start/Stop and Cancel. Starting uses the usual
+    sources and refuses if any are disconnected.
+- **Show Runner:**
+  - Up to four recordings across the API, watcher and UI.
+  - **All feeds** tiles four feeds in a 2×2 grid.
 
 ## Implementation approach
 

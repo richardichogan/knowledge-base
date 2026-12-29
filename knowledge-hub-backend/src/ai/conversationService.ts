@@ -101,6 +101,7 @@ import { findDiagramContext } from '../services/diagramContext.js';
 import type { MapChangeProposal } from './mapEdits.js';
 import type { DiagramChangeProposal } from './diagramProposals.js';
 import { LOCAL_FILE_TOOLS, localFilesPrompt, type LocalFileWriteProposal, type LocalFolder } from './localFiles.js';
+import { RECORDING_TOOLS, type RecordingActionProposal, type RecordingContext } from './recording.js';
 import type { DemoBookends } from '../utils/demoBookends.js';
 import type { ChatImage } from '../utils/chatImages.js';
 import { visualGuidance, visualRequest } from './visualRequests.js';
@@ -248,7 +249,7 @@ const NOTE_EDIT_MAX_TOKENS = 14_000;
 const SCRIPT_REWRITE_MAX_ROUNDS = 18;
 
 /** Tools that change something; left out when a turn must only read. */
-const WRITE_TOOLS = new Set([...WORK_WRITE_TOOLS, ...BUILD_WRITE_TOOLS, ...USE_CASE_WRITE_TOOLS, ...DESIGN_READINESS_WRITE_TOOLS, 'apply_diagram_candidate', 'generate_project_progress_review', 'update_podcast_script', 'replace_podcast_youtube_link', 'save_design_documents', 'set_content_plan', 'create_task', 'update_task', 'create_note_draft', 'create_spark', 'propose_note_edit', 'propose_map_changes', 'propose_local_file_write', 'remember', 'update_memory', 'create_feature_guidance', 'forget_memory', 'save_output', 'manage_scheduled_jobs', 'manage_publishing_feeds', 'manage_goals', 'manage_proactive', 'manage_decide_queue', 'refresh_discover_picks', 'hand_off_to_specialist', 'import_meeting_list', 'create_design', 'create_image', ...ASSET_WRITE_TOOLS]);
+const WRITE_TOOLS = new Set([...WORK_WRITE_TOOLS, ...BUILD_WRITE_TOOLS, ...USE_CASE_WRITE_TOOLS, ...DESIGN_READINESS_WRITE_TOOLS, 'apply_diagram_candidate', 'generate_project_progress_review', 'update_podcast_script', 'replace_podcast_youtube_link', 'save_design_documents', 'set_content_plan', 'create_task', 'update_task', 'create_note_draft', 'create_spark', 'propose_note_edit', 'propose_map_changes', 'propose_local_file_write', 'propose_recording', 'remember', 'update_memory', 'create_feature_guidance', 'forget_memory', 'save_output', 'manage_scheduled_jobs', 'manage_publishing_feeds', 'manage_goals', 'manage_proactive', 'manage_decide_queue', 'refresh_discover_picks', 'hand_off_to_specialist', 'import_meeting_list', 'create_design', 'create_image', ...ASSET_WRITE_TOOLS]);
 WRITE_TOOLS.add('design_script_visuals');
 WRITE_TOOLS.add('apply_script_visuals');
 WRITE_TOOLS.add('set_script_demo');
@@ -263,7 +264,7 @@ WRITE_TOOLS.add('propose_shared_watchlist_draft_update');
 for (const name of CHIEF_OF_STAFF_WRITE_TOOLS) WRITE_TOOLS.add(name);
 
 /** Writes whose saved text can carry web links to people: every link in them is checked before saving. */
-const LINK_UNCHECKED_WRITES = new Set(['propose_local_file_write', 'forget_memory', 'apply_diagram_candidate', 'manage_scheduled_jobs', 'manage_publishing_feeds', 'manage_goals', 'manage_proactive', 'manage_decide_queue', 'refresh_discover_picks', 'import_meeting_list', 'hand_off_to_specialist']);
+const LINK_UNCHECKED_WRITES = new Set(['propose_local_file_write', 'propose_recording', 'forget_memory', 'apply_diagram_candidate', 'manage_scheduled_jobs', 'manage_publishing_feeds', 'manage_goals', 'manage_proactive', 'manage_decide_queue', 'refresh_discover_picks', 'import_meeting_list', 'hand_off_to_specialist']);
 const QUALITY_REVIEWED_SAVES = new Set(['create_note_draft', 'update_note', 'save_output']);
 /** Arguments that choose where a reviewed save lands; a corrected retry inherits any it leaves out. */
 const SAVE_DESTINATION_FIELDS = ['noteId', 'output_id', 'contentType', 'dailyReflectionDate', 'meetingEventId', 'projectId'] as const;
@@ -453,6 +454,7 @@ async function conversationTurn(
     useCaseId?: string | undefined; useCaseState?: UseCaseTurnState;
     taskStatusChanges?: TaskStatusProposal[];
     localFolders?: LocalFolder[]; localFileWrites?: LocalFileWriteProposal[];
+    recording?: RecordingContext | undefined; recordingActions?: RecordingActionProposal[];
     demoBookends?: DemoBookends[];
     chatImages?: ChatImage[];
     memoryTurn?: string;
@@ -816,7 +818,8 @@ async function conversationTurn(
     chatDraftTool(chatGuidance['chat-draft-tool']), ...(design ? DESIGN_CHAT_TOOLS : []),
     ...(toolContext.buildSpecId ? BUILD_CHAT_TOOLS : []),
     ...(toolContext.useCaseId ? USE_CASE_CHAT_TOOLS : []),
-    ...(toolContext.podcastOwner ? PODCAST_CHAT_TOOLS : []), ...(localFolders.length > 0 ? LOCAL_FILE_TOOLS : [])];
+    ...(toolContext.podcastOwner ? PODCAST_CHAT_TOOLS : []), ...(localFolders.length > 0 ? LOCAL_FILE_TOOLS : []),
+    ...(toolContext.recording !== undefined ? RECORDING_TOOLS : [])];
   hooks.signal?.throwIfAborted();
   const researchReport = hooks.researchReport === true && hooks.readOnlyTools === true;
   const editorialRewrite = !!editorialType && toolContext.allowFullNoteRewrite === true;
@@ -862,6 +865,10 @@ async function conversationTurn(
   const taskCommission = requestsTaskCreation(userMessage) && catalog.state('create_task') !== 'prohibited';
   if (taskCommission) catalog.loadPermitted(['create_task']);
   catalog.loadPermitted(['read_skills']);
+  // While recording, or when he mentions recording, the recorder controls are ready to call.
+  if (toolContext.recording !== undefined && (toolContext.recording.status !== 'idle' || /\brecord(ing|ings|er)?\b/i.test(userMessage))) {
+    catalog.loadPermitted(['read_recording_status', 'propose_recording']);
+  }
   const initialTools = hooks.initialTools?.filter(name => catalog.state(name) !== 'prohibited');
   if (initialTools?.length) catalog.load(initialTools);
   if (hooks.allowedTools?.includes('save_output')) catalog.loadPermitted(['save_output']);

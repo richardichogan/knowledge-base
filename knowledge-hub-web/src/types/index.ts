@@ -34,6 +34,7 @@ export type {
   MapChange,
   DiagramChange,
   LocalFileWrite,
+  RecordingAction,
   ChatTurnEvent,
   BackgroundChatTask,
   SessionTurnState,

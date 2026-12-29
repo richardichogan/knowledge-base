@@ -12,6 +12,7 @@ import { NoteEditCard, NoteEditReceipt } from './NoteEditCard';
 import { MapChangeCard } from './MapChangeCard';
 import { DiagramChangeCard } from './DiagramChangeCard';
 import { LocalFileWriteCard } from './LocalFileWriteCard';
+import { RecordingActionCard } from './RecordingActionCard';
 import { RememberedNotice } from './RememberedNotice';
 import { MoveToThink } from './MoveToThink';
 import { ReplyFeedback } from './ReplyFeedback';
@@ -143,6 +144,9 @@ export const ChatMessageView: React.FC<ChatMessageViewProps> = ({
     ))}
     {msg.role === 'assistant' && msg.localFileWrites !== undefined && (
       <LocalFileWriteCard writes={msg.localFileWrites} />
+    )}
+    {msg.role === 'assistant' && msg.recordingActions !== undefined && (
+      <RecordingActionCard actions={msg.recordingActions} />
     )}
     {msg.role === 'assistant' && msg.outputsChanged !== undefined && (
       <div className="ai-output-chips">

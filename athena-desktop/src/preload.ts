@@ -71,6 +71,19 @@ if (process.isMainFrame && athenaOrigin !== '' && window.location.origin === ath
       revoke: () => ipcRenderer.invoke('elgato:revoke'),
     },
     voiceState: (value: unknown) => ipcRenderer.invoke('desktop:voice-state', value),
+    recording: {
+      state: () => ipcRenderer.invoke('recording:state'),
+      sources: () => ipcRenderer.invoke('recording:sources'),
+      chooseFolder: () => ipcRenderer.invoke('recording:choose-folder'),
+      start: (value: unknown) => ipcRenderer.invoke('recording:start', value),
+      stop: () => ipcRenderer.invoke('recording:stop'),
+      showFolder: (path: string) => ipcRenderer.invoke('recording:show-folder', path),
+      onState: (listener: (value: unknown) => void) => {
+        const handler = (_event: IpcRendererEvent, value: unknown): void => listener(value);
+        ipcRenderer.on('recording:state', handler);
+        return () => { ipcRenderer.removeListener('recording:state', handler); };
+      },
+    },
     idleSeconds: () => ipcRenderer.invoke('desktop:idle-seconds'),
     microphoneInUse: () => ipcRenderer.invoke('desktop:microphone-in-use'),
     claimNotice: (key: string) => ipcRenderer.invoke('desktop:claim-notice', key),

@@ -12,6 +12,8 @@ import { runStatusLabel } from '../jobs/jobPresentation';
 import type { JobRun, ManagedJob } from '../../types/jobs';
 import { confirmDialog } from '../../services/appDialogs';
 import { markJobUpdatesSeen, useJobUpdates, type JobUpdate } from '../../services/jobUpdates';
+import { formatBytes, useDesktopRecording } from '../../services/desktopRecording';
+import type { RecordingState, RecordingSummary } from '../../types/desktop';
 
 const ASSIGNMENTS_KEY = ['background-work-assignments'];
 const FILTERS = [
@@ -55,6 +57,37 @@ function submittedToMetis(run: JobRun | undefined): boolean {
     && 'status' in capture && capture.status === 'queued';
 }
 
+const RECENT_RECORDINGS = 5;
+const RECORDING_STATES: Record<RecordingSummary['status'], string> = {
+  recording: 'Recording', complete: 'Saved', partial: 'Saved with gaps', interrupted: 'Interrupted',
+};
+
+/** Athena Desktop recordings: the live one, then the latest saved ones with their files. */
+function recordingWorkItems(state: RecordingState): WorkItem[] {
+  const files = (tracks: RecordingSummary['tracks']): string => tracks
+    .map(t => `${t.file} · ${t.label} · ${formatBytes(t.bytes)}${t.endedEarly ? ` · ${t.endedEarly}` : ''}`).join('\n');
+  const items: WorkItem[] = [];
+  if (state.status !== 'idle') {
+    const active = state.active;
+    items.push({
+      id: `recording-live-${active?.folder ?? 'starting'}`, title: active?.title ?? 'Recording', source: 'Recording',
+      state: state.status === 'starting' ? 'Starting' : state.status === 'stopping' ? 'Saving' : 'Recording',
+      tone: 'active', at: active?.startedAt ? new Date(active.startedAt).toISOString() : new Date().toISOString(),
+      message: active ? `${files(active.tracks)}\n${active.folder}` : 'Starting the camera and screens.',
+      url: null, linkLabel: '', updates: [],
+    });
+  }
+  for (const r of state.recent.slice(0, RECENT_RECORDINGS)) {
+    items.push({
+      id: `recording-${r.folder}`, title: r.title, source: 'Recording', state: RECORDING_STATES[r.status],
+      tone: r.status === 'complete' ? 'done' : r.status === 'interrupted' ? 'failed' : 'attention',
+      at: r.createdAt, message: [r.reason ?? '', files(r.tracks), r.folder].filter(Boolean).join('\n'),
+      url: null, linkLabel: '', updates: [],
+    });
+  }
+  return items;
+}
+
 export const BackgroundWork: React.FC<{
   chatTasks?: ChatTask[];
   onCancelChatTask?: (id: string) => void;
@@ -69,6 +102,7 @@ export const BackgroundWork: React.FC<{
   const [busy, setBusy] = useState<{ id: string; action: 'cancel' | 'resume' } | null>(null);
   const [actionError, setActionError] = useState<{ id: string; message: string } | null>(null);
   const live = useBackgroundJobs();
+  const recording = useDesktopRecording();
   const updates = useJobUpdates();
   const recent = useQuery({
     queryKey: ['background-work'],
@@ -191,9 +225,10 @@ export const BackgroundWork: React.FC<{
       linkLabel: run ? 'View import run' : 'View schedule', updates: [],
     });
   }
+  if (recording !== null) items.push(...recordingWorkItems(recording));
   items.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   return items;
-  }, [recent.data, live, assignmentRows, updates, imports.data, chatTasks]);
+  }, [recent.data, live, assignmentRows, updates, imports.data, chatTasks, recording]);
   const runningItems = useMemo(() => items.filter(item => item.tone === 'active'), [items]);
   const activeCount = runningItems.length;
   const selectedFilter = filter === 'running' && !activeCount ? 'all' : filter;

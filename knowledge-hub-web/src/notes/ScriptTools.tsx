@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Tooltip } from '@carbon/react';
-import { Add, ApplicationWeb, DocumentImport, Erase, Launch, MagicWand, Pause, PlayFilled, PresentationFile, Renew, StopFilled, TextColor, Time, Upload, UserAvatar, View } from '@carbon/icons-react';
+import { Add, ApplicationWeb, DocumentImport, Erase, Launch, MagicWand, Pause, PlayFilled, PresentationFile, Recording, RecordingFilled, Renew, StopFilled, TextColor, Time, Upload, UserAvatar, View } from '@carbon/icons-react';
 import type { BlockNoteEditor } from '@blocknote/core';
 import type { editorSchema } from './editorSchema';
 import { SCRIPT_COLOURS } from '../features/podcasts/scriptAnnotations';
@@ -9,7 +9,9 @@ import { chosenScriptTheme, DEFAULT_SCRIPT_PACE, groupScriptSections, scriptPace
 import { preserveScriptSelection } from './scriptSectionSelection';
 import { markdownToNoteBlocks, plainTextToNoteBlocks } from './markdownToBlocks';
 import { applyNoteEdits } from '../utils/noteEditApplier';
-import { getDesktop } from '../types/desktop';
+import { desktopErrorMessage, getDesktop, type RecordingState } from '../types/desktop';
+import { desktopRecording, formatDuration, useDesktopRecording } from '../services/desktopRecording';
+import { RecordingDialog } from './RecordingDialog';
 import { scriptBackspace } from './scriptBackspace';
 import { readSectionVisuals } from '../../../knowledge-hub-backend/src/utils/scriptVisuals';
 import { useScriptVisualJobs } from './ScriptVisualJobs';
@@ -29,8 +31,39 @@ function ScriptToolButton({ title, disabled, ...props }: React.ButtonHTMLAttribu
   </Tooltip>;
 }
 
-export function ScriptTools({ editor, disabled, ready, noteId, save, view, onViewChange, onPresent, onPlayback, onOpenDemo, onOpenVisuals, onStopPresenting, onImportDemoPackage, demoAppName }: {
+/** Record in the Present flow: opens the source picker, then shows Stop with the elapsed time while recording. */
+function RecordButton({ state, onOpen, onError }: {
+  state: RecordingState | null; onOpen: () => void; onError: (message: string | null) => void;
+}): React.ReactElement {
+  const [now, setNow] = useState(() => Date.now());
+  const live = state?.status === 'recording';
+  useEffect(() => {
+    if (!live) return;
+    const timer = window.setInterval(() => { setNow(Date.now()); }, 1000);
+    return () => { window.clearInterval(timer); };
+  }, [live]);
+  if (state?.status === 'starting' || state?.status === 'stopping') {
+    const label = state.status === 'starting' ? 'Starting recording…' : 'Saving recording…';
+    return <ScriptToolButton type="button" className="kh-btn-ghost" title={label} aria-label={label} aria-busy disabled>
+      <Renew size={18} aria-hidden="true" /></ScriptToolButton>;
+  }
+  if (live) {
+    const elapsed = state.active?.startedAt ? formatDuration(now - state.active.startedAt) : '0:00';
+    return <ScriptToolButton type="button" className="kh-btn-ghost kh-script-tools__record kh-script-tools__record--live"
+      title={`Stop recording${state.active ? ` “${state.active.title}”` : ''}`} aria-label={`Stop recording, ${elapsed} recorded`}
+      onClick={() => {
+        onError(null);
+        void desktopRecording()?.stop().catch((error: unknown) => { onError(desktopErrorMessage(error)); });
+      }}><RecordingFilled size={18} aria-hidden="true" /><span className="kh-script-tools__record-time">{elapsed}</span></ScriptToolButton>;
+  }
+  return <ScriptToolButton type="button" className="kh-btn-ghost kh-script-tools__record" title="Record camera and screens" aria-label="Record"
+    onClick={onOpen}><Recording size={18} aria-hidden="true" /></ScriptToolButton>;
+}
+
+export function ScriptTools({ editor, disabled, ready, noteId, title, save, view, onViewChange, onPresent, onPlayback, onOpenDemo, onOpenVisuals, onStopPresenting, onImportDemoPackage, demoAppName }: {
   editor: Editor; disabled: boolean; noteId: string; save: () => Promise<boolean>;
+  /** The script's title, used to name its recording folders. */
+  title?: string | undefined;
   /** Write edits the script text; Storyboard shows one card per section. The editor stays mounted in both. */
   view: ScriptView; onViewChange: (view: ScriptView) => void;
   /** The editor holds the latest saved script and can take changes. */
@@ -45,6 +78,9 @@ export function ScriptTools({ editor, disabled, ready, noteId, save, view, onVie
   demoAppName?: string | undefined;
 }): React.ReactElement {
   const demoName = demoAppName ?? 'Turnaround';
+  const recorder = desktopRecording();
+  const recordingState = useDesktopRecording();
+  const [recordOpen, setRecordOpen] = useState(false);
   const demoPackageInput = useRef<HTMLInputElement>(null);
   const [importingDemo, setImportingDemo] = useState(false);
   const scriptFileInput = useRef<HTMLInputElement>(null);
@@ -351,6 +387,9 @@ export function ScriptTools({ editor, disabled, ready, noteId, save, view, onVie
     </>}
     {onStopPresenting && <ScriptToolButton type="button" className="kh-btn-ghost" title="Stop presenting" aria-label="Stop presenting"
       onClick={onStopPresenting}><StopFilled size={18} aria-hidden="true" /></ScriptToolButton>}
+    {recorder !== null && (onStopPresenting || (recordingState !== null && recordingState.status !== 'idle')) && <RecordButton
+      state={recordingState} onOpen={() => { setRecordOpen(true); }} onError={setSectionError} />}
+    {recordOpen && <RecordingDialog noteId={noteId} title={title?.trim() || 'Script'} onClose={() => { setRecordOpen(false); }} />}
     <ScriptToolButton type="button" className="kh-btn-ghost" title="Import a Markdown or text file to replace this script"
       aria-label="Import script file" disabled={disabled || !ready} onClick={() => { scriptFileInput.current?.click(); }}>
       <Upload size={18} aria-hidden="true" /></ScriptToolButton>
