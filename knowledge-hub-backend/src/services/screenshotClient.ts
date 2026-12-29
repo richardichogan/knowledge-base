@@ -1,6 +1,6 @@
 /**
  * services/screenshotClient.ts — asks the internal screenshot service
- * (screenshot-service/, deployed as kh-prod-shot) to render a public web page
+ * (screenshot-service/, deployed as imagine-demo-sandbox-shot) to render a public web page
  * or an HTML mock-up at device sizes, for Athena to look at.
  */
 import { env } from '../config/env.js';

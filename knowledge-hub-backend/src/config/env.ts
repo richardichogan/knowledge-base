@@ -101,7 +101,7 @@ export const env = {
   AZURE_OPENAI_DEPLOYMENT_GRAPHICS: optionalWithDefault('AZURE_OPENAI_DEPLOYMENT_GRAPHICS', 'gpt-6.2-astra'),
   // Demo Designer screen reads; defaults to the reasoning deployment. Same endpoint/key.
   AZURE_OPENAI_DEPLOYMENT_SCREEN_READ: optional('AZURE_OPENAI_DEPLOYMENT_SCREEN_READ'),
-  /** Internal screenshot service (kh-prod-shot): renders pages / mock-ups to images for Athena. */
+  /** Internal screenshot service (imagine-demo-sandbox-shot): renders pages / mock-ups to images for Athena. */
   SCREENSHOT_SERVICE_URL: optional('SCREENSHOT_SERVICE_URL'),
   get SCREENSHOT_SERVICE_KEY() { return credentialValue('SCREENSHOT_SERVICE_KEY', optional('SCREENSHOT_SERVICE_KEY')); },
 

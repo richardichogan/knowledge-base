@@ -151,7 +151,7 @@ Azure Identity uses the signed-in CLI locally or a supported deployment identity
 with access to that resource (`https://ai.azure.com/.default`). No new provider,
 model resource or image SDK is required. Deployment identity access must be
 configured before enabling generation on another host; failures are explicit.
-Production uses the `kh-prod-api-vnet` system-assigned identity, with
+Production uses the `imagine-demo-sandbox-api` system-assigned identity, with
 **Cognitive Services OpenAI User** scoped only to the existing `aif-foundryiq`
 account in `rg-foundryiq` (in the separate Imagine development subscription). Local authentication
 continues to use the signed-in Azure CLI account; no model keys are added.

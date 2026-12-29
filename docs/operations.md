@@ -9,11 +9,11 @@ A release is the triple recorded at deploy time:
 | Part | Where it comes from |
 |---|---|
 | Git commit on `main` | `git rev-parse HEAD` after the pre-deploy sync |
-| Backend image | `cad79107555facr.azurecr.io/kh-prod-api:v<NN>` (increment the current tag) |
+| Backend image | `imaginedemosandboxacr.azurecr.io/imagine-demo-sandbox-api:v<NN>` (increment the current tag) |
 | Frontend | Vite emits `version.json` with a build ID, plus the commit when `ATHENA_RELEASE_SHA` is set for a release |
 
 Record these in the deploy message. The backend has no version endpoint: `/health` returns only `status` and `timestamp` (code). Identify the running backend with
-`az containerapp show --name kh-prod-api-vnet --resource-group rg-knowledge-hub-prod --query "properties.template.containers[0].image" -o tsv`.
+`az containerapp show --name imagine-demo-sandbox-api --resource-group rg-imagine-demo-sandbox --query "properties.template.containers[0].image" -o tsv`.
 Identify applied schema with `SELECT filename, applied_at FROM applied_migrations ORDER BY filename`.
 
 For a replacement, keep **one evidence record per operation and candidate**. Include
@@ -320,8 +320,8 @@ Keep 216 in the next package; the ledger prevents a second application.
 
 ## 3. Smoke checks after a deploy
 
-1. `az containerapp revision list --name kh-prod-api-vnet --resource-group rg-knowledge-hub-prod --query "[].{name:name,active:properties.active,health:properties.healthState,running:properties.runningState}" -o table` shows the new revision `Healthy` and running.
-2. `az containerapp logs show --name kh-prod-api-vnet --resource-group rg-knowledge-hub-prod --tail 30` shows `apply <file>` for new migrations and no errors.
+1. `az containerapp revision list --name imagine-demo-sandbox-api --resource-group rg-imagine-demo-sandbox --query "[].{name:name,active:properties.active,health:properties.healthState,running:properties.runningState}" -o table` shows the new revision `Healthy` and running.
+2. `az containerapp logs show --name imagine-demo-sandbox-api --resource-group rg-imagine-demo-sandbox --tail 30` shows `apply <file>` for new migrations and no errors.
 3. `GET /health` returns `ok`; `GET /ready` returns 200 with `ready` (code). `/ready` returns 503 while starting.
 4. Open the site, sign in, and load Today, Projects (open a Cockpit), Think and Chat. Confirm no error banners.
 5. If any check fails, follow section 4.
@@ -606,7 +606,9 @@ Saved credentials override environment values, survive restarts and are picked u
 
 Embeddings may use a separate resource: set both `AZURE_OPENAI_EMBEDDING_ENDPOINT` and `AZURE_OPENAI_EMBEDDING_API_KEY`, with `AZURE_OPENAI_EMBEDDING_DEPLOYMENT` naming the existing deployment. If neither is set, embeddings use the default OpenAI endpoint and key; setting only one fails explicitly. When changing the default model resource, deploy the embedding-aware backend and configure both embedding settings in the same revision, retaining the existing embedding resource and secret reference. Check saved connection credentials before changing model routing. Image generation does not follow the default endpoint: it uses `AZURE_OPENAI_IMAGE_ENDPOINT` and `AZURE_OPENAI_IMAGE_DEPLOYMENT`, because the image model is not offered on the `fdy-imagine-demo` resource.
 
-Since 2026-12-29 production embeddings use `fdy-imagine-demo` (`text-embedding-3-small` version 1, secret `foundry-imagine-api-key`), the same model and version the Alliance resource served. Its vectors were checked as identical (cosine 1.0, 1536 dimensions), so the existing `kh-content-items` index was kept without re-embedding. The Foundry IQ knowledge base `kh-knowledge-base` has its own model connection on the Search service, not an app setting: its `gpt-4o` query planner also points at `fdy-imagine-demo`. Change that connection when moving model resources, preserving the knowledge source and retrieval instructions. `scripts/foundryIqKnowledgeBase.mjs --create` takes the resource from `AZURE_OPENAI_ENDPOINT`/`AZURE_OPENAI_API_KEY`. Rollback is to point both embedding settings and the knowledge base connection back at the retained Alliance resource and `azure-openai-api-key`.
+Since 2026-12-29 production embeddings use `fdy-imagine-demo` (`text-embedding-3-small` version 1, secret `foundry-imagine-api-key`), the same model and version the Alliance resource served. Its vectors were checked as identical (cosine 1.0, 1536 dimensions), so the existing `kh-content-items` index was kept without re-embedding. The Foundry IQ knowledge base `kh-knowledge-base` has its own model connection on the Search service, not an app setting: its `gpt-4o` query planner also points at `fdy-imagine-demo`. Change that connection when moving model resources, preserving the knowledge source and retrieval instructions. `scripts/foundryIqKnowledgeBase.mjs --create` takes the resource from `AZURE_OPENAI_ENDPOINT`/`AZURE_OPENAI_API_KEY`.
+
+**Hosting move (2026-12-29).** All hosting was rebuilt in `rg-imagine-demo-sandbox` (subscription `sub-ibmc-projImagine-sandbox`) under `imagine-demo-sandbox-*` names; see the resource table in `.github/copilot-instructions.md`. The data moved with a `pg_dump`/`pg_restore` of `knowledge_hub` while both backends were stopped (all 187 tables matched), the search index and knowledge base were copied with their stored vectors (26,772 documents), and Athena files were copied and SHA-256 checked with `scripts/migrate-athena-storage.mjs` (source `khprodr6mgdnys`, destination `imaginedemosandboxst`), which also re-signed every stored file URL. `athena.themicrosoftcloudblog.com` still points (Cloudflare CNAME) at `kh-prod-web-v2`, which serves the same frontend build calling the new backend; repointing the CNAME to `victorious-bay-0b32aa303.6.azurestaticapps.net` retires the last Alliance resource. The old backend `kh-prod-api-vnet`, database `kh-prod-pg-r6mgdn`, storage and search are stopped or idle and kept only for rollback (start the old app, redeploy the frontend with the old `VITE_API_URL`; any data written since the move would be lost). Image header generation on `aif-foundryiq` needs **Cognitive Services OpenAI User** granted to the new backend identity `188815aa-a2a3-4331-ab82-94b8be1ad76e`.
 
 The Microsoft Learn, Tavily and GitHub MCP popups show editable endpoints restricted to their official HTTPS hosts; the two Tavily accounts share one endpoint. Endpoint saves check the previously loaded value, so a concurrent change must be reviewed before an edit can replace it. GitHub MCP uses the existing GitHub token and exposes only selected read-only tools. Bluesky public-post search uses the configured account and app password. Microsoft Clarity uses a project Data Export token from **Clarity → Settings → Data Export**; its API returns only the previous 1–3 days, permits 10 requests per project per day and limits responses to 1,000 rows without provider pagination. Configuration does not establish that a site is tagged or that a connection works.
 

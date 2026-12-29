@@ -33,11 +33,11 @@ scripts/                 One-off maintenance scripts
 
 | Resource | Value |
 |---|---|
-| Azure subscription | **Alliance Tenant Reporting** |
-| Resource group | `rg-knowledge-hub-prod` |
-| Frontend (SWA) | `kh-prod-web-v2` (Standard, West Europe) → `https://athena.themicrosoftcloudblog.com` |
-| Backend (Container App) | `kh-prod-api-vnet` in the same RG |
-| Database | Azure Database for PostgreSQL Flexible Server: `kh-prod-pg-r6mgdn.postgres.database.azure.com` |
+| Azure subscription | **sub-ibmc-projImagine-sandbox** (moved from Alliance Tenant Reporting on 2026-12-29) |
+| Resource group | `rg-imagine-demo-sandbox` |
+| Frontend (SWA) | `kh-prod-web-v2` (Alliance, until the Cloudflare CNAME moves) and `imagine-demo-sandbox-web` (Standard, West Europe) → `https://athena.themicrosoftcloudblog.com` |
+| Backend (Container App) | `imagine-demo-sandbox-api` in `rg-imagine-demo-sandbox` |
+| Database | Azure Database for PostgreSQL Flexible Server: `imagine-demo-sandbox-pg.postgres.database.azure.com` |
 | Blob storage | Azure Storage Account (CMS/images) |
 | AI | Azure AI Foundry (OpenAI-compatible endpoint) — `gpt-4o` and `gpt-4o-mini` deployments |
 | Speech | Azure AI Services Speech REST API (`uksouth`) |

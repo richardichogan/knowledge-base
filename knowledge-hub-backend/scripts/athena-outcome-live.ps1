@@ -10,8 +10,8 @@ param(
   [switch]$Diagnostics,
   [switch]$Routing
 )
-az account set --subscription "Alliance Tenant Reporting" 2>$null
-$app = 'kh-prod-api-vnet'; $group = 'rg-knowledge-hub-prod'
+az account set --subscription "sub-ibmc-projImagine-sandbox" 2>$null
+$app = 'imagine-demo-sandbox-api'; $group = 'rg-imagine-demo-sandbox'
 $items = az containerapp show -n $app -g $group --query "properties.template.containers[0].env" -o json 2>$null | ConvertFrom-Json
 if (-not $items) { throw "Could not read the model settings from $app. Sign in with az login first." }
 $names = @()

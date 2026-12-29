@@ -112,7 +112,7 @@ tool-specific evidence before changing provider or reader behaviour. The audit
 stores counts rather than tool names/error messages; no root cause is claimed
 from those counts alone.
 
-**Kill switch:** `az containerapp update --name kh-prod-api-vnet --resource-group rg-knowledge-hub-prod --set-env-vars KNOWLEDGE_ORCHESTRATION=false` (also stops audit writes).
+**Kill switch:** `az containerapp update --name imagine-demo-sandbox-api --resource-group rg-imagine-demo-sandbox --set-env-vars KNOWLEDGE_ORCHESTRATION=false` (also stops audit writes).
 
 ## Rollback procedure
 

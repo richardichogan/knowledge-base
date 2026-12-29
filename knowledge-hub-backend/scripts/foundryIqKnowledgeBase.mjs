@@ -8,7 +8,7 @@
  * resource is required to create them.
  *
  * Usage:
- *   $env:SEARCH_ENDPOINT = "https://kh-foundry-iq-search.search.windows.net"
+ *   $env:SEARCH_ENDPOINT = "https://imagine-demo-sandbox-search.search.windows.net"
  *   $env:SEARCH_ADMIN_KEY = "<admin key>"
  *   $env:AZURE_OPENAI_ENDPOINT = "https://<your-openai-resource>.services.ai.azure.com"
  *   $env:AZURE_OPENAI_API_KEY = "<key>"
