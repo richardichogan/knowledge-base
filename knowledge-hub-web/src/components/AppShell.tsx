@@ -21,6 +21,7 @@ import { useMediaQuery } from '../hooks/useMediaQuery';
 import { api } from '../services/api';
 import { resumeWorkspacePath, useWorkspaceContinuity } from '../navigation/workspaceContinuity';
 import { BackgroundWork } from './athena/BackgroundWork';
+import { HeaderRecord } from './HeaderRecord';
 import { AthenaLauncher } from './athena/AthenaLauncher';
 import { AppUpdateBar } from './AppUpdateBar';
 
@@ -144,6 +145,7 @@ export const AppShell: React.FC = () => {
         <nav className="kh-header__utilities" aria-label="Utility navigation">
           <button type="button" className="kh-header__utility" title="Search (Cmd+K / Ctrl+K)" aria-label="Search"
             onClick={() => { setPaletteOpen(true); setMenu(null); }}><Search size={20} /></button>
+          <HeaderRecord />
           <BackgroundWork />
           <button type="button" ref={narrow ? mobileRef : toolsRef}
             className={`kh-header__utility${tool || menu ? ' kh-header__utility--active' : ''}`}

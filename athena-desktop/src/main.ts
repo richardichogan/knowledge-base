@@ -15,6 +15,10 @@ import { RecordingManager } from './recording';
 
 const ATHENA_URL = process.env.ATHENA_URL ?? 'https://athena.themicrosoftcloudblog.com';
 const ATHENA_ORIGIN = new URL(ATHENA_URL).origin;
+// A copy pointed at a local or test site keeps its own settings, so it can run beside the installed app.
+if (process.env.ATHENA_URL !== undefined && ATHENA_ORIGIN !== 'https://athena.themicrosoftcloudblog.com') {
+  app.setPath('userData', `${app.getPath('userData')} (${new URL(ATHENA_URL).host.replace(/[^a-zA-Z0-9.-]/g, '-')})`);
+}
 
 let mainWindow: BrowserWindow | null = null;
 let readyToOpen = false;

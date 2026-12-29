@@ -50,6 +50,12 @@
   &:disabled { opacity: 0.55; cursor: not-allowed; }
   &:disabled:hover { color: var(--cds-text-secondary); background: transparent; }
 }
+.kh-header__record--live {
+  color: var(--cds-text-primary);
+  svg { color: var(--cds-support-error); animation: kh-recording-pulse 2s ease-in-out infinite; }
+}
+.kh-header__record-time { font-size: var(--kh-text-meta); font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { .kh-header__record--live svg { animation: none; } }
 .kh-header__badge {
   display: inline-flex;
   align-items: center;

@@ -15,7 +15,7 @@ const MAX_SCREENS = 3;
 
 interface ScreenPick { key: string; kind: 'display' | 'window'; displayId?: number; windowId?: string; label: string; detail: string; on: boolean; role: ScreenRole }
 
-export function RecordingDialog({ noteId, title, onClose }: { noteId: string; title: string; onClose: () => void }): React.ReactElement {
+export function RecordingDialog({ noteId, title, onClose }: { noteId: string | null; title: string; onClose: () => void }): React.ReactElement {
   const recording = desktopRecording();
   const [sources, setSources] = useState<RecordingSources | null>(null);
   const [loading, setLoading] = useState(true);

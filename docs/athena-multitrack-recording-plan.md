@@ -94,7 +94,9 @@ The owner approved these recommendations:
     `interrupted`. A manifest still marked `recording` when the app starts is
     marked `interrupted`.
 - **Site** (`knowledge-hub-web`):
-  - Record button: `RecordButton` in `notes/ScriptTools.tsx`.
+  - Record button: `RecordButton` in `notes/ScriptTools.tsx`, and
+    `components/HeaderRecord.tsx` in the app header on every page. Recordings
+    started from the header are not linked to a note.
   - Source picker: `notes/RecordingDialog.tsx`, which remembers the usual
     sources on this PC.
   - Shared state: `services/desktopRecording.ts`.
