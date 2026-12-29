@@ -116,7 +116,8 @@ Production is deployed to Azure Container Apps (backend) + Azure Static Web Apps
 | Backend container app | `kh-prod-api-vnet` | `rg-knowledge-hub-prod` | `Alliance Tenant Reporting` |
 | Container registry | `cad79107555facr` (image `kh-prod-api`) | `rg-knowledge-hub-prod` | `Alliance Tenant Reporting` |
 | Frontend static web app | `kh-prod-web-v2` (Standard, West Europe) | `rg-knowledge-hub-prod` | `Alliance Tenant Reporting` |
-| Main Azure OpenAI (gpt-4o / gpt-4o-mini deployments — `gpt-4o` deployment slot is actually mapped to a `gpt-5.4` model) | `open-msft-alliance-reporting-res` | `rgAllianceReporting` | `Alliance Tenant Reporting` |
+| Athena AI models and embeddings (chat, standard and GPT-5.4 slots, `text-embedding-3-small`, and the Foundry IQ knowledge base's `gpt-4o` query planner) | `fdy-imagine-demo` (Foundry, `https://fdy-imagine-demo.services.ai.azure.com`, secret `foundry-imagine-api-key`) | `rg-imagine-claims-demo` | `sub-ibmc-projImagine-dev` |
+| Former main Azure OpenAI — no longer used by Athena (its `azure-openai-api-key` secret is kept only for rollback) | `open-msft-alliance-reporting-res` | `rgAllianceReporting` | `Alliance Tenant Reporting` |
 | GPT-5.5 Azure OpenAI (brainstorming persona only) | `imagine-dev-temp-resource` | `rg-imagine-claims-dev-temp` | the separate Imagine development subscription (different subscription — find it with `az account list`, then `az account set` before touching it) |
 
 ### Pre-deploy sync (always first)
