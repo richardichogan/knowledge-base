@@ -17,6 +17,12 @@ function load(): Bounds | null {
 
 /** The visible size of a "window:<hwnd>:<n>" capture source, in screen pixels; null when it cannot be read. */
 export function windowPixelSize(sourceId: string): { width: number; height: number } | null {
+  const rect = windowPixelRect(sourceId);
+  return rect === null ? null : { width: rect.width, height: rect.height };
+}
+
+/** The visible bounds of a "window:<hwnd>:<n>" capture source, in screen pixels; null when it cannot be read or has closed. */
+export function windowPixelRect(sourceId: string): { x: number; y: number; width: number; height: number } | null {
   if (process.platform !== 'win32') return null;
   const hwnd = Number(/^window:(\d+):/.exec(sourceId)?.[1]);
   const read = load();
@@ -24,7 +30,8 @@ export function windowPixelSize(sourceId: string): { width: number; height: numb
   try {
     const rect: Record<string, number> = {};
     if (read(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, rect, RECT_SIZE) !== 0) return null;
-    const width = (rect['right'] ?? 0) - (rect['left'] ?? 0), height = (rect['bottom'] ?? 0) - (rect['top'] ?? 0);
-    return width > 0 && height > 0 ? { width, height } : null;
+    const x = rect['left'] ?? 0, y = rect['top'] ?? 0;
+    const width = (rect['right'] ?? 0) - x, height = (rect['bottom'] ?? 0) - y;
+    return width > 0 && height > 0 ? { x, y, width, height } : null;
   } catch { return null; }
 }

@@ -78,6 +78,7 @@ if (process.isMainFrame && athenaOrigin !== '' && window.location.origin === ath
       start: (value: unknown) => ipcRenderer.invoke('recording:start', value),
       stop: () => ipcRenderer.invoke('recording:stop'),
       showFolder: (path: string) => ipcRenderer.invoke('recording:show-folder', path),
+      preview: (value: unknown) => ipcRenderer.invoke('recording:preview', value),
       onState: (listener: (value: unknown) => void) => {
         const handler = (_event: IpcRendererEvent, value: unknown): void => listener(value);
         ipcRenderer.on('recording:state', handler);

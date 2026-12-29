@@ -7,14 +7,15 @@
 import { BrowserWindow, desktopCapturer, dialog, ipcMain, screen, shell, type IpcMainEvent } from 'electron';
 import { createWriteStream, type WriteStream } from 'node:fs';
 import { mkdir, readFile, rename, rm, statfs, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
   extensionFor, finalStatus, isManifest, markInterrupted, newManifest, parseRecordingRequest, ROLE_LABELS,
-  sessionFolderName, trackFileName, withOffsets, type RecordingManifest, type TrackKind, type TrackRole,
+  sessionFolderName, trackFileName, withOffsets, type RecordingManifest, type ScreenRole, type TrackKind, type TrackRole,
 } from './recordingPlan';
 import type { RecordingDevice, RecordingSources, RecordingState, RecordingSummary, RecordingWindow } from './recordingProtocol';
 import { windowPixelSize } from './windowSize';
+import { OVERLAY_TITLES, RecordingOverlays, type OverlayPlan, type OverlayTarget } from './recordingOverlays';
 
 const GB = 1024 ** 3;
 const MIN_START_BYTES = 5 * GB;
@@ -50,6 +51,8 @@ export class RecordingManager {
   private idleTimer: NodeJS.Timeout | null = null;
   private stateTimer: NodeJS.Timeout | null = null;
   private readonly pending = new Map<string, Pending>();
+  private readonly overlays: RecordingOverlays;
+  private previewPlan: OverlayPlan | null = null;
 
   constructor(
     private readonly settingsPath: string,
@@ -57,6 +60,7 @@ export class RecordingManager {
     private readonly recorderPreload: string,
     private readonly broadcast: (state: RecordingState) => void,
   ) {
+    this.overlays = new RecordingOverlays(dirname(recorderHtml));
     ipcMain.on('recorder:ready', event => { if (this.fromRecorder(event)) this.markReady?.(); });
     ipcMain.on('recorder:reply', (event, reply: { id?: unknown; result?: unknown; error?: unknown }) => {
       if (!this.fromRecorder(event) || typeof reply?.id !== 'string') return;
@@ -126,6 +130,32 @@ export class RecordingManager {
     };
   }
 
+  /** Shows what the dialog's current choices will record: borders round each source and the camera preview. Ignored while recording. */
+  async preview(raw: unknown): Promise<void> {
+    if (this.status !== 'idle') return;
+    if (!raw || typeof raw !== 'object') { this.previewPlan = null; this.overlays.set(null); return; }
+    const v = raw as Record<string, unknown>;
+    const camera = typeof v['camera'] === 'string' && v['camera'] !== '' ? v['camera'].slice(0, 500) : null;
+    const displays = screen.getAllDisplays();
+    const choices = (Array.isArray(v['screens']) ? v['screens'] : []).slice(0, 3)
+      .filter((c): c is Record<string, unknown> => !!c && typeof c === 'object');
+    const windows = choices.some(c => typeof c['windowId'] === 'string') ? await captureWindows() : [];
+    const targets: OverlayTarget[] = [];
+    for (const c of choices) {
+      const role = ROLE_LABELS[c['role'] as ScreenRole] ?? 'Screen';
+      if (typeof c['windowId'] === 'string') {
+        const win = windows.find(w => w.windowId === c['windowId']);
+        if (win) targets.push({ key: win.windowId, label: `${role} · ${win.label}`, windowId: win.windowId });
+      } else if (typeof c['displayId'] === 'number') {
+        const index = displays.findIndex(d => d.id === c['displayId']);
+        if (index >= 0) targets.push({ key: `display:${String(c['displayId'])}`, label: `${role} · ${displays[index]!.label || `Display ${(index + 1).toString()}`}`, displayId: displays[index]!.id });
+      }
+    }
+    if (this.status !== 'idle') return;
+    this.previewPlan = { camera, targets, live: false };
+    this.overlays.set(this.previewPlan);
+  }
+
   async chooseFolder(owner: BrowserWindow | null): Promise<string | null> {
     if (this.isActive()) throw new Error('Stop the recording before changing its folder.');
     const options: Electron.OpenDialogOptions = { title: 'Choose where Athena saves recordings', properties: ['openDirectory', 'createDirectory'], ...(this.settings.folder ? { defaultPath: this.settings.folder } : {}) };
@@ -154,6 +184,7 @@ export class RecordingManager {
       const free = await freeBytes(root);
       if (free < MIN_START_BYTES) throw new Error(`Only ${(free / GB).toFixed(1)} GB is free in the recordings folder. Free at least 5 GB before recording.`);
       const specs: TrackSpec[] = [];
+      const targets: OverlayTarget[] = [];
       if (request.camera) {
         specs.push({
           id: 'camera', kind: 'camera', role: 'camera', deviceId: request.camera.deviceId,
@@ -169,6 +200,7 @@ export class RecordingManager {
             const win = windows.find(w => w.windowId === choice.windowId);
             specs.push({ id, kind: 'screen', role: choice.role, sourceId: choice.windowId,
               label: `${ROLE_LABELS[choice.role]} · ${win?.label ?? 'Window'}` });
+            targets.push({ key: choice.windowId, label: `${ROLE_LABELS[choice.role]} · ${win?.label ?? 'Window'}`, windowId: choice.windowId });
             return;
           }
           const source = sources.find(s => s.display_id === choice.displayId.toString())
@@ -177,6 +209,7 @@ export class RecordingManager {
           const index = displays.findIndex(d => d.id === choice.displayId);
           specs.push({ id, kind: 'screen', role: choice.role, sourceId: source.id,
             label: `${ROLE_LABELS[choice.role]} · ${displays[index]?.label || `Display ${(index + 1).toString()}`}` });
+          targets.push({ key: `display:${choice.displayId.toString()}`, label: `${ROLE_LABELS[choice.role]} · ${displays[index]?.label || `Display ${(index + 1).toString()}`}`, displayId: choice.displayId });
         });
       }
       const now = new Date();
@@ -200,6 +233,7 @@ export class RecordingManager {
       this.session = { folder, manifestPath, manifest, files, spaceTimer: null, stopping: null };
       await this.command('begin', {});
       this.status = 'recording';
+      this.overlays.set({ camera: request.camera?.deviceId ?? null, targets, live: true });
       this.session.spaceTimer = setInterval(() => { void this.checkSpace(); }, SPACE_CHECK_MS);
       this.emit();
       return this.state();
@@ -211,6 +245,7 @@ export class RecordingManager {
       if (this.session !== null && this.settings.active === this.session.manifestPath) { this.settings.active = null; await this.save().catch(() => undefined); }
       this.session = null;
       this.status = 'idle';
+      this.overlays.set(this.previewPlan);
       this.error = error instanceof Error ? error.message : 'The recording could not start.';
       this.emit();
       this.releaseSoon();
@@ -236,12 +271,15 @@ export class RecordingManager {
   }
 
   close(): void {
+    this.overlays.set(null);
     this.recorder?.destroy();
     this.recorder = null;
   }
 
   private async finish(session: Session, reason: string): Promise<void> {
     this.status = 'stopping';
+    this.previewPlan = null;
+    this.overlays.set(null);
     this.emit();
     if (session.spaceTimer !== null) clearInterval(session.spaceTimer);
     let stopError: string | null = null;
@@ -375,7 +413,7 @@ export class RecordingManager {
 async function captureWindows(): Promise<RecordingWindow[]> {
   const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 0, height: 0 } });
   return sources
-    .filter(s => s.name.trim() !== '' && s.name !== 'Athena recorder')
+    .filter(s => s.name.trim() !== '' && s.name !== 'Athena recorder' && !OVERLAY_TITLES.has(s.name))
     .map(s => {
       const size = windowPixelSize(s.id);
       return { windowId: s.id, label: s.name.trim().slice(0, 200), width: size?.width ?? null, height: size?.height ?? null };

@@ -1,0 +1,6 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; font: 12px/1.4 'IBM Plex Sans', 'Segoe UI', sans-serif; }
+.frame { position: fixed; inset: 0; box-sizing: border-box; border: 4px dashed #4589ff; }
+.tag { position: fixed; top: 4px; left: 4px; padding: 2px 10px 3px; background: #4589ff; color: #ffffff; font-weight: 600; white-space: nowrap; }
+body.live .frame { border-style: solid; border-color: #fa4d56; }
+body.live .tag { background: #da1e28; }
+body.live .tag::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: #ffffff; vertical-align: 0; }

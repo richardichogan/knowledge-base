@@ -69,6 +69,17 @@ export function RecordingDialog({ noteId, title, onClose }: { noteId: string | n
   const cameraDevice = sources?.cameras.find(c => c.deviceId === camera) ?? null;
   const micDevice = cameraDevice ? sources?.microphones.find(m => m.deviceId === microphone) ?? null : null;
   const nothing = !cameraDevice && chosenScreens.length === 0;
+  const previewChoice = JSON.stringify({
+    camera: cameraDevice?.deviceId ?? null,
+    screens: chosenScreens.map(s => s.windowId !== undefined ? { windowId: s.windowId, role: s.role } : { displayId: s.displayId!, role: s.role }),
+  });
+
+  // Borders and the camera preview show what will be recorded; the desktop keeps them while recording and ignores the clear.
+  useEffect(() => {
+    if (recording?.preview === undefined || sources === null) return;
+    void recording.preview(JSON.parse(previewChoice) as Parameters<NonNullable<typeof recording.preview>>[0]).catch(() => undefined);
+  }, [recording, sources, previewChoice]);
+  useEffect(() => () => { void recording?.preview?.(null).catch(() => undefined); }, [recording]);
 
   async function chooseFolder(): Promise<void> {
     if (recording === null) return;

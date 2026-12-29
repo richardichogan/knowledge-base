@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; media-src 'self' blob: mediastream:">
+  <title>Athena camera preview</title>
+  <link rel="stylesheet" href="camera-preview.css">
+</head>
+<body>
+  <video id="video" autoplay muted playsinline></video>
+  <p id="message" hidden></p>
+  <span id="badge" class="badge">Camera preview</span>
+  <button id="close" type="button" title="Hide the camera preview" aria-label="Hide the camera preview">×</button>
+  <script src="camera-preview.js"></script>
+</body>
+</html>

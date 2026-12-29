@@ -71,6 +71,12 @@ The owner approved these recommendations:
     source with 1-second chunks, which are streamed to the main process and
     appended to disk.
   - Screens are matched to displays through `desktopCapturer` `display_id`.
+  - `src/recordingOverlays.ts` draws a border round each chosen screen or
+    window (dashed blue "Will record" while choosing in the dialog, solid red
+    "Recording" while recording; window borders follow the window) and a
+    floating, resizable camera preview that can be hidden with its ×. Both use
+    `setContentProtection`, so they never appear in screen or window captures.
+    The dialog drives them through `recording.preview`.
   - Windows come from `desktopCapturer` window sources. Windows under
     200×150, untitled windows and the recorder itself are excluded, and the
     rest are listed largest first with their pixel size from

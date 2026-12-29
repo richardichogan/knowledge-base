@@ -48,6 +48,8 @@ export interface DesktopRecording {
   }): Promise<RecordingState>;
   stop(): Promise<RecordingState>;
   showFolder(path: string): Promise<void>;
+  /** Shows borders round the chosen screens and windows and a camera preview; null clears them. Absent in older desktops. */
+  preview?(value: { camera: string | null; screens: RecordingSourceChoice[] } | null): Promise<void>;
   onState(listener: (state: RecordingState) => void): () => void;
 }
 

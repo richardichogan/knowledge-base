@@ -253,6 +253,7 @@ function registerIpc(): void {
   handle('recording:start', async (value: unknown) => recording!.start(value));
   handle('recording:stop', async () => recording!.stop());
   handle('recording:show-folder', async (path: unknown) => recording!.showFolder(path));
+  handle('recording:preview', async (value: unknown) => recording!.preview(value));
   handle('desktop:claim-notice', async (key: string) => {
     if (typeof key !== 'string' || key.trim() === '' || key.length > 256) throw new Error('A valid notification key is required.');
     if (desktopNoticeClaims.has(key)) return false;
