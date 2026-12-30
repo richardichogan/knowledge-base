@@ -122,8 +122,8 @@ Athena's hosting runs in `rg-imagine-demo-sandbox` (UK South) in subscription `s
 | Athena file storage | `imaginedemosandboxst` | `rg-imagine-demo-sandbox` | `sub-ibmc-projImagine-sandbox` |
 | Foundry IQ search | `imagine-demo-sandbox-search` | `rg-imagine-demo-sandbox` | `sub-ibmc-projImagine-sandbox` |
 | Container registry | `imaginedemosandboxacr` (images `imagine-demo-sandbox-api`, `imagine-demo-sandbox-shot`) | `rg-imagine-demo-sandbox` | `sub-ibmc-projImagine-sandbox` |
-| Frontend static web app serving `athena.themicrosoftcloudblog.com` | `kh-prod-web-v2` (Standard, West Europe) — the custom domain stays here until the Cloudflare CNAME moves | `rg-knowledge-hub-prod` | `Alliance Tenant Reporting` |
-| Frontend static web app (new, same build) | `imagine-demo-sandbox-web` (`https://victorious-bay-0b32aa303.6.azurestaticapps.net`) | `rg-imagine-demo-sandbox` | `sub-ibmc-projImagine-sandbox` |
+| Frontend static web app serving `athena.themicrosoftcloudblog.com` (Cloudflare CNAME `athena`, DNS only, moved 2026-12-30) | `imagine-demo-sandbox-web` (`https://victorious-bay-0b32aa303.6.azurestaticapps.net`) | `rg-imagine-demo-sandbox` | `sub-ibmc-projImagine-sandbox` |
+| Former frontend, kept only for rollback (no longer serves the domain; do not deploy to it) | `kh-prod-web-v2` | `rg-knowledge-hub-prod` | `Alliance Tenant Reporting` |
 | Athena AI models and embeddings (chat, standard and GPT-5.4 slots, `text-embedding-3-small`, and the Foundry IQ knowledge base's `gpt-4o` query planner) | `fdy-imagine-demo` (Foundry, `https://fdy-imagine-demo.services.ai.azure.com`, secret `foundry-imagine-api-key`) | `rg-imagine-claims-demo` | `sub-ibmc-projImagine-dev` |
 | GPT-5.5 Azure OpenAI (brainstorming persona only) | `imagine-dev-temp-resource` | `rg-imagine-claims-dev-temp` | the separate Imagine development subscription (different subscription — find it with `az account list`, then `az account set` before touching it) |
 
@@ -160,13 +160,11 @@ az containerapp update --name imagine-demo-sandbox-api --resource-group rg-imagi
 
 ### Frontend deploy
 
-Build once, then deploy the same `dist` to both static web apps: `kh-prod-web-v2` serves the production custom domain `athena.themicrosoftcloudblog.com` (Azure hostname `delightful-river-0077e0b03.3.azurestaticapps.net`), and `imagine-demo-sandbox-web` is its replacement once the Cloudflare CNAME moves. Never deploy to the former `kh-prod-web` resource.
+Build once and deploy `dist` to `imagine-demo-sandbox-web`, which serves the production custom domain `athena.themicrosoftcloudblog.com`. Do not deploy to `kh-prod-web-v2` (rollback only) or the former `kh-prod-web`.
 
 ```
 cd knowledge-hub-web
 npm run build
-$token = az staticwebapp secrets list --name kh-prod-web-v2 --resource-group rg-knowledge-hub-prod --subscription "Alliance Tenant Reporting" --query "properties.apiKey" -o tsv
-npx --yes @azure/static-web-apps-cli deploy ./dist --deployment-token $token --env production
 $token = az staticwebapp secrets list --name imagine-demo-sandbox-web --resource-group rg-imagine-demo-sandbox --subscription "sub-ibmc-projImagine-sandbox" --query "properties.apiKey" -o tsv
 npx --yes @azure/static-web-apps-cli deploy ./dist --deployment-token $token --env production
 ```

@@ -15,12 +15,12 @@ Subscription `sub-ibmc-projImagine-sandbox` (`a0e87231-62ce-41da-aaad-0fea0e4af9
 | Athena files | `imaginedemosandboxst` (`kb-documents`, `kb-images`, `chat-screens`) |
 | Search / Foundry IQ | `imagine-demo-sandbox-search` (index `kh-content-items`, knowledge source `kh-content-items-ks`, knowledge base `kh-knowledge-base`) |
 | Registry | `imaginedemosandboxacr` (images `imagine-demo-sandbox-api`, `imagine-demo-sandbox-shot`) |
-| Web (replacement) | `imagine-demo-sandbox-web` → `https://victorious-bay-0b32aa303.6.azurestaticapps.net` |
-| Web (serves the domain today) | `kh-prod-web-v2` in `rg-knowledge-hub-prod` (Alliance Tenant Reporting) |
+| Web (serves `athena.themicrosoftcloudblog.com` since 2026-12-30) | `imagine-demo-sandbox-web` → `https://victorious-bay-0b32aa303.6.azurestaticapps.net` |
+| Web (former, rollback only) | `kh-prod-web-v2` in `rg-knowledge-hub-prod` (Alliance Tenant Reporting) |
 
 AI models are unchanged: `fdy-imagine-demo` (sub-ibmc-projImagine-dev), secret `foundry-imagine-api-key`.
 
-Deploy with the runbook in `.github/copilot-instructions.md` (already updated). Backend image tags continue from `v448`; check the current tag first. Build the frontend once and deploy it to **both** web apps. `knowledge-hub-web/.env.production` already points at the new backend.
+Deploy with the runbook in `.github/copilot-instructions.md` (already updated). Backend image tags continue from `v448`; check the current tag first. Deploy the frontend to `imagine-demo-sandbox-web` only. `knowledge-hub-web/.env.production` already points at the new backend.
 
 ## State at handoff
 
@@ -33,8 +33,8 @@ Deploy with the runbook in `.github/copilot-instructions.md` (already updated). 
 
 1. **Image generation:** grant **Cognitive Services OpenAI User** on `aif-foundryiq` (rg-foundryiq) to the new backend identity `188815aa-a2a3-4331-ab82-94b8be1ad76e`. Until then, header image generation fails.
 2. **LinkedIn token:** the first production run logged that LinkedIn rejected the saved token. Renew it in Connections.
-3. **Optional domain switch:** to retire `kh-prod-web-v2`, repoint the Cloudflare CNAME `athena` at `victorious-bay-0b32aa303.6.azurestaticapps.net` (DNS only), then add the custom domain to `imagine-demo-sandbox-web`. The owner said this is not required now.
-4. **Old estate clean-up:** delete `rg-knowledge-hub-prod` (except `kh-prod-web-v2` while it serves the domain) once the owner is satisfied.
+3. **Domain switch: done 2026-12-30.** The Cloudflare CNAME `athena` (DNS only) now points at `victorious-bay-0b32aa303.6.azurestaticapps.net`, and the custom domain is validated on `imagine-demo-sandbox-web` with an Azure-managed certificate. `_dnsauth.athena` holds TXT values for both web apps. To roll back, point the CNAME at `delightful-river-0077e0b03.3.azurestaticapps.net`.
+4. **Old estate clean-up:** delete `rg-knowledge-hub-prod`, including `kh-prod-web-v2`, once the owner is satisfied. After that, remove its `_dnsauth.athena` TXT value (`_0tfvv7…`) and its redirect URIs from the sign-in app registration.
 
 ## Local development
 
