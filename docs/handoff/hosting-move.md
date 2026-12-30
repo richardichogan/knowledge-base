@@ -34,7 +34,7 @@ Deploy with the runbook in `.github/copilot-instructions.md` (already updated). 
 1. **Image generation:** grant **Cognitive Services OpenAI User** on `aif-foundryiq` (rg-foundryiq) to the new backend identity `188815aa-a2a3-4331-ab82-94b8be1ad76e`. Until then, header image generation fails.
 2. **LinkedIn token:** the first production run logged that LinkedIn rejected the saved token. Renew it in Connections.
 3. **Domain switch: done 2026-12-30.** The Cloudflare CNAME `athena` (DNS only) now points at `victorious-bay-0b32aa303.6.azurestaticapps.net`, and the custom domain is validated on `imagine-demo-sandbox-web` with an Azure-managed certificate. `_dnsauth.athena` holds TXT values for both web apps. To roll back, point the CNAME at `delightful-river-0077e0b03.3.azurestaticapps.net`.
-4. **Old estate clean-up:** delete `rg-knowledge-hub-prod`, including `kh-prod-web-v2`, once the owner is satisfied. After that, remove its `_dnsauth.athena` TXT value (`_0tfvv7…`) and its redirect URIs from the sign-in app registration.
+4. **Old estate:** shut down 2026-12-30. `kh-prod-api-vnet`, `kh-prod-shot` and `kh-prod-pg-r6mgdn` are stopped; Azure restarts a stopped PostgreSQL server after 7 days, so stop it again or delete the estate. Final checks found no live dependency on `rg-knowledge-hub-prod`: the backend, screenshot service, search knowledge base and code reference only Imagine resources. Blog featured images use `mscloudblogs2026`, which is outside this estate. Delete `rg-knowledge-hub-prod`, including `kh-prod-web-v2`, once the owner is satisfied. After that, remove its `_dnsauth.athena` TXT value (`_0tfvv7…`), its redirect URIs from the sign-in app registration, and `delightful-river-…` from the backend's `CORS_ORIGIN`.
 
 ## Local development
 
