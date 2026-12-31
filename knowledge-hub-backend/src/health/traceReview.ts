@@ -18,7 +18,7 @@ const EVAL_OUTPUT_TOKENS = 4000;
 const EVAL_TIMEOUT_MS = 120_000;
 const MAX_PAGE_OFFSET = 100_000;
 const MAX_CHECK_REASON_CHARS = 2000;
-export const EVALUATOR_VERSION = 'saved-trace-v3';
+export const EVALUATOR_VERSION = 'saved-trace-v4';
 const VERDICTS = ['pass', 'fail', 'uncertain'] as const;
 const CRITERIA = ['relevance', 'groundedness', 'context_selection', 'action_claims'] as const;
 export function reviewActionEvidence(events: Array<{ sequence: number; kind: string; payload: unknown }>): EvaluationCheck[] {
@@ -302,7 +302,7 @@ export async function evaluateSavedTrace(
       const auditTable = await db.query<{ present: boolean }>("SELECT to_regclass('knowledge_turn_audit') IS NOT NULL present");
       const audit = auditTable.rows[0]?.present ? await db.query<{ stripped_ids: number; unverified_quotes: number; repairs_used: number }>(
         `SELECT a.stripped_ids,a.unverified_quotes,a.repairs_used FROM knowledge_turn_audit a
-         JOIN ai_turn_traces t ON t.assistant_message_id=a.assistant_message_id WHERE t.id=$1 LIMIT 1`, [traceId]) : { rows: [] };
+         JOIN ai_turn_traces t ON t.assistant_message_id::text=a.assistant_message_id WHERE t.id=$1 LIMIT 1`, [traceId]) : { rows: [] };
       const citation = audit.rows[0];
       checks.push({ criterion: 'citation_validation', verdict: citation
         ? citation.stripped_ids > 0 || citation.unverified_quotes > 0 ? 'fail' : citation.repairs_used > 0 ? 'uncertain' : 'pass' : 'uncertain',

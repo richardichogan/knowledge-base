@@ -48,7 +48,7 @@ test('turn traces persist ordered requests/results, isolated failures, chunking,
     INSERT INTO ai_chat_messages(id) VALUES(1);`);
   await local.exec(await readFile(new URL('../src/db/migrations/134_ai_turn_traces.sql', import.meta.url), 'utf8'));
   await local.exec('CREATE TABLE agent_jobs(id UUID PRIMARY KEY)');
-  for (const file of ['054_ai_usage_log.sql', '067_ai_usage_measured.sql', '065_runtime_runs.sql', '117_ai_workflow_attribution.sql', '135_health_measurements.sql']) {
+  for (const file of ['054_ai_usage_log.sql', '067_ai_usage_measured.sql', '065_runtime_runs.sql', '117_ai_workflow_attribution.sql', '135_health_measurements.sql', '092_knowledge_turn_audit.sql']) {
     await local.exec(await readFile(new URL(`../src/db/migrations/${file}`, import.meta.url), 'utf8'));
   }
   const db = getDb();
@@ -90,7 +90,9 @@ test('turn traces persist ordered requests/results, isolated failures, chunking,
     const model = spans.items.find(span => span.kind === 'model')!;
     assert.equal(model.parent_id, root.id);
     assert.ok(Number(model.duration_ms) >= 0);
+    await local.query("INSERT INTO knowledge_turn_audit(assistant_message_id,unverified_quotes) VALUES('1',1)");
     const evaluated = await evaluateSavedTrace(db, SESSION, id, 'deterministic');
+    assert.equal(evaluated.report?.checks.find(check => check.criterion === 'citation_validation')?.verdict, 'fail');
     assert.equal(evaluated.report?.checks.find(check => check.criterion === 'capture_integrity')?.verdict, 'pass');
     assert.equal(evaluated.report?.checks.find(check => check.criterion === 'answer_correctness')?.verdict, 'uncertain');
     await assert.rejects(evaluateSavedTrace(db, OTHER, id, 'deterministic'), /not found/i);
