@@ -2002,11 +2002,16 @@ test('delivery does not prepare drafts; explicit refresh and exact-version appro
     await store.decideDraft(f.db, ready.id, ready.version, 'approve', 'human', 'Send for scheduling.');
     await tickPublishing(f.db, editorialServices, services);
     assert.equal(sends, 0, 'approval assigns a future slot rather than publishing immediately');
+    const copy = '00000000-0000-4000-8000-00000000d0b1';
+    await f.db.query("INSERT INTO content_items(id,title,source,workflow_state,metadata) VALUES($1,'Archived repeat','discovered-article','archived','{\"archivedReason\":\"duplicate\"}')", [copy]);
+    await f.db.query("INSERT INTO publishing_sources(topic_id,item_id,title,url,discovered_at) VALUES($1,$2,'Archived repeat','https://example.com/repeat',NOW())", [prepared[0]!.id, copy]);
     await f.db.query("UPDATE publishing_schedule SET scheduled_at=NOW()-INTERVAL '1 minute' WHERE draft_id=$1", [ready.id]);
     await tickPublishing(f.db, editorialServices, services);
     await tickPublishing(f.db, editorialServices, services);
     assert.equal(sends, 1);
-    assert.equal((await f.db.query<{ workflow_state: string }>('SELECT workflow_state FROM content_items')).rows[0]!.workflow_state, 'published');
+    const states = (await f.db.query<{ id: string; workflow_state: string }>('SELECT id, workflow_state FROM content_items')).rows;
+    assert.deepEqual(states.filter(s => s.id !== copy).map(s => s.workflow_state), ['published']);
+    assert.equal(states.find(s => s.id === copy)?.workflow_state, 'archived', 'publishing must not bring an archived repeat back into Discover');
   } finally { Object.assign(env, { NODE_ENV: mode }); await f.close(); }
 });
 test('a verified blog survives LinkedIn rejection and retry without republishing; unverified acceptance blocks promotion', async () => {

@@ -244,7 +244,8 @@ export async function publishDraft(db: Pool, draft: Draft, services = publishing
   const key = draft.destination === 'bluesky' ? 'blueskyPost' : 'linkedinPost';
   await db.query(`UPDATE content_items SET workflow_state='published',
     metadata=COALESCE(metadata,'{}') || jsonb_build_object($2::text,$3::jsonb)
-    WHERE id IN (SELECT item_id FROM publishing_sources WHERE topic_id=$1)`, [draft.topicId, key,
+    WHERE id IN (SELECT item_id FROM publishing_sources WHERE topic_id=$1)
+      AND (workflow_state='archived' AND metadata->>'archivedReason'='duplicate') IS NOT TRUE`, [draft.topicId, key,
     JSON.stringify({ ...receipt, status: 'posted', postedAt: new Date().toISOString(), ledgerManaged: true, draftId: draft.id })]);
 }
 

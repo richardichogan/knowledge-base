@@ -1181,6 +1181,13 @@ reader and persistence and expose source kind, warnings and current status.
 No browser automation, third-party scraping service or automatic subscription
 is introduced. See `docs/youtube-discovery.md` for limits and operation.
 
+An article that one source lists more than once is imported once. A repeat has
+the same title and UTC publication date as an article already filed from that
+source, including archived ones. Addresses that differ only in their query, such
+as Microsoft 365 roadmap entries, are repeats only when their text also matches.
+Extra copies archived with `archivedReason: duplicate` stay archived when a post
+from the same publishing topic goes out.
+
 ### Jobs and scheduled prompts
 
 **Tools → Jobs** (`/jobs`) opens a workspace-preserving modal for schedules,

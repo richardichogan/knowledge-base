@@ -6,6 +6,7 @@ import { Pool } from 'pg';
 import { articleAttribution, websiteArticle, websiteCandidates, readWebsite, readSourcePage } from '../src/integrations/discovery/websiteReader.js';
 import { readDiscoverySource } from '../src/integrations/discovery/sourceReader.js';
 import { addDiscoverySource, recentDiscoveryArticles } from '../src/integrations/discovery/feedSync.js';
+import { withoutRepeatedArticles } from '../src/integrations/discovery/repeatedArticles.js';
 import { getDiscoverSources, inspectDiscoverFeed } from '../src/ai/discoveryContext.js';
 
 const listingUrl = 'https://microsoft.ai/blog/';
@@ -102,6 +103,31 @@ test('website sources cannot make old or undated pages look new and use exactly 
   assert.equal(recent[0]?.publishedAt.toISOString(), '2026-10-19T12:00:00.000Z');
   assert.equal(recent[0]?.publicationDateKnown, true);
   assert.equal(recentDiscoveryArticles([{ ...article, publishedAt: null }], 'feed', now)[0]?.publicationDateKnown, false, 'Existing feed date fallback is unchanged');
+});
+
+test('an article a source lists again under another address is imported once', async () => {
+  const pg = new PGlite();
+  const db = new Pool();
+  const query = mock.method(db, 'query', async (sql: string, values?: unknown[]) => pg.query(sql, values));
+  const article = (title: string, url: string, day = '2026-12-30', summary = 'Summary.') => ({ title, url, summary, publishedAt: new Date(`${day}T09:00:00Z`) });
+  try {
+    await pg.exec(`CREATE TABLE content_items (title text, url text, body text, source text, published_at timestamptz, workflow_state text, metadata jsonb);
+      INSERT INTO content_items VALUES
+        ('Agent  News', 'https://blog.example/agent-news', 'Summary.', 'discovered-article', '2026-12-30T08:59:30Z', 'archived', '{"sourceId":"blog"}'),
+        ('Presenter View', 'https://roadmap.example/item?id=1', 'For Mac.', 'discovered-article', '2026-12-30T08:00:00Z', 'to-review', '{"sourceId":"blog"}')`);
+    const kept = await withoutRepeatedArticles(db, 'blog', [
+      article('agent news', 'https://blog.example/agent-news-2'),
+      article('Agent News', 'https://blog.example/agent-news-january', '2026-12-31'),
+      article('Launch', 'https://blog.example/launch'),
+      article('Launch', 'https://blog.example/launch-2'),
+      article('Presenter View', 'https://roadmap.example/item?id=2', '2026-12-30', 'For Windows.'),
+      article('Presenter View', 'https://roadmap.example/item?id=3', '2026-12-30', 'For Mac.'),
+    ]);
+    assert.deepEqual(kept.map(a => a.url), [
+      'https://blog.example/agent-news-january', 'https://blog.example/launch', 'https://roadmap.example/item?id=2',
+    ]);
+    assert.equal((await withoutRepeatedArticles(db, 'other', [article('Agent News', 'https://other.example/agent-news')])).length, 1, 'Another source may cover the same story');
+  } finally { query.mock.restore(); await db.end(); await pg.close(); }
 });
 
 test('public fetch rejects private addresses before a network request', async () => {

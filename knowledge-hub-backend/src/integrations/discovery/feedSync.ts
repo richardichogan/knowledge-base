@@ -17,6 +17,7 @@ import { ValidationError } from '../../types/errors.js';
 import { rethrowAssignmentControl } from '../../agents/workforce/modelBudget.js';
 import { scoreUnscored } from '../cms/discoveredArticlesSync.js';
 import { runProjectFitPass, PROJECT_PROTECT_BOOST } from './projectFit.js';
+import { withoutRepeatedArticles } from './repeatedArticles.js';
 import { youtubeVideoId } from './youtube.js';
 import { enrichPendingYouTubeVideos } from './youtubeEvidence.js';
 import { enqueueDailyEditorialRefresh } from '../../publishing/editorialQueue.js';
@@ -118,7 +119,7 @@ async function checkSource(db: Pool, source: SourceRow): Promise<{ added: number
     [recent.map((a) => a.url)],
   );
   const knownUrls = new Set(known.rows.map((r) => r.url));
-  const fresh = recent.filter((a) => !knownUrls.has(a.url));
+  const fresh = await withoutRepeatedArticles(db, source.id, recent.filter((a) => !knownUrls.has(a.url)));
 
   // Feeds that publish titles only (IBM, DeepMind): borrow the page's own summary line.
   const seoSummaries = new Set<string>();
