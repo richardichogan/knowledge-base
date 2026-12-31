@@ -13,7 +13,7 @@ import type { NoteEditProposal } from '../ai/noteEdits.js';
 import { setNoteEditReceipt, type NoteEditReceipt } from '../ai/chatSessionStore.js';
 import { applyNoteEdits, type NoteEditOutcome } from '../utils/noteEditApplier.js';
 import { JsonNoteEditor } from '../utils/jsonNoteEditor.js';
-import { resolveMentionLabels } from './noteLinks.js';
+import { namedLinkMode, relinkChangedBlocks, resolveMentionLabels } from './noteLinks.js';
 import { parseWriting, writeNoteInTransaction, type AthenaTaskAudit } from './noteVersionService.js';
 import { scheduleGitHubPublish } from './noteGitHubService.js';
 import { recordAiAuthoredNote } from '../ai/aiLedger.js';
@@ -40,14 +40,18 @@ async function applyLocked(
     }
     const writing = parseWriting(row.content);
     const editor = new JsonNoteEditor(JSON.parse(writing.contentJson) as unknown[]);
+    const before = structuredClone(editor.document);
     const resolveMention = await resolveMentionLabels(client, editor.document);
     const result = applyNoteEdits(editor, edits, { script: writing.contentType === 'script', resolveMention });
     if (result.applied === 0) {
       return { receipt: { state: 'blocked', applied: 0, failed: result.failed, background: true }, outcomes: result.outcomes, note: null };
     }
+    const document = namedLinkMode(row.content) === 'live'
+      ? await relinkChangedBlocks(client, { contentType: writing.contentType, before, after: editor.document, exclude: noteId })
+      : editor.document;
     const wrapper: unknown = row.content.trim().startsWith('{') ? JSON.parse(row.content) : null;
     const base = typeof wrapper === 'object' && wrapper !== null && !Array.isArray(wrapper) ? wrapper : {};
-    const content = JSON.stringify({ ...base, ...writing, contentJson: JSON.stringify(editor.document) });
+    const content = JSON.stringify({ ...base, ...writing, contentJson: JSON.stringify(document) });
     const written = await writeNoteInTransaction(client, noteId, {
       content, expectedRevision: row.revision, passageTagsSupported: true,
       athenaTask: { ...task, at: new Date().toISOString(), edits: result.outcomes },

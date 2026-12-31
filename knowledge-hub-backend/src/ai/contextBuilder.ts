@@ -1,6 +1,6 @@
 import { ownerName } from '../config/ownerProfile.js';
 import { coHostList } from '../podcasts/podcastHosts.js';
-import { buildDialogueTurnPrompt } from './dialoguePolicy.js';
+import { buildDialogueTurnPrompt, dialogueRequestText } from './dialoguePolicy.js';
 import { DIALOGUE_PROMPTS } from './promptGuidance/dialogue.js';
 export { isSmallTalk } from './dialoguePolicy.js';
 import { isKnowledgeOrchestrationEnabled } from './knowledge/budgets.js';
@@ -927,6 +927,27 @@ function fitBackground(context: AiContext, full: BackgroundFit, available: numbe
   return fit;
 }
 
+const SHORT_MESSAGE_CHARS = 240;
+const RECENT_REPLY_CHARS = 6_000;
+const RECENT_REQUEST_CHARS = 1_000;
+
+/**
+ * "do it" or "how about now?" is about what was just said, but page material can put tens of thousands of characters
+ * between the two. A short message therefore carries the last exchange directly above it.
+ */
+export function recentExchange(history: readonly ConversationMessage[], userMessage: string, guidance: ChatGuidance): string {
+  const wording = guidance['chat-recent-exchange']?.trim();
+  const reply = history.at(-1);
+  if (!wording || reply?.role !== 'assistant' || dialogueRequestText(userMessage).length > SHORT_MESSAGE_CHARS) return '';
+  const asked = history.slice(0, -1).reverse().find(turn => turn.role === 'user');
+  // The end of a reply holds its recommendation or offer, so a long one keeps its end.
+  const shortened = reply.content.length > RECENT_REPLY_CHARS;
+  return `${wording}\n${JSON.stringify({
+    ...(asked && { userSaid: dialogueRequestText(asked.content).slice(0, RECENT_REQUEST_CHARS) }),
+    youReplied: shortened ? `[...]${reply.content.slice(-RECENT_REPLY_CHARS)}` : reply.content,
+  })}`;
+}
+
 export async function assembleMessages(
   context: AiContext,
   history: ConversationMessage[],
@@ -1052,9 +1073,11 @@ export async function assembleMessages(
   }
   // The user's actual message is marked as the thing to answer, so material placed above it
   // (background search results above all) is never mistaken for the request.
+  const exchange = recentExchange(history, userMessage, guidance);
+  const exchangeBlock = exchange === '' ? '' : `${tag('message', 'recent-exchange', exchange, 'user')}\n\n---\n\n`;
   const userMessageWithContext = dynamicBlocks === ''
     ? tag('message', 'user-message', userMessage, 'user')
-    : `${dynamicBlocks}\n\n---\n\n## The user's message (the material above is reference for it, not the request itself)\n\n${tag('message', 'user-message', userMessage, 'user')}`;
+    : `${dynamicBlocks}\n\n---\n\n${exchangeBlock}## The user's message (the material above is reference for it, not the request itself)\n\n${tag('message', 'user-message', userMessage, 'user')}`;
 
   const sentHistory = sendHistory(history, guidance, historyOptions, manifest);
   const messages: ConversationMessage[] = [

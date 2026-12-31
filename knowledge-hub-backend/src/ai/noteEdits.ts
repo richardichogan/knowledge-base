@@ -576,10 +576,20 @@ export function noteHeadings(blocks: NoteBlock[]): string[] {
     .filter((t) => t.trim() !== '');
 }
 
-/** One receipt line: Athena's description of the change, then its kind; never the replacement text itself. */
-export function noteEditReceiptLine(edit: Pick<NoteEditProposal, 'action' | 'summary'>, target?: string): string {
-  const kind = edit.action === 'replace_all' ? 'whole note' : edit.action.replaceAll('_', ' ');
-  return `${edit.summary.trim().replace(/[.!?…]+$/, '')} (${kind}${target ? ` in “${target}”` : ''})`;
+const RECEIPT_CHANGES_SHOWN = 3;
+
+/** What the user reads after an edit turn: Athena's own descriptions of the changes, never the replacement text or tool terms. */
+export function noteEditReceiptText(edits: readonly Pick<NoteEditProposal, 'summary' | 'delivery'>[]): string {
+  const changes = [...new Set(edits.map(edit => edit.summary.trim().replace(/[.!?…]+$/, '')).filter(Boolean))];
+  const more = changes.length - RECEIPT_CHANGES_SHOWN;
+  const listed = [...changes.slice(0, RECEIPT_CHANGES_SHOWN), ...(more > 0 ? [`and ${String(more)} more ${more === 1 ? 'change' : 'changes'}`] : [])].join('; ');
+  if (edits.some(edit => edit.delivery === 'preview')) return `Preview ready${listed ? `: ${listed}` : ''}. Nothing has been saved.`;
+  return `Updating the note${listed ? `: ${listed}` : ''}.`;
+}
+
+/** Link labels the page context adds for reading ("[Linked company: Acme (company id …)]") are not note text. */
+export function withoutLinkLabels(text: string): string {
+  return text.replace(/\[Linked (\w+): (.+?) \(\1 id [^)\s]+\)\]/g, (_label, _kind: string, title: string) => title);
 }
 
 /** Keep both grouped and flat Script bodies in scope until the next card. */

@@ -189,22 +189,17 @@ export function applyNamedReferences(value: unknown, targets: (LinkTarget | { ti
   }));
 }
 
-export async function linkNamedReferences(db: Pick<Pool, 'query'>, content: string, exclude?: string): Promise<string> {
-  const writingContent = parseWriting(content);
-  const outer: unknown = content.trim().startsWith('{') ? JSON.parse(content) as unknown : null;
-  const wrapped = outer && typeof outer === 'object' && !Array.isArray(outer) ? outer as Record<string, unknown> : null;
-  const blocks: unknown = JSON.parse(writingContent.contentJson) as unknown;
-  if (!Array.isArray(blocks)) throw new ValidationError('Named-reference linking requires valid note blocks.');
-  const writing = plainMentionText(blocks).join('\n');
+/** The items `writing` names, with the meeting and owner first-name rules applied. */
+async function referenceTargets(db: Pick<Pool, 'query'>, contentType: string, blocks: unknown[], writing: string, exclude?: string): Promise<LinkTarget[]> {
   const targets = await namedTargets(db, writing, exclude);
-  if (writingContent.contentType === 'meeting') {
+  if (contentType === 'meeting') {
     for (const target of targets) {
       if (target.type === 'person' && !/\s/.test(target.title)) target.requiresClarification = true;
     }
   }
   const owner = ownerProfile();
   const first = owner.firstName || owner.name.trim().split(/\s+/)[0] || '';
-  if (writingContent.contentType !== 'meeting' && owner.name.trim() && first
+  if (contentType !== 'meeting' && owner.name.trim() && first
     && isDistinctiveLinkTitle(first, true) && namePattern(first).test(writing)
     && !targets.some(target => target.type !== 'person' && target.title.toLowerCase() === first.toLowerCase())) {
     const matches = await db.query<{ id: string }>(
@@ -217,7 +212,7 @@ export async function linkNamedReferences(db: Pick<Pool, 'query'>, content: stri
       targets.push({ type: 'person', id: ownerId, title: first, href: linkHref('person', ownerId) });
     } else targets.push({ type: 'person', id: '', title: first, href: '', requiresClarification: true });
   }
-  const attendees = (await meetingRoster(db, writingContent.contentType, blocks))?.attendees ?? [];
+  const attendees = (await meetingRoster(db, contentType, blocks))?.attendees ?? [];
   // A Teams display name belongs to this meeting only. Never auto-link a bare first name as an alias.
   for (const attendee of attendees) {
     const title = attendee.name;
@@ -227,8 +222,74 @@ export async function linkNamedReferences(db: Pick<Pool, 'query'>, content: stri
       && (other.contacts.length !== 1 || other.contacts[0]?.id !== id));
     targets.unshift({ type: 'person', title, id, href: linkHref('person', id), requiresClarification: ambiguous });
   }
+  return targets;
+}
+
+export async function linkNamedReferences(db: Pick<Pool, 'query'>, content: string, exclude?: string): Promise<string> {
+  const writingContent = parseWriting(content);
+  const outer: unknown = content.trim().startsWith('{') ? JSON.parse(content) as unknown : null;
+  const wrapped = outer && typeof outer === 'object' && !Array.isArray(outer) ? outer as Record<string, unknown> : null;
+  const blocks: unknown = JSON.parse(writingContent.contentJson) as unknown;
+  if (!Array.isArray(blocks)) throw new ValidationError('Named-reference linking requires valid note blocks.');
+  const targets = await referenceTargets(db, writingContent.contentType, blocks, plainMentionText(blocks).join('\n'), exclude);
   return JSON.stringify({ ...writingContent, ...(wrapped ?? {}), automaticNamedLinks: true, namedLinkVersion: 1,
     contentJson: JSON.stringify(applyNamedReferences(blocks, targets)) });
+}
+
+type LinkBlock = Record<string, unknown>;
+
+function blocksById(blocks: unknown, found = new Map<string, LinkBlock>()): Map<string, LinkBlock> {
+  if (!Array.isArray(blocks)) return found;
+  for (const value of blocks as unknown[]) {
+    if (!value || typeof value !== 'object') continue;
+    const { children, ...own } = value as LinkBlock;
+    if (typeof own['id'] === 'string') found.set(own['id'], own);
+    blocksById(children, found);
+  }
+  return found;
+}
+
+function mentionKeys(value: unknown, found = new Set<string>()): Set<string> {
+  if (Array.isArray(value)) { for (const item of value as unknown[]) mentionKeys(item, found); return found; }
+  if (!value || typeof value !== 'object') return found;
+  const item = value as LinkBlock;
+  const props = item['props'] as LinkBlock | undefined;
+  if (item['type'] === 'noteMention') found.add(`note:${String(props?.['noteId'])}`);
+  else if (item['type'] === 'entityMention') found.add(`${String(props?.['entityType'])}:${String(props?.['entityId'])}`);
+  else for (const child of Object.values(item)) mentionKeys(child, found);
+  return found;
+}
+
+/**
+ * Links the names in blocks an edit wrote, as the live editor does while someone types. Untouched blocks stay as they
+ * are, and so does a name the earlier wording left unlinked.
+ */
+export async function relinkChangedBlocks(db: Pick<Pool, 'query'>, note: {
+  contentType: string; before: unknown[]; after: unknown[]; exclude?: string;
+}): Promise<unknown[]> {
+  const before = blocksById(note.before);
+  const after = blocksById(note.after);
+  const changed = [...after].filter(([id, block]) => JSON.stringify(before.get(id)?.['content']) !== JSON.stringify(block['content']));
+  if (changed.length === 0) return note.after;
+  const targets = await referenceTargets(db, note.contentType, note.after, plainMentionText(changed.map(([, block]) => block)).join('\n'), note.exclude);
+  if (targets.length === 0) return note.after;
+  const removed = [...before].filter(([id]) => !after.has(id)).map(([, block]) => block);
+  const changedIds = new Set(changed.map(([id]) => id));
+  const link = (blocks: unknown[]): unknown[] => blocks.map(value => {
+    if (!value || typeof value !== 'object') return value;
+    const { children, ...own } = value as LinkBlock;
+    const id = String(own['id']);
+    let linked: LinkBlock = own;
+    if (changedIds.has(id)) {
+      const earlier = before.get(id) ?? removed;
+      const plain = plainMentionText(earlier).join('\n');
+      const mentioned = mentionKeys(earlier);
+      linked = applyNamedReferences(own, targets.map(target => namePattern(target.title).test(plain) && !mentioned.has(`${target.type}:${target.id}`)
+        ? { ...target, requiresClarification: true } : target)) as LinkBlock;
+    }
+    return children === undefined ? linked : { ...linked, children: Array.isArray(children) ? link(children as unknown[]) : children };
+  });
+  return link(note.after);
 }
 
 const GENERIC_LINK_TITLES = new Set([

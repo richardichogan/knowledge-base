@@ -250,6 +250,19 @@ test('a chat reply wrapping one known draftRef delivers only the reviewed copy; 
   assert.equal(turn.resolveSole('No draft here.'), undefined);
 });
 
+test('a reply holding two reviewed drafts delivers both, and "open" names the open item', async () => {
+  const turn = new ChatContentDrafts();
+  turn.add('original', 'Our first pilot had a shorter queue.');
+  const pass = async () => ({ pass: true, reason: 'Supported.' });
+  const first = await turn.author(args, context, async () => copy, pass);
+  const second = await turn.author(args, context, async () => `${copy} Again.`, pass);
+  assert.equal(turn.resolveAll(`One:\n\n${first.draftRef}\n\nTwo:\n\n${second.draftRef}`), `One:\n\n${copy}\n\nTwo:\n\n${copy} Again.`);
+  assert.equal(turn.resolveAll(`${first.draftRef} and [[draft:unknown]]`), undefined);
+  assert.equal(turn.resolveAll(first.draftRef), undefined, 'a single draft keeps its own route');
+  assert.deepEqual(turn.prepare({ ...args, sources: ['open'] }, { ...context, openSourceId: 'original' }).brief.evidence,
+    { request, commission: request, sources: [{ text: 'Our first pilot had a shorter queue.' }], userMaterial: undefined });
+});
+
 test('named earlier chats need both originals, not an unrelated match or a previously excluded source', () => {
   const turn = new ChatContentDrafts();
   const a = '11111111-1111-4111-8111-111111111111';

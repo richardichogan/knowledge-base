@@ -93,6 +93,27 @@ export function inlineText(block: { content?: unknown } | undefined, resolveMent
       : c.text ?? inlineText({ content: c.content }, resolveMention)).join('');
 }
 
+const isMention = (item: Inline): boolean => item.type === 'noteMention' || item.type === 'entityMention';
+
+/** Splits replacement text where it still names an item the replaced passage linked, so those links survive the edit. */
+function withCarriedMentions(replacement: string, carried: { label: string; item: Inline }[], text: (value: string) => Inline[]): Inline[] {
+  if (carried.length === 0) return text(replacement);
+  const waiting = [...carried];
+  const labels = [...new Set(carried.map(({ label }) => label))].sort((a, b) => b.length - a.length)
+    .map(label => label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const parts: Inline[] = [];
+  let cursor = 0;
+  for (const match of replacement.matchAll(new RegExp(`(?<![\\p{L}\\p{N}_])(?:${labels.join('|')})(?![\\p{L}\\p{N}_])`, 'gu'))) {
+    const at = waiting.findIndex(({ label }) => label === match[0]);
+    if (at < 0) continue;
+    if (match.index > cursor) parts.push(...text(replacement.slice(cursor, match.index)));
+    parts.push(waiting.splice(at, 1)[0]!.item);
+    cursor = match.index + match[0].length;
+  }
+  if (cursor < replacement.length || parts.length === 0) parts.push(...text(replacement.slice(cursor)));
+  return parts;
+}
+
 function replaceInlineText(content: Inline[], find: string, replacement: string, script = false, from = 0, wholeWord = false,
   resolveMention?: (mention: unknown) => string | undefined): Inline[] {
   const text = inlineText({ content }, resolveMention);
@@ -100,24 +121,42 @@ function replaceInlineText(content: Inline[], find: string, replacement: string,
   const end = start + find.length;
   let offset = 0;
   let inserted = false;
-  const visit = (items: Inline[]): Inline[] => items.flatMap<Inline>(item => {
-    if (item.type === 'link' && inlineItems(item.content)) return [{ ...item, content: visit(item.content) }];
+  const carried: { label: string; item: Inline }[] = [];
+  let position = 0;
+  for (const item of content) {
+    const label = inlineText({ content: [item] }, resolveMention);
+    if (isMention(item) && label && position >= start && position + label.length <= end) carried.push({ label, item });
+    position += label.length;
+  }
+  // A link's own text cannot hold a mention, so a replacement that starts inside one stays plain.
+  const insertion = (styles: Record<string, string | boolean>, nested: boolean): Inline[] => {
+    if (inserted) return [];
+    inserted = true;
+    return withCarriedMentions(replacement, nested ? [] : carried,
+      value => script ? scriptInlineContent(value, styles) : value ? [{ type: 'text', text: value, styles }] : []);
+  };
+  const visit = (items: Inline[], nested = false): Inline[] => items.flatMap<Inline>(item => {
+    if (item.type === 'link' && inlineItems(item.content)) {
+      const linked = { ...item, content: visit(item.content, true) };
+      // A link whose whole text was replaced elsewhere would stay behind as an invisible one.
+      return inlineText({ content: [linked] }, resolveMention) === '' && inlineText({ content: [item] }, resolveMention) !== '' ? [] : [linked];
+    }
     if (item.type === 'scriptCue') {
       const from = offset;
       offset += item.props?.cue === 'beat' ? '[beat]'.length : '[pause]'.length;
       if (offset <= start || from >= end) return [item];
       if (!script || from < start || offset > end) throw new Error('Select the whole delivery cue to replace it.');
-      const insert = inserted ? [] : scriptInlineContent(replacement);
-      inserted = true;
-      return insert;
+      return insertion({}, nested);
     }
-    if (item.type === 'noteMention' || item.type === 'entityMention') {
+    if (isMention(item)) {
       const from = offset;
       const mentionText = resolveMention?.(item)
         ?? (typeof item.props?.originalText === 'string' ? item.props.originalText : '');
       offset += mentionText.length;
-      if (offset > start && from < end) throw new Error('This passage runs across a linked item. Select the text on one side of the link.');
-      return [item];
+      if (offset <= start || from >= end || mentionText === '') return [item];
+      const plain = (value: string): Inline[] => value ? [{ type: 'text', text: value, styles: {} }] : [];
+      return [...plain(mentionText.slice(0, Math.max(0, start - from))), ...insertion({}, nested),
+        ...plain(mentionText.slice(Math.max(0, end - from)))];
     }
     if (item.type !== 'text' || typeof item.text !== 'string') {
       throw new Error('This passage contains embedded content. Select a plain text passage instead.');
@@ -127,11 +166,10 @@ function replaceInlineText(content: Inline[], find: string, replacement: string,
     if (offset <= start || from >= end) return [item];
     const prefix = item.text.slice(0, Math.max(0, start - from));
     const suffix = item.text.slice(Math.max(0, end - from));
-    const insert = inserted ? '' : replacement;
-    inserted = true;
-    return script
-      ? [...(prefix ? [{ ...item, text: prefix }] : []), ...scriptInlineContent(insert, item.styles ?? {}), ...(suffix ? [{ ...item, text: suffix }] : [])]
-      : [{ ...item, text: prefix + insert + suffix }];
+    const insert = insertion(item.styles ?? {}, nested);
+    return script || insert.some(isMention)
+      ? [...(prefix ? [{ ...item, text: prefix }] : []), ...insert, ...(suffix ? [{ ...item, text: suffix }] : [])]
+      : [{ ...item, text: prefix + insert.map(part => part.text ?? '').join('') + suffix }];
   });
   return visit(content);
 }
@@ -568,7 +606,7 @@ function applyOne(editor: Editor, edit: NoteEdit, titleBlock: Block | undefined,
           } catch { skipped++; return undefined; }
         });
       }
-      if (skipped > 0) throw new Error(`Changed ${String(changed)}, but left ${String(skipped)} paragraph${skipped === 1 ? '' : 's'} untouched because the text runs across a link or a tagged passage. Edit those by hand.`);
+      if (skipped > 0) throw new Error(`Changed ${String(changed)}, but left ${String(skipped)} paragraph${skipped === 1 ? '' : 's'} untouched because the text runs across a tagged passage or embedded content. Edit those by hand.`);
       if (changed === 0) throw new Error('No matching text was found outside the note title.');
       return;
     }

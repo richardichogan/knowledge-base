@@ -443,6 +443,25 @@ test('promises to execute now receive a bounded repair without treating advice o
   assert.match(repair, /Do not repeat a mutation/);
 });
 
+test('a short follow-up carries the exchange it answers next to it when page material sits between them', async () => {
+  const guidance = { ...chatCoreGuidance(), 'chat-recent-exchange': 'fixture latest exchange' };
+  const page = { type: 'note', title: 'Walking briefing', detail: 'A long note about walking.' };
+  const history: ConversationMessage[] = [
+    { role: 'user', content: 'Write me a newsletter.' }, { role: 'assistant', content: 'Which topic?' },
+    { role: 'user', content: 'The conclusion is weak.' }, { role: 'assistant', content: 'Shall I rewrite the conclusion?' },
+  ];
+  const last = async (turns: ConversationMessage[], user: string): Promise<string> =>
+    String((await assembleMessages(SYNTHETIC_DIALOGUE_CONTEXT, turns, user, 'general', page, '', guidance)).at(-1)?.content);
+  const followUp = await last(history, 'do it');
+  assert.ok(followUp.indexOf('A long note') < followUp.indexOf('fixture latest exchange'), 'the exchange follows the page');
+  assert.match(followUp, /"userSaid":"The conclusion is weak\."/);
+  assert.match(followUp, /"youReplied":"Shall I rewrite the conclusion\?"/);
+  assert.doesNotMatch(followUp, /Which topic/);
+  assert.ok(followUp.endsWith('do it'));
+  assert.doesNotMatch(await last(history, 'x'.repeat(241)), /fixture latest exchange/);
+  assert.doesNotMatch(await last([], 'do it'), /fixture latest exchange/);
+});
+
 test('review-scope compatibility helpers and model-led prompts preserve the chosen conversational context', async () => {
   const page = { type: 'note', title: 'Walking briefing', detail: 'A source-grounded briefing that resumes after interruptions.' };
   for (const user of ['what do you think?', '[Viewing note: "Walking briefing"]\nwhat do you think?', 'Your thoughts?']) {

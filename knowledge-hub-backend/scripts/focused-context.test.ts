@@ -15,7 +15,7 @@ import { FoundryClient, getFoundryClient, type LlmMessage, type LlmToolDefinitio
 import { emptyContextUsed } from '../src/ai/contextUsage.js';
 import { focusTools, selectRequiredToolChoice, selectKnowledgeRetrievalChoice } from '../src/ai/toolRouting.js';
 import type { NoteEditProposal } from '../src/ai/noteEdits.js';
-import { allowsFullNoteRewrite, allowsScriptSectionDeletion, allowsStructuralNoteEdits, checkEditsAgainstNote, derivedReplacementSourceOf, editorRejections, foldQueuedCorrections, foldQueuedSectionEdits, fullRewriteAuthority, noteEditReceiptLine, noteEditRepairContext, noteTitleLine, replacementSourceOf, requestedOpinion } from '../src/ai/noteEdits.js';
+import { allowsFullNoteRewrite, allowsScriptSectionDeletion, allowsStructuralNoteEdits, checkEditsAgainstNote, derivedReplacementSourceOf, editorRejections, foldQueuedCorrections, foldQueuedSectionEdits, fullRewriteAuthority, noteEditReceiptText, noteEditRepairContext, noteTitleLine, replacementSourceOf, requestedOpinion } from '../src/ai/noteEdits.js';
 import { JsonNoteEditor } from '../src/utils/jsonNoteEditor.js';
 import { applyNoteEdits, inlineText } from '../src/utils/noteEditApplier.js';
 import { blocksToTextWithImages, blockContentSpans } from '../src/utils/noteContent.js';
@@ -25,7 +25,7 @@ import { readFile } from 'node:fs/promises';
 import { emptyDiagram } from '../src/types/diagram.js';
 import { READING_BATCH_TOKENS, REVIEW_CONTEXT_RESERVE, textTokens } from '../src/ai/knowledge/reviewContext.js';
 import { ChatToolFailures, completeToolRead, draftFailureMessage, failedToolResult, unconfirmedWrite } from '../src/ai/chatFailures.js';
-import { asksAboutFailedNoteEdit, retryNoteRequest } from '../src/ai/dialoguePolicy.js';
+import { asksAboutFailedNoteEdit, isViewOnlyTurn, retryNoteRequest } from '../src/ai/dialoguePolicy.js';
 
 const sessionId = '11111111-1111-4111-8111-111111111111';
 
@@ -106,16 +106,19 @@ for (const outcome of ['reviewed', 'author failed', 'unrelated handoff', 'differ
 const chatRouting = { topicShift: '', confidentTopicShift: false, confidentTopicContinuity: false, pageUnrelated: false, workstreamUnrelated: false,
   decided: false, authorisesEdit: false, noteEdit: false, replacesWholeNote: false };
 
-test('a status question about a rejected note edit reports the failed attempt without retrying it', async t => {
+test('a question about a rejected note edit reaches her with the failed attempt and does not retry it', async t => {
   const db = new Pool();
   t.after(() => db.end());
   mockChatQuery(t.mock, db, async () => ({ rows: [] }));
-  const model = mockFoundry(t.mock, 'chatWithToolsStream', async () => assert.fail('Status check must not start another edit'));
+  const model = mockFoundry(t.mock, 'chatWithToolsStream', async (_model, messages) => {
+    assert.match(JSON.stringify(messages), /previousAttempt[^}]*not-queued/);
+    return { content: 'It was rejected before it reached the editor and didn’t change the note.', finishReason: 'stop', toolCalls: [] };
+  });
   const history = [
     { role: 'user' as const, content: 'Rewrite my newsletter.' },
     { role: 'assistant' as const, content: 'The proposal was rejected before it reached the editor.', incompleteDraft: 'not-queued' as const },
   ];
-  for (const question of ['Is the rewrite still running?', 'Did it get saved?', 'Has the rewrite finished yet?']) {
+  for (const question of ['Is the rewrite still running?', 'Did it get saved?', 'Has the rewrite finished yet?', 'WHat?????']) {
     const used = emptyContextUsed();
     const reply = await handleConversationTurn(db, history, question, 'standard', 'general', sessionId, undefined, undefined, {},
       { routing: chatRouting, contextUsed: used, onDelta() {} });
@@ -123,7 +126,7 @@ test('a status question about a rejected note edit reports the failed attempt wi
     assert.match(reply, /didn’t change the note/);
     assert.notEqual(used.turnIncomplete, true);
   }
-  assert.equal(model.mock.callCount(), 0);
+  assert.equal(model.mock.callCount(), 4);
   assert.equal(asksAboutFailedNoteEdit('Did it get saved? If not, retry it.'), false);
   assert.equal(asksAboutFailedNoteEdit('Is the research still running?'), false);
 });
@@ -230,7 +233,12 @@ for (const scope of ['discussion', 'explicit source'] as const) test(`a provisio
     return JSON.stringify({ pass: true, reason: 'Supported.' });
   }, getFoundryClient('discover-editorial'));
   let rounds = 0;
+  const explained = 'The draft wasn’t supported by what you gave me.';
   const model = mockFoundry(t.mock, 'chatWithToolsStream', async (_model, messages, tools, _max, _choice, _ms, delta) => {
+    if (rounds >= 2) {
+      assert.match(JSON.stringify(messages), /previousAttempt/);
+      return { content: explained, finishReason: 'stop', toolCalls: [] };
+    }
     delta?.('Unchecked version');
     if (++rounds === 1) {
       assert.ok(tools.some(tool => tool.function.name === 'draft_public_content'));
@@ -259,11 +267,11 @@ for (const scope of ['discussion', 'explicit source'] as const) test(`a provisio
     for (const question of ['What?', 'What do you mean?', 'Why did it fail?']) {
       const explanation = await handleConversationTurn(db, [...history, { role: 'user', content: request },
         { role: 'assistant', content: reply, ...(used.draftFailure ? { incompleteDraft: used.draftFailure } : {}) }], question, 'standard', 'brainstorming',
-      sessionId, undefined, undefined, {}, { routing: chatRouting, onDelta: text => deltas.push(text) });
-      assert.ok(explanation.length > 0);
+      sessionId, undefined, undefined, {}, { routing: chatRouting, onDelta() {} });
+      assert.equal(explanation, explained);
     }
   }
-  assert.equal(model.mock.callCount(), 2);
+  assert.equal(model.mock.callCount(), scope === 'discussion' ? 2 : 5);
   assert.equal(writer.mock.callCount(), 1);
   assert.deepEqual(deltas, []);
   assert.ok(!queries.some(sql => /\bINSERT INTO (?:notes|chat_outputs|chat_output_versions|agent_jobs)\b/i.test(sql)));
@@ -821,9 +829,13 @@ test('a refused or rejected save of a reviewed draft says what happened, not tha
   assert.match(draftFailureMessage('create_note_draft', { error: 'lost', outcomeUnknown: true }, true), /couldn’t confirm delivery/);
 });
 
-test('an edit receipt describes the change and its kind, never the replacement text', () => {
-  assert.equal(noteEditReceiptLine({ action: 'replace_all', summary: 'Lead with the pilot result.' }), 'Lead with the pilot result (whole note)');
-  assert.equal(noteEditReceiptLine({ action: 'replace_section', summary: 'Tighten the close!' }, 'Close'), 'Tighten the close (replace section in “Close”)');
+test('an edit receipt names the changes plainly, without repeats, counts of duplicates or tool terms', () => {
+  const edits = (...summaries: string[]) => summaries.map(summary => ({ summary }));
+  assert.equal(noteEditReceiptText(edits('Lead with the pilot result.')), 'Updating the note: Lead with the pilot result.');
+  assert.equal(noteEditReceiptText(edits('Tighten the close!', 'Tighten the close')), 'Updating the note: Tighten the close.');
+  assert.equal(noteEditReceiptText(edits('A', 'B', 'C', 'D')), 'Updating the note: A; B; C; and 1 more change.');
+  assert.equal(noteEditReceiptText(edits('A', 'B', 'C', 'D', 'E')), 'Updating the note: A; B; C; and 2 more changes.');
+  assert.equal(noteEditReceiptText([{ summary: 'Shorten it', delivery: 'preview' }]), 'Preview ready: Shorten it. Nothing has been saved.');
 });
 
 test('active, passive and abbreviated confirmations need evidence of that action on that kind of item', () => {
@@ -1852,7 +1864,7 @@ test('a briefing summary gets one follow-through opportunity only when the user 
   }
 });
 
-for (const repeat of [false, true]) test(`a rejected Script replacement is discarded after ${repeat ? 'an unchanged repair' : 'three verdicts'}`, async t => {
+for (const repeat of [false, true]) test(`a Script replacement still failing review is delivered with the objections after ${repeat ? 'an unchanged repair' : 'three verdicts'}`, async t => {
   const db = new Pool();
   t.after(() => db.end());
   const note = { contentType: 'script', contentJson: JSON.stringify([
@@ -1893,8 +1905,9 @@ for (const repeat of [false, true]) test(`a rejected Script replacement is disca
   assert.equal(reviewed.length, repeat ? 1 : 3);
   assert.equal(calls, repeat ? 3 : 4);
   assert.ok(reply.includes(`Finding ${reviewed.length}`));
-  assert.equal(contextUsed.turnIncomplete, true);
-  assert.deepEqual(noteEdits, []);
+  assert.notEqual(contextUsed.turnIncomplete, true);
+  assert.equal(noteEdits.length, 1);
+  assert.match(noteEdits[0]?.markdown ?? '', repeat ? /Revision 1\./ : /Revision 3\./);
 });
 
 test('Script calls share the measured length and stop retrying rejected rewrites across fresh invocation contexts', async t => {
@@ -2072,10 +2085,125 @@ test('discussion of an open note does not force an edit', async t => {
     return { content: 'The opening is clear.', finishReason: 'stop', toolCalls: [] };
   });
   const noteEdits: NoteEditProposal[] = [];
-  await handleConversationTurn(db, [], 'What do you think about the opening?', 'standard', 'general', sessionId,
+  await handleConversationTurn(db, [], 'The opening reads clearly to me.', 'standard', 'general', sessionId,
     { type: 'note', title: 'Draft', detail: 'Original text.' }, undefined, { noteId: outputId, noteEdits },
     { routing: { ...chatRouting, decided: true }, allowedTools: ['propose_note_edit', 'read_note_layout'], onDelta() {}, onAudit() {} });
   assert.deepEqual(noteEdits, []);
+});
+
+test('asking for her view never changes the note, even when routing reads it as a correction', async t => {
+  assert.ok(isViewOnlyTurn('your view now?'));
+  assert.equal(isViewOnlyTurn('Cut the opening down. What do you think?'), false, 'an instruction with a question is still an instruction');
+  const db = new Pool();
+  t.after(() => db.end());
+  mockChatQuery(t.mock, db, async (sql: string, args?: unknown[]) => {
+    if (sql.includes('SELECT content, revision FROM notes')) return { rows: [typoNote(12)] };
+    return chatCoreGuidanceRows(sql, args) ?? { rows: [] };
+  });
+  const model = mockFoundry(t.mock, 'chatWithToolsStream', async (_model, _messages, tools, _tokens, choice) => {
+    assert.ok(!tools.some(tool => tool.function.name === 'propose_note_edit'));
+    assert.notDeepEqual(choice, { type: 'function', function: { name: 'propose_note_edit' } });
+    return { content: 'The opening is still too long.', finishReason: 'stop', toolCalls: [] };
+  });
+  const noteEdits: NoteEditProposal[] = [];
+  const reply = await handleConversationTurn(db, [
+    { role: 'user', content: 'Cut it and streamline.' }, { role: 'assistant', content: 'Updating the note: Shorten the opening.' },
+  ], 'your view now?', 'standard', 'general', sessionId, { type: 'note', title: 'Guest guide', detail: 'Tunr the lights on.' }, undefined,
+  { noteId: outputId, noteEdits }, { routing: { ...chatRouting, decided: true, authorisesEdit: true, noteEdit: true, replacesWholeNote: true }, onDelta() {}, onAudit() {} });
+  assert.equal(reply, 'The opening is still too long.');
+  assert.equal(model.mock.callCount(), 1);
+  assert.deepEqual(noteEdits, []);
+});
+
+test('an edit that changes nothing is sent back, and a complete rewrite replaces what was queued before it', async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  mockChatQuery(t.mock, db, async (sql: string, args?: unknown[]) => ({ rows: args?.[0] === 'note-edit-consistency'
+    ? [{ content: 'Fixture consistency' }] : sql.includes('SELECT content, revision FROM notes') ? [typoNote(12)] : [] }));
+  t.mock.method(getFoundryClient('note-edit-consistency'), 'chat', async () => JSON.stringify({ ready: true, reason: '' }));
+  const noteEdits: NoteEditProposal[] = [];
+  const turn = { noteId: outputId, noteEdits, allowFullNoteRewrite: true, allowStructuralNoteEdits: true };
+  const propose = async (edit: Record<string, unknown>, extra = {}): Promise<string> =>
+    JSON.stringify(await executeToolCall(db, 'propose_note_edit', JSON.stringify({ ...extra, edits: [edit] }), undefined, turn));
+  assert.match(await propose({ action: 'replace_text', find: 'Lock teh door.', markdown: 'Lock teh door.', summary: 'Polish' }), /same text.*"retry":true/);
+  assert.equal(noteEdits.length, 0);
+  assert.match(await propose({ action: 'replace_text', find: 'Tunr', markdown: 'Turn', summary: 'Correct Tunr' }), /"proposed":1/);
+  const rewrite = { action: 'replace_all', markdown: '# Guest guide\n\nTurn the lights on, then lock the door.', summary: 'Rewrite the guide' };
+  assert.match(await propose(rewrite, { editMode: 'structural' }), /"proposed":1/);
+  assert.deepEqual(noteEdits.map(edit => edit.summary), ['Rewrite the guide']);
+});
+
+for (const ending of ['reads before correcting', 'out of time', 'note changed'] as const) test(`a note draft failing review: ${ending}`, async t => {
+  const db = new Pool();
+  t.after(() => db.end());
+  let revision = 12;
+  mockChatQuery(t.mock, db, async (sql: string, args?: unknown[]) => {
+    if (args?.[0] === 'note-edit-consistency') return { rows: [{ content: 'Fixture consistency' }] };
+    if (args?.[0] === 'content-quality-review-repair') return { rows: [{ content: 'Fixture repair {{findings}}' }] };
+    return { rows: sql.includes('SELECT content, revision FROM notes') ? [typoNote(revision)] : [] };
+  });
+  t.mock.method(getFoundryClient('note-edit-consistency'), 'chat', async () => JSON.stringify({ ready: true, reason: '' }));
+  let reviews = 0;
+  t.mock.method(getFoundryClient('discover-editorial'), 'chat', async () => {
+    reviews++;
+    return JSON.stringify({ pass: ending === 'reads before correcting' && reviews === 2, findings: reviews === 1 ? ['The lock step is missing.'] : [], requestsMissingInput: false });
+  });
+  let now = 1_000;
+  t.mock.method(Date, 'now', () => now);
+  const rewrite = (id: string, text: string) => ({ content: null, finishReason: 'tool_calls', toolCalls: [{ id, type: 'function' as const,
+    function: { name: 'propose_note_edit', arguments: JSON.stringify({ editMode: 'structural',
+      edits: [{ action: 'replace_all', markdown: `# Guest guide\n\n${text}`, summary: 'Rewrite the guide' }] }) } }] });
+  let calls = 0;
+  t.mock.method(FoundryClient.prototype, 'chatWithTools', async () => {
+    calls++;
+    if (calls === 1) return { content: null, finishReason: 'tool_calls', toolCalls: [{ id: 'load', type: 'function' as const,
+      function: { name: 'load_tools', arguments: '{"names":["propose_note_edit"]}' } }] };
+    if (calls === 2) {
+      if (ending === 'out of time') now += 60_000;
+      return rewrite('first', 'Turn the lights on.');
+    }
+    if (ending === 'out of time') now += 55_000;
+    if (ending === 'note changed') revision = 13;
+    if (calls === 3 && ending !== 'note changed') return { content: null, finishReason: 'tool_calls', toolCalls: [{ id: 'read', type: 'function' as const,
+      function: { name: 'read_note_layout', arguments: '{}' } }] };
+    return rewrite('second', 'Turn the lights on, then lock the door.');
+  });
+  const noteEdits: NoteEditProposal[] = [];
+  const contextUsed = emptyContextUsed();
+  const reply = await handleConversationTurn(db, [], 'Rewrite this whole note so it is clearer.', 'standard', 'general', sessionId,
+    { type: 'note', title: 'Guest guide', detail: 'Tunr the lights on.' }, undefined, { noteId: outputId, noteEdits }, { budgetMs: 120_000, contextUsed });
+  if (ending === 'note changed') {
+    assert.match(reply, /The note changed while I was working on it/);
+    assert.deepEqual(noteEdits, []);
+    return;
+  }
+  assert.match(reply, /Updating the note: Rewrite the guide\./);
+  assert.notEqual(contextUsed.turnIncomplete, true);
+  assert.equal(noteEdits.length, 1);
+  assert.equal(noteEdits[0]?.delivery, 'apply');
+  if (ending === 'reads before correcting') {
+    assert.equal(calls, 4, 'reading for the correction does not deliver the failed draft');
+    assert.match(noteEdits[0]?.markdown ?? '', /lock the door/);
+    assert.doesNotMatch(reply, /objections/);
+  } else {
+    assert.match(noteEdits[0]?.markdown ?? '', /Turn the lights on\.$/);
+    assert.match(reply, /The lock step is missing\./);
+  }
+});
+
+test('web tools are ready from the first round when the question needs the web', async t => {
+  const searchKey = process.env.BRAVE_SEARCH_API_KEY;
+  process.env.BRAVE_SEARCH_API_KEY = 'fixture';
+  t.after(() => { if (searchKey === undefined) delete process.env.BRAVE_SEARCH_API_KEY; else process.env.BRAVE_SEARCH_API_KEY = searchKey; });
+  const db = new Pool();
+  t.after(() => db.end());
+  mockChatQuery(t.mock, db, async (sql: string, args?: unknown[]) => chatCoreGuidanceRows(sql, args) ?? { rows: [] });
+  mockFoundry(t.mock, 'chatWithToolsStream', async (_model, _messages, tools) => {
+    assert.ok(['tavily_search', 'fetch_web_page'].every(name => tools.some(tool => tool.function.name === name)));
+    return { content: 'I checked.', finishReason: 'stop', toolCalls: [] };
+  });
+  assert.equal(await handleConversationTurn(db, [], 'What changed in the EU AI Act this week?', 'standard', 'general', sessionId, undefined, undefined, {},
+    { routing: { ...chatRouting, decided: true, families: ['web'] }, onDelta() {}, onAudit() {} }), 'I checked.');
 });
 
 test('a repair after a formatting complaint uses exact edits instead of conversational mode or another rewrite', async () => {
@@ -2114,7 +2242,7 @@ test('a repair after a formatting complaint uses exact edits instead of conversa
     assert.equal(noteEdits[0]?.action, 'replace_text');
     assert.equal(noteEdits[0]?.expectedRevision, 12);
     assert.equal(calls, 2, 'accepted edits are delivered without another model round');
-    assert.match(reply, /Queued 1 edit for the note: Correct typo without changing formatting \(replace text\)\./);
+    assert.match(reply, /Updating the note: Correct typo without changing formatting\./);
     assert.doesNotMatch(reply, /saved|applied/i);
   } finally { review.mock.restore(); completion.mock.restore(); query.mock.restore(); await db.end(); }
 });
@@ -2147,7 +2275,7 @@ test('a correctable rejection after a queued edit gets a forced corrected batch 
       { noteId: outputId, noteEdits }, { onDelta: () => {}, onAudit: () => {} });
     assert.equal(calls, 3, 'the mismatch is repaired in one forced round');
     assert.deepEqual(noteEdits.map(edit => [edit.find, edit.markdown, edit.delivery]), [['Tunr', 'Turn', 'apply'], ['teh', 'the', 'apply']]);
-    assert.match(reply, /^Queued 2 edits for the note/);
+    assert.match(reply, /^Updating the note: /);
     assert.doesNotMatch(reply, /didn't pass the checks/);
   } finally { review.mock.restore(); completion.mock.restore(); query.mock.restore(); await db.end(); }
 });
@@ -2170,9 +2298,9 @@ test('a rejection she cannot correct in the turn stops with the blocker instead 
       { type: 'note', title: 'Guest guide', detail: 'Tunr the lights on. Lock teh door.' }, undefined,
       { noteId: outputId, noteEdits }, { onDelta: () => {}, onAudit: () => {} });
     assert.equal(calls, 2, 'an uncorrectable rejection is not retried');
-    assert.match(reply, /didn't pass the checks/);
-    assert.match(reply, /The saved note changed during this edit/);
-    assert.doesNotMatch(reply, /^Queued/);
+    assert.match(reply, /The note changed while I was working on it/);
+    assert.deepEqual(noteEdits, [], 'edits against the older note are not offered, because they could not be applied');
+    assert.doesNotMatch(reply, /Refresh it before|^Updating/);
   } finally { completion.mock.restore(); query.mock.restore(); await db.end(); }
 });
 
@@ -2317,7 +2445,10 @@ test('an edit the shared editor would skip is rejected before it is queued, even
   ];
   const crossing: NoteEditProposal = { action: 'replace_text', find: 'See Plan today', markdown: 'Read it', summary: 'Shorten' };
   assert.deepEqual(checkEditsAgainstNote([crossing], linked), []);
-  assert.match(editorRejections([crossing], linked).join(' '), /^edit 1: .*linked item/);
+  assert.deepEqual(editorRejections([crossing], linked), [], 'a linked item does not block the edit');
+  const embedded = [linked[0]!, { type: 'paragraph', content: [{ type: 'text', text: 'See ', styles: {} },
+    { type: 'link', href: 'https://example.test', content: [{ type: 'inlineImage', text: 'Plan' }] }, { type: 'text', text: ' today.', styles: {} }] }];
+  assert.match(editorRejections([crossing], embedded).join(' '), /^edit 1: .*embedded content/);
 });
 
 test('a mismatched assessment stem and answer batch is rejected before the editor receives it', async () => {

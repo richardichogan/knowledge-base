@@ -270,6 +270,20 @@ export function meetsExactWordCount(reply: string, words: number): boolean {
   return wordCount(reply) === words || reply.split('\n').some(line => wordCount(line) === words);
 }
 
+const VIEW_ASK = new RegExp(String.raw`^(?:(?:so|and|ok(?:ay)?|right|well|now|then|athena)[,\s]+)*`
+  + String.raw`(?:(?:(?:what(?:['’]?s| is| are)|give me|tell me|let me have)\s+)?(?:your|any)\s+(?:(?:honest|current|overall|updated|latest|own|new|final)\s+)*(?:views?|opinions?|take|thoughts?|verdict|assessment|reaction)|thoughts|what do you (?:think|reckon))`
+  + String.raw`(?:\s+(?:now|then|again|please|so far|this time|athena|(?:on|of|about) (?:it|this|that|(?:the|this|my) \w+(?: \w+)?)))*[?!.\s]*$`, 'i');
+
+/** "your view now?": every sentence only asks what Athena thinks, so nothing is to be changed whatever came before it. */
+export function isViewOnlyTurn(message: string): boolean {
+  if (ACTION_TAG_EDIT.test(message)) return false;
+  const request = dialogueRequestText(message).replace(/\n*\(Requested action[^)]*\)\s*$/i, '').trim();
+  const sentences = request.split(/(?<=[.!?])\s+|\n+/).map(sentence => sentence.trim()).filter(Boolean);
+  const intent = writingIntentText(request);
+  return sentences.length > 0 && sentences.every(sentence => VIEW_ASK.test(sentence))
+    && !CONTENT_REQUEST.test(intent) && !CONTENT_NEED.test(intent) && !EDIT_DEMAND.test(intent);
+}
+
 const DISCUSSION_OPENER = /\b(?:let['’]s (?:discuss|talk|think)|discuss(?:ing)? this|talk (?:about|through)|can we (?:discuss|talk))\b/i;
 const ACTION_TAG_EDIT = /\(Requested action — (?:draft|code|note|task):/i;
 const ACTION_TAG_CRITIQUE = /\(Requested action — critique:/i;
@@ -284,7 +298,7 @@ export function isDiscussionOnlyTurn(history: ConversationMessage[], userMessage
   if (ACTION_TAG_CRITIQUE.test(userMessage)) return true;
   const request = dialogueRequestText(userMessage).replace(/\n*\(Requested action[^)]*\)\s*$/i, '').trim();
   const intent = writingIntentText(request);
-  return DISCUSSION_OPENER.test(request) || OPINION.test(request)
+  return DISCUSSION_OPENER.test(request) || OPINION.test(request) || isViewOnlyTurn(userMessage)
     || (DESCRIBED_ACTION.test(intent) && !CONTENT_REQUEST.test(intent) && !CONTENT_NEED.test(intent));
 }
 

@@ -16,7 +16,7 @@
  */
 
 import { ACTIVITY_MAX_PAGE } from './chatToolDefinitions.js';
-import { validateNoteEdits, checkEditsAgainstNote, editorRejections, foldQueuedCorrections, foldQueuedSectionEdits, noteHeadings, noteEditReceiptLine, noteEditRepairContext, noteLayoutPage, resolveFormatEdits, resolveMoveEdits, countReplaceEvery, projectScriptEdits, allowsScriptSectionDeletion } from './noteEdits.js';
+import { validateNoteEdits, checkEditsAgainstNote, editorRejections, foldQueuedCorrections, foldQueuedSectionEdits, noteHeadings, noteEditReceiptText, noteEditRepairContext, noteLayoutPage, resolveFormatEdits, resolveMoveEdits, countReplaceEvery, projectScriptEdits, allowsScriptSectionDeletion, withoutLinkLabels } from './noteEdits.js';
 import { checkScriptLength, describeDuration, scriptTooShort, type ScriptDuration, type ScriptLengthCheck } from './scriptLength.js';
 import { readOpenCompany, type DirectoryReader } from '../services/directory.js';
 import type { TrustedChatBlogAction } from '../agents/workforce/blogCommission.js';
@@ -50,7 +50,6 @@ import { executePodcastTool, type PodcastTurnState } from './podcastTools.js';
 import { WORK_TOOL_NAMES, executeWorkTool, type WorkTurnState } from './workContentTools.js';
 import type { TaskStatusProposal } from '../work/taskStatusChange.js';
 import type { NoteEditProposal, ReplacementSource } from './noteEdits.js';
-import { inlineText } from '../utils/noteEditApplier.js';
 import { createMemory, listMemories, deleteMemory, parseMemoryPatch, updateMemory, type AthenaMemory } from './athenaMemory.js';
 import { listSharedMemoryDrafts, withMemoryMutation } from './memoryLeases.js';
 import { listApplicationSafeguards } from './safeguards.js';
@@ -1324,6 +1323,11 @@ export async function executeToolCall(
         return { error: 'No editable Think note is open next to this chat. Library documents are read-only.' };
       }
       const { edits, problems } = validateNoteEdits(args['edits']);
+      for (const edit of edits) {
+        if (edit.markdown !== undefined) edit.markdown = withoutLinkLabels(edit.markdown);
+        if (edit.find !== undefined) edit.find = withoutLinkLabels(edit.find);
+        if (edit.heading !== undefined) edit.heading = withoutLinkLabels(edit.heading);
+      }
       // retry marks a rejection she can correct within this turn; the others need the user or a later turn.
       if (problems.length > 0) return { error: `No edits proposed: ${problems.join('; ')}. Correct the whole edit batch and retry.`, retry: true };
       const state = turn.noteEditState ??= {};
@@ -1331,6 +1335,8 @@ export async function executeToolCall(
         return { error: 'A full rewrite of this note was already rejected twice in this turn. Do not retry it.' };
       }
       if (edits.length === 0) return { error: `No valid edits: ${problems.join('; ') || 'edits array was empty'}`, retry: true };
+      const unchanged = edits.find(edit => (edit.action === 'replace_text' || edit.action === 'replace_every') && edit.find === edit.markdown);
+      if (unchanged) return { error: `No edits proposed: "${unchanged.summary}" replaces the text with the same text. Send only edits that change the wording, or none if nothing needs changing.`, retry: true };
       const editMode = args['editMode'] ?? 'preserve_formatting';
       if (editMode !== 'preserve_formatting' && editMode !== 'structural') return { error: 'No edits proposed: editMode must be preserve_formatting or structural.', retry: true };
       // Another task may still be changing this note: check the edits against its result, not the old text.
@@ -1365,10 +1371,12 @@ export async function executeToolCall(
         }
         const prior = turn.noteEdits ?? [];
         if (prior.some(edit => edit.expectedRevision !== saved.revision)) {
-          return { error: 'The saved note changed during this edit. Refresh it before proposing further changes.' };
+          return { code: 'NOTE_REVISION_CHANGED', error: 'The saved note changed during this edit. Refresh it before proposing further changes.' };
         }
-        let queuedPrior = prior;
-        if (!saved.script) {
+        // A complete rewrite replaces whatever was queued before it, so an earlier version never reaches the note or the receipt.
+        const supersedes = edits.some(edit => edit.action === 'replace_all');
+        let queuedPrior = supersedes ? [] : prior;
+        if (!saved.script && !supersedes) {
           const sections = foldQueuedSectionEdits(prior, edits, saved.blocks);
           if (sections) {
             queuedPrior = sections.prior;
@@ -1399,7 +1407,7 @@ export async function executeToolCall(
         catch (error) { return { error: `No edits proposed: ${error instanceof Error ? error.message : 'Invalid script annotations.'}`, retry: true }; }
         if (mismatches.length > 0) {
           // Once a rewrite is queued, correcting it with another complete rewrite is the repair, not a bypass.
-          const rewriteQueued = queuedPrior.some(edit => edit.action === 'replace_all');
+          const rewriteQueued = prior.some(edit => edit.action === 'replace_all');
           return {
             error: `Not proposed — these edits don't match the note: ${mismatches.join('; ')}. Call propose_note_edit again ` +
               `using the exact headings below and copying unique "find" text exactly from one paragraph.${rewriteQueued ? '' : ' Do not switch to a full rewrite to bypass a target mismatch.'}`,
@@ -1447,17 +1455,7 @@ export async function executeToolCall(
       turn.noteEdits?.push(...edits.map<NoteEditProposal>(edit => ({ ...edit, expectedRevision: saved.revision, delivery })));
       const everywhere = saved !== null && edits.some(edit => edit.action === 'replace_every') ? countReplaceEvery(edits, saved.blocks, saved.script) : [];
       let lengthNote: string | undefined;
-      const sectionNames = new Map<string, string>();
-      for (const block of saved?.blocks ?? []) {
-        const props = block['props'];
-        if (typeof block['id'] !== 'string' || !props || typeof props !== 'object'
-          || !('scriptSection' in props) || props.scriptSection !== true) continue;
-        const content = block['content'];
-        sectionNames.set(block['id'], inlineText({ content }).trim() || 'Script section');
-      }
-      const queued = turn.noteEdits ?? edits;
-      const editSummary = queued.map(edit => noteEditReceiptLine(edit, edit.sectionId ? sectionNames.get(edit.sectionId) : edit.heading));
-      state.receipt = `Queued ${String(queued.length)} edit${queued.length === 1 ? '' : 's'} for the note: ${editSummary.join('; ')}.`;
+      state.receipt = noteEditReceiptText(turn.noteEdits ?? edits.map(edit => ({ summary: edit.summary, delivery })));
       if (projection) state.scriptMarkdown = projection.markdown;
       if (projection && turn.scriptDuration) {
         const length = checkScriptLength(projection.words, turn.scriptDuration);

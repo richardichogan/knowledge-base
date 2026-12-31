@@ -1,5 +1,4 @@
 import { AiError, AiOutputLimitError, AiTimeoutError, KnowledgeHubError, ValidationError } from '../types/errors.js';
-import type { ConversationMessage } from '../types/aiContext.js';
 import { HTTP_STATUS } from '../config/constants.js';
 import { aiFailureCode } from './aiWorkflow.js';
 import { diagramReceipt } from './diagramActionEvidence.js';
@@ -168,17 +167,16 @@ export function unconfirmedWrite(name: string, result: unknown, args: Record<str
   return false;
 }
 
+const NOTE_CHANGED_MESSAGE = 'The note changed while I was working on it, so I stopped rather than overwrite it. Ask me again and I’ll work from the current version.';
+
 export function draftFailureMessage(name: string, result: unknown, reviewed: boolean): string {
   const code = result && typeof result === 'object' && 'code' in result ? result.code : undefined;
   const outcomeUnknown = Boolean(result && typeof result === 'object' && 'outcomeUnknown' in result && result.outcomeUnknown);
   if (name === 'draft_public_content' && code === 'NOTE_REVISION_CHANGED') return 'The source Script changed while I was writing. I haven’t released the post.';
   if (name === 'propose_note_edit' && result && typeof result === 'object' && !outcomeUnknown) {
     if (code === 'NOTE_REWRITE_SCOPE') return 'The note is unchanged. Your message wasn’t read as approving a replacement of the whole note, so the editor rejected that proposal before anything was queued. Say “replace the whole note” to confirm, or tell me which section to change.';
-    if (code === 'NOTE_REVISION_CHANGED') return 'The note changed while I was writing. I didn’t queue the edit against the newer revision.';
-    if (failedToolResult(result)) {
-      const reason = 'error' in result && typeof result.error === 'string' ? result.error.replace(/\s*No edits (?:were )?(?:queued|proposed)\.?/i, '').trim() : '';
-      return `I couldn’t queue that edit${reason ? `: ${reason}` : ''}. The note is unchanged; tell me which passage to change if I picked the wrong place.`;
-    }
+    if (code === 'NOTE_REVISION_CHANGED') return NOTE_CHANGED_MESSAGE;
+    if (failedToolResult(result)) return 'I couldn’t make that edit. The note is unchanged; tell me which passage to change if I picked the wrong place.';
   }
   if (reviewed) {
     return !outcomeUnknown && failedToolResult(result) ? 'The draft passed review, but the save was rejected, so nothing changed.'
@@ -195,16 +193,6 @@ export function draftFailureMessage(name: string, result: unknown, reviewed: boo
     case 'DRAFT_INPUT': return 'I couldn’t prepare the brief for the writer. I haven’t saved a draft.';
     case 'DRAFT_REF': return 'I didn’t save it, because the copy wasn’t the exact reviewed draft. Nothing changed.';
     default: return 'I couldn’t finish writing and reviewing the draft. I haven’t released an unchecked version.';
-  }
-}
-
-/** A clarification about a failed attempt is not a second commission or a way around review. */
-export function draftClarification(reason: NonNullable<ConversationMessage['incompleteDraft']>): string {
-  switch (reason) {
-    case 'quote': return 'I passed wording to the writer that I couldn’t verify against your exact words. The problem was my handoff, not your brief.';
-    case 'review': return 'The writer produced a draft, but it didn’t pass the independent review. I haven’t substituted an unchecked version.';
-    case 'not-queued': return 'The proposal was rejected before it reached the editor. That attempt didn’t change the note and isn’t still running.';
-    default: return 'I couldn’t confirm delivery of a reviewed draft. I haven’t retried the work or changed anything in response to your question.';
   }
 }
 

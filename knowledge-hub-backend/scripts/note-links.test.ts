@@ -4,7 +4,7 @@ import { mock, test, type TestContext } from 'node:test';
 import express from 'express';
 import { PGlite } from '@electric-sql/pglite';
 import { getDb } from '../src/db/db.js';
-import { applyNamedReferences, linkNamedReferences, findLinkTargets, noteBacklinks, resolveNoteLinks, resolveMentionLabels, suggestLinkTargets, isDistinctiveLinkTitle } from '../src/services/noteLinks.js';
+import { applyNamedReferences, linkNamedReferences, findLinkTargets, noteBacklinks, relinkChangedBlocks, resolveNoteLinks, resolveMentionLabels, suggestLinkTargets, isDistinctiveLinkTitle } from '../src/services/noteLinks.js';
 import { noteLinksRouter } from '../src/routes/noteLinks.js';
 import { errorHandler } from '../src/middleware/errorHandler.js';
 import { noteMarkdown } from '../src/services/noteMarkdown.js';
@@ -138,6 +138,19 @@ test('new imports link repeated short identities, but not URLs or parts of an am
     ['Alex', ': Review ', 'ALEX', ' and Alex Smith at https://alex.example or alex@example.org.']);
   assert.deepEqual(groundedNames([{ type: 'person', name: 'Alex' }, { type: 'company', name: 'Invented' },
     { type: 'person', name: 'Alexan' }, { type: 'company', name: 'Review' }], 'Alex and Alexander: Review'), [{ type: 'person', name: 'Alex' }]);
+});
+
+test('a background edit links names in the blocks it wrote and leaves names the user had unlinked', async t => {
+  const pool = getDb();
+  t.mock.method(pool, 'query', async () => ({ rows: ['Contoso', 'Fabrikam'].map((title, i) => ({
+    type: 'company', id: id(i + 1), title, url: null, title_count: 1 })) }));
+  const paragraph = (blockId: string, text: string) => ({ id: blockId, type: 'paragraph', content: [{ type: 'text', text, styles: {} }] });
+  const untouched = paragraph('untouched', 'Contoso stays plain.');
+  const after = await relinkChangedBlocks(pool, { contentType: 'note',
+    before: [paragraph('edited', 'Fabrikam was first.'), untouched],
+    after: [paragraph('edited', 'Contoso beat Fabrikam.'), untouched] }) as { content: { type: string; text?: string; props?: { entityId?: string } }[] }[];
+  assert.deepEqual(after[0]?.content.map(span => span.props?.entityId ?? span.text), [id(1), ' beat Fabrikam.']);
+  assert.deepEqual(after[1], untouched);
 });
 
 async function nameSuggestionDb(t: TestContext) {

@@ -141,7 +141,11 @@ test('background edits preserve nested IDs, links, styles and the original saved
   ] }];
   const editor = new JsonNoteEditor(original);
   const edit = (find: string) => applyNoteEdits(editor, [{ action: 'replace_text', find, markdown: 'Tuesday', summary: 'Change day' }]);
-  assert.equal(edit('AlexMonday').applied, 0);
+  const across = new JsonNoteEditor(original);
+  const crossing = (markdown: string) => applyNoteEdits(across, [{ action: 'replace_text', find: 'AlexMonday', markdown, summary: 'Change day' }]).applied;
+  assert.equal(crossing('Alex on Tuesday'), 1);
+  assert.deepEqual(across.document[0]?.children?.[0]?.content, [mention, { type: 'text', text: ' on Tuesday', styles: {} }],
+    'the person stays linked where the name survives, and no empty web link is left behind');
   assert.deepEqual(editor.document, original);
   assert.equal(edit('Monday').applied, 1);
   assert.equal(editor.document[0]?.id, 'parent');

@@ -147,6 +147,8 @@ interface DraftContext {
   signal?: AbortSignal | undefined;
   selectedSourceId?: string;
   openNoteId?: string;
+  /** The note open beside the chat, when it is not the commissioned subject; "open" still names it. */
+  openSourceId?: string;
   useConversation?: boolean;
 }
 
@@ -410,9 +412,10 @@ export class ChatContentDrafts {
       if (typeof raw !== 'string' || !raw) throw new DraftSourceError(undefined);
       // "note:<id>" or "output:<id>" names the same read source as its bare ID.
       const bare = raw.trim().replace(/^(?:note|output|record|knowledge(?:[-_ ]record)?|spark|source|item)s?\s*[:#]\s*/i, '');
-      const known = (value: string): boolean => this.sources.has(value) || this.articleUrls.has(value) || value === context.openNoteId;
+      const known = (value: string): boolean => this.sources.has(value) || this.articleUrls.has(value) || value === context.openNoteId || value === context.openSourceId;
       const key = known(raw) || !known(bare) ? raw : bare;
       if (context.openNoteId && (key === 'open' || key === `note:${context.openNoteId}`)) return [context.openNoteId];
+      if (context.openSourceId && !this.sources.has('open') && (key === 'open' || key === `note:${context.openSourceId}`)) return [context.openSourceId];
       // With nothing open, "open" names no source; the other sources still stand.
       if (key === 'open' && !this.sources.has('open')) return [];
       const session = key.replace(/^\/chat\?session=/i, '').toLowerCase();
@@ -507,6 +510,12 @@ export class ChatContentDrafts {
   resolveSole(reply: string): string | undefined {
     const refs = new Set(reply.match(/\[\[draft:[^\]\s]+\]\]/g) ?? []);
     return refs.size === 1 ? this.drafts.get([...refs][0]!)?.copy : undefined;
+  }
+  /** Several reviewed drafts in one reply, each put where its ref stands; undefined when any ref is unknown. */
+  resolveAll(reply: string): string | undefined {
+    const refs = new Set(reply.match(/\[\[draft:[^\]\s]+\]\]/g) ?? []);
+    if (refs.size < 2 || [...refs].some(ref => !this.drafts.has(ref))) return undefined;
+    return reply.replace(/\[\[draft:[^\]\s]+\]\]/g, ref => this.drafts.get(ref)!.copy).trim();
   }
   formatOf(ref: unknown): Format | undefined { return this.draftOf(ref)?.format; }
   ownerOf(args: Record<string, unknown>): 'calliope' | 'echo' {
