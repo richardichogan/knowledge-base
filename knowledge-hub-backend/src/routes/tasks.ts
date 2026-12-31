@@ -8,7 +8,7 @@ import type { ApiSuccess, PaginatedList } from '../types/apiResponse.js';
 import { FoundryClient } from '../ai/foundryClient.js';
 import { promptGuidance, type OperationalGuidanceId } from '../ai/operationalGuidance.js';
 import { env } from '../config/env.js';
-import { syncTaskToTimeline, type Task } from '../services/taskRecords.js';
+import { removeTaskFromSearch, syncTaskToTimeline, type Task } from '../services/taskRecords.js';
 import { reviewPlan } from '../services/planReview.js';
 import { atRiskTasks, getCheckin, saveCheckin, workDay } from '../services/planNudges.js';
 import {
@@ -80,9 +80,11 @@ router.post('/:id/archive', (req: Request, res: Response, next: NextFunction): v
 router.delete('/:id', (req: Request, res: Response, next: NextFunction): void => {
   void (async (): Promise<void> => {
     try {
-      await deleteTask(getDb(), String(req.params['id']));
+      const id = String(req.params['id']);
+      await deleteTask(getDb(), id);
       const body: ApiSuccess<void> = { success: true, data: undefined };
       res.status(HTTP_STATUS.OK).json(body);
+      void removeTaskFromSearch(getDb(), id);
     } catch (err) { next(err); }
   })();
 });

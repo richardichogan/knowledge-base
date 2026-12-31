@@ -21,6 +21,7 @@ import { reviewBlueskyReplyTics } from '../publishing/blueskyReplyReview.js';
 import { briefingDue, generateMorningBriefing, workHour } from '../ai/morningBriefing.js';
 import { tickBuildRunner } from '../build/buildRunner.js';
 import { archiveCompletedTasks } from '../services/taskArchiveService.js';
+import { reconcileTaskSearch } from '../services/taskRecords.js';
 import { isConnectionCheckInProgress } from './connectionWork.js';
 import { runClaimedJob } from './runStore.js';
 import { ISO_DATE_LENGTH, ukClock } from './ukClock.js';
@@ -54,6 +55,7 @@ let lastBuildCheckAt = Date.now();
 let briefingRunning = false;
 let podcastPrepRunning = false;
 let watchlistsRunning = false;
+let taskSearchRunning = false;
 let learningRunning = false;
 let lastFoundryBackfillAt = 0; // Track the last time we ran the Foundry IQ backfill sweep
 let lastTaggingSweepAt = 0;
@@ -176,6 +178,12 @@ export function startSyncScheduler(): void {
         void runDueWatchlists(db)
           .catch(() => { console.warn('[Scheduler] Watchlist monitoring unavailable.'); })
           .finally(() => { watchlistsRunning = false; });
+      }
+      if (!taskSearchRunning && !env.isDevelopment) {
+        taskSearchRunning = true;
+        void reconcileTaskSearch(db)
+          .catch((err: unknown) => { console.error('[Scheduler] Task search reconcile failed:', err instanceof Error ? err.message : String(err)); })
+          .finally(() => { taskSearchRunning = false; });
       }
       if (maintenanceChecking) return;
       maintenanceChecking = true;

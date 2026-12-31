@@ -5,7 +5,7 @@ import express from 'express';
 import { PGlite } from '@electric-sql/pglite';
 import { getDb } from '../src/db/db.js';
 import { tasksRouter } from '../src/routes/tasks.js';
-import { rowToTask } from '../src/services/taskRecords.js';
+import { reconcileTaskSearch, rowToTask, syncTaskToTimeline } from '../src/services/taskRecords.js';
 import { timelineRouter } from '../src/routes/timeline.js';
 import { errorHandler } from '../src/middleware/errorHandler.js';
 import { positiveInteger, queryDate } from '../src/utils/queryValidation.js';
@@ -219,4 +219,40 @@ test('timeline rejects invalid range and pagination before querying persistence'
     query.mock.restore();
     await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
   }
+});
+
+test('task search copies are saved from driver dates, repaired by the sweep and removed with the task', async () => {
+  const db = new PGlite();
+  await db.exec(`CREATE TABLE tasks (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(), title TEXT NOT NULL, body TEXT DEFAULT '', status TEXT DEFAULT 'backlog',
+      project_id TEXT DEFAULT 'personal', tags TEXT[] DEFAULT '{}', priority TEXT DEFAULT 'normal', due_date DATE,
+      archived BOOLEAN NOT NULL DEFAULT false, created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now());
+    CREATE TABLE note_github_publications (repo TEXT, path TEXT);
+    CREATE TABLE content_items (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(), source TEXT, source_id TEXT, title TEXT, summary TEXT, body TEXT,
+      published_at TIMESTAMPTZ, url TEXT, project_context TEXT, metadata JSONB, tags TEXT[], foundry_indexed_at TIMESTAMPTZ,
+      updated_at TIMESTAMPTZ DEFAULT now(), UNIQUE (source, source_id));`);
+  const pool = db as unknown as Parameters<typeof reconcileTaskSearch>[0];
+  const add = async (title: string, status: string, archived: boolean): Promise<Record<string, unknown>> =>
+    (await db.query<Record<string, unknown>>('INSERT INTO tasks (title, body, status, archived) VALUES ($1, $2, $3, $4) RETURNING *',
+      [title, 'Steps', status, archived])).rows[0]!;
+  const titles = async (): Promise<string[]> =>
+    (await db.query<{ title: string }>("SELECT title FROM content_items WHERE source = 'task' ORDER BY title")).rows.map((r) => r.title);
+
+  const synced = await add('A synced', 'backlog', false);
+  await syncTaskToTimeline(pool, rowToTask(synced));
+  assert.deepEqual(await titles(), ['A synced']);
+
+  const missed = await add('B missed', 'backlog', false);
+  await add('C done', 'completed', true);
+  await add('D rejected', 'inbox', true);
+  assert.deepEqual(await reconcileTaskSearch(pool), { written: 2, removed: 0, failed: 0 });
+  assert.deepEqual(await titles(), ['A synced', 'B missed', 'C done']);
+  assert.deepEqual(await reconcileTaskSearch(pool), { written: 0, removed: 0, failed: 0 });
+
+  await db.query("UPDATE tasks SET status = 'waiting' WHERE id = $1", [missed['id']]);
+  await db.query('DELETE FROM tasks WHERE id = $1', [synced['id']]);
+  assert.deepEqual(await reconcileTaskSearch(pool), { written: 1, removed: 1, failed: 0 });
+  assert.deepEqual(await titles(), ['B missed', 'C done']);
+  await db.close();
 });
