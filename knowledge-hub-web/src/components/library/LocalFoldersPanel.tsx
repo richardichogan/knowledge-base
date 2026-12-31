@@ -55,7 +55,10 @@ export const LocalFoldersPanel: React.FC = () => {
     }
   }, [desktop]);
 
-  useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => {
+    if (desktop === null) return;
+    void desktop.listFolders().then(setFolders).catch((err: unknown) => { setError(desktopErrorMessage(err)); });
+  }, [desktop]);
 
   if (desktop === null) return null;
 

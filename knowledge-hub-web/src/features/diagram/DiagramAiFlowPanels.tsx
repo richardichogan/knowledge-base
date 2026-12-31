@@ -3,7 +3,7 @@
  * for steps, lanes and connectors, the Governance findings list and the key.
  * Cleared fields are removed rather than saved as empty strings.
  */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   AGENT_MODE_BADGES, AGENT_MODE_LABELS, ASSERTION_LABELS, EDGE_STYLES, EDGE_TYPE_LABELS, INTERACTION_LABELS, MEMORY_LABELS,
   GATE_ACCEPTANCE_FAILURE_LABELS, GATE_DELEGATION_FAILURE_LABELS, GATE_EVALUATION_LABELS, GATE_KIND_LABELS, GATE_OUTCOME_LABELS,
@@ -54,11 +54,10 @@ function TextField({ label, value, onChange, multiline = false, placeholder, hin
   const [draft, setDraft] = useState(value ?? '');
   const [focused, setFocused] = useState(false);
   const session = useTypingSession();
-  useEffect(() => { if (!focused) setDraft(value ?? ''); }, [value, focused]);
   const common = {
     className: multiline ? 'dg-ai-props__input dg-ai-props__input--multiline' : 'dg-ai-props__input',
-    value: draft, maxLength: TEXT_MAX, placeholder,
-    onFocus: () => { setFocused(true); session.end(); },
+    value: focused ? draft : value ?? '', maxLength: TEXT_MAX, placeholder,
+    onFocus: () => { setDraft(value ?? ''); setFocused(true); session.end(); },
     onBlur: () => { setFocused(false); session.end(); },
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => { setDraft(e.target.value); onChange(e.target.value, session.begin()); },
   };
@@ -76,14 +75,14 @@ function ListField({ label, value, onChange, placeholder }: { label: string; val
   const [draft, setDraft] = useState(joined);
   const [focused, setFocused] = useState(false);
   const session = useTypingSession();
-  useEffect(() => { if (!focused) setDraft(joined); }, [joined, focused]);
-  const items = parseAiList(draft);
+  const displayed = focused ? draft : joined;
+  const items = parseAiList(displayed);
   return (
     <label className="dg-ai-props__field">
       <span className="dg-ai-props__label">{label}</span>
       <textarea
-        className="dg-ai-props__input dg-ai-props__input--multiline" rows={2} value={draft} placeholder={placeholder ?? 'Separate items with commas'}
-        onFocus={() => { setFocused(true); session.end(); }}
+        className="dg-ai-props__input dg-ai-props__input--multiline" rows={2} value={displayed} placeholder={placeholder ?? 'Separate items with commas'}
+        onFocus={() => { setDraft(joined); setFocused(true); session.end(); }}
         onBlur={() => { setFocused(false); session.end(); setDraft(parseAiList(draft).join(', ')); }}
         onChange={(e) => { setDraft(e.target.value); onChange(parseAiList(e.target.value), session.begin()); }}
       />
@@ -125,7 +124,6 @@ function NumberField({ label, value, min, max, step, onChange, hint, placeholder
   const [draft, setDraft] = useState(value === undefined ? '' : String(value));
   const [focused, setFocused] = useState(false);
   const [invalid, setInvalid] = useState(false);
-  useEffect(() => { if (!focused) { setDraft(value === undefined ? '' : String(value)); setInvalid(false); } }, [value, focused]);
   const commit = (raw: string): void => {
     if (raw.trim() === '') { setInvalid(false); onChange(undefined); return; }
     const n = Number(raw);
@@ -137,9 +135,9 @@ function NumberField({ label, value, min, max, step, onChange, hint, placeholder
     <label className="dg-ai-props__field">
       <span className="dg-ai-props__label">{label}</span>
       <input
-        type="number" className={`dg-ai-props__input${invalid ? ' dg-ai-props__input--invalid' : ''}`} value={draft} min={min} max={max} step={step}
-        placeholder={placeholder} aria-invalid={invalid}
-        onFocus={() => { setFocused(true); }}
+        type="number" className={`dg-ai-props__input${focused && invalid ? ' dg-ai-props__input--invalid' : ''}`} value={focused ? draft : value === undefined ? '' : String(value)} min={min} max={max} step={step}
+        placeholder={placeholder} aria-invalid={focused && invalid}
+        onFocus={() => { setDraft(value === undefined ? '' : String(value)); setInvalid(false); setFocused(true); }}
         onBlur={(e) => { setFocused(false); commit(e.target.value); }}
         onChange={(e) => { setDraft(e.target.value); }}
         onKeyDown={(e) => { if (e.key === 'Enter') commit(e.currentTarget.value); }}

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../services/api';
 import { describeApiError, requireApiData } from '../services/apiError';
@@ -21,7 +21,7 @@ export function useWorkContent(noteId: string, enabled: boolean, saveNote: () =>
   const saveInFlight = useRef<Promise<boolean> | null>(null);
   const actionInFlight = useRef(false);
   const qc = useQueryClient();
-  saveRef.current = saveNote;
+  useLayoutEffect(() => { saveRef.current = saveNote; }, [saveNote]);
   const accept = useCallback((value: WorkContent): void => {
     current.current = value;
     if (live.current) setData(value);
@@ -37,6 +37,8 @@ export function useWorkContent(noteId: string, enabled: boolean, saveNote: () =>
   }, [accept, noteId]);
   useEffect(() => {
     live.current = true;
+    // Clear unavailable metadata or mark it busy before loading the current note.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (!enabled) { current.current = null; setData(null); return; }
     let cancelled = false;
     setBusy(true);

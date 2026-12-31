@@ -668,11 +668,11 @@ const PodcastImportModal: React.FC<{
 /** Shown when a task moves to Waiting with nobody named; prefilled with Athena's guess and skippable. */
 const WaitingOnPrompt: React.FC<{ task: Task; onClose: () => void; onSaved: (task: Task) => void }> = ({ task, onClose, onSaved }) => {
   const queryClient = useQueryClient();
-  const [who, setWho] = useState('');
+  const [whoDraft, setWho] = useState('');
   const [touched, setTouched] = useState(false);
   const suggestion = useQuery({ queryKey: ['waiting-suggestion', task.id, task.updatedAt],
     queryFn: async () => requireApiData(await api.suggestWaitingOn(task.id)).suggestion, staleTime: Infinity, retry: false });
-  useEffect(() => { if (!touched && suggestion.data) setWho(suggestion.data); }, [suggestion.data, touched]);
+  const who = touched ? whoDraft : suggestion.data || whoDraft;
   const save = useMutation({
     mutationFn: async () => requireApiData(await api.updateTask(task.id, { waitingOn: who.trim() })),
     onSuccess: (saved) => { onSaved(saved); void queryClient.invalidateQueries({ queryKey: ['today', 'decide'] }); onClose(); },
@@ -760,11 +760,24 @@ export const TasksPage: React.FC<{
   const scopedTasks = filterTag ? tasks.filter((t) => t.taxonomyTagIds?.includes(filterTag)) : tasks;
   const inboxTasks = scopedTasks.filter((t) => t.status === 'inbox');
 
+  const linkedTaskId = searchParams.get('taskId');
+  const newTaskLink = searchParams.get('newTask') === '1';
+  const [previousLink, setPreviousLink] = useState({ linkedTaskId: null as string | null, newTaskLink: false, mobile });
+  if (previousLink.linkedTaskId !== linkedTaskId || previousLink.newTaskLink !== newTaskLink || previousLink.mobile !== mobile) {
+    setPreviousLink({ linkedTaskId, newTaskLink, mobile });
+    if (linkedTaskId !== null && !mobile) setSelectedTaskId(linkedTaskId);
+    if (newTaskLink) {
+      setEditTask(null);
+      setAddStatus('backlog');
+      setAddProjectId('personal');
+      setModalOpen(true);
+    }
+  }
+
   // View-task links open the shared details; editing remains an explicit action.
   useEffect(() => {
     const linkedId = searchParams.get('taskId');
     if (linkedId === null || mobile) return;
-    setSelectedTaskId(linkedId);
     searchParams.delete('taskId');
     setSearchParams(searchParams, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -772,10 +785,6 @@ export const TasksPage: React.FC<{
   // "New task" in the command palette opens the existing Add task form here.
   useEffect(() => {
     if (searchParams.get('newTask') !== '1') return;
-    setEditTask(null);
-    setAddStatus('backlog');
-    setAddProjectId('personal');
-    setModalOpen(true);
     searchParams.delete('newTask');
     setSearchParams(searchParams, { replace: true });
   }, [searchParams, setSearchParams]);

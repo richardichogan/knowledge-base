@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../services/api';
@@ -46,7 +46,7 @@ export function TaskDetail({ taskId, onBackToPlan, backLabel = 'Plan', presentat
   const [editingTask, setEditingTask] = useState<PlanTask | null>(null);
   const [taskChatBusy, setTaskChatBusy] = useState(false);
   const editingRef = useRef(editing);
-  editingRef.current = editing;
+  useLayoutEffect(() => { editingRef.current = editing; }, [editing]);
   const [direction, setDirection] = useState('');
   const [showDirection, setShowDirection] = useState(false);
   const [copyStatus, setCopyStatus] = useState('');
@@ -151,7 +151,7 @@ export function TaskDetail({ taskId, onBackToPlan, backLabel = 'Plan', presentat
           onClick={() => { edit.reset(); setEditingTask(task); setEditing(true); }}>Edit task</button>}
         <button type="button" className="dc-explore__action" disabled={editing} onClick={() => { openAthena(taskAthenaPrompt(task, project), {
           type: 'task', id: task.id, title: task.title, projectId: task.projectId,
-          detail: `${JSON.stringify(task)}\nDiscuss assistance only. Execution requires the saved proposal's Approve and start action in this task view.`,
+          detail: `${JSON.stringify(task)}\nContext: assistance-discussion.`,
         }); }}>Discuss with Athena</button>
       </div>
     </header>

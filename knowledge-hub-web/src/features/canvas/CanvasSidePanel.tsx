@@ -278,9 +278,15 @@ export const CanvasDetailsTab: React.FC<DetailsProps> = ({ map, node, isRoot, de
   const [done, setDone] = useState<string | null>(null);
   const [footnote, setFootnote] = useState(node?.footnote ?? '');
   const [addingFootnote, setAddingFootnote] = useState(false);
-  useEffect(() => { setLabel(node?.label ?? ''); setBody(node?.body ?? ''); setDone(null); }, [node?.id, node?.label, node?.body]);
-  useEffect(() => { setFootnote(node?.footnote ?? ''); }, [node?.id, node?.footnote]);
-  useEffect(() => { setAddingFootnote(false); }, [node?.id]);
+  const [previousNode, setPreviousNode] = useState(() => ({ id: node?.id, label: node?.label, body: node?.body, footnote: node?.footnote }));
+  if (previousNode.id !== node?.id || previousNode.label !== node?.label || previousNode.body !== node?.body || previousNode.footnote !== node?.footnote) {
+    if (previousNode.id !== node?.id || previousNode.label !== node?.label || previousNode.body !== node?.body) {
+      setLabel(node?.label ?? ''); setBody(node?.body ?? ''); setDone(null);
+    }
+    if (previousNode.id !== node?.id || previousNode.footnote !== node?.footnote) setFootnote(node?.footnote ?? '');
+    if (previousNode.id !== node?.id) setAddingFootnote(false);
+    setPreviousNode({ id: node?.id, label: node?.label, body: node?.body, footnote: node?.footnote });
+  }
 
   if (node === undefined) {
     return (

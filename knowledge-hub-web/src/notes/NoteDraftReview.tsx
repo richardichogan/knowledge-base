@@ -37,6 +37,8 @@ export const NoteDraftReview: React.FC<{
       setError(null);
     } catch (failure) { setError(failure); }
   }
+  // Read device-local recovery copies whenever their account or note changes.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { refresh(); }, [identity, noteId, currentDraftId]); // eslint-disable-line react-hooks/exhaustive-deps
   const server = useQuery({
     queryKey: ['note-recovery-server', identity, noteId, selected?.id],

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
 import { api } from '../../services/api';
@@ -139,7 +139,7 @@ const WatchlistForm: React.FC<{ existing: Watchlist | null; latestRevision: numb
     draining: boolean; pending: { draft: WatchlistDraft; revision: number; sequence: number; creationToken?: string } | null } | null>(null);
   const opening = useRef<{ id: string; promise: Promise<{ token: string; creationToken?: string; draft: unknown; revision: number; sequence: number }> } | null>(null);
   const mounted = useRef(false);
-  currentDraft.current = { config, criteria, links };
+  useLayoutEffect(() => { currentDraft.current = { config, criteria, links }; }, [config, criteria, links]);
   const persistShared = useCallback((draft: WatchlistDraft, revision: number): void => {
     const edit = shared.current;
     if (!edit) return;
@@ -250,12 +250,14 @@ const WatchlistForm: React.FC<{ existing: Watchlist | null; latestRevision: numb
     };
   }, [savedId, editGeneration, initial.key, initial.restored, initial.revision]);
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reconcile the persisted revision without moving an active edit backwards
     if (latestRevision !== undefined) setSavedRevision(previous => Math.max(previous, latestRevision));
   }, [latestRevision]);
   useEffect(() => {
     if (!draftKey || saved.current) return;
     try {
       sessionStorage.setItem(draftKey, JSON.stringify({ config, criteria, links }));
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- surface the actual browser draft persistence result
       setDraftError(null);
     } catch (error) {
       console.error('[watchlists] Draft could not be retained:', error);
@@ -278,11 +280,7 @@ const WatchlistForm: React.FC<{ existing: Watchlist | null; latestRevision: numb
       title: existing ? 'Watchlist draft' : 'New watchlist draft',
       ...(savedId ? { id: savedId } : {}),
       watchlistDraft: { content, baseRevision, savedRevision },
-      detail: `This is the unsaved watchlist editor content in the current browser tab, not a saved watchlist. `
-        + `Use read_open_watchlist_draft to read the full snapshot from the start of this turn in bounded pages. `
-        + `To propose a change, read the synchronised shared draft and use propose_shared_watchlist_draft_update; confirmation updates the open editor and shared draft, not the saved watchlist. `
-        + `Use get_discover_watchlist_records only for the separately saved watchlist and its findings.\n`
-        + JSON.stringify({ baseRevision, savedRevision, draftError }),
+      detail: `Unsaved watchlist editor content in the current browser tab:\n${JSON.stringify({ baseRevision, savedRevision, draftError })}`,
     });
   }, [baseRevision, config, criteria, draftError, existing, links, onContextChange, savedId, savedRevision]);
   const input = watchlistInput({ config, criteria, links });
@@ -477,7 +475,7 @@ const WatchlistForm: React.FC<{ existing: Watchlist | null; latestRevision: numb
   </>}>
     <BlockingProgress message={save.isPending ? 'Saving watchlist...' : discarding ? 'Discarding draft...' : confirmingDraft ? 'Applying draft change...' : null} />
     {sharedError && <p className="dw-hint" role="alert">{sharedError}</p>}
-    {sharedError?.includes('browser and shared drafts differ') && <pre className="dw-summary">{JSON.stringify(currentDraft.current, null, 2)}</pre>}
+    {sharedError?.includes('browser and shared drafts differ') && <pre className="dw-summary">{JSON.stringify({ config, criteria, links }, null, 2)}</pre>}
     <form ref={formRef} id="watchlist-form" className="dw-form" noValidate onSubmit={e => { e.preventDefault(); submit(); }}>
       <fieldset className="dw-edit-fields" disabled={!sharedReady || confirmingDraft}>
       <p className="dw-hint">Enter the competitors you want to follow and your monitoring question. Every run searches the web for those names. Empty extra rows are ignored.</p>
@@ -696,7 +694,12 @@ const NowSection: React.FC<{
   const developments = keyDevelopments(companies);
   const total = briefing?.findings.length ?? 0;
   const gaps = briefing ? coverageGaps(briefing) : [];
-  const ageDays = briefing ? Math.floor((Date.now() - new Date(briefing.completedAt ?? briefing.startedAt).getTime()) / DAY) : 0;
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => { setNow(Date.now()); }, 60_000);
+    return () => { window.clearInterval(timer); };
+  }, []);
+  const ageDays = briefing ? Math.floor((now - new Date(briefing.completedAt ?? briefing.startedAt).getTime()) / DAY) : 0;
   const stale = !!briefing && ageDays > STALE_AFTER_DAYS[watchlist.config.cadence];
   const patterns = briefing ? [...new Set(briefing.findings.flatMap(f => f.field ? [f.field] : []))]
     .map(field => ({ field, companies: [...new Set(briefing.findings.filter(f => f.field === field).map(f => f.entity))] }))
@@ -1031,7 +1034,7 @@ const WatchlistDetail: React.FC<{ watchlist: Watchlist; onEdit: () => void; broa
     if (!broadcastContext) return;
     setAthenaContext({ type: 'watchlist', title: watchlist.config.name, id: watchlist.id,
       ...(contextSelectedName ? { selectedId: contextSelectedName } : {}),
-      detail: `Actual saved watchlist content currently in view:\n${contextDetail}\nUse get_discover_watchlist_records for other dates and full bounded historical retrieval. Retrieval errors mean that content has not been read.` });
+      detail: `Saved watchlist content currently in view:\n${contextDetail}` });
   }, [broadcastContext, contextDetail, watchlist.config.name, watchlist.id, contextSelectedName, setAthenaContext]);
   useEffect(() => {
     if (!focusTarget) return;
@@ -1039,6 +1042,7 @@ const WatchlistDetail: React.FC<{ watchlist: Watchlist; onEdit: () => void; broa
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     target?.scrollIntoView({ block: 'start', behavior: reduced ? 'auto' : 'smooth' });
     target?.focus({ preventScroll: true });
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- consume the target only after scrolling and focusing the rendered element
     setFocusTarget(null);
   }, [focusTarget]);
   const openFinding = (finding: Finding): void => {
@@ -1119,7 +1123,11 @@ const WatchlistDetail: React.FC<{ watchlist: Watchlist; onEdit: () => void; broa
 export const DiscoverWatchlists: React.FC<{ athenaEnabled?: boolean; initialSelectedId?: string | null }> = ({ athenaEnabled = true, initialSelectedId = null }) => {
   const client = useQueryClient();
   const [selected, setSelected] = useState<string | null>(initialSelectedId);
-  useEffect(() => { if (initialSelectedId) setSelected(initialSelectedId); }, [initialSelectedId]);
+  const [previousSelectedId, setPreviousSelectedId] = useState(initialSelectedId);
+  if (previousSelectedId !== initialSelectedId) {
+    setPreviousSelectedId(initialSelectedId);
+    if (initialSelectedId) setSelected(initialSelectedId);
+  }
   const [editing, setEditing] = useState<Watchlist | null | undefined>(undefined);
   const [editorContext, setEditorContext] = useState<AthenaPageContext | null>(null);
   const [draft, setDraft] = useState<WatchlistDraft | null>(null);
@@ -1182,6 +1190,7 @@ export const DiscoverWatchlists: React.FC<{ athenaEnabled?: boolean; initialSele
       const raw = sessionStorage.getItem(watchlistDraftKey(null));
       const parsed: unknown = raw ? JSON.parse(raw) : null;
       if (raw && !isWatchlistDraft(parsed)) throw new Error('The retained watchlist draft could not be read. It has not been removed.');
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- restore the browser draft after the editor closes
       setDraft(isWatchlistDraft(parsed) && (
         parsed.config.name.trim() || parsed.config.question.trim() || parsed.config.description.trim()
         || parsed.config.entities.some(entity => entity.name.trim()) || parsed.criteria.trim()
@@ -1198,7 +1207,7 @@ export const DiscoverWatchlists: React.FC<{ athenaEnabled?: boolean; initialSele
   const active = selected ? lists.data?.find(w => w.id === selected) : lists.data?.[0];
   return <ReviewWorkspace storageKey="discover" label="Watchlists" athenaEnabled={athenaEnabled}
     context={editing !== undefined && editorContext ? editorContext : active ? { type: 'watchlist', title: active.config.name, id: active.id,
-      detail: `Selected watchlist configuration and latest run state:\n${JSON.stringify(active)}\nUse get_discover_watchlist_records with watchlistId=${active.id} for dated findings, baseline versions and evidence. Configuration is not a complete reading of the saved findings. Use read_shared_watchlist_draft to check for a separately synchronised draft; browser-only edits may be newer.` }
+      detail: `Selected watchlist configuration and latest run state:\n${JSON.stringify(active)}` }
       : { type: 'discover', title: 'Watchlists', detail: 'No saved watchlist selected.' }}
     list={<section className="dw" aria-label="Discover Watchlists">
     <header className="dw-row"><div><h2>Watchlists</h2><p className="dw-hint">Follow your competitors and see what has changed.</p></div>

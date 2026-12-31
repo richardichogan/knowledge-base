@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api } from '../services/api';
 import { requireApiData, describeApiError } from '../services/apiError';
 import { DocumentHtmlView } from './DocumentView';
@@ -16,7 +16,7 @@ export const DocumentReview: React.FC<{
 }> = ({ source, version, matchMode = 'markdown', disabled = false, onApply, onPendingChange, children }) => {
   const body = useRef<HTMLDivElement>(null);
   const latest = useRef(version);
-  latest.current = version;
+  useLayoutEffect(() => { latest.current = version; }, [version]);
   const [selection, setSelection] = useState('');
   const [selectionVersion, setSelectionVersion] = useState(version);
   const [instruction, setInstruction] = useState('');

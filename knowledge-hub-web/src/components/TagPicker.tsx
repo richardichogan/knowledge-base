@@ -23,6 +23,7 @@ export const TagPicker: React.FC<TagPickerProps> = ({ selectedIds, onChange, tri
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [pos, setPos] = useState<{ top?: number; bottom?: number; left: number; direction: 'up' | 'down' } | null>(null);
+  const [portalRoot, setPortalRoot] = useState<Element | null>(null);
   const triggerRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
@@ -178,12 +179,17 @@ export const TagPicker: React.FC<TagPickerProps> = ({ selectedIds, onChange, tri
         })}
       </div>
     </div>,
-    triggerRef.current?.closest('dialog[open]') ?? document.body,
+    portalRoot ?? document.body,
   ) : null;
 
   return (
     <div className="tag-picker-root" ref={triggerRef}>
-      <div aria-disabled={disabled} onClick={() => { if (!disabled) setOpen((v) => !v); }}>{trigger}</div>
+      <div aria-disabled={disabled} onClick={() => {
+        if (!disabled) {
+          setPortalRoot(triggerRef.current?.closest('dialog[open]') ?? document.body);
+          setOpen((v) => !v);
+        }
+      }}>{trigger}</div>
       {dropdown}
     </div>
   );

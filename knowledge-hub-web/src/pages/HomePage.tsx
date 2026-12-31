@@ -5,10 +5,10 @@ import { ArrowRight, Renew } from '@carbon/icons-react';
 import { api } from '../services/api';
 import { describeApiError, requireApiData } from '../services/apiError';
 import { alertDialog } from '../services/appDialogs';
-import { promptGuidance } from '../services/promptGuidance';
+import { promptGuidance, requiredPromptGuidance, type WebPromptId } from '../services/promptGuidance';
 import { useTodayBrief, requireTodayData } from '../services/useTodayBrief';
 import { TODAY_LIMITS, todayItemDate, todayContext, type TodayItem } from '../services/todayViewModel';
-import { useAthenaContext } from '../context/AthenaContext';
+import { useAthenaContext, type AthenaPageContext } from '../context/AthenaContext';
 import { PodcastPrepCard, usePodcastPrep } from '../components/today/PodcastPrepCard';
 import { ReviewWorkspace, ReviewItem } from '../components/ReviewWorkspace';
 import { PageHeader } from '../components/PageHeader';
@@ -116,9 +116,13 @@ export const HomePage: React.FC = () => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const linkedItem = searchParams.get('item');
+  const [previousLinkedItem, setPreviousLinkedItem] = useState<string | null>(null);
+  if (previousLinkedItem !== linkedItem) {
+    setPreviousLinkedItem(linkedItem);
+    if (linkedItem) setSelectedId(linkedItem);
+  }
   useEffect(() => {
     if (!linkedItem) return;
-    setSelectedId(linkedItem);
     setSearchParams(params => { params.delete('item'); return params; }, { replace: true });
   }, [linkedItem, setSearchParams]);
   const [expandedChanges, setExpandedChanges] = useState(false);
@@ -139,9 +143,19 @@ export const HomePage: React.FC = () => {
   const taskReview = useQuery({ queryKey: ['today-task-review'], queryFn: async () => requireApiData(await api.getTaskReview()), staleTime: 5 * 60_000 });
   const reviewLine = taskReview.data ? `Athena checked your active tasks at ${new Date(taskReview.data.reviewedAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}${new Date(taskReview.data.reviewedAt).toDateString() === new Date().toDateString() ? '' : ` on ${new Date(taskReview.data.reviewedAt).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}`} · ${taskReview.data.queued === 0 ? 'nothing new or changed' : `${taskReview.data.queued} new or changed sent for assessment`}` : null;
   const context = `${todayContext(model)}${reviewLine ? `\n\nProactive task review: ${reviewLine}. Proposals appear as Athena markers on Plan cards; email and Slack/Teams drafts are in Plan › Drafts.` : ''}\n\n${picksContext(discoverPicks.picks, discoverPicks.saved?.generatedAt ?? null)}\n\n${goalsContext(goals.data)}\n\n${decideContext(decide.data)}\n\n${proactiveContext(proactive.data)}\n\n${registerContext(register.data)}\n\n${awayContext(away.data)}`;
-  function ask(prompt: string, item?: TodayItem): void {
+  const promptRequest = useRef(0);
+  useEffect(() => () => { promptRequest.current += 1; }, []);
+  function askConfigured(id: WebPromptId, page: AthenaPageContext, vars?: Record<string, string>): void {
+    const request = ++promptRequest.current;
+    void requiredPromptGuidance(id, vars).then(prompt => {
+      if (request === promptRequest.current) openAthena(prompt, page);
+    }).catch((error: unknown) => {
+      if (request === promptRequest.current) void alertDialog(`Could not prepare the Athena prompt: ${describeApiError(error)}`, { title: 'Ask Athena failed', tone: 'danger' });
+    });
+  }
+  function ask(id: WebPromptId, item?: TodayItem): void {
     if (item && item.id !== 'today-all-attention') setSelectedId(item.id);
-    openAthena(prompt, item ? {
+    askConfigured(id, item ? {
       type: item.type.toLowerCase(), title: item.title, id: item.id,
       ...(item.projectId ? { projectId: item.projectId } : {}),
       detail: `Today item:\n${JSON.stringify(item)}\n\nDaily brief:\n${context}`,
@@ -179,11 +193,11 @@ export const HomePage: React.FC = () => {
     detail: `Today section: Risks and issues. Open risks, issues and questions for the selected workstream (saved register entries; read_open_register returns every workstream; they are edited on the workstream, not here):\n${JSON.stringify(selectedRisks)}\n\nDaily brief:\n${context}`,
   } : selectedPick ? {
     type: 'discover article', title: selectedPick.title, id: selectedPick.id,
-    detail: `Today section: Worth posting today. Selected pick (Discover article id ${selectedPick.id}; retrieve the article for its full content):\n${JSON.stringify(selectedPick)}\n\nDaily brief:\n${context}`,
+    detail: `Today section: Worth posting today. Selected pick (Discover article id ${selectedPick.id}):\n${JSON.stringify(selectedPick)}\n\nDaily brief:\n${context}`,
   } : selected ? {
     type: selected.type.toLowerCase(), title: selected.title, id: selected.discoverId ?? selected.taskId ?? selected.id,
     ...(selected.projectId ? { projectId: selected.projectId } : {}),
-    detail: `Today section: ${selectedSection}. Selected item summary and state (retrieve the underlying record for its full content):\n${JSON.stringify(selected)}\n\nDaily brief:\n${context}`,
+    detail: `Today section: ${selectedSection}. Selected item summary and state:\n${JSON.stringify(selected)}\n\nDaily brief:\n${context}`,
   } : selection === 'today-podcast' ? { type: 'podcast preparation', title: 'Podcast preparation',
     detail: `Current saved podcast preparation and job state:\n${JSON.stringify(podcast.data ?? null)}\n${podcast.isError ? 'Podcast preparation failed to load.' : ''}\n\nDaily brief:\n${context}` }
     : { type: 'today', title: 'Meeting preparation', detail: `Meeting preparation selected. Calendar records will be provided when retrieved.\n\nDaily brief:\n${context}` };
@@ -213,13 +227,13 @@ export const HomePage: React.FC = () => {
       {brief.projects.isError && <p className="today-brief__error" role="alert">Workstream names are unavailable. <button type="button" onClick={() => { void brief.projects.refetch(); }}>Retry workstreams</button></p>}
       <ReviewWorkspace storageKey="today" label="Today" context={selectedContext}
         detail={selectedDecide ? <><h2 className="kh-review-detail-heading">Decide</h2>
-          <DecideDetail key={selectedDecide.id} item={selectedDecide} onAsk={() => { openAthena('Help me decide this.', selectedContext); }} /></>
+          <DecideDetail key={selectedDecide.id} item={selectedDecide} onAsk={() => { askConfigured('today-decide', selectedContext); }} /></>
           : selectedGoal ? <><h2 className="kh-review-detail-heading">Your goals</h2>
-          <GoalDetail key={selectedGoal.id} goal={selectedGoal} goals={goals} onAsk={() => { openAthena(`What should I do next on "${selectedGoal.name}"?`, selectedContext); }} /></>
+          <GoalDetail key={selectedGoal.id} goal={selectedGoal} goals={goals} onAsk={() => { askConfigured('today-goal-next', selectedContext, { goal: selectedGoal.name }); }} /></>
           : selection === 'goal-scorecard' ? <><h2 className="kh-review-detail-heading">Your goals</h2>
-          <ScorecardDetail goals={goals} onAsk={() => { openAthena('Talk me through this week\'s scorecard.', selectedContext); }} /></>
+          <ScorecardDetail goals={goals} onAsk={() => { askConfigured('today-scorecard', selectedContext); }} /></>
           : selectedRisks ? <><h2 className="kh-review-detail-heading">Risks and issues</h2>
-          <OpenRegisterDetail key={selectedRisks.projectId} group={selectedRisks} today={todayKey} onAsk={() => { openAthena('What should I do about these open risks and issues?', selectedContext); }} /></>
+          <OpenRegisterDetail key={selectedRisks.projectId} group={selectedRisks} today={todayKey} onAsk={() => { askConfigured('today-risks', selectedContext); }} /></>
           : selectedPick ? <><h2 className="kh-review-detail-heading">Worth posting today</h2>
           <DiscoverPickDetail key={selectedPick.id} pick={selectedPick} onAsk={() => {
             void promptGuidance('discover-pick-social-post').then((prompt) => { openAthena(prompt, selectedContext); }).catch((error: unknown) => {
@@ -228,7 +242,7 @@ export const HomePage: React.FC = () => {
           }} /></>
           : selected ? <><h2 className="kh-review-detail-heading">{selectedSection}</h2>
           {selected.taskId ? <TaskDetail key={selected.taskId} taskId={selected.taskId} presentation="today" />
-            : <WorkItem key={selected.id} item={selected} ask={item => { ask('Help me work out the next step for this item.', item); }} />}</>
+            : <WorkItem key={selected.id} item={selected} ask={item => { ask('today-item-next', item); }} />}</>
           : selection === 'today-meetings' ? <UpcomingMeetings projects={brief.projects.data ?? []} />
             : <PodcastPrepCard />}
         list={<>
@@ -277,7 +291,7 @@ export const HomePage: React.FC = () => {
           <SectionState queries={sectionQueries.attention} hasItems={visibleAttention.length > 0} empty="No deadlines, blockers, or open decisions need attention in the available recent sources." />
           {visibleAttention.map(renderItem)}
           {model.attention.length > TODAY_LIMITS.attention && <p className="today-brief__meta">
-            {model.attention.length - TODAY_LIMITS.attention} other attention items. <button type="button" className="today-brief__quiet" onClick={() => { ask('Review all my attention items.', {
+            {model.attention.length - TODAY_LIMITS.attention} other attention items. <button type="button" className="today-brief__quiet" onClick={() => { ask('today-attention-review', {
               id: 'today-all-attention', title: 'All attention items', type: 'Today',
               reason: JSON.stringify(model.attention), tone: 'normal', href: '/plan', action: 'Review', score: 0, source: 'Today',
             }); }}>Review with Athena</button>

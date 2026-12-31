@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { Add, CalendarTools, ChevronRight, OverflowMenuVertical } from '@carbon/icons-react';
 import { useQuery } from '@tanstack/react-query';
@@ -8,6 +8,7 @@ import { jobKinds, outputNames, scheduleLabel, statusLabel, runStatusLabel } fro
 import { api } from '../services/api';
 import { describeApiError, requireApiData } from '../services/apiError';
 import { confirmDialog } from '../services/appDialogs';
+import { requiredPromptGuidance } from '../services/promptGuidance';
 import { useAthenaContext } from '../context/AthenaContext';
 import type { BuiltinRoutine, InternalRoutine, JobDefinition, JobDevice, JobEvent, JobRun, ManagedJob } from '../types/jobs';
 import type { PublishingFeed, PublishingScheduleEntry, ScheduledPodcastPost } from '../types/publishing';
@@ -37,6 +38,10 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
   const [definition, setDefinition] = useState<JobDefinition>(initial);
   const [enabled, setEnabled] = useState(false);
   const [times, setTimes] = useState('09:00');
+  const editorSnapshot = useRef({ editing, definition, times });
+  useLayoutEffect(() => { editorSnapshot.current = { editing, definition, times }; }, [editing, definition, times]);
+  const discussionRequest = useRef(0);
+  useEffect(() => () => { discussionRequest.current += 1; }, []);
   const [next, setNext] = useState<string[]>([]);
   const [view, setView] = useState<JobRun | null>(null);
   const [reconcile, setReconcile] = useState('');
@@ -45,7 +50,11 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
   const [auditOffset, setAuditOffset] = useState(0);
   const [status, setStatus] = useState('');
   const [from, setFrom] = useState('');
-  useEffect(() => { setNext([]); }, [definition, times]);
+  const [previewInputs, setPreviewInputs] = useState({ definition, times });
+  if (previewInputs.definition !== definition || previewInputs.times !== times) {
+    setPreviewInputs({ definition, times });
+    setNext([]);
+  }
   const [tab, setTab] = useState<'schedules' | 'runs' | 'audit'>(params.get('tab') === 'schedules' ? 'schedules' : selected ? 'runs' : 'schedules');
   const [menu, setMenu] = useState<string | null>(null);
   const menuTrigger = useRef<HTMLButtonElement | null>(null);
@@ -68,14 +77,15 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
     }
     return [...groups.entries()].map(([noteId, posts]) => ({ noteId, title: posts[0]!.title, posts }));
   }, [publishingContent.data]);
-  const load = useCallback(async (): Promise<void> => {
+  const load = useCallback((): Promise<void> => {
     const query = new URLSearchParams({ offset: String(offset), ...(selected ? { jobId: selected } : {}), ...(status ? { status } : {}), ...(from ? { from } : {}) });
-    const [j, r, e, d] = await Promise.all([
+    return Promise.all([
       api.jobs<ManagedJob[]>(), api.jobs<JobRun[]>(`/runs?${query}`),
       api.jobs<JobEvent[]>(`/audit?${new URLSearchParams({ offset: String(auditOffset), ...(selected ? { jobId: selected } : {}), ...(status ? { status } : {}), ...(from ? { from } : {}) })}`), api.jobs<JobDevice[]>('/devices'),
-    ]);
-    setJobs(j); setRuns(r); setEvents(e); setDevices(d);
-    setHasLoaded(true);
+    ]).then(([j, r, e, d]) => {
+      setJobs(j); setRuns(r); setEvents(e); setDevices(d);
+      setHasLoaded(true);
+    });
   }, [selected, offset, auditOffset, status, from]);
   useEffect(() => {
     let active = true;
@@ -156,6 +166,7 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
     finally { setBusy(false); }
   }
   function edit(job: ManagedJob | 'new'): void {
+    discussionRequest.current += 1;
     const d = job === 'new' ? initial : job.definition;
     setDefinition(structuredClone(d)); setTimes(d.schedule.times.join(', '));
     setEnabled(job === 'new' ? false : job.enabled); setNext([]); setEditing(job);
@@ -171,9 +182,30 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
     setOffset(0); setAuditOffset(0);
   }
   function discuss(job: ManagedJob): void {
-    openAthena(`Help me review and refine this scheduled job's prompt and workflow. Discuss missing decisions before proposing a change. Job ID: ${job.id}.`,
-      { type: 'job', id: job.id, title: job.definition.name, detail: JSON.stringify(job) });
-    onClose?.();
+    const request = ++discussionRequest.current;
+    void requiredPromptGuidance('job-discuss', { jobId: job.id }).then(prompt => {
+      if (request !== discussionRequest.current) return;
+      openAthena(prompt, { type: 'job', id: job.id, title: job.definition.name, detail: JSON.stringify(job) });
+      onClose?.();
+    }).catch((err: unknown) => { if (request === discussionRequest.current) setError(describeApiError(err)); });
+  }
+  function discussDraft(): void {
+    if (!editing) return;
+    const snapshot = JSON.stringify({ editing, definition, times });
+    const context = {
+      type: 'job', title: definition.name || 'New job',
+      detail: JSON.stringify({ ...(editing !== 'new' ? { id: editing.id, revision: editing.revision } : {}), definition: updated() }),
+    };
+    const request = ++discussionRequest.current;
+    void requiredPromptGuidance('job-draft-discuss').then(prompt => {
+      if (request !== discussionRequest.current) return;
+      if (JSON.stringify(editorSnapshot.current) !== snapshot) {
+        setError('The job configuration changed while preparing the question. Review it and try again.');
+        return;
+      }
+      openAthena(prompt, context);
+      setEditing(null); onClose?.();
+    }).catch((err: unknown) => { if (request === discussionRequest.current) setError(describeApiError(err)); });
   }
   function closeRun(): void {
     setView(null);
@@ -402,17 +434,13 @@ export function JobsPage({ onClose }: { onClose?: () => void }): React.ReactElem
         {error && <p role="alert" className="kh-jobs__error">{error}</p>}
       </div>
     </AppDialog>}
-    {editing && <AppDialog title={editing === 'new' ? 'Create job' : 'Configure job'} settings onClose={() => setEditing(null)} actions={<>
-      <button className="kh-dialog__button" type="button" onClick={() => setEditing(null)}>Cancel</button>
+    {editing && <AppDialog title={editing === 'new' ? 'Create job' : 'Configure job'} settings onClose={() => { discussionRequest.current += 1; setEditing(null); }} actions={<>
+      <button className="kh-dialog__button" type="button" onClick={() => { discussionRequest.current += 1; setEditing(null); }}>Cancel</button>
       <button className="kh-dialog__button kh-dialog__button--primary" type="button" disabled={busy} onClick={() => { void act(async () => {
         await api.jobs(editing === 'new' ? '' : `/${editing.id}`, editing === 'new' ? 'POST' : 'PUT', { definition: updated(), enabled, revision: editing === 'new' ? 0 : editing.revision }); setEditing(null);
       }); }}>{busy ? 'Saving…' : 'Save job'}</button></>}>
       <div className="kh-jobs kh-jobs__editor">
-        <div className="kh-jobs__assist"><p className="kh-jobs__muted">Need help with the prompt or workflow?</p><button type="button" onClick={() => {
-          openAthena('Help me refine the prompt and workflow for this job configuration. Discuss it before proposing changes. These are draft settings, not permission to enable or publish.', {
-            type: 'job', title: definition.name || 'New job', detail: JSON.stringify({ ...(editing !== 'new' ? { id: editing.id, revision: editing.revision } : {}), definition: updated() }),
-          }); setEditing(null); onClose?.();
-        }}>Discuss with Athena</button></div>
+        <div className="kh-jobs__assist"><p className="kh-jobs__muted">Need help with the prompt or workflow?</p><button type="button" onClick={discussDraft}>Discuss with Athena</button></div>
         <section className="kh-jobs__form-section"><h3>Job details</h3><div className="kh-jobs__field-grid">
         <label>Name<input data-dialog-autofocus value={definition.name} onChange={e => setDefinition({ ...definition, name: e.target.value })} /></label>
         <label>Action<select value={definition.kind} onChange={e => setDefinition({ ...definition, kind: e.target.value as JobDefinition['kind'], outputs: e.target.value === 'prompt' || e.target.value === 'weekly-microsoft' ? ['think'] : [] })}>

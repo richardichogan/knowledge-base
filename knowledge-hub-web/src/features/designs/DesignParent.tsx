@@ -35,6 +35,17 @@ type DocumentTab = Exclude<DesignRole, 'reference'>;
 const isDocumentTab = (value: Tab): value is DocumentTab => DOCUMENT_TABS.some(item => item.role === value);
 const documentRole = (value: Tab): DocumentTab => isDocumentTab(value) ? value : 'spec';
 
+function JobLockReason({ job }: { job: AgentJob }): React.ReactElement {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => { setNow(Date.now()); }, 1000);
+    return () => { window.clearInterval(timer); };
+  }, []);
+  const seconds = Math.max(0, Math.round((now - Date.parse(job.startedAt ?? job.createdAt)) / 1000));
+  const step = job.progress[job.progress.length - 1];
+  return <>{job.specialistName} {job.status === 'running' ? `is working · ${seconds}s${step ? ` · ${step}` : ''}` : 'is waiting to start'}. Editing unlocks when it finishes, and you'll be notified.</>;
+}
+
 export const DesignParent: React.FC<{
   id: string; actionsSlot: HTMLElement | null; workspaceBusy?: boolean; onOpenNote: (id: string) => void; onOpenMap: (id: string) => void;
 }> = ({ id, actionsSlot, workspaceBusy = false, onOpenNote, onOpenMap }) => {
@@ -56,7 +67,6 @@ export const DesignParent: React.FC<{
   const [visualStatus, setVisualStatus] = useState<string | undefined>();
   const visualBusyChange = useCallback((value: boolean, status?: string) => { setVisualBusy(value); setVisualStatus(status); }, []);
   const [chatBusy, setChatBusy] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
   const chatBusyRef = useRef(false);
   const [editorEpoch, setEditorEpoch] = useState(0);
   const noteSave = useRef<(() => Promise<boolean>) | null>(null);
@@ -78,6 +88,7 @@ export const DesignParent: React.FC<{
   const mainTab = tabs.some(item => item.role === tab);
   useEffect(() => {
     if (design && !design.imagineDemo && !workforceDefinition && (!isDocumentTab(tab) || tab === 'workforce')) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- Keep the selected tab and URL aligned when the loaded Design excludes this tab.
       setTab('use_case'); setTargetId(null);
       setParams({ design: id, tab: 'use_case' }, { replace: true });
     }
@@ -100,9 +111,7 @@ export const DesignParent: React.FC<{
     if (!isDocumentTab(tab)) {
       setAthenaContext({ type: 'note', id: noteId ?? design.parentNoteId, conversationId: design.parentNoteId,
         designId: design.id, designTab: tab, title: design.title,
-        detail: workforceDefinition
-          ? `${tabLabel} stage. Scope: workforce definition only. The final output is a saved, undeployed Imagine workforce blueprint, not a software build. Read read_design_workflow and read_design_package for actual saved scope and definitions. The Think Blueprint is a review artifact, not proof of Imagine persistence. Do not execute agents/evals, deploy, publish, provision resources, generate synthetic datasets or create demos.`
-          : `${tabLabel} stage. Read read_design_workflow for actual saved workflow/build state, read_design_blueprint for the Blueprint, and read_design_acceptance for the actual GitHub phase report. Reported gate results are not independent runtime/identity verification or authorization to perform live actions.`,
+        detail: JSON.stringify({ stage: tabLabel, workforceDefinition }),
         ...(design.projectId ? { projectId: design.projectId } : {}) });
       return;
     }
@@ -110,7 +119,7 @@ export const DesignParent: React.FC<{
     if (!noteId) {
       setAthenaContext({ type: 'note', id: design.parentNoteId, conversationId: design.parentNoteId,
         designId: design.id, designTab: tab, title: design.title,
-        detail: `${tabLabel} has no open document. ${assets.length ? 'Its existing document must be selected or restored.' : 'This section is empty; it is not the Use case text. Create this section only when requested.'} Read read_design_package for the actual saved sections.`,
+        detail: JSON.stringify({ stage: tabLabel, openDocument: false, existingDocuments: assets.length, workforceDefinition }),
         ...(design.projectId ? { projectId: design.projectId } : {}) });
       return;
     }
@@ -121,7 +130,7 @@ export const DesignParent: React.FC<{
     const publish = (): void => {
       setAthenaContext({ type: 'note', id: note.id, conversationId: design.parentNoteId,
         designId: design.id, designTab: tab, ...(note.revision !== undefined ? { revision: note.revision } : {}),
-        title: note.title, detail: `${workforceDefinition ? 'Scope: workforce definition only. Existing full-demo documents are retained history, not authority to execute, deploy or create a demo. Final output: an undeployed Imagine workforce blueprint. ' : ''}${extractNoteBlockText(blocks as NoteContentBlock[], athenaLinkText)}`,
+        title: note.title, detail: `${JSON.stringify({ workforceDefinition })}\n${extractNoteBlockText(blocks as NoteContentBlock[], athenaLinkText)}`,
         ...(note.projectId ? { projectId: note.projectId } : {}) });
     };
     publish();
@@ -207,6 +216,7 @@ export const DesignParent: React.FC<{
     const requestedAsset = params.get('asset');
     if (params.get('design') !== id || !isTab(requestedTab) || requestedAsset !== passageRequest.noteId) return;
     passageSwitch.current = passageRequest.sequence;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- External passage navigation must save the active editor before switching.
     if (tab !== requestedTab || targetId !== requestedAsset) void switchTo(requestedTab, requestedAsset);
     // switchTo operates on the current render's editor and save state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -230,12 +240,6 @@ export const DesignParent: React.FC<{
     },
     onError: err => { setError(describeApiError(err)); },
   });
-  useEffect(() => {
-    if (!job) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => { setNow(Date.now()); }, 1000);
-    return () => { window.clearInterval(timer); };
-  }, [job]);
   // A specialist finished on this Design: show what it wrote.
   const finished = useCallback((done: AgentJob): void => {
     void Promise.all([qc.invalidateQueries({ queryKey: ['design', id] }), qc.invalidateQueries({ queryKey: ['design-document'] }),
@@ -279,11 +283,9 @@ export const DesignParent: React.FC<{
     onError: err => { setError(describeApiError(err)); },
     onSettled: () => { setSpecStarting(false); },
   });
-  const jobSeconds = job ? Math.max(0, Math.round((now - Date.parse(job.startedAt ?? job.createdAt)) / 1000)) : 0;
-  const jobStep = job?.progress[job.progress.length - 1];
   // Every lock says why, so the Design never looks frozen.
   const lockReason = job ? (specBusy && tab === 'use_case' ? null
-    : `${job.specialistName} ${job.status === 'running' ? `is working · ${jobSeconds}s${jobStep ? ` · ${jobStep}` : ''}` : 'is waiting to start'}. Editing unlocks when it finishes, and you'll be notified.`)
+    : <JobLockReason key={job.id} job={job} />)
     : specStarting ? 'Saving the use case and handing it to the Spec writer...'
     : visualBusy ? `${visualStatus ?? 'Athena is working on the Blueprint'}. Editing unlocks when it finishes, and you'll be notified.`
       : chatBusy ? 'Athena is working on this Design in the chat. Editing unlocks when the reply finishes.'

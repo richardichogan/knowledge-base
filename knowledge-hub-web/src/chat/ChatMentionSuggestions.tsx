@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../services/api';
@@ -17,15 +17,26 @@ export function ChatMentionSuggestions({ input, textarea, onChange, onProject }:
   const creatingRef = useRef(false);
   const [createError, setCreateError] = useState('');
   const liveInput = useRef(input);
-  liveInput.current = input;
+  useLayoutEffect(() => { liveInput.current = input; }, [input]);
   const [cursor, setCursor] = useState(input.length);
-  const [focused, setFocused] = useState(false);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [selected, setSelected] = useState(0);
   const menu = useRef<HTMLDivElement>(null);
   const [geometry, setGeometry] = useState<{ left: number; top: number; width: number; maxHeight: number; above: boolean } | null>(null);
   const query = peopleQuery(input, cursor);
   const key = query ? `${query.start}:${query.query}` : '';
+  const [previousKey, setPreviousKey] = useState(key);
+  if (previousKey !== key) {
+    setPreviousKey(key);
+    setSelected(0);
+    setDismissed(null);
+  }
+  const subscribeFocus = useCallback((notify: () => void) => {
+    document.addEventListener('focusin', notify);
+    document.addEventListener('focusout', notify);
+    return () => { document.removeEventListener('focusin', notify); document.removeEventListener('focusout', notify); };
+  }, []);
+  const focused = useSyncExternalStore(subscribeFocus, () => document.activeElement === textarea.current, () => false);
   const [debounced, setDebounced] = useState('');
   useEffect(() => { const timer = setTimeout(() => { setDebounced(query?.query ?? ''); }, 120); return () => { clearTimeout(timer); }; }, [query?.query]);
   const results = useQuery({
@@ -94,17 +105,14 @@ export function ChatMentionSuggestions({ input, textarea, onChange, onProject }:
     const el = textarea.current;
     if (!el) return;
     const update = (): void => { setCursor(el.selectionStart); };
-    const onFocus = (): void => { setFocused(true); update(); };
-    const onBlur = (): void => { setFocused(false); };
-    setFocused(document.activeElement === el);
+    const onFocus = (): void => { update(); };
     el.addEventListener('input', update); el.addEventListener('click', update); el.addEventListener('keyup', update);
-    el.addEventListener('focus', onFocus); el.addEventListener('blur', onBlur);
+    el.addEventListener('focus', onFocus);
     return () => {
       el.removeEventListener('input', update); el.removeEventListener('click', update); el.removeEventListener('keyup', update);
-      el.removeEventListener('focus', onFocus); el.removeEventListener('blur', onBlur);
+      el.removeEventListener('focus', onFocus);
     };
   }, [textarea]);
-  useEffect(() => { setSelected(0); setDismissed(null); }, [key]);
   useEffect(() => {
     const el = textarea.current;
     if (!el || !open) return;

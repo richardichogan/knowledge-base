@@ -7,7 +7,7 @@
  * - Node pinning on drag; full freeze on engine stop; release-all-pins signal
  * - Labels fade in past zoom threshold (1.6)
  */
-import React, { useRef, useCallback, useEffect, useMemo } from 'react';
+import React, { useRef, useCallback, useEffect, useMemo, useState } from 'react';
 import ForceGraph2D from 'react-force-graph-2d';
 import type { GraphNode, GraphEdge } from '../../services/api';
 import { TooltipHost, type TooltipHostHandle } from './GraphTooltip';
@@ -68,7 +68,8 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
   const mousePosRef   = useRef({ x: 0, y: 0 });
   const hoveredIdRef  = useRef<string | null>(null);
   const pinnedIdsRef  = useRef<Set<string>>(new Set());
-  const mountTimeRef  = useRef(Date.now());
+  const [mountTime] = useState(Date.now);
+  const [dimensions, setDimensions] = useState<{ width: number; height: number } | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const fgRef         = useRef<any>(null);
 
@@ -95,6 +96,15 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
   // Stable object reference — ForceGraph2D restarts the simulation whenever graphData
   // changes by reference, so this MUST NOT be an inline object literal.
   const graphData = useMemo(() => ({ nodes: fgNodes, links: fgLinks }), [fgNodes, fgLinks]);
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const observer = new ResizeObserver(() => {
+      setDimensions({ width: container.clientWidth, height: container.clientHeight });
+    });
+    observer.observe(container);
+    return () => { observer.disconnect(); };
+  }, []);
 
   // Release all pins when the signal increments
   useEffect(() => {
@@ -142,10 +152,10 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
       colour, shape, isSelected, isHovered, isDimmed,
       isPinned: pinnedIdsRef.current.has(node.id),
       globalScale: gs,
-      fadeAlpha: Math.min(1, (Date.now() - mountTimeRef.current) / FADE_DURATION),
+      fadeAlpha: Math.min(1, (Date.now() - mountTime) / FADE_DURATION),
       label: node.title,
     });
-  }, [selectedIds, searchQuery, adjacency, maxEdges, colourMode, areaColour]);
+  }, [selectedIds, searchQuery, adjacency, maxEdges, colourMode, areaColour, mountTime]);
 
   const linkCanvasObject = useCallback((link: FGLink, ctx: CanvasRenderingContext2D, gs: number) => {
     const src = link.source as FGNode;
@@ -229,8 +239,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
         cooldownTime={0}
         d3AlphaDecay={0.08}
         d3VelocityDecay={0.6}
-        {...(containerRef.current?.clientWidth  !== undefined && { width:  containerRef.current.clientWidth  })}
-        {...(containerRef.current?.clientHeight !== undefined && { height: containerRef.current.clientHeight })}
+        {...(dimensions ?? {})}
       />
       {/* TooltipHost owns its own state — only it re-renders on hover, not GraphCanvas */}
       <div className="graph-tooltip-wrap" ref={tooltipRef}>

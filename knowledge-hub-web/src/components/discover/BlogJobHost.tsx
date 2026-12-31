@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { InlineLoading } from '@carbon/react';
@@ -60,7 +60,7 @@ export const BlogJobHost: React.FC = () => {
     refetchInterval: state => blogTeamWorking(state.state.data) ? TEAM_POLL_MS : false,
   });
   const team = blogTeamWorking(assignmentQuery.data);
-  assignmentRef.current = assignmentQuery.data ?? null;
+  useLayoutEffect(() => { assignmentRef.current = assignmentQuery.data ?? null; }, [assignmentQuery.data]);
   const teamWasWorking = useRef(false);
   const { refetch: refetchJob } = query;
   useEffect(() => {

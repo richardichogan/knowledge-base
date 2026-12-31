@@ -2,7 +2,7 @@
  * UseCasesView — Plan's "Use cases" view: ideas on their way to a spec and a build,
  * grouped by what they become, with a side panel for the selected one.
  */
-import React, { useEffect, useId, useState } from 'react';
+import React, { useId, useState } from 'react';
 import { Add } from '@carbon/icons-react';
 import { SideTabsPanel } from '../../components/SideTabsPanel';
 import type { PaneWidthOptions } from '../../hooks/usePersistedState';
@@ -26,7 +26,11 @@ export const UseCasesView: React.FC<{ filterProject: string; selectId?: string |
   const startUseCase = (): void => { navigate(`/think?new=use-case${filterProject ? `&project=${encodeURIComponent(filterProject)}` : ''}`); };
 
   const select = (id: string): void => { setSelected(id); setOpenSeq((n) => n + 1); };
-  useEffect(() => { if (selectId !== null) { setStage('all'); select(selectId); } }, [selectId]);
+  const [previousSelectId, setPreviousSelectId] = useState<string | null>(null);
+  if (previousSelectId !== selectId) {
+    setPreviousSelectId(selectId);
+    if (selectId !== null) { setStage('all'); setSelected(selectId); setOpenSeq(n => n + 1); }
+  }
   const visible = filterUseCases(useCases, { stage, kind, project: filterProject });
   const groups = groupByProduct(visible);
   const filtered = stage !== 'active' || kind !== 'all' || filterProject !== '';

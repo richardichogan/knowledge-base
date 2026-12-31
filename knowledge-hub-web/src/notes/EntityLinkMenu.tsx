@@ -84,8 +84,7 @@ export function EntityLinkMenu({ editor, noteId, projectId, onError }: {
     busy.current = true;
     setCreating(true);
     // Freeze the source editor until creation resolves so insertion cannot land in another block.
-    const wasEditable = editor.isEditable;
-    editor.isEditable = false;
+    const releaseEditingLock = editor.acquireEditingLock();
     const create = async (): Promise<EntityLinkTarget> => {
       if (item.entityType === 'person') {
         const person = requireApiData(await api.savePerson({ ...EMPTY_PERSON, name: item.text }));
@@ -105,19 +104,20 @@ export function EntityLinkMenu({ editor, noteId, projectId, onError }: {
         for (const key of ['notes-list', 'people', 'companies']) void qc.invalidateQueries({ queryKey: [key] });
         void qc.invalidateQueries({ queryKey: ['entity-link-search'] });
         if (!mounted.current) return;
-        editor.isEditable = wasEditable;
+        releaseEditingLock();
         insert(target, wiki);
       })
       .catch((error: unknown) => {
         console.error('[note links] Could not create linked record:', error);
         if (mounted.current) {
-          editor.isEditable = wasEditable;
+          releaseEditingLock();
           editor.insertInlineContent([wiki ? `[${item.text}]]` : `@${item.text}`]);
           onError(error instanceof Error ? error.message : 'Could not create the linked record. Your text was retained.');
         }
       }).finally(() => {
         busy.current = false;
-        if (mounted.current) { editor.isEditable = wasEditable; setCreating(false); }
+        releaseEditingLock();
+        if (mounted.current) setCreating(false);
       });
   }, [editor, insert, launchAthena, onError, projectId, qc]);
 

@@ -146,7 +146,8 @@ export function removePage(full: DiagramDocument, pageId: string): DiagramDocume
     nodes: full.nodes.filter(n => !gone.has(n.id)).map(n => {
       const placed = n.pageId === undefined ? { ...n, pageId: rest[0]!.id } : n;
       if (placed.linkPageId !== pageId) return placed;
-      const { linkPageId: _link, ...unlinked } = placed;
+      const unlinked = { ...placed };
+      delete unlinked.linkPageId;
       return unlinked;
     }),
   };
@@ -186,7 +187,8 @@ export function normalizePagesAndLayers(doc: DiagramDocument): DiagramDocument {
   });
   const linked = nodes.map(n => {
     if (n.linkPageId === undefined || pageIds.has(n.linkPageId)) return n;
-    const { linkPageId: _link, ...rest } = n;
+    const rest = { ...n };
+    delete rest.linkPageId;
     return rest;
   });
   // Children follow their parent's page; connectors must stay on one page.

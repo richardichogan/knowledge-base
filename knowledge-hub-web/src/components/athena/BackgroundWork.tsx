@@ -9,9 +9,9 @@ import { assignmentStatusLabel, isActiveAgentJob, isActiveAssignment, type Assig
 import { useAthenaContext } from '../../context/AthenaContext';
 import { specialistLink } from '../../navigation/specialistLink';
 import { runStatusLabel } from '../jobs/jobPresentation';
-import type { JobRun, ManagedJob } from '../../types/jobs';
+import type { BuiltinRoutine, JobRun, ManagedJob } from '../../types/jobs';
 import { confirmDialog } from '../../services/appDialogs';
-import { markJobUpdatesSeen, useJobUpdates, type JobUpdate } from '../../services/jobUpdates';
+import { announceAthenaJob, markJobUpdatesSeen, useJobUpdates, type JobUpdate } from '../../services/jobUpdates';
 import { formatBytes, useDesktopRecording } from '../../services/desktopRecording';
 import type { RecordingState, RecordingSummary } from '../../types/desktop';
 
@@ -98,6 +98,11 @@ export const BackgroundWork: React.FC<{
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const location = useLocation();
+  const [openLocation, setOpenLocation] = useState({ pathname: location.pathname, search: location.search });
+  if (openLocation.pathname !== location.pathname || openLocation.search !== location.search) {
+    setOpenLocation({ pathname: location.pathname, search: location.search });
+    setOpen(false);
+  }
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState<{ id: string; action: 'cancel' | 'resume' } | null>(null);
   const [actionError, setActionError] = useState<{ id: string; message: string } | null>(null);
@@ -153,6 +158,26 @@ export const BackgroundWork: React.FC<{
     },
     staleTime: 30_000, refetchInterval: 30_000,
   });
+  const routines = useQuery({
+    queryKey: ['builtin-routines'],
+    queryFn: () => api.jobs<BuiltinRoutine[]>('/builtin'),
+    staleTime: 30_000, refetchInterval: 30_000,
+  });
+  const replyJobs = useMemo(() => (routines.data ?? []).filter(routine =>
+    (routine.id === 'bluesky-reply-tic-review' || routine.id === 'bluesky-auto-replies') && routine.lastRun), [routines.data]);
+  useEffect(() => {
+    for (const routine of replyJobs) {
+      const run = routine.lastRun;
+      if (!run || !['succeeded', 'failed', 'interrupted'].includes(run.status)) continue;
+      announceAthenaJob({
+        id: `${routine.id}-${run.startedAt}`, tag: routine.id,
+        ok: run.status === 'succeeded', title: routine.name,
+        body: run.status === 'succeeded' ? 'Completed. Results are in Publishing History and Audit.'
+          : 'This job did not finish. Check Publishing Audit and Jobs.',
+        url: '/jobs', startedAt: Date.parse(run.startedAt), always: true,
+      });
+    }
+  }, [replyJobs]);
   const items = useMemo(() => {
   const merged = new Map((recent.data ?? []).map(job => [job.id, job]));
   for (const job of live) merged.set(job.id, job);
@@ -198,6 +223,22 @@ export const BackgroundWork: React.FC<{
       updates: updates.filter(update => update.id === job.id),
     })),
   ];
+  for (const routine of replyJobs) {
+    const run = routine.lastRun;
+    if (!run) continue;
+    const id = `${routine.id}-${run.startedAt}`;
+    const running = run.status === 'running';
+    items.push({
+      id, title: routine.name, source: 'Scheduled job',
+      state: running ? 'Working' : run.status === 'succeeded' ? 'Completed' : 'Failed',
+      tone: running ? 'active' : run.status === 'succeeded' ? 'done' : 'failed',
+      at: run.finishedAt ?? run.startedAt,
+      message: running ? routine.description
+        : run.status === 'succeeded' ? 'Results are in Publishing History and Audit.'
+          : 'This job did not finish. Check Publishing Audit and Jobs.',
+      url: '/jobs', linkLabel: 'Open Jobs', updates: updates.filter(update => update.id === id),
+    });
+  }
   const represented = new Set(items.flatMap(item => item.updates.map(update => update.id)));
   for (const update of updates) {
     if (represented.has(update.id)) continue;
@@ -228,13 +269,11 @@ export const BackgroundWork: React.FC<{
   if (recording !== null) items.push(...recordingWorkItems(recording));
   items.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   return items;
-  }, [recent.data, live, assignmentRows, updates, imports.data, chatTasks, recording]);
+  }, [recent.data, live, assignmentRows, updates, imports.data, chatTasks, recording, replyJobs]);
   const runningItems = useMemo(() => items.filter(item => item.tone === 'active'), [items]);
   const activeCount = runningItems.length;
   const selectedFilter = filter === 'running' && !activeCount ? 'all' : filter;
-  useEffect(() => {
-    if (filter !== selectedFilter) setFilter(selectedFilter);
-  }, [filter, selectedFilter]);
+  if (filter !== selectedFilter) setFilter(selectedFilter);
   const unseen = items.filter(item => item.updates.some(update => !update.seen)).length;
   const filteredItems = useMemo(() => {
     switch (selectedFilter) {
@@ -245,7 +284,6 @@ export const BackgroundWork: React.FC<{
       case 'information': return items.filter(item => item.tone === 'information');
     }
   }, [items, runningItems, selectedFilter]);
-  useEffect(() => { setOpen(false); }, [location.pathname, location.search]);
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent | FocusEvent): void => {
@@ -286,7 +324,7 @@ export const BackgroundWork: React.FC<{
   const indicatorLabel = indicators.map(indicator => `${indicator.count} ${indicator.label}`).join(', ');
   const backgroundContext = useMemo<BackgroundWorkContext>(() => ({
     panelOpen: open, activeFilter: selectedFilter, activeCount, unreadCount: unseen,
-    incomplete: recent.isPending || recent.isError || assignments.isPending || assignments.isError || imports.isPending || imports.isError,
+    incomplete: recent.isPending || recent.isError || assignments.isPending || assignments.isError || imports.isPending || imports.isError || routines.isPending || routines.isError,
     truncated: filteredItems.length > 10 || filteredItems.some(item => item.title.length > 200 || item.message.length > 800),
     items: filteredItems.slice(0, 10).map(item => ({
       id: item.id, ...(item.jobId ? { jobId: item.jobId } : {}),
@@ -296,7 +334,7 @@ export const BackgroundWork: React.FC<{
       title: item.title.slice(0, 200), status: item.state, summary: item.message.slice(0, 800),
       unread: item.updates.some(update => !update.seen),
     })),
-  }), [open, selectedFilter, activeCount, unseen, recent.isPending, recent.isError, assignments.isPending, assignments.isError, imports.isPending, imports.isError, filteredItems]);
+  }), [open, selectedFilter, activeCount, unseen, recent.isPending, recent.isError, assignments.isPending, assignments.isError, imports.isPending, imports.isError, routines.isPending, routines.isError, filteredItems]);
   useEffect(() => { setBackgroundWork(backgroundContext); }, [backgroundContext, setBackgroundWork]);
   useEffect(() => () => { setBackgroundWork(null); }, [setBackgroundWork]);
   const acknowledge = (item: WorkItem): void => { markJobUpdatesSeen(item.updates.map(update => update.id)); };

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../services/api';
 import { requireTodayData } from '../../services/useTodayBrief';
@@ -33,17 +33,20 @@ export const PodcastPrepCard: React.FC = () => {
   const query = usePodcastPrep();
   const [dates, setDates] = useState<PodcastPrepSettings | null>(null);
   const [datesDirty, setDatesDirty] = useState(false);
-  useEffect(() => {
-    if (!query.data || datesDirty || !query.data.scheduledRecording || !query.data.nextRecording
-      || !query.data.researchFrom || !query.data.researchThrough) return;
-    setDates({
-      scheduledRecording: query.data.scheduledRecording,
-      recordingDate: query.data.nextRecording,
-      researchFrom: query.data.researchFrom,
-      researchThrough: query.data.researchThrough,
-      expectedRevision: query.data.settingsRevision,
-    });
-  }, [query.data, datesDirty]);
+  const [previousDatesSource, setPreviousDatesSource] = useState<{ data: typeof query.data; dirty: boolean }>({ data: undefined, dirty: false });
+  if (previousDatesSource.data !== query.data || previousDatesSource.dirty !== datesDirty) {
+    setPreviousDatesSource({ data: query.data, dirty: datesDirty });
+    if (query.data && !datesDirty && query.data.scheduledRecording && query.data.nextRecording
+      && query.data.researchFrom && query.data.researchThrough) {
+      setDates({
+        scheduledRecording: query.data.scheduledRecording,
+        recordingDate: query.data.nextRecording,
+        researchFrom: query.data.researchFrom,
+        researchThrough: query.data.researchThrough,
+        expectedRevision: query.data.settingsRevision,
+      });
+    }
+  }
   const saveDates = useMutation({
     mutationFn: async () => {
       if (!dates) throw new Error('Podcast dates are not available.');

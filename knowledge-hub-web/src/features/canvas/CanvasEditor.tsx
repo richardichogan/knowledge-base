@@ -325,6 +325,7 @@ const CanvasSurface: React.FC<Props & { initial: CanvasFullApi; serverMap: Canva
       const prev = sizes.get(id);
       if (w > 0 && (prev === undefined || Math.abs(prev.w - w) > 0.5 || Math.abs(prev.h - h) > 0.5)) { next.set(id, { w, h }); changed = true; }
     }
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Layout measurements must update connection geometry before paint.
     if (changed) setSizes(next);
   });
 
@@ -1418,7 +1419,11 @@ const CanvasHeader: React.FC<HeaderProps> = ({ map, onDelete, onRename, onPin, o
   const [picking, setPicking] = useState(false);
   const [query, setQuery] = useState('');
   const [useCaseOpen, setUseCaseOpen] = useState(false);
-  useEffect(() => { setTitle(map.title); }, [map.title]);
+  const [previousTitle, setPreviousTitle] = useState(map.title);
+  if (previousTitle !== map.title) {
+    setPreviousTitle(map.title);
+    setTitle(map.title);
+  }
   const { data: notes = [] } = useQuery<NoteListItem[]>({ queryKey: ['notes-list'], queryFn: fetchNotes, staleTime: 30_000, enabled: picking });
   const pinned = new Set(map.linkedNotes.map((n) => n.id));
   const q = query.trim().toLowerCase();

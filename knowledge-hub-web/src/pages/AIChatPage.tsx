@@ -227,11 +227,13 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   const [reflectionStatusLoading, setReflectionStatusLoading] = useState(false);
   useEffect(() => {
     reflectionTranscriptRef.current = '';
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reset the completed transcript when switching reflection dates
     setReflectionTranscript('');
     reflectionHandoffSubmittedRef.current = false;
     setReflectionStage(reflectionDate === null ? 'ready' : readReflectionPhase(reflectionDate));
   }, [reflectionDate, setReflectionStage]);
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- clear the previous date's status before loading the new one
     setReflectionStatus(null);
     setReflectionStatusError(null);
     if (reflectionDate === null) {
@@ -442,6 +444,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
   useEffect(() => () => { window.clearTimeout(typingTimerRef.current); }, []);
   useEffect(() => {
     if (replyArrival === null) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- end the reveal when its arrival lifecycle completes
       setRevealingAnswer(false);
       return;
     }
@@ -541,6 +544,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
 
   useEffect(() => {
     if (pendingFile === null || !isChatImage(pendingFile)) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- release the previous preview when the selected image changes
       setPendingImagePreviewUrl(null);
       return;
     }
@@ -560,6 +564,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
 
   useEffect(() => {
     if (uploadProgress?.startedAt === undefined) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- initialize progress timing before starting the interval
     setNowTick(Date.now());
     const timer = window.setInterval(() => { setNowTick(Date.now()); }, 1000);
     return () => { window.clearInterval(timer); };
@@ -835,6 +840,7 @@ export const AIChatPage: React.FC<AIChatPageProps> = ({
     const skill = searchParams.get('skill');
     if (skill) {
       handleNewChat();
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- apply the skill specified by the external chat link
       setSelectedSkillId(skill);
       return;
     }

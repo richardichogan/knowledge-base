@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 
 type Entry = { id: number; dismiss: () => void; popped: boolean };
 
@@ -20,7 +20,7 @@ function onPopState(): void {
  */
 export function useBackDismiss(active: boolean, dismiss: () => void): void {
   const dismissRef = useRef(dismiss);
-  dismissRef.current = dismiss;
+  useLayoutEffect(() => { dismissRef.current = dismiss; }, [dismiss]);
   useEffect(() => {
     if (!active) return undefined;
     if (!listening) { window.addEventListener('popstate', onPopState); listening = true; }

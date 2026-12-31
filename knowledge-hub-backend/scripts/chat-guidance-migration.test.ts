@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import { ROUTING_PROMPTS } from '../src/ai/promptGuidance/routing.js';
 import { DIALOGUE_PROMPTS } from '../src/ai/promptGuidance/dialogue.js';
+import { whenSections } from '../src/ai/guidanceConditions.js';
 
 const migration = await readFile(new URL('../src/db/migrations/213_chat_reading_background_guidance.sql', import.meta.url), 'utf8');
 const scriptGuidance = await readFile(new URL('../src/db/migrations/216_script_edit_guidance.sql', import.meta.url), 'utf8');
@@ -11,6 +12,7 @@ const routingGuidance = await readFile(new URL('../src/db/migrations/242_decisio
 const designGuidance = await readFile(new URL('../src/db/migrations/245_design_recovery_guidance.sql', import.meta.url), 'utf8');
 const podcastGuidance = await readFile(new URL('../src/db/migrations/246_podcast_script_guidance.sql', import.meta.url), 'utf8');
 const dialogueGuidance = await readFile(new URL('../src/db/migrations/248_dialogue_prompt_guidance.sql', import.meta.url), 'utf8');
+const screenGuidance = await readFile(new URL('../src/db/migrations/283_existing_tool_guidance.sql', import.meta.url), 'utf8');
 
 async function createDatabase(): Promise<PGlite> {
   const db = new PGlite();
@@ -25,6 +27,30 @@ async function createDatabase(): Promise<PGlite> {
   )`);
   return db;
 }
+
+test('screen guidance preserves existing settings and supplies context safeguards', async t => {
+  const db = await createDatabase();
+  t.after(() => db.close());
+  await db.exec(`ALTER TABLE athena_memories ALTER COLUMN id SET DEFAULT gen_random_uuid();
+    INSERT INTO athena_memories (id,kind,content,scope_type,scope_value,status,origin) VALUES
+    ('f7abf851-bbca-47dc-a1e6-32800c9d2a9c','instruction','Owner page wording','feature','chat-page-document','active','manual'),
+    ('8eed352c-4bd3-4f3d-b1ab-fdbe12b87bc8','instruction','Owner question','feature','meeting-record-outcome','paused','manual')`);
+  await db.exec(screenGuidance);
+  await db.exec(screenGuidance);
+  const { rows } = await db.query<{ scope_value: string; content: string; status: string }>(
+    'SELECT scope_value,content,status FROM athena_memories ORDER BY scope_value,id');
+  assert.deepEqual(rows.filter(row => row.scope_value === 'meeting-record-outcome'),
+    [{ scope_value: 'meeting-record-outcome', content: 'Owner question', status: 'paused' }]);
+  const page = rows.filter(row => row.scope_value === 'chat-page-document');
+  assert.equal(page.length, 2);
+  assert.ok(page.some(row => row.content === 'Owner page wording'));
+  const added = page.find(row => row.content !== 'Owner page wording');
+  const grounding = whenSections(`Owner page wording\n${added?.content ?? ''}`).get('grounding') ?? '';
+  assert.match(grounding, /read_open_watchlist_draft/);
+  assert.match(grounding, /not evidence that a meeting took place/);
+  assert.match(grounding, /do not assume they are in the saved structure/);
+  assert.equal(rows.filter(row => row.scope_value === 'diagram-ask-about-element').length, 1);
+});
 
 test('podcast script guidance seeds missing entries without overriding owner settings', async t => {
   const db = await createDatabase();

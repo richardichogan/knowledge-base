@@ -17,15 +17,17 @@ import type { Delivery } from '../publishing/contracts.js';
 
 const CONTENT_PAGE_SIZE = 5;
 const CONTENT_PAGE_CHARS = 128_000;
+const REPLY_LOG_PAGE_SIZE = 20;
+const REPLY_LOG_MAX_OFFSET = 10_000;
 
 export const PUBLISHING_TOOL: LlmToolDefinition = {
   type: 'function', function: {
     name: 'manage_publishing_feeds',
     description: 'Inspect and configure Athena Discover publishing from any chat. Two feeds: bluesky and blog-linkedin. Work with the user on editorial guidance and saved settings. Read first; save produces an exact confirmation card, never silently enables posting. Can hold/reject topics with reasons. Use retry on a held topic whose preparation stopped (read shows the reason in topic.error); it releases the package for re-preparation and never approves anything. Use regenerate on a package whose Blog, LinkedIn or Bluesky draft is stuck in Needs review or Held after failed checks (the draft reason says why): it rewrites each failed draft from its sources and reviews it again, and never approves anything. To reject and remove an entire unapproved draft, use reject_draft only on explicit request after reading the topic and providing every current draft version. Approved, scheduled or attempted posts are protected; the source is retained. One human package approval in the publishing UI approves the exact Blog and LinkedIn versions together. Bluesky can be approved independently, and uses the verified blog URL if available or the original source otherwise; you CANNOT grant approval, reconcile deliveries or send a post. Drafts shows unapproved content at most seven days old; older saved records remain available outside Drafts, and approved schedules are retained. Queues, source evidence, accuracy/voice findings and audit are shared with the UI. There are no daily posting limits; audio/podcast preparation is independent. Today\'s picks: picks returns the three unapproved drafts Athena chose as most worth approving today (chosen each morning at 08:30 UK), each with a one-line reason, plus how many Discover drafts have waited over 7 days; repick chooses again now. Picking never approves anything. hold_cold holds older Discover drafts; their saved records remain outside Drafts. Use hold_cold only when the user explicitly asks in this chat.',
     parameters: { type: 'object', properties: {
-      action: { type: 'string', enum: ['list', 'content', 'read', 'read_hashtag_words', 'save_hashtag_words', 'read_podcast', 'read_reply', 'edit_reply', 'delete_draft', 'delete_podcast_draft', 'save', 'hold', 'reject', 'reject_draft', 'retry', 'regenerate', 'picks', 'repick', 'hold_cold'],
+      action: { type: 'string', enum: ['list', 'content', 'read', 'read_hashtag_words', 'save_hashtag_words', 'read_podcast', 'read_reply', 'read_reply_log', 'edit_reply', 'delete_draft', 'delete_podcast_draft', 'save', 'hold', 'reject', 'reject_draft', 'retry', 'regenerate', 'picks', 'repick', 'hold_cold'],
         description: 'Read the central Bluesky hashtag word list with read_hashtag_words; on explicit request use save_hashtag_words with the read revision and complete updated words. This proposes a confirmation, it does not change settings until confirmed. For a Bluesky reply use read_reply with its replyId from content, then edit_reply only on explicit request with that version and full replacement copy. Never approve or send. For an explicit deletion request, read the current topic or podcast campaign first. delete_draft deletes the selected pending Bluesky draft or pending Blog/LinkedIn package; delete_podcast_draft deletes only the selected unapproved campaign post. Both preserve approved posts and source content.' },
-      offset: { type: 'integer', description: 'For content: zero-based offset in the combined saved publishing list. Returns full paged entries, including source, copy, campaign and job identifiers.' },
+      offset: { type: 'integer', description: 'For content or read_reply_log: zero-based offset. The reply log includes saved text and delivery outcomes, with the latest language reviews.' },
       id: { type: 'string', description: 'Feed ID bluesky|blog-linkedin for save; topic UUID for read/hold/reject/retry.' },
       draftId: { type: 'string', description: 'Reply UUID from replyId for read_reply/edit_reply; Discover draft UUID for delete_draft, or podcast post UUID for delete_podcast_draft.' },
       noteId: { type: 'string', description: 'Podcast campaign note UUID for read_podcast or delete_podcast_draft.' },
@@ -40,6 +42,24 @@ export const PUBLISHING_TOOL: LlmToolDefinition = {
 };
 export async function executePublishingTool(db: Pool, args: Record<string, unknown>, sessionId?: string,
   access: { state?: PodcastTurnState; readOnly?: boolean; excludedIds?: ReadonlySet<string>; exclusionsFailed?: boolean; strictProjectId?: string | null } = {}): Promise<unknown> {
+  if (args.action === 'read_reply_log') {
+    if (access.exclusionsFailed || access.strictProjectId || (access.excludedIds?.size ?? 0) > 0) {
+      throw new ValidationError('Bluesky replies are unavailable in this restricted conversation.');
+    }
+    const offset = args.offset ?? 0;
+    if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset > REPLY_LOG_MAX_OFFSET) {
+      throw new ValidationError('Use a valid reply log offset.');
+    }
+    const replies = await db.query(`SELECT d.id,d.kind,d.source_author_handle AS "sourceAuthor",d.source_text AS "sourceText",
+        d.copy,d.auto_reply AS automatic,p.status,p.error,p.receipt,p.published_at AS "publishedAt"
+      FROM bluesky_reply_drafts d JOIN publishing_deliveries p
+        ON p.identity='bluesky-reply:' || d.id::text AND p.destination='bluesky'
+      ORDER BY COALESCE(p.published_at,p.attempted_at) DESC NULLS LAST,d.id LIMIT 20 OFFSET $1`, [offset]);
+    const reviews = await db.query(`SELECT event,detail,created_at AS "createdAt" FROM publishing_events
+      WHERE event IN ('bluesky-reply-language-reviewed','bluesky-reply-language-review-failed')
+      ORDER BY created_at DESC LIMIT 5`);
+    return { replies: replies.rows, nextOffset: replies.rows.length === REPLY_LOG_PAGE_SIZE ? offset + REPLY_LOG_PAGE_SIZE : null, reviews: reviews.rows };
+  }
   if (args.action === 'content') {
     const offset = args.offset ?? 0;
     if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) throw new ValidationError('Use a nonnegative publishing content offset.');

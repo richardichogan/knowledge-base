@@ -10,9 +10,12 @@ import { ValidationError } from '../types/errors.js';
 
 export type DiagramFileFormat = 'drawio' | 'visio';
 
+const MIN_ARCHIVE_LENGTH = 4;
+const ZIP_SIGNATURE_PREFIX = Buffer.from('PK');
+
 /** The format of a diagram file, from its contents first and its name second. */
 export function diagramFileFormat(bytes: Buffer, fileName: string): DiagramFileFormat {
-  if (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b) {
+  if (bytes.length >= MIN_ARCHIVE_LENGTH && bytes.subarray(0, ZIP_SIGNATURE_PREFIX.length).equals(ZIP_SIGNATURE_PREFIX)) {
     if (/\.vsd[xm]$/i.test(fileName) || bytes.includes(Buffer.from('visio/'))) return 'visio';
     throw new ValidationError('That zip file is not a Visio drawing (.vsdx).', { file: 'unsupported' });
   }

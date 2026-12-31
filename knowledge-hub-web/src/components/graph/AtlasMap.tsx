@@ -29,11 +29,14 @@ export function AtlasMap({ nodes, edges, layout, selected, onSelect, onEdge, foc
     });
     observer.observe(svg); return () => { observer.disconnect(); };
   }, []);
-  useEffect(() => {
+  const [cameraInputs, setCameraInputs] = useState<{ focus: typeof focus; layout: AtlasLayout; bounds: typeof bounds; size: typeof size; compact: boolean } | null>(null);
+  if (!cameraInputs || cameraInputs.focus !== focus || cameraInputs.layout !== layout || cameraInputs.bounds !== bounds
+    || cameraInputs.size !== size || cameraInputs.compact !== compact) {
+    setCameraInputs({ focus, layout, bounds, size, compact });
     const point = !compact && focus ? layout.positions.get(focus) : undefined;
     if (point) setCamera({ x: point.x, y: point.y, scale: Math.min(1.3, Math.max(bounds.width / size.width, bounds.height / size.height)) });
     else setCamera({ x: bounds.x, y: bounds.y, scale: Math.max(bounds.width / size.width, bounds.height / Math.max(100, size.height - 100)) });
-  }, [focus, layout, bounds, size, compact]);
+  }
   const scale = camera.scale;
   const width = size.width * scale, height = size.height * scale;
   const zoom = (factor: number): void => { setCamera(c => ({ ...c, scale: Math.max(0.15, Math.min(50, c.scale / factor)) })); };

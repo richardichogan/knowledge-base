@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Bookmark } from '@carbon/icons-react';
 import { useLocation } from 'react-router-dom';
 import { DataNotice } from './DataNotice';
@@ -20,7 +20,7 @@ export const SavedViews: React.FC<{ current: WorkspaceView; onApply: (view: Work
   const id = useId();
   const location = useLocation();
   const apply = useRef(onApply);
-  apply.current = onApply;
+  useLayoutEffect(() => { apply.current = onApply; }, [onApply]);
   const [loaded] = useState(() => {
     try { return { items: parseSavedViews(localStorage.getItem(SAVED_VIEWS_KEY)), error: null }; }
     catch (error) { console.warn('[Views] Could not read device-local saved views.', error); return { items: [], error }; }
@@ -34,6 +34,7 @@ export const SavedViews: React.FC<{ current: WorkspaceView; onApply: (view: Work
 
   useEffect(() => {
     try {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- clear the previous link error before applying the new URL
       setLinkError(null);
       const shared = parseSharedView(location.search, current.kind);
       if (shared) { apply.current(shared); setNotice('Shared view applied. Filters only; no content was changed.'); }

@@ -8,6 +8,8 @@ import { localClock, nextOccurrence, wallInstant } from '../jobs/schedule.js';
 import type { JobDefinition } from '../jobs/contracts.js';
 
 export const EDITORIAL_SPECIALIST = 'discover-editorial';
+const SATURDAY = 6;
+const CHAT_ACTOR_PREFIX = 'chat:';
 
 export async function recordEditorialJobOutcome(client: PoolClient, job: {
   specialist: string; input: Record<string, unknown>; status: 'queued' | 'running' | 'done' | 'failed';
@@ -41,7 +43,7 @@ export async function enqueueDailyEditorialRefresh(db: Pool, managedRunId?: stri
   if (env.NODE_ENV !== 'production' || env.isDevelopment) return false;
   const { day, time } = localClock(now, 'Europe/London');
   const weekday = new Date(`${day}T12:00:00Z`).getUTCDay();
-  if (weekday === 0 || weekday === 6 || time < '06:00') return false;
+  if (weekday === 0 || weekday === SATURDAY || time < '06:00') return false;
   const morning = wallInstant(day, '06:00', 'Europe/London');
   return transaction(db, async client => {
     const pending = await client.query(`SELECT 1 FROM managed_job_runs
@@ -71,7 +73,7 @@ export async function recoverInterruptedAssessments(db: Pool, topicId?: string):
 export async function enqueueEditorialTopic(client: PoolClient, topicId: string, actor: string): Promise<void> {
   const topic = await client.query<{ title: string }>('SELECT title FROM publishing_topics WHERE id=$1', [topicId]);
   if (!topic.rows[0]) throw new Error('The publishing topic no longer exists.');
-  const conversationId = actor.startsWith('chat:') && actor !== 'chat:unsaved' ? actor.slice(5) : null;
+  const conversationId = actor.startsWith(CHAT_ACTOR_PREFIX) && actor !== 'chat:unsaved' ? actor.slice(CHAT_ACTOR_PREFIX.length) : null;
   await client.query(`INSERT INTO agent_jobs
     (id,specialist,subject_type,subject_id,subject_title,subject_url,input,conversation_id,requested_by,worker_pool,protocol_version)
     VALUES($1,$2,'publishing-topic',$3,$4,'/publishing',$5,$6,$7,$8,2)`,

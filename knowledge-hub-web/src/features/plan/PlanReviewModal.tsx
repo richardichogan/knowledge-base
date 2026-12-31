@@ -35,6 +35,11 @@ export const PlanReviewModal: React.FC<{ open: boolean; onClose: () => void }> =
   const qc = useQueryClient();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [applyError, setApplyError] = useState<string | null>(null);
+  const [previousOpen, setPreviousOpen] = useState(open);
+  if (previousOpen !== open) {
+    setPreviousOpen(open);
+    if (open) setApplyError(null);
+  }
 
   const review = useMutation({
     mutationFn: async () => {
@@ -48,7 +53,6 @@ export const PlanReviewModal: React.FC<{ open: boolean; onClose: () => void }> =
 
   useEffect(() => {
     if (!open) return;
-    setApplyError(null);
     runReview();
     return () => { resetReview(); };
   }, [open, runReview, resetReview]);

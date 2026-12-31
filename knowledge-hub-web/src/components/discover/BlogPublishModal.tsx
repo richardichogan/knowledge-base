@@ -262,10 +262,6 @@ export const BlogDraftEditor: React.FC<Props & { jobId: string; initial: BlogJob
     categories: edits.categories ?? d?.categories.join(', ') ?? '',
     tags: edits.tags ?? d?.tags.join(', ') ?? '',
   };
-  const set = (key: keyof Edits) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>): void => {
-    const next = e.target.value;
-    changeEdits({ [key]: next });
-  };
   const post = {
     postType: value.postType, title: value.title.trim(), excerpt: value.excerpt.trim(), summary: value.summary.trim(),
     content: value.content.trim(), keyTakeaways: lines(value.takeaways), categories: commas(value.categories), tags: commas(value.tags),
@@ -453,7 +449,7 @@ export const BlogDraftEditor: React.FC<Props & { jobId: string; initial: BlogJob
       <div className="dc-blog-review__heading-fields">
         <div>
           <label className="dc-linkedin__label" htmlFor="blog-title">Title</label>
-          <input id="blog-title" className="dc-linkedin__url" value={value.title} onChange={set('title')} />
+          <input id="blog-title" className="dc-linkedin__url" value={value.title} onChange={e => { changeEdits({ title: e.target.value }); }} />
         </div>
         <div>
           <label className="dc-linkedin__label" htmlFor="blog-type">Post type</label>
@@ -470,20 +466,20 @@ export const BlogDraftEditor: React.FC<Props & { jobId: string; initial: BlogJob
       <summary>Post details</summary>
       <div className="dc-blog-section__fields">
       <label className="dc-linkedin__label" htmlFor="blog-excerpt">Excerpt (search and preview text)</label>
-      <textarea id="blog-excerpt" className="dc-linkedin__copy" rows={2} value={value.excerpt} onChange={set('excerpt')} />
+      <textarea id="blog-excerpt" className="dc-linkedin__copy" rows={2} value={value.excerpt} onChange={e => { changeEdits({ excerpt: e.target.value }); }} />
       <label className="dc-linkedin__label" htmlFor="blog-summary">{value.postType === 'quick' ? 'Summary (search and AI only, not shown on quick takes)' : 'Summary'}</label>
-      <textarea id="blog-summary" className="dc-linkedin__copy" rows={2} value={value.summary} onChange={set('summary')} />
+      <textarea id="blog-summary" className="dc-linkedin__copy" rows={2} value={value.summary} onChange={e => { changeEdits({ summary: e.target.value }); }} />
       <label className="dc-linkedin__label" htmlFor="blog-takeaways">{value.postType === 'quick' ? 'Key takeaways (optional, not shown on quick takes)' : 'Key takeaways (one per line)'}</label>
-      <textarea id="blog-takeaways" className="dc-linkedin__copy" rows={4} value={value.takeaways} onChange={set('takeaways')} />
+      <textarea id="blog-takeaways" className="dc-linkedin__copy" rows={4} value={value.takeaways} onChange={e => { changeEdits({ takeaways: e.target.value }); }} />
       <label className="dc-linkedin__label" htmlFor="blog-categories">Categories (comma separated)</label>
-      <input id="blog-categories" className="dc-linkedin__url" value={value.categories} onChange={set('categories')}
+      <input id="blog-categories" className="dc-linkedin__url" value={value.categories} onChange={e => { changeEdits({ categories: e.target.value }); }}
         aria-describedby="blog-category-help" aria-invalid={invalidCategories.length > 0} />
       <p id="blog-category-help" className="dc-linkedin__status">
         {categories.data ? `Accepted: ${categories.data.join(', ')}.` : 'Loading accepted categories...'}{' '}
         Use tags for topics such as Dynamics 365. Quick take is a post type, not a category.
       </p>
       <label className="dc-linkedin__label" htmlFor="blog-tags">Tags (comma separated)</label>
-      <input id="blog-tags" className="dc-linkedin__url" value={value.tags} onChange={set('tags')} />
+      <input id="blog-tags" className="dc-linkedin__url" value={value.tags} onChange={e => { changeEdits({ tags: e.target.value }); }} />
       </div>
       </details>
     </fieldset>

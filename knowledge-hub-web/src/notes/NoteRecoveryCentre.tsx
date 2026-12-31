@@ -52,6 +52,8 @@ export const NoteRecoveryCentre: React.FC<{ onClose: () => void; onOpenNote: (id
       setLocal(listNoteDrafts(localStorage, identity)); setLocalError(null);
     } catch (failure) { setLocalError(failure); }
   }
+  // Read the original account's local recovery copies when the centre opens.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { refreshLocal(); }, [identity]); // eslint-disable-line react-hooks/exhaustive-deps
   async function restoreArchive(): Promise<void> {
     if (pending.current || !preview.data || previewFailed) return;

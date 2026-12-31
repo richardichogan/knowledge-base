@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, type Project } from '../../services/api';
 import { requireApiData, describeApiError } from '../../services/apiError';
+import { alertDialog } from '../../services/appDialogs';
+import { requiredPromptGuidance } from '../../services/promptGuidance';
 import { MeetingPreparation } from '../MeetingPreparation';
 import { useAthenaContext } from '../../context/AthenaContext';
 import { MeetingPrepPanel, proactiveContext, useProactive } from './Proactive';
@@ -18,7 +20,11 @@ export const UpcomingMeetings: React.FC<{ projects: readonly Project[] }> = ({ p
     queryFn: async () => requireApiData(await api.getTimeline({ source: 'graph-calendar', ...range, pageSize: 40, order: 'asc' })),
     staleTime: 60_000 });
   const all = (meetings.data?.items ?? []).filter(item => item.metadata?.isCancelled !== true).sort((a, b) => a.publishedAt.localeCompare(b.publishedAt));
-  const now = Date.now();
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => { setNow(Date.now()); }, 30_000);
+    return () => { window.clearInterval(timer); };
+  }, []);
   const finished = (item: typeof all[number]): boolean => {
     const end = typeof item.metadata?.end === 'string' ? Date.parse(item.metadata.end) : Number.NaN;
     return (Number.isFinite(end) ? end : Date.parse(item.publishedAt)) < now;
@@ -37,7 +43,7 @@ export const UpcomingMeetings: React.FC<{ projects: readonly Project[] }> = ({ p
   useEffect(() => {
     setAthenaContext({ type: selectedMeetingId ? 'calendar event' : 'today meetings', title: selectedTitle ?? 'Upcoming meetings',
       ...(selectedMeetingId ? { id: selectedMeetingId } : {}),
-      detail: `Indexed calendar entries currently in view:\n${contextDetail}\nThese are saved summaries and metadata, not necessarily full invitations. Retrieve meeting preparation before claiming to have read the full invitation. earlierToday are entries whose time has passed; recordedOutcomes maps an entry id to the outcome note already recorded for it. An entry is not evidence that a meeting took place.${prepDetail}` });
+      detail: `Indexed calendar entries currently in view:\n${contextDetail}${prepDetail}` });
   }, [contextDetail, prepDetail, selectedMeetingId, selectedTitle, setAthenaContext]);
   const when = (iso: string): string => new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   // The debrief context is pinned above Today's own context while that conversation is open, so follow-up turns
@@ -49,11 +55,12 @@ export const UpcomingMeetings: React.FC<{ projects: readonly Project[] }> = ({ p
     end: typeof debriefItem.metadata?.end === 'string' ? debriefItem.metadata.end : null,
     listedAttendees: Array.isArray(debriefItem.metadata?.attendees) ? debriefItem.metadata.attendees : [],
     calendarWorkstream: projects.some(project => project.id === debriefItem.projectContext) ? debriefItem.projectContext : null,
-    outcomeNoteId: debriefNoteId,
-    note: 'This is a calendar entry only. It does not show that the meeting happened, who attended or what was agreed: record only what the user says.' }) : null;
+    outcomeNoteId: debriefNoteId, source: 'calendar entry' }) : null;
   const debriefTitle = debriefItem?.title;
   const debriefProject = debriefItem && projects.some(project => project.id === debriefItem.projectContext) ? debriefItem.projectContext : undefined;
   const chatWasOpen = useRef(false);
+  const promptRequest = useRef(0);
+  useEffect(() => () => { promptRequest.current += 1; }, []);
   useEffect(() => {
     if (debriefId === null) { chatWasOpen.current = false; return; }
     if (floatOpen) chatWasOpen.current = true;
@@ -66,13 +73,19 @@ export const UpcomingMeetings: React.FC<{ projects: readonly Project[] }> = ({ p
   }, [debriefId, debriefContext, debriefTitle, debriefProject, setOverlayAthenaContext]);
   const recordOutcome = (item: typeof all[number]): void => {
     const projectId = projects.some(project => project.id === item.projectContext) ? item.projectContext : undefined;
-    setDebriefId(item.id);
-    openAthena('I want to record what came out of this meeting. Ask me what was decided, who is doing what, and what is still open.', {
-      type: 'meeting debrief', id: item.id, title: item.title, ...(projectId ? { projectId } : {}),
-      detail: JSON.stringify({ meetingEventId: item.id, title: item.title, start: item.publishedAt,
-        end: typeof item.metadata?.end === 'string' ? item.metadata.end : null,
-        listedAttendees: Array.isArray(item.metadata?.attendees) ? item.metadata.attendees : [], calendarWorkstream: projectId ?? null, outcomeNoteId: null,
-        note: 'This is a calendar entry only. It does not show that the meeting happened, who attended or what was agreed: record only what the user says.' }),
+    const request = ++promptRequest.current;
+    void requiredPromptGuidance('meeting-record-outcome').then(prompt => {
+      if (request !== promptRequest.current) return;
+      setDebriefId(item.id);
+      openAthena(prompt, {
+        type: 'meeting debrief', id: item.id, title: item.title, ...(projectId ? { projectId } : {}),
+        detail: JSON.stringify({ meetingEventId: item.id, title: item.title, start: item.publishedAt,
+          end: typeof item.metadata?.end === 'string' ? item.metadata.end : null,
+          listedAttendees: Array.isArray(item.metadata?.attendees) ? item.metadata.attendees : [], calendarWorkstream: projectId ?? null, outcomeNoteId: null,
+          source: 'calendar entry' }),
+      });
+    }).catch((error: unknown) => {
+      if (request === promptRequest.current) void alertDialog(`Could not prepare the Athena prompt: ${describeApiError(error)}`, { title: 'Record outcome failed', tone: 'danger' });
     });
   };
   return <section className="today-brief__meetings kh-work-context" aria-label="Upcoming meetings">

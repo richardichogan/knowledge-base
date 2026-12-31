@@ -2,7 +2,7 @@
  * Explore panel for a Discover item: understand it, connect it to your work,
  * then create from it. Production actions live here rather than on the card.
  */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Close, Launch, Link, Checkmark, Diagram, Edit, Chat, Bookmark, Archive, Rocket, Renew, ArrowRight, OverflowMenuHorizontal, ViewOff } from '@carbon/icons-react';
 import { DISCOVER_FORMATS, type DiscoverItem, type DiscoverWorkflowState } from '../../services/api';
@@ -52,7 +52,7 @@ export const DiscoverExplore: React.FC<DiscoverExploreProps> = ({ item, tagNames
   const [sentToCanvas, setSentToCanvas] = useState(false);
   const [useCaseOpen, setUseCaseOpen] = useState(false);
   const useCaseOpenRef = useRef(false);
-  useCaseOpenRef.current = useCaseOpen;
+  useLayoutEffect(() => { useCaseOpenRef.current = useCaseOpen; }, [useCaseOpen]);
   const useCaseLaunch = launchFromRef('discover_item', item.id, item.title);
   const { openAthena } = useAthenaContext();
   const reasons = whyPicked(item);
@@ -247,7 +247,7 @@ export const DiscoverExplore: React.FC<DiscoverExploreProps> = ({ item, tagNames
             const context = {
               type: 'discover item',
               title: item.title,
-              detail: [item.sourceTitle, publisherSummary.text ? `Publisher summary (${publisherSummary.origin}; not a full article read): ${publisherSummary.text}` : '', item.contentBasis === 'description-only' ? 'YouTube description only; no transcript. Do not infer spoken claims, quotes or timestamps. Use attributed secondary research to explain unfamiliar subjects; keep it separate from video claims.' : item.contentBasis === 'captions' ? 'YouTube public captions available; may be automatic or incomplete. Do not invent speech.' : '', item.relevanceExplanation ?? '', item.sparkReason ?? '', item.url ?? '', ...(item.relatedArticles ?? []).map(article => `Secondary background: ${article.title} ${article.url}`)].filter(Boolean).join(' | '),
+              detail: [item.sourceTitle, publisherSummary.text ? `Publisher summary (${publisherSummary.origin}; not a full article read): ${publisherSummary.text}` : '', item.contentBasis ? `Content basis: ${item.contentBasis}` : '', item.relevanceExplanation ?? '', item.sparkReason ?? '', item.url ?? '', ...(item.relatedArticles ?? []).map(article => `Secondary background: ${article.title} ${article.url}`)].filter(Boolean).join(' | '),
             };
             void anglePrompt(item).then((prompt) => {
               openAthena(prompt, context);

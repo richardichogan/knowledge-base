@@ -2,6 +2,7 @@ import React from 'react';
 import { defaultBlockSpecs, type BlockSpec } from '@blocknote/core';
 import { createReactBlockSpec } from '@blocknote/react';
 import { confirmDialog } from '../services/appDialogs';
+import { requiredPromptGuidance, type WebPromptId } from '../services/promptGuidance';
 import { preserveScriptSelection } from './scriptSectionSelection';
 import { ScriptVisualPreview } from '../features/autocue/ScriptVisualPreview';
 import { scriptKind, scriptKindShows } from '../../../knowledge-hub-backend/src/utils/scriptSections';
@@ -89,10 +90,12 @@ function NavigationCue({ section, plan, disabled, save, ask }: {
   const savedPhrase = plan?.actions[0]?.cue.quote ?? '';
   const [route, setRoute] = React.useState<string>(savedRoute);
   const [phrase, setPhrase] = React.useState(savedPhrase);
-  React.useEffect(() => {
+  const [previous, setPrevious] = React.useState(() => ({ id: section.id, source: plan?.source, route: savedRoute, phrase: savedPhrase }));
+  if (previous.id !== section.id || previous.source !== plan?.source || previous.route !== savedRoute || previous.phrase !== savedPhrase) {
+    setPrevious({ id: section.id, source: plan?.source, route: savedRoute, phrase: savedPhrase });
     setRoute(savedRoute);
     setPhrase(savedPhrase);
-  }, [section.id, plan?.source, savedRoute, savedPhrase]);
+  }
   const id = React.useId();
   return <section className="kh-script-demo" contentEditable={false} aria-label="Screen navigation cue">
     <div className="kh-script-demo__header"><strong>Screen navigation</strong>
@@ -119,6 +122,8 @@ const sectionHeading = createReactBlockSpec(config, {
     const index = siblings.findIndex(item => item.id === block.id);
     const shows = scriptKindShows(scriptKind(editor.document));
     const [error, setError] = React.useState<string | null>(null);
+    const promptRequest = React.useRef(0);
+    React.useEffect(() => () => { promptRequest.current += 1; }, []);
     let pageOffset = 0;
     let totalScenes = 0;
     let visualError: string | null = null;
@@ -139,6 +144,26 @@ const sectionHeading = createReactBlockSpec(config, {
         operation(); setError(null);
       }
       catch (err) { setError(err instanceof Error ? err.message : 'Could not change this section.'); }
+    };
+    const askWithGuidance = (id: WebPromptId, vars: Record<string, string>, inputExpected: boolean): void => {
+      const noteId = getActiveNoteId();
+      const context = pageContext;
+      if (!noteId || !context || context.id !== noteId) {
+        setError('Reopen the script before asking Athena about this section.');
+        return;
+      }
+      const request = ++promptRequest.current;
+      const section = JSON.stringify(editor.getBlock(block.id));
+      void requiredPromptGuidance(id, vars).then(prompt => {
+        if (request !== promptRequest.current) return;
+        if (getActiveNoteId() !== noteId || JSON.stringify(editor.getBlock(block.id)) !== section) {
+          setError('The script section changed while preparing the question. Review it and try again.');
+          return;
+        }
+        openAthena(inputExpected ? `${prompt} ` : prompt, context);
+      }).catch((err: unknown) => {
+        if (request === promptRequest.current) setError(err instanceof Error ? err.message : 'Could not prepare the Athena question.');
+      });
     };
     const move = (offset: number): void => perform(() => {
       const current = editor.document.filter(item => item.type === 'heading' && item.props.scriptSection);
@@ -193,7 +218,8 @@ const sectionHeading = createReactBlockSpec(config, {
       {shows.presentation && <ScriptVisualPreview section={block} presentationTitle={pageContext?.title ?? ''} pageOffset={pageOffset} totalScenes={totalScenes} ask={sceneId => {
         const noteId = getActiveNoteId();
         if (!noteId || !pageContext || pageContext.id !== noteId) { setError('Reopen the script before asking Athena to change its visuals.'); return; }
-        openAthena(`Please ${block.props.scriptVisuals ? 'update' : 'create'} the visuals for script section ${block.id}${sceneId ? `, scene ${sceneId}` : ''}. Read its current scenes first. Keep the spoken script unchanged. Use concepts and meaningful animation, not narration repeated as bullet points. ${block.props.scriptVisuals ? 'The change I want is: ' : ''}`, pageContext);
+        askWithGuidance(block.props.scriptVisuals ? 'script-visuals-update' : 'script-visuals-create',
+          { sectionId: block.id, scene: sceneId ? `, scene ${sceneId}` : '' }, !!block.props.scriptVisuals);
       }} />}
       {shows.demo && manifest && (demo?.version === 4 ? <AppWalkthroughCues key={block.props.scriptDemo} plan={demo} manifest={manifest} disabled={!editor.isEditable} save={phrases => perform(() => {
         const current = editor.getBlock(block.id);
@@ -206,13 +232,13 @@ const sectionHeading = createReactBlockSpec(config, {
       })} ask={() => {
         const noteId = getActiveNoteId();
         if (!noteId || !pageContext || pageContext.id !== noteId) { setError('Reopen the script before asking Athena to adjust its walkthrough.'); return; }
-        openAthena(`Please read the ${manifest.app.name} walkthrough actions and Presenter directions for section ${block.id}, then adjust the actions as follows. Keep the narration unchanged and use only the imported manifest's routes and targets: `, pageContext);
+        askWithGuidance('script-app-walkthrough-adjust', { appName: manifest.app.name, sectionId: block.id }, true);
       }} /> : <section className="kh-script-demo" contentEditable={false} aria-label={`${manifest.app.name} walkthrough`}>
         <div className="kh-script-demo__header"><strong>{manifest.app.name} walkthrough</strong>
           <button type="button" disabled={!editor.isEditable || !!demoError} onClick={() => {
             const noteId = getActiveNoteId();
             if (!noteId || !pageContext || pageContext.id !== noteId) { setError('Reopen the script before asking Athena to add walkthrough actions.'); return; }
-            openAthena(`Please add ${manifest.app.name} walkthrough actions to section ${block.id}. Read the imported manifest first, keep the narration unchanged and use only its routes and targets: `, pageContext);
+            askWithGuidance('script-app-walkthrough-add', { appName: manifest.app.name, sectionId: block.id }, true);
           }}>Ask Athena to add actions</button></div>
         <p>{demo ? 'This section has Turnaround cues, which cannot run in an imported application demo. Ask Athena to replace them.'
           : `No walkthrough actions in this section. The ${manifest.app.name} demo stays where it is while this section is read.`}</p>
@@ -227,7 +253,7 @@ const sectionHeading = createReactBlockSpec(config, {
       })} ask={() => {
         const noteId = getActiveNoteId();
         if (!noteId || !pageContext || pageContext.id !== noteId) { setError('Reopen the script before asking Athena to adjust its walkthrough.'); return; }
-        openAthena(`Please read the walkthrough actions and Presenter directions for section ${block.id}, then adjust the actions as follows. Keep the narration unchanged and the walkthrough read-only: `, pageContext);
+        askWithGuidance('script-walkthrough-adjust', { sectionId: block.id }, true);
       }} /> : demo?.version === 1 ? <DemoCues key={block.props.scriptDemo} plan={demo} disabled={!editor.isEditable} save={phrases => perform(() => {
         const current = editor.getBlock(block.id);
         if (!current || current.props.scriptDemo !== block.props.scriptDemo) throw new Error('Demo cues changed. Review them before saving again.');
@@ -235,7 +261,7 @@ const sectionHeading = createReactBlockSpec(config, {
       })} ask={() => {
         const noteId = getActiveNoteId();
         if (!noteId || !pageContext || pageContext.id !== noteId) { setError('Reopen the script before asking Athena to adjust its demo.'); return; }
-        openAthena(`Please read the Turnaround demo cues for section ${block.id} and adjust them as follows: `, pageContext);
+        askWithGuidance('script-demo-adjust', { sectionId: block.id }, true);
       }} /> : <NavigationCue key={block.props.scriptDemo ?? block.id} section={block} plan={demo?.version === 2 ? demo : null}
         disabled={!editor.isEditable || !!demoError} save={(route, phrase) => perform(() => {
           const current = editor.getBlock(block.id);
@@ -244,7 +270,7 @@ const sectionHeading = createReactBlockSpec(config, {
         })} ask={() => {
           const noteId = getActiveNoteId();
           if (!noteId || !pageContext || pageContext.id !== noteId) { setError('Reopen the script before asking Athena to adjust its navigation.'); return; }
-          openAthena(`Please read the screen-navigation cue for script section ${block.id} and adjust it as follows: `, pageContext);
+          askWithGuidance('script-navigation-adjust', { sectionId: block.id }, true);
         }} />)}
       {shows.demo && !manifest && !demo && <section className="kh-script-demo" contentEditable={false} aria-label="Turnaround pilot cues">
         <div className="kh-script-demo__header"><strong>Turnaround demo</strong>

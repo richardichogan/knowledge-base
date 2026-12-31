@@ -43,9 +43,9 @@ export function useMemoryEdits(): {
   });
   const [leases, setLeases] = useState<Record<string, Lease>>({});
   const [leaseError, setLeaseError] = useState<string | null>(null);
-  const originalIdentity = useRef(noteDraftIdentity.snapshot());
+  const [originalIdentity] = useState(() => noteDraftIdentity.snapshot());
   const identitySnapshot = useSyncExternalStore(noteDraftIdentity.subscribe, noteDraftIdentity.snapshot);
-  const identityChanged = originalIdentity.current !== identitySnapshot;
+  const identityChanged = originalIdentity !== identitySnapshot;
   const current = useRef<Record<string, Lease>>({});
   const mounted = useRef(true);
   const pending = useRef(new Set<string>());
@@ -103,7 +103,7 @@ export function useMemoryEdits(): {
   }, [update]);
 
   const acquire = useCallback(async (id: string, draftToken?: string): Promise<MemoryDraft | null> => {
-    if (originalIdentity.current !== noteDraftIdentity.snapshot()) throw new Error('The signed-in session changed. Reopen Memory before editing.');
+    if (originalIdentity !== noteDraftIdentity.snapshot()) throw new Error('The signed-in session changed. Reopen Memory before editing.');
     if (current.current[id]?.valid) return readMemoryDraft(id);
     if (pending.current.has(id)) throw new Error('Opening this editor is already in progress.');
     pending.current.add(id);
@@ -137,7 +137,7 @@ export function useMemoryEdits(): {
         }));
         token = edit.token; acquiredToken = token; shared = edit.draft;
       }
-      if (originalIdentity.current !== noteDraftIdentity.snapshot()) throw new Error('The signed-in session changed. Reopen Memory before editing.');
+      if (originalIdentity !== noteDraftIdentity.snapshot()) throw new Error('The signed-in session changed. Reopen Memory before editing.');
       let local = readMemoryDraft(id);
       if (local && shared && (local.content !== shared.content || local.scopeType !== shared.scopeType
         || local.scopeValue !== shared.scopeValue || local.revision !== shared.revision)) {
@@ -169,7 +169,7 @@ export function useMemoryEdits(): {
     } finally {
       pending.current.delete(id);
     }
-  }, [update, persist, flush]);
+  }, [update, persist, flush, originalIdentity]);
 
   const retain = useCallback((id: string): void => {
     const lease = current.current[id];

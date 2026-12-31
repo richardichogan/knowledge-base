@@ -52,6 +52,8 @@ export function chosenScriptTheme(blocks: ReadonlyArray<{ type?: string | undefi
 export const DEFAULT_SCRIPT_PACE = 150;
 export const MIN_SCRIPT_PACE = 80;
 export const MAX_SCRIPT_PACE = 260;
+const SECONDS_PER_MINUTE = 60;
+const DURATION_SECONDS_DIGITS = 2;
 
 /** Speaking pace in words per minute, set in the Storyboard header and stored on every section heading like the kind. */
 export function scriptPace(blocks: ReadonlyArray<{ type?: string | undefined; props?: Record<string, unknown> | undefined }>): number {
@@ -95,12 +97,12 @@ export function scriptSectionWordCount(section: WordBlock): number {
 }
 
 export function scriptSecondsFor(words: number, pace: number): number {
-  return Math.round(words / Math.max(pace, 1) * 60);
+  return Math.round(words / Math.max(pace, 1) * SECONDS_PER_MINUTE);
 }
 
 export function formatScriptDuration(seconds: number): string {
   const whole = Math.max(0, Math.round(seconds));
-  return `${Math.floor(whole / 60).toString()}:${(whole % 60).toString().padStart(2, '0')}`;
+  return `${Math.floor(whole / SECONDS_PER_MINUTE).toString()}:${(whole % SECONDS_PER_MINUTE).toString().padStart(DURATION_SECONDS_DIGITS, '0')}`;
 }
 
 /** BlockNote requires an empty root paragraph after a nonempty final card. */

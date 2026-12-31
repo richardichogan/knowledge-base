@@ -78,7 +78,7 @@ export const ExtractionMarks: React.FC<{ noteId: string; scrollRef: React.RefObj
   const qc = useQueryClient();
   const marked = useRef<Marked[]>([]);
   const popoverRef = useRef<HTMLDivElement>(null);
-  const [bars, setBars] = useState<Bar[]>([]);
+  const [layout, setLayout] = useState<{ root: HTMLDivElement | null; bars: Bar[] }>({ root: null, bars: [] });
   const [popover, setPopover] = useState<{ x: number; y: number; items: NoteExtraction[] } | null>(null);
 
   const { data: extractions = [] } = useQuery({
@@ -112,7 +112,7 @@ export const ExtractionMarks: React.FC<{ noteId: string; scrollRef: React.RefObj
       }
     }
     const next = [...byExtraction.values()].map((x) => ({ ...x, top: Math.round(x.top), height: Math.round(x.height) }));
-    setBars((cur) => (JSON.stringify(cur) === JSON.stringify(next) ? cur : next));
+    setLayout(cur => cur.root === root && JSON.stringify(cur.bars) === JSON.stringify(next) ? cur : { root, bars: next });
   }, [extractions, scrollRef]);
 
   useEffect(() => {
@@ -185,7 +185,7 @@ export const ExtractionMarks: React.FC<{ noteId: string; scrollRef: React.RefObj
     setPopover(null);
     void qc.invalidateQueries({ queryKey: ['note-extractions', noteId] });
   };
-  const root = scrollRef.current;
+  const { root, bars } = layout;
   const barLayer = root ? createPortal(
     <>
       {bars.map((b) => {

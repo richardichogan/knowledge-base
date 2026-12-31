@@ -4,11 +4,14 @@ import { test, type TestContext } from 'node:test';
 import { Pool } from 'pg';
 import { projectDatabase } from './fixtures/projectDatabase.js';
 import type { DiagramDocument } from '../src/types/diagram.js';
+import type { RecordingContext } from '../src/ai/recording.js';
 
 process.env['DATABASE_URL'] ??= 'postgresql://isolated.invalid/offline';
 const { addToDiagram, applyDiagramUpdate, executeAssetTool, getAssetToolDefinitions, isAssetTool, layoutColumns, ASSET_WRITE_TOOLS } = await import('../src/ai/assetTools.js');
 const { validateDiagramDocument } = await import('../src/services/diagramValidation.js');
 const { emptyDiagram } = await import('../src/types/diagram.js');
+const { getDb } = await import('../src/db/db.js');
+const { executeRecordingTool } = await import('../src/ai/recording.js');
 
 const EMPTY: DiagramDocument = { schemaVersion: 1, nodes: [], edges: [] } as unknown as DiagramDocument;
 
@@ -22,6 +25,26 @@ async function database(t: TestContext): Promise<Pool> {
     CREATE TABLE content_items (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), source text, title text, url text, workflow_state text, metadata jsonb NOT NULL DEFAULT '{}');`);
   return pool;
 }
+
+test('recording proposals use the current confirmation guidance without starting a recording', async t => {
+  const pg = await projectDatabase(t, getDb());
+  await pg.exec(`CREATE TABLE athena_memories(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),kind text,content text,scope_type text,
+    scope_value text,status text,origin text,created_at timestamptz DEFAULT now())`);
+  await pg.exec(await readFile(new URL('../src/db/migrations/283_existing_tool_guidance.sql', import.meta.url), 'utf8'));
+  const context: RecordingContext = { status: 'idle', folder: 'recordings', error: null, active: null, recent: [], usualSources: null };
+  const proposals: Array<{ action: 'start' | 'stop'; noteId: string | null; title: string; reason: string }> = [];
+  const first = await executeRecordingTool('propose_recording', { action: 'start', title: 'Example' }, context, proposals, undefined);
+  assert.ok(first && typeof first === 'object' && 'note' in first);
+  assert.match(String(first.note), /Confirm and Cancel/);
+  assert.equal(context.status, 'idle');
+  assert.equal(proposals.length, 1);
+  await pg.query(`UPDATE athena_memories SET content=$1 WHERE scope_value='recording-confirmation-note'`, ['Updated confirmation guidance']);
+  const second = await executeRecordingTool('propose_recording', { action: 'start', title: 'Example' }, context, proposals, undefined);
+  assert.ok(second && typeof second === 'object' && 'note' in second);
+  assert.equal(second.note, 'Updated confirmation guidance');
+  assert.equal(proposals.length, 1);
+  assert.equal(context.status, 'idle');
+});
 
 test('asset tool definitions distinguish readers from writers', () => {
   const names = getAssetToolDefinitions().map((t) => t.function.name).sort();

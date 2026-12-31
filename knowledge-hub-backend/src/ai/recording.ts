@@ -6,12 +6,19 @@
  * chat card before Athena Desktop acts on them.
  */
 import type { LlmToolDefinition } from './foundryClient.js';
+import { promptGuidance } from './operationalGuidance.js';
 
 const STATUSES = new Set(['idle', 'starting', 'recording', 'stopping']);
 const RECORDING_STATUSES = new Set(['recording', 'complete', 'partial', 'interrupted']);
 const ROLES = new Set(['camera', 'slides', 'teleprompter', 'screen']);
 const MAX_RECENT = 10;
 const MAX_TRACKS = 4;
+const MAX_FILE_OR_LABEL_LENGTH = 200;
+const MAX_REASON_LENGTH = 300;
+const MAX_FOLDER_LENGTH = 500;
+const MAX_NOTE_ID_LENGTH = 100;
+const MAX_TIMESTAMP_LENGTH = 40;
+const MAX_SCREENS = 3;
 
 export interface RecordingTrackContext {
   file: string; role: string; label: string; bytes: number; offsetMs: number | null; endedEarly: string | null;
@@ -46,8 +53,8 @@ const num = (value: unknown): number | null => typeof value === 'number' && Numb
 function tracks(value: unknown): RecordingTrackContext[] {
   if (!Array.isArray(value)) return [];
   return value.slice(0, MAX_TRACKS).filter((t): t is Record<string, unknown> => !!t && typeof t === 'object').map(t => ({
-    file: str(t['file'], 200), role: ROLES.has(String(t['role'])) ? String(t['role']) : 'screen', label: str(t['label'], 200),
-    bytes: num(t['bytes']) ?? 0, offsetMs: num(t['offsetMs']), endedEarly: strOrNull(t['endedEarly'], 300),
+    file: str(t['file'], MAX_FILE_OR_LABEL_LENGTH), role: ROLES.has(String(t['role'])) ? String(t['role']) : 'screen', label: str(t['label'], MAX_FILE_OR_LABEL_LENGTH),
+    bytes: num(t['bytes']) ?? 0, offsetMs: num(t['offsetMs']), endedEarly: strOrNull(t['endedEarly'], MAX_REASON_LENGTH),
   }));
 }
 
@@ -60,24 +67,24 @@ export function parseRecordingContext(value: unknown): RecordingContext | undefi
   const usual = v['usualSources'] && typeof v['usualSources'] === 'object' ? v['usualSources'] as Record<string, unknown> : null;
   return {
     status: String(v['status']),
-    folder: strOrNull(v['folder'], 500),
-    error: strOrNull(v['error'], 500),
+    folder: strOrNull(v['folder'], MAX_FOLDER_LENGTH),
+    error: strOrNull(v['error'], MAX_FOLDER_LENGTH),
     active: active === null ? null : {
-      folder: str(active['folder'], 500), title: str(active['title'], 200), noteId: strOrNull(active['noteId'], 100),
+      folder: str(active['folder'], MAX_FOLDER_LENGTH), title: str(active['title'], MAX_FILE_OR_LABEL_LENGTH), noteId: strOrNull(active['noteId'], MAX_NOTE_ID_LENGTH),
       startedAt: num(active['startedAt']), tracks: tracks(active['tracks']),
     },
     recent: (Array.isArray(v['recent']) ? v['recent'] : []).slice(0, MAX_RECENT)
       .filter((r): r is Record<string, unknown> => !!r && typeof r === 'object')
       .map(r => ({
-        folder: str(r['folder'], 500), title: str(r['title'], 200), noteId: strOrNull(r['noteId'], 100),
-        status: RECORDING_STATUSES.has(String(r['status'])) ? String(r['status']) : 'partial', createdAt: str(r['createdAt'], 40),
-        durationMs: num(r['durationMs']), reason: strOrNull(r['reason'], 300), tracks: tracks(r['tracks']),
+        folder: str(r['folder'], MAX_FOLDER_LENGTH), title: str(r['title'], MAX_FILE_OR_LABEL_LENGTH), noteId: strOrNull(r['noteId'], MAX_NOTE_ID_LENGTH),
+        status: RECORDING_STATUSES.has(String(r['status'])) ? String(r['status']) : 'partial', createdAt: str(r['createdAt'], MAX_TIMESTAMP_LENGTH),
+        durationMs: num(r['durationMs']), reason: strOrNull(r['reason'], MAX_REASON_LENGTH), tracks: tracks(r['tracks']),
       })),
     usualSources: usual === null ? null : {
-      camera: strOrNull(usual['camera'], 200), microphone: strOrNull(usual['microphone'], 200),
-      screens: (Array.isArray(usual['screens']) ? usual['screens'] : []).slice(0, 3)
+      camera: strOrNull(usual['camera'], MAX_FILE_OR_LABEL_LENGTH), microphone: strOrNull(usual['microphone'], MAX_FILE_OR_LABEL_LENGTH),
+      screens: (Array.isArray(usual['screens']) ? usual['screens'] : []).slice(0, MAX_SCREENS)
         .filter((s): s is Record<string, unknown> => !!s && typeof s === 'object')
-        .map(s => ({ kind: s['kind'] === 'window' ? 'window' : 'screen', label: str(s['label'], 200), role: ROLES.has(String(s['role'])) ? String(s['role']) : 'screen' })),
+        .map(s => ({ kind: s['kind'] === 'window' ? 'window' : 'screen', label: str(s['label'], MAX_FILE_OR_LABEL_LENGTH), role: ROLES.has(String(s['role'])) ? String(s['role']) : 'screen' })),
     },
   };
 }
@@ -109,13 +116,13 @@ export const RECORDING_TOOLS: LlmToolDefinition[] = [
   },
 ];
 
-export function executeRecordingTool(
+export async function executeRecordingTool(
   name: string,
   args: Record<string, unknown>,
   context: RecordingContext | undefined,
   proposals: RecordingActionProposal[] | undefined,
   noteId: string | undefined,
-): unknown {
+): Promise<unknown> {
   if (context === undefined) return { error: 'Recording is only available in an up-to-date Athena Desktop.' };
   if (name === 'read_recording_status') return context;
   if (name === 'propose_recording') {
@@ -123,18 +130,18 @@ export function executeRecordingTool(
     if (action !== 'start' && action !== 'stop') return { error: 'action must be "start" or "stop".' };
     if (action === 'start' && context.status !== 'idle') return { error: 'A recording is already running; propose stopping it instead.' };
     if (action === 'stop' && context.status === 'idle') return { error: 'Nothing is recording.' };
-    if (action === 'start' && context.folder === null) return { error: 'No recordings folder has been chosen yet. Ask the user to start one from Record in the script toolbar, which asks for the folder.' };
+    if (action === 'start' && context.folder === null) return { error: await promptGuidance('recording-folder-required') };
     const proposal: RecordingActionProposal = {
       action, noteId: action === 'start' ? noteId ?? null : context.active?.noteId ?? null,
-      title: action === 'start' ? str(args['title'], 200).trim() || 'Recording' : context.active?.title ?? 'Recording',
-      reason: str(args['reason'], 300).trim(),
+      title: action === 'start' ? str(args['title'], MAX_FILE_OR_LABEL_LENGTH).trim() || 'Recording' : context.active?.title ?? 'Recording',
+      reason: str(args['reason'], MAX_REASON_LENGTH).trim(),
     };
     if (proposals !== undefined) {
       const existing = proposals.findIndex(p => p.action === action);
       if (existing >= 0) proposals.splice(existing, 1, proposal);
       else proposals.push(proposal);
     }
-    return { proposed: true, action, note: 'Shown to the user with Confirm and Cancel. It has not started or stopped; never say it has until the user confirms.' };
+    return { proposed: true, action, note: await promptGuidance('recording-confirmation-note') };
   }
   return { error: `Unknown recording tool ${name}` };
 }

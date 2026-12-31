@@ -53,23 +53,25 @@ export function jobPublishingPosts(run: JobRun, slots: JobSlot[] = []): Publishi
 }
 
 export async function listPublishingContent(db: Pool): Promise<Array<ScheduledPost | ScheduledPodcastPost | PublishingJobPost | PublishingReplyPost>> {
-  const [regular, podcast, runs, history, replies, blueskyFeed] = await Promise.all([
+  const [regular, podcast, runs, history, replies, blueskyFeed, automaticReplies] = await Promise.all([
     listSchedule(db, true), listPodcastSchedule(db, true),
     db.query<JobRun>(activeJobRunsSql),
     db.query<Delivery>(`SELECT ${deliveryColumns} FROM publishing_deliveries
       WHERE destination IN ('linkedin','bluesky') AND status='sent' AND published_at>NOW()-INTERVAL '2 days'`),
     listBlueskyReplies(db),
     db.query<{ enabled: boolean }>("SELECT enabled FROM publishing_feeds WHERE id='bluesky'"),
+    db.query<{ enabled: boolean }>("SELECT enabled FROM builtin_routine_settings WHERE id='bluesky-auto-replies'"),
   ]);
   const replyPosts: PublishingReplyPost[] = replies.map(reply => ({
     draftId: `reply:${reply.id}`, replyId: reply.id, title: `Reply to @${reply.sourceAuthorHandle}`,
     destination: 'bluesky', version: reply.version, scheduledAt: null, timezone: 'UTC',
-    paused: blueskyFeed.rows[0]?.enabled === false, approved: reply.status === 'approved',
+    paused: reply.autoReply ? automaticReplies.rows[0]?.enabled === false : blueskyFeed.rows[0]?.enabled === false,
+    approved: reply.status === 'approved',
     status: reply.status === 'preparing' ? 'Preparing'
       : reply.deliveryStatus === 'unconfirmed' || reply.deliveryStatus === 'sending' ? 'Awaiting confirmation'
         : reply.deliveryStatus === 'failed' ? 'Needs attention' : reply.status === 'approved' ? 'Approved' : 'Draft',
     reason: reply.deliveryError ?? reply.error ?? (reply.status === 'preparing' ? 'Preparing a reply.'
-      : reply.status === 'approved' ? 'Approved; awaiting delivery.' : 'Awaiting your approval.'),
+      : reply.status === 'approved' ? reply.autoReply ? 'Automatic reply awaiting delivery.' : 'Approved; awaiting delivery.' : 'Awaiting your approval.'),
     origin: reply.kind === 'reply' ? 'Reply to your post' : 'Bluesky discovery',
     sources: [{
       id: reply.sourceUri, title: `@${reply.sourceAuthorHandle}`,

@@ -48,6 +48,8 @@ export function CampaignArtwork({ post, noteId }: { post: Pick<NonNullable<Podca
       return api.getImageFile(asset.imageId);
     }, staleTime: Infinity });
   useEffect(() => {
+    // Object URLs must be created and revoked with the fetched blob's lifecycle.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (!query.data) { setSource(null); return; }
     const url = URL.createObjectURL(query.data);
     setSource(url);
@@ -85,15 +87,14 @@ export function PodcastEpisodeLinks({ noteId, noteRevision }: { noteId: string; 
 }
 function EpisodeLinkForm({ data, loadError }: { data: PodcastCampaignDetail; loadError: unknown }): React.ReactElement {
   const qc = useQueryClient();
-  const [links, setLinks] = useState<EpisodeLinks>(data.links);
-  const [revision, setRevision] = useState(data.revision);
+  const [draftLinks, setDraftLinks] = useState<EpisodeLinks>(data.links);
+  const [draftRevision, setDraftRevision] = useState(data.revision);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
-  useEffect(() => {
-    if (!dirty) { setLinks(data.links); setRevision(data.revision); }
-  }, [data.links, data.revision, dirty]);
+  const links = dirty ? draftLinks : data.links;
+  const revision = dirty ? draftRevision : data.revision;
   const locked = data.state === 'approved' || campaignStarted(data);
   return <form className="notes-podcast" onSubmit={event => {
     event.preventDefault();
@@ -109,7 +110,8 @@ function EpisodeLinkForm({ data, loadError }: { data: PodcastCampaignDetail; loa
       <span>{platformNames[platform]} episode URL</span>
       <input type="url" autoComplete="off" maxLength={2048} value={links[platform]} disabled={busy || locked}
         placeholder="https://" onChange={event => {
-          setLinks(current => ({ ...current, [platform]: event.target.value })); setDirty(true); setSaved(false);
+          if (!dirty) setDraftRevision(data.revision);
+          setDraftLinks({ ...links, [platform]: event.target.value }); setDirty(true); setSaved(false);
         }} />
     </label>)}
     {locked ? <p className="notes-podcast__help">{campaignStarted(data)

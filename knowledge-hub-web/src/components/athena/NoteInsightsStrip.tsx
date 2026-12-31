@@ -6,7 +6,7 @@
  * about it; dismissing hides it for that note version. The strip is silent
  * while the check runs and absent when there is nothing to say.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Close } from '@carbon/icons-react';
 import { api } from '../../services/api';
 import type { NoteInsightFinding, NoteInsightsView } from '../../types/ai';
@@ -28,19 +28,24 @@ interface NoteInsightsStripProps {
 }
 
 export function NoteInsightsStrip({ noteId, onOpenFinding }: NoteInsightsStripProps): React.ReactElement | null {
-  const [view, setView] = useState<NoteInsightsView | null>(null);
+  const [loaded, setLoaded] = useState<{ noteId: string; view: NoteInsightsView } | null>(null);
+  const [previousNoteId, setPreviousNoteId] = useState(noteId);
+  if (previousNoteId !== noteId) {
+    setPreviousNoteId(noteId);
+    setLoaded(null);
+  }
   const identity = useRef(noteId);
-  identity.current = noteId;
+  useLayoutEffect(() => { identity.current = noteId; }, [noteId]);
+  const view = loaded?.noteId === noteId ? loaded.view : null;
 
   useEffect(() => {
     let polls = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cancelled = false;
-    setView(null);
     const load = (): void => {
       void api.ensureNoteInsights(noteId).then((result) => {
         if (cancelled || identity.current !== noteId || !result.success) return;
-        setView(result.data);
+        setLoaded({ noteId, view: result.data });
         if (result.data.status === 'pending' && polls < MAX_POLLS) {
           polls += 1;
           timer = setTimeout(load, POLL_MS);
@@ -57,7 +62,8 @@ export function NoteInsightsStrip({ noteId, onOpenFinding }: NoteInsightsStripPr
 
   const dismiss = (finding: NoteInsightFinding): void => {
     // Hide immediately; the server records it for this note version.
-    setView((current) => current === null ? null : { ...current, dismissed: [...current.dismissed, finding.id] });
+    setLoaded((current) => current === null || current.noteId !== noteId ? current
+      : { ...current, view: { ...current.view, dismissed: [...current.view.dismissed, finding.id] } });
     void api.dismissNoteInsight(noteId, view.signature, finding.id).catch(() => undefined);
   };
 

@@ -50,11 +50,14 @@ export const DraftsView: React.FC<{ selectId: string | null }> = ({ selectId }) 
   const drafts = useQuery({ queryKey: DRAFTS_KEY, queryFn: async () => requireApiData(await api.getDrafts()), refetchInterval: 20_000 });
   const items = useMemo(() => drafts.data ?? [], [drafts.data]);
   const [selected, setSelected] = useState<string | null>(selectId);
-  useEffect(() => { if (selectId) setSelected(selectId); }, [selectId]);
-  useEffect(() => {
-    if (!drafts.data) return;
-    if (!selected || !drafts.data.some(draft => draft.noteId === selected)) setSelected(drafts.data[0]?.noteId ?? null);
-  }, [drafts.data, selected]);
+  const [previousSelectId, setPreviousSelectId] = useState(selectId);
+  if (previousSelectId !== selectId) {
+    setPreviousSelectId(selectId);
+    if (selectId) setSelected(selectId);
+  } else if (drafts.data && (!selected || !drafts.data.some(draft => draft.noteId === selected))) {
+    const fallback = drafts.data[0]?.noteId ?? null;
+    if (selected !== fallback) setSelected(fallback);
+  }
   const groups = [
     { key: 'review', title: 'To review', items: items.filter(draft => draft.status === 'draft') },
     { key: 'sent', title: 'Sent', items: items.filter(draft => draft.status === 'sent') },
@@ -72,7 +75,7 @@ export const DraftsView: React.FC<{ selectId: string | null }> = ({ selectId }) 
 
   const { setAthenaContext } = useAthenaContext();
   useEffect(() => {
-    const list = `Plan › Drafts (${groups[0]!.items.length} to review, ${groups[1]!.items.length} sent). Athena cannot send email, Slack or Teams; the user copies and sends drafts themselves. Use list_drafts for every draft and read_work_content for a full body.\n`
+    const list = `Plan › Drafts (${groups[0]!.items.length} to review, ${groups[1]!.items.length} sent).\n`
       + items.slice(0, 40).map(draft => `- ${draft.noteId}: [${DRAFT_CHANNEL_LABELS[draft.channel]}, ${draft.status}] ${draft.subject || draft.title}${draft.to ? ` → ${draft.to}` : ''}${draft.taskTitle ? ` (task: ${draft.taskTitle})` : ''}`).join('\n');
     if (!doc.data || !active) {
       setAthenaContext({ type: 'drafts', id: 'plan-drafts', title: 'Drafts', detail: list });
@@ -84,7 +87,7 @@ export const DraftsView: React.FC<{ selectId: string | null }> = ({ selectId }) 
       if (Array.isArray(blocks)) body = extractNoteBlockText(blocks as NoteContentBlock[], athenaLinkText);
     } catch { /* an unreadable body stays out of the context */ }
     setAthenaContext({ type: 'note', id: doc.data.id, title: doc.data.title, workContentId: doc.data.id,
-      detail: `Open draft (${DRAFT_CHANNEL_LABELS[active.channel]}, ${active.status === 'sent' ? 'marked Sent' : 'not sent'}). To: ${active.to || 'not set'}${active.subject ? `. Subject: ${active.subject}` : ''}${active.taskTitle ? `. Linked task: ${active.taskTitle}` : ''}.\nUse update_email_draft with the current revisions to edit it.\n\nDraft body:\n${body}\n\n${list}`,
+      detail: `Open draft (${DRAFT_CHANNEL_LABELS[active.channel]}, ${active.status === 'sent' ? 'marked Sent' : 'not sent'}). To: ${active.to || 'not set'}${active.subject ? `. Subject: ${active.subject}` : ''}${active.taskTitle ? `. Linked task: ${active.taskTitle}` : ''}.\n\nDraft body:\n${body}\n\n${list}`,
       ...(doc.data.projectId ? { projectId: doc.data.projectId } : {}) });
   // eslint-disable-next-line react-hooks/exhaustive-deps -- groups derive from items
   }, [doc.data, active, items, setAthenaContext]);

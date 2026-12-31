@@ -23,6 +23,12 @@ const CHANGE_KEYS = [
 ] as const;
 const MAX_STEPS = 20;
 const MAX_SUMMARY_LINES = 12;
+const MAX_SHAPE_NAME_LENGTH = 60;
+const MAX_TITLE_SUMMARY_LENGTH = 80;
+const MAX_LISTED_SHAPES = 4;
+const MAX_SHAPE_NAMES_BEFORE_OVERFLOW = 3;
+const MAX_LISTED_CONNECTIONS = 4;
+const MAX_LISTED_EDITED_CONNECTIONS = 3;
 
 function changeStep(args: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(CHANGE_KEYS.filter(k => args[k] !== undefined).map(k => [k, args[k]]));
@@ -53,9 +59,9 @@ function lastTitle(steps: ReadonlyArray<Record<string, unknown>>): string | unde
   return titles.at(-1)?.trim();
 }
 
-const name = (n: DiagramNode): string => `"${(n.label.trim() || n.kind).slice(0, 60)}"`;
+const name = (n: DiagramNode): string => `"${(n.label.trim() || n.kind).slice(0, MAX_SHAPE_NAME_LENGTH)}"`;
 const plural = (count: number, word: string): string => `${count.toString()} ${word}${count === 1 ? '' : 's'}`;
-const list = (nodes: DiagramNode[]): string => nodes.length <= 4 ? nodes.map(name).join(', ') : `${nodes.slice(0, 3).map(name).join(', ')} and ${(nodes.length - 3).toString()} more`;
+const list = (nodes: DiagramNode[]): string => nodes.length <= MAX_LISTED_SHAPES ? nodes.map(name).join(', ') : `${nodes.slice(0, MAX_SHAPE_NAMES_BEFORE_OVERFLOW).map(name).join(', ')} and ${(nodes.length - MAX_SHAPE_NAMES_BEFORE_OVERFLOW).toString()} more`;
 
 /** Plain-language lines describing how one document differs from another. */
 export function describeDiagramChanges(before: DiagramDocument, after: DiagramDocument): string[] {
@@ -108,13 +114,13 @@ export function describeDiagramChanges(before: DiagramDocument, after: DiagramDo
   };
   const newEdges = after.edges.filter(e => !edgeWas.has(e.id));
   const goneEdges = before.edges.filter(e => !edgeNow.has(e.id) && now.has(e.sourceId) && now.has(e.targetId));
-  if (newEdges.length) lines.push(`Connect ${newEdges.slice(0, 4).map(e => ends(e, now)).join(', ')}${newEdges.length > 4 ? ` and ${(newEdges.length - 4).toString()} more` : ''}`);
-  if (goneEdges.length) lines.push(`Remove connector${goneEdges.length === 1 ? '' : 's'} ${goneEdges.slice(0, 4).map(e => ends(e, was)).join(', ')}`);
+  if (newEdges.length) lines.push(`Connect ${newEdges.slice(0, MAX_LISTED_CONNECTIONS).map(e => ends(e, now)).join(', ')}${newEdges.length > MAX_LISTED_CONNECTIONS ? ` and ${(newEdges.length - MAX_LISTED_CONNECTIONS).toString()} more` : ''}`);
+  if (goneEdges.length) lines.push(`Remove connector${goneEdges.length === 1 ? '' : 's'} ${goneEdges.slice(0, MAX_LISTED_CONNECTIONS).map(e => ends(e, was)).join(', ')}`);
   const edited = after.edges.filter(e => {
     const o = edgeWas.get(e.id);
     return o !== undefined && (o.label !== e.label || o.dashed !== e.dashed || o.arrows !== e.arrows || o.route !== e.route || JSON.stringify(o.flow) !== JSON.stringify(e.flow));
   });
-  if (edited.length) lines.push(`Change ${plural(edited.length, 'connector')}: ${edited.slice(0, 3).map(e => ends(e, now)).join(', ')}`);
+  if (edited.length) lines.push(`Change ${plural(edited.length, 'connector')}: ${edited.slice(0, MAX_LISTED_EDITED_CONNECTIONS).map(e => ends(e, now)).join(', ')}`);
   if (JSON.stringify(before.legend) !== JSON.stringify(after.legend)) lines.push('Update the legend');
   if (before.diagramType !== after.diagramType) lines.push(`Switch to a ${after.diagramType === 'ai-flow' ? 'AI flow' : 'general'} diagram`);
   return lines.length > MAX_SUMMARY_LINES ? [...lines.slice(0, MAX_SUMMARY_LINES - 1), `and ${(lines.length - MAX_SUMMARY_LINES + 1).toString()} more changes`] : lines;
@@ -142,7 +148,7 @@ export async function proposeDiagramChanges(
   try { await validated(doc); }
   catch (err) { if (err instanceof ValidationError) return { error: `That change would make an invalid diagram: ${err.message}` }; throw err; }
   const title = lastTitle(steps);
-  const summary = [...(title !== undefined ? [`Rename the diagram to "${title.slice(0, 80)}"`] : []), ...describeDiagramChanges(current.document, doc)];
+  const summary = [...(title !== undefined ? [`Rename the diagram to "${title.slice(0, MAX_TITLE_SUMMARY_LENGTH)}"`] : []), ...describeDiagramChanges(current.document, doc)];
   if (summary.length === 0) return { error: 'Those changes would not alter the diagram.' };
   return { proposal: { diagramId: id, expectedRevision: current.revision, summary, changes: steps } };
 }

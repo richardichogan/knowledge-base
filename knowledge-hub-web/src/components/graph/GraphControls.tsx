@@ -3,7 +3,7 @@
  * Floating control panel over the top-left of the graph canvas.
  * Collapsible. Contains date range slider, node/edge type filters, search, and reset.
  */
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Search } from '@carbon/react';
 import type { GraphNode, GraphEdge } from '../../services/api';
 
@@ -58,8 +58,16 @@ export const GraphControls: React.FC<GraphControlsProps> = ({
   // Buffer both sliders locally — only fire the fetch-triggering callback on mouseUp
   const [localDays, setLocalDays]               = useState(days);
   const [localConfidence, setLocalConfidence]   = useState(Math.round(confidenceThreshold * 100));
-  useEffect(() => { setLocalDays(days); }, [days]);
-  useEffect(() => { setLocalConfidence(Math.round(confidenceThreshold * 100)); }, [confidenceThreshold]);
+  const [previousDays, setPreviousDays] = useState(days);
+  const [previousConfidence, setPreviousConfidence] = useState(confidenceThreshold);
+  if (previousDays !== days) {
+    setPreviousDays(days);
+    setLocalDays(days);
+  }
+  if (previousConfidence !== confidenceThreshold) {
+    setPreviousConfidence(confidenceThreshold);
+    setLocalConfidence(Math.round(confidenceThreshold * 100));
+  }
 
   function toggleNodeType(type: string): void {
     if (selectedNodeTypes.includes(type)) {

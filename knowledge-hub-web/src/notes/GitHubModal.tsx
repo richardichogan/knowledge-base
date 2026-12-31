@@ -54,16 +54,22 @@ export const GitHubModal: React.FC<GitHubModalProps> = ({
   const [branch, setBranch] = useState('');
   const canPublish = !!repo && !!filePath.trim() && !!commitMessage.trim() && !loading && !repoError
     && (published || (!!branch && !folderLoading && !folderError && repositories.some(item => item.name === repo)));
-  useEffect(() => {
+  const [previousDefaults, setPreviousDefaults] = useState({ open, defaultFilePath, defaultCommitMessage, defaultRepo, published });
+  if (previousDefaults.open !== open || previousDefaults.defaultFilePath !== defaultFilePath
+    || previousDefaults.defaultCommitMessage !== defaultCommitMessage || previousDefaults.defaultRepo !== defaultRepo
+    || previousDefaults.published !== published) {
+    setPreviousDefaults({ open, defaultFilePath, defaultCommitMessage, defaultRepo, published });
     if (open) {
       setFilePath(defaultFilePath); setCommitMessage(defaultCommitMessage);
       setRepo(published ? defaultRepo : ''); setFolder(''); setPage(1); setRepositories([]);
       setFolders([]); setBranch(''); setFolderError(''); setHasMore(false);
     }
-  }, [open, defaultFilePath, defaultCommitMessage, defaultRepo, published]);
+  }
   useEffect(() => {
     if (!open || published) return;
     let cancelled = false;
+    // Mark this request pending before allowing publication with its repository list.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoading(true);
     setRepoError('');
     void api.getNoteGitHubRepositories(page).then(result => {
@@ -81,6 +87,8 @@ export const GitHubModal: React.FC<GitHubModalProps> = ({
   useEffect(() => {
     if (!open || !repo || published) return;
     let cancelled = false;
+    // Invalidate the previous folder and branch while this repository is loading.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setFolderLoading(true);
     setFolderError('');
     setFolders([]);

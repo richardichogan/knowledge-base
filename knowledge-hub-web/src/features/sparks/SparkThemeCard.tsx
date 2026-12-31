@@ -4,7 +4,7 @@
  * and lets the user develop it with Athena, turn it into a note / blog post / canvas / project,
  * or curate it (rename, merge, dismiss, reopen).
  */
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useOpenAppPath } from '../../chat/chatLinks';
 import { ArrowRight, ChevronDown, OverflowMenuHorizontal } from '@carbon/icons-react';
@@ -44,7 +44,11 @@ export const SparkThemeCard: React.FC<{
   const [useCaseOpen, setUseCaseOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
-  useEffect(() => { if (!canDrop) setDragOver(false); }, [canDrop]);
+  const [previousCanDrop, setPreviousCanDrop] = useState(canDrop);
+  if (previousCanDrop !== canDrop) {
+    setPreviousCanDrop(canDrop);
+    if (!canDrop) setDragOver(false);
+  }
 
   const refresh = (): void => {
     void queryClient.invalidateQueries({ queryKey: ['sparks'] });

@@ -5,7 +5,7 @@
  * changed, edit (your edit becomes a version Athena builds on), copy, or
  * save one to Think.
  */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { InlineLoading } from '@carbon/react';
 import { Copy, Edit, TrashCan, DocumentExport, Checkmark, Code, Download } from '@carbon/icons-react';
@@ -41,6 +41,15 @@ export const ChatOutputsTab: React.FC<ChatOutputsTabProps> = ({ sessionId, refre
   const [exportError, setExportError] = useState<string | null>(null);
   const [showCode, setShowCode] = useState(false);
   const [buildOutputId, setBuildOutputId] = useState<string | null>(null);
+  const [focusSequence, setFocusSequence] = useState<number | undefined>(undefined);
+  if (focusSequence !== focus?.seq) {
+    setFocusSequence(focus?.seq);
+    if (focus !== undefined) {
+      setSelectedId(focus.id);
+      setViewVersion(null);
+      setDraft(null);
+    }
+  }
 
   const list = useQuery({
     queryKey: ['chat-outputs', sessionId, refreshKey],
@@ -51,13 +60,6 @@ export const ChatOutputsTab: React.FC<ChatOutputsTabProps> = ({ sessionId, refre
     },
   });
   const outputs = useMemo(() => list.data ?? [], [list.data]);
-
-  useEffect(() => {
-    if (focus === undefined) return;
-    setSelectedId(focus.id);
-    setViewVersion(null);
-    setDraft(null);
-  }, [focus?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Default to the most recently changed output; drop a selection that no longer exists.
   const activeId = selectedId !== null && outputs.some((o) => o.id === selectedId) ? selectedId : outputs[0]?.id ?? null;

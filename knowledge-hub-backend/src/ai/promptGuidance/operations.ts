@@ -1,6 +1,15 @@
 import type { PromptGuidanceDefinition } from './types.js';
 
 export const OPERATIONS_PROMPTS = [
+  { id: 'recording-confirmation-note', name: 'Recording proposal confirmation', agent: 'athena', defaultGuidance: '' },
+  { id: 'recording-folder-required', name: 'Recording folder requirement', agent: 'athena', defaultGuidance: '' },
+  { id: 'contacts-search-guidance', name: 'People search guidance', agent: 'athena', defaultGuidance: '' },
+  { id: 'contacts-search-limit-guidance', name: 'People search result limit', agent: 'athena', defaultGuidance: '' },
+  { id: 'contact-details-guidance', name: 'People detail guidance', agent: 'athena', defaultGuidance: '' },
+  { id: 'diagram-governance-guidance', name: 'Diagram governance findings guidance', agent: 'ariadne', defaultGuidance: '' },
+  { id: 'diagram-library-empty-guidance', name: 'Diagram library empty search', agent: 'ariadne', defaultGuidance: '' },
+  { id: 'diagram-library-results-guidance', name: 'Diagram library search results', agent: 'ariadne', defaultGuidance: '' },
+  { id: 'diagram-import-result-guidance', name: 'Diagram import result', agent: 'ariadne', defaultGuidance: '' },
   { id: 'outcome-eval-judge', name: 'Isolated Athena evaluations: independent outcome review', agent: 'momus', defaultGuidance: '' },
   { id: 'outcome-eval-improver', name: 'Isolated Athena evaluations: candidate guidance', agent: 'athena', defaultGuidance: '' },
   { id: 'plan-review-instructions', name: 'Weekly plan review criteria', agent: 'athena', defaultGuidance: '' },

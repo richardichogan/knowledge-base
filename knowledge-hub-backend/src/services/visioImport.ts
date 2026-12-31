@@ -17,6 +17,17 @@ type XNode = Record<string, unknown>;
 
 const PX_PER_INCH = 96;
 const MAX_PAGES = 30;
+const HALF = 0.5;
+const ROTATION_TOLERANCE = 0.001;
+const POINTS_PER_INCH = 72;
+const LINE_WEIGHT_SCALE = 1.333;
+const DASHED_LINE_PATTERN_MIN = 2;
+const DOTTED_LINE_PATTERN = 3;
+const ALTERNATE_DOTTED_LINE_PATTERN = 10;
+const RIGHT_HORIZONTAL_ALIGNMENT = 2;
+const BOTTOM_VERTICAL_ALIGNMENT = 2;
+const STRAIGHT_ROUTE_STYLE = 16;
+const DEFAULT_PAGE_HEIGHT = 11;
 /** Visio's legacy colour index (0–23) for files that store a number instead of #rrggbb. */
 const INDEX_COLOURS = ['#000000', '#ffffff', '#ff0000', '#00ff00', '#0000ff', '#ffff00', '#ff00ff', '#00ffff', '#800000', '#008000', '#000080', '#808000', '#800080', '#008080', '#c0c0c0', '#e6e6e6', '#cdcdcd', '#b3b3b3', '#9a9a9a', '#808080', '#666666', '#4d4d4d', '#333333', '#1a1a1a'];
 
@@ -123,7 +134,7 @@ function kindFor(name: string, rows: string[]): DiagramKind {
 interface Counter { add: (what: string) => void; notes: () => string[] }
 function counter(): Counter {
   const counts = new Map<string, number>();
-  return { add: (what) => { counts.set(what, (counts.get(what) ?? 0) + 1); }, notes: () => [...counts].map(([w, n]) => w.replace('{n}', n.toString()).replace(/\{s\}/g, n === 1 ? '' : 's').replace(/\{were\}/g, n === 1 ? 'was' : 'were')) };
+  return { add: (what): void => { counts.set(what, (counts.get(what) ?? 0) + 1); }, notes: (): string[] => [...counts].map(([w, n]) => w.replace('{n}', n.toString()).replace(/\{s\}/g, n === 1 ? '' : 's').replace(/\{were\}/g, n === 1 ? 'was' : 'were')) };
 }
 
 async function mastersOf(zip: JSZip): Promise<Map<string, Map<string, Sheet>>> {
@@ -168,8 +179,8 @@ function pageShapes(top: XNode[], masters: Map<string, Map<string, Sheet>>): Pla
       const height = num(sheet, 'Height') ?? 0;
       const pinX = num(sheet, 'PinX') ?? 0;
       const pinY = num(sheet, 'PinY') ?? 0;
-      const left = originX + pinX - (num(sheet, 'LocPinX') ?? width / 2);
-      const bottom = originY + pinY - (num(sheet, 'LocPinY') ?? height / 2);
+      const left = originX + pinX - (num(sheet, 'LocPinX') ?? width * HALF);
+      const bottom = originY + pinY - (num(sheet, 'LocPinY') ?? height * HALF);
       const oneD = cellOf(sheet, 'BeginX') !== undefined && cellOf(sheet, 'EndX') !== undefined;
       const id = a['ID'] ?? '';
       out.push({ sheet, id, name: name.replace(/\.\d+$/, ''), left, bottom, width, height, oneD, parentGroup: group });
@@ -212,7 +223,7 @@ function pageFrom(name: string, content: XNode[], pageHeight: number, masters: M
     const stroke = linePattern === 0 ? 'none' : colour(cellOf(p.sheet, 'LineColor')?.v);
     if (kind === 'process' && fill === 'none' && stroke === 'none') kind = 'text';
     if (cellOf(p.sheet, 'FillForegnd')?.v === 'Themed' || cellOf(p.sheet, 'LineColor')?.v === 'Themed') approx.add('{n} shape{s} with theme colours {were} given default colours.');
-    if (Math.abs(num(p.sheet, 'Angle') ?? 0) > 0.001) approx.add('{n} rotated shape{s} {were} imported upright.');
+    if (Math.abs(num(p.sheet, 'Angle') ?? 0) > ROTATION_TOLERANCE) approx.add('{n} rotated shape{s} {were} imported upright.');
     const style = Number(sectionCell(p.sheet, 'Character', 'Style') ?? '0');
     const size = Number(sectionCell(p.sheet, 'Character', 'Size') ?? NaN);
     const halign = Number(sectionCell(p.sheet, 'Paragraph', 'HorzAlign') ?? NaN);
@@ -228,10 +239,10 @@ function pageFrom(name: string, content: XNode[], pageHeight: number, masters: M
       ...(kind === 'text' ? { fill: 'none', stroke: 'none' } : {}),
       textColor: colour(sectionCell(p.sheet, 'Character', 'Color')) ?? '#000000',
       ...(Number.isFinite(size) ? { fontSize: px(size) } : {}),
-      ...(lineWeight !== undefined && lineWeight > 0 ? { strokeWidth: lineWeight * 72 * 1.333 } : {}),
-      ...(linePattern !== undefined && linePattern >= 2 ? { strokeStyle: linePattern === 3 || linePattern === 10 ? 'dotted' as const : 'dashed' as const } : {}),
-      ...(halign === 0 ? { textAlign: 'left' as const } : halign === 2 ? { textAlign: 'right' as const } : {}),
-      ...(valign === 0 ? { textVerticalAlign: 'top' as const } : valign === 2 ? { textVerticalAlign: 'bottom' as const } : {}),
+      ...(lineWeight !== undefined && lineWeight > 0 ? { strokeWidth: lineWeight * POINTS_PER_INCH * LINE_WEIGHT_SCALE } : {}),
+      ...(linePattern !== undefined && linePattern >= DASHED_LINE_PATTERN_MIN ? { strokeStyle: linePattern === DOTTED_LINE_PATTERN || linePattern === ALTERNATE_DOTTED_LINE_PATTERN ? 'dotted' as const : 'dashed' as const } : {}),
+      ...(halign === 0 ? { textAlign: 'left' as const } : halign === RIGHT_HORIZONTAL_ALIGNMENT ? { textAlign: 'right' as const } : {}),
+      ...(valign === 0 ? { textVerticalAlign: 'top' as const } : valign === BOTTOM_VERTICAL_ALIGNMENT ? { textVerticalAlign: 'bottom' as const } : {}),
     });
     kept.add(p.id);
   }
@@ -255,13 +266,13 @@ function pageFrom(name: string, content: XNode[], pageHeight: number, masters: M
     const beginArrow = (num(c.sheet, 'BeginArrow') ?? 0) > 0;
     const endArrow = (num(c.sheet, 'EndArrow') ?? 0) > 0;
     const lineWeight = num(c.sheet, 'LineWeight');
-    const strokeWidth = lineWeight !== undefined && lineWeight > 0 ? lineWeight * 72 * 1.333 : undefined;
+    const strokeWidth = lineWeight !== undefined && lineWeight > 0 ? lineWeight * POINTS_PER_INCH * LINE_WEIGHT_SCALE : undefined;
     if (link?.begin !== undefined && link.end !== undefined && kept.has(link.begin) && kept.has(link.end)) {
-      const straight = /straight|line$/i.test(c.name) || num(c.sheet, 'ShapeRouteStyle') === 16;
+      const straight = /straight|line$/i.test(c.name) || num(c.sheet, 'ShapeRouteStyle') === STRAIGHT_ROUTE_STYLE;
       edges.push({
         sourceKey: link.begin, targetKey: link.end, route: straight ? 'straight' : 'orthogonal', waypoints: [], label,
         ...(stroke !== undefined ? { stroke } : {}), ...(strokeWidth !== undefined ? { strokeWidth } : {}),
-        dashed: linePattern !== undefined && linePattern >= 2,
+        dashed: linePattern !== undefined && linePattern >= DASHED_LINE_PATTERN_MIN,
         arrows: beginArrow && endArrow ? 'both' : endArrow ? 'end' : beginArrow ? 'start' : 'none',
       });
       continue;
@@ -277,10 +288,10 @@ function pageFrom(name: string, content: XNode[], pageHeight: number, masters: M
     const w = Math.max(1, Math.abs(b.x - a.x)); const h = Math.max(1, Math.abs(b.y - a.y));
     lines.push({
       key: `${c.id}#line`, kind: 'line', label, x, y, width: w, height: h,
-      lineStart: { x: Math.abs(b.x - a.x) < 1 ? 0.5 : (a.x - x) / w, y: Math.abs(b.y - a.y) < 1 ? 0.5 : (a.y - y) / h },
-      lineEnd: { x: Math.abs(b.x - a.x) < 1 ? 0.5 : (b.x - x) / w, y: Math.abs(b.y - a.y) < 1 ? 0.5 : (b.y - y) / h },
+      lineStart: { x: Math.abs(b.x - a.x) < 1 ? HALF : (a.x - x) / w, y: Math.abs(b.y - a.y) < 1 ? HALF : (a.y - y) / h },
+      lineEnd: { x: Math.abs(b.x - a.x) < 1 ? HALF : (b.x - x) / w, y: Math.abs(b.y - a.y) < 1 ? HALF : (b.y - y) / h },
       stroke: stroke ?? '#000000', ...(strokeWidth !== undefined ? { strokeWidth } : {}),
-      ...(linePattern !== undefined && linePattern >= 2 ? { strokeStyle: 'dashed' as const } : {}),
+      ...(linePattern !== undefined && linePattern >= DASHED_LINE_PATTERN_MIN ? { strokeStyle: 'dashed' as const } : {}),
     });
   }
   if (edges.length > 0) approx.add('Connector bends were re-routed automatically.');
@@ -307,7 +318,7 @@ export async function parseVisio(bytes: Buffer): Promise<ImportedPage[]> {
     if (content === null) { out.push(buildImportedPage(name, [], [], ['This page could not be found in the file.'])); continue; }
     const pageSheet = find(kids(page), 'PageSheet');
     const height = pageSheet === undefined ? undefined : num({ node: pageSheet, master: undefined }, 'PageHeight');
-    out.push(pageFrom(name, content, height ?? 11, masters));
+    out.push(pageFrom(name, content, height ?? DEFAULT_PAGE_HEIGHT, masters));
   }
   return out;
 }

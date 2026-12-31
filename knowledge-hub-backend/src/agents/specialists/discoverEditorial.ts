@@ -13,7 +13,7 @@ registerSpecialist({
   name: 'Discover editorial',
   description: 'Background preparation and review of publishing topics.',
   subjectType: 'publishing-topic',
-  resolveSubject: async () => { throw new ValidationError('Use the publishing controls to request editorial work.'); },
+  resolveSubject: () => Promise.reject(new ValidationError('Use the publishing controls to request editorial work.')),
   run: async ({ db, subjectId, input, signal, progress }) => {
     if (input['kind'] === 'refresh') {
       const actor = typeof input['actor'] === 'string' ? input['actor'] : 'publishing';

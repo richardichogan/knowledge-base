@@ -52,9 +52,11 @@ export const GraphPage: React.FC = () => {
     setPath(next);
     if (next.length) { setHidden([]); setQuery(''); setRange(9999); setGroup(''); setSelected(null); setEdgeId(null); }
   }, []);
-  useEffect(() => {
+  const [graphSource, setGraphSource] = useState<{ seed: typeof seed; data: typeof data } | null>(null);
+  if (graphSource === null || graphSource.seed !== seed || graphSource.data !== data) {
+    setGraphSource({ seed, data });
     setSelected(data?.rootId ?? seed); setPath([]); setEdgeId(null);
-  }, [seed, data]);
+  }
   const wantsInspector = !!selected || !!edgeId || path.length > 0;
   useEffect(() => { if (wantsInspector) setInspectorOpenNow(true); }, [wantsInspector, setInspectorOpenNow]);
   function reset(): void {

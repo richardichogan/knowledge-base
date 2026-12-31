@@ -55,9 +55,14 @@ export function JobChatConfirmations({ sessionId }: { sessionId: string | null }
   const [items, setItems] = useState<JobProposal[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [previousSessionId, setPreviousSessionId] = useState(sessionId);
+  if (previousSessionId !== sessionId) {
+    setPreviousSessionId(sessionId);
+    setItems([]);
+    setError('');
+  }
   useEffect(() => {
     let active = true;
-    setItems([]); setError('');
     if (!sessionId) return;
     const load = (): void => {
       void api.jobs<JobProposal[]>(`/proposals?sessionId=${encodeURIComponent(sessionId)}`)

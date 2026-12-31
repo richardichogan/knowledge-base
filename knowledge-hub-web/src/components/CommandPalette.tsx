@@ -73,7 +73,7 @@ export const CommandPalette: React.FC<Props> = props => props.open ? <OpenComman
 const OpenCommandPalette: React.FC<Props> = ({ open, onClose, onNavigationAction, onSparkCapture, onAskAthena }) => {
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
-  const [recent, setRecent] = useState<PaletteTarget[]>([]);
+  const [recent, setRecent] = useState<PaletteTarget[]>(() => readRecent(browserStorage()));
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -87,9 +87,6 @@ const OpenCommandPalette: React.FC<Props> = ({ open, onClose, onNavigationAction
     if (open) {
       const previousFocus = document.activeElement;
       const dialog = dialogRef.current;
-      setQuery('');
-      setActiveIndex(0);
-      setRecent(readRecent(browserStorage()));
       dialog?.showModal();
       inputRef.current?.focus();
       return () => {
@@ -255,8 +252,7 @@ const OpenCommandPalette: React.FC<Props> = ({ open, onClose, onNavigationAction
   // Flatten all items for keyboard nav
   const allItems = sections.flatMap((s) => s.items);
 
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent) => {
+  const handleKeyDown = (e: React.KeyboardEvent): void => {
       e.stopPropagation();
       if (e.key === 'Tab') {
         const controls = [inputRef.current, ...Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
@@ -279,15 +275,10 @@ const OpenCommandPalette: React.FC<Props> = ({ open, onClose, onNavigationAction
         e.preventDefault();
         allItems[activeIndex]?.action();
       }
-    },
-    [allItems, activeIndex, onClose],
-  );
+    };
 
   // Reset active index when results change
-  useEffect(() => { setActiveIndex(0); }, [query]);
-  useEffect(() => {
-    setActiveIndex(index => Math.min(index, Math.max(0, allItems.length - 1)));
-  }, [allItems.length]);
+  if (activeIndex >= allItems.length && activeIndex !== 0) setActiveIndex(Math.max(0, allItems.length - 1));
 
   // Scroll active item into view
   useEffect(() => {
@@ -315,7 +306,7 @@ const OpenCommandPalette: React.FC<Props> = ({ open, onClose, onNavigationAction
             className="cmd-input"
             placeholder="Search notes, workstreams, tasks, chats… or run an action"
             value={query}
-            onChange={(e) => { setQuery(e.target.value); }}
+            onChange={(e) => { setQuery(e.target.value); setActiveIndex(0); }}
             aria-label="Command palette search"
           />
           {fetching && <InlineLoading className="cmd-loading" />}

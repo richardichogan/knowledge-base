@@ -50,14 +50,14 @@ export function useScriptVisualJobs({ editor, noteId, save, disabled, ready, aut
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
   const linkedId = params.get('visualJobId');
-  const [reviewId, setReviewId] = useState<string | null>(null);
+  const [reviewId, setReviewId] = useState<string | null>(linkedId);
   const [submitting, setSubmitting] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submittingRef = useRef(false);
   const applyingRef = useRef(false);
   // Results whose placement was tried here; a failure is reported once, not retried on every render.
-  const attemptedRef = useRef(new Set<string>());
+  const [attempted, setAttempted] = useState(() => new Set<string>());
   // Results started or seen running here: only these explain why they could not be placed.
   const watchedRef = useRef(new Set<string>());
   const retriesRef = useRef({ id: '', count: 0 });
@@ -79,7 +79,12 @@ export function useScriptVisualJobs({ editor, noteId, save, disabled, ready, aut
     if (job.specialist === SCRIPT_VISUAL_SPECIALIST) void qc.invalidateQueries({ queryKey: ['script-visual-jobs', noteId] });
   }, [qc, noteId]);
   useAgentJobFinished(noteId, refresh);
-  useEffect(() => { setReviewId(linkedId); setError(null); }, [noteId, linkedId]);
+  const [reviewSource, setReviewSource] = useState({ noteId, linkedId });
+  if (reviewSource.noteId !== noteId || reviewSource.linkedId !== linkedId) {
+    setReviewSource({ noteId, linkedId });
+    setReviewId(linkedId);
+    setError(null);
+  }
   useEffect(() => editor.onChange(() => { setRevision(value => value + 1); }), [editor]);
   const merged = new Map((query.data ?? []).map(job => [job.id, job]));
   for (const job of live.jobs) merged.set(job.id, job);
@@ -122,7 +127,7 @@ export function useScriptVisualJobs({ editor, noteId, save, disabled, ready, aut
     return ids;
   }, [noteId, lastSettlement]);
   const newest = automatic ? [...completed].reverse()
-    .find(job => !settled.has(job.id) && !attemptedRef.current.has(job.id) && !superseded(job)) : undefined;
+    .find(job => !settled.has(job.id) && !attempted.has(job.id) && !superseded(job)) : undefined;
   // With nothing left to place, the newest result says whether the script holds Ariadne's slides.
   const target = newest ?? completed[0];
   const newestId = target?.id;
@@ -145,7 +150,7 @@ export function useScriptVisualJobs({ editor, noteId, save, disabled, ready, aut
     let timer: number | undefined;
     const again = (): void => { timer = window.setTimeout(() => { setRetryTick(value => value + 1); }, RETRY_MS); };
     const settle = (): void => {
-      attemptedRef.current.add(job.id);
+      setAttempted(current => new Set(current).add(job.id));
       writeSettled(noteId, job.id);
       setLastSettlement({ noteId, id: job.id });
     };
@@ -162,6 +167,8 @@ export function useScriptVisualJobs({ editor, noteId, save, disabled, ready, aut
       return;
     }
     if (!count) { settle(); return; }
+    // Reserve the editor and expose the in-progress state before starting the action.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     applyingRef.current = true; setApplying(true); setError(null);
     void runNoteAction(noteId, true, () => {
       const outcome = applyNoteEdits(editor, scriptVisualJobEdits(pending, editor.document), { script: true });
@@ -175,7 +182,7 @@ export function useScriptVisualJobs({ editor, noteId, save, disabled, ready, aut
           again();
           return;
         }
-        attemptedRef.current.add(job.id);
+        setAttempted(current => new Set(current).add(job.id));
         setError(`Ariadne's slides for “${sectionTitle(job)}” were not added to the script: ${describeApiError(failure)}`);
       })
       .finally(() => { applyingRef.current = false; setApplying(false); });

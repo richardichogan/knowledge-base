@@ -103,6 +103,7 @@ export const DocumentsPage: React.FC = () => {
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadProjectId, setUploadProjectId] = useState('personal');
   const [uploadLoading, setUploadLoading] = useState(false);
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [tagSaving, setTagSaving] = useState(false);
   const tagSavingRef = useRef(false);
   const [tagError, setTagError] = useState<string | null>(null);
@@ -190,7 +191,7 @@ export const DocumentsPage: React.FC = () => {
       tagSavingRef.current = false;
       setTagSaving(false);
     }
-  }, [selectedDoc, qc, tagOverrides]);
+  }, [selectedDoc, qc, tagOverrides, setTagSaving, setTagError, setTagOverrides]);
 
   // ── Fetch selected document content ───────────────────────────────────────
   const { data: contentData, isPending: contentPending, error: contentError, refetch: reloadContent } = useQuery({
@@ -245,6 +246,7 @@ export const DocumentsPage: React.FC = () => {
         void alertDialog(`Uploaded "${data.data.filename}" to ${data.data.projectName}`, { title: 'Document uploaded', tone: 'success' });
         setUploadDialogOpen(false);
         setUploadTitle('');
+        setUploadFile(null);
         if (fileInputRef.current) fileInputRef.current.value = '';
         setActiveProjectId(data.data.projectId);
         // Refetch library
@@ -257,16 +259,18 @@ export const DocumentsPage: React.FC = () => {
     } finally {
       setUploadLoading(false);
     }
-  }, [projectOptions, uploadProjectId, uploadTitle, qc]);
+  }, [projectOptions, uploadProjectId, uploadTitle, qc, setUploadLoading, setUploadDialogOpen, setUploadTitle, setUploadFile, setActiveProjectId]);
 
   const closeUploadDialog = (): void => {
     setUploadDialogOpen(false);
     setUploadTitle('');
+    setUploadFile(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    setUploadFile(file ?? null);
     if (!file) return;
 
     const ext = file.name.toLowerCase().split('.').pop() || '';
@@ -276,7 +280,7 @@ export const DocumentsPage: React.FC = () => {
     }
 
     void handleUpload(file);
-  }, [handleUpload]);
+  }, [handleUpload, setUploadFile]);
 
   return (
     <div className="docs-page" role="main" data-active-pane={selectedDoc === null ? 'list' : 'editor'}>
@@ -551,8 +555,8 @@ export const DocumentsPage: React.FC = () => {
         <AppDialog title="Upload document" onClose={() => { if (!uploadLoading) closeUploadDialog(); }}
           actions={<>
             <button type="button" className="kh-dialog__button" disabled={uploadLoading} onClick={closeUploadDialog}>Cancel</button>
-            <button type="button" className="kh-dialog__button kh-dialog__button--primary" disabled={uploadLoading || !fileInputRef.current?.files?.[0]}
-              onClick={() => { const file = fileInputRef.current?.files?.[0]; if (file) void handleUpload(file); }}>
+            <button type="button" className="kh-dialog__button kh-dialog__button--primary" disabled={uploadLoading || !uploadFile}
+              onClick={() => { if (uploadFile) void handleUpload(uploadFile); }}>
               {uploadLoading ? 'Uploading…' : 'Upload'}
             </button>
           </>}>
@@ -562,7 +566,7 @@ export const DocumentsPage: React.FC = () => {
             <span className="kh-dialog__field-label">File</span>
             <input ref={fileInputRef} type="file" accept=".pdf,.docx,.xlsx,.pptx" onChange={handleFileSelect} disabled={uploadLoading} hidden />
             <button type="button" className="kh-dialog__button kh-dialog__file" onClick={() => fileInputRef.current?.click()} disabled={uploadLoading}>
-              {fileInputRef.current?.files?.[0]?.name || 'Choose file…'}
+              {uploadFile?.name || 'Choose file…'}
             </button>
           </div>
           <div className="kh-dialog__field">

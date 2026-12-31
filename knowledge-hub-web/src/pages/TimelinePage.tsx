@@ -167,7 +167,6 @@ const TimelineCard: React.FC<{ item: ContentItemSummary; projects: readonly Proj
   const [expanded, setExpanded] = useState(false);
   const identity = useIdentity();
   const meta = getMeta(item.source);
-  const SourceIcon = contentTypeIcon(meta.contentType);
   const subtitle = getSubtitle(item);
   const hasSummary = item.summary !== '' && item.summary !== item.title;
   const project = getProject(item, projects);
@@ -180,7 +179,7 @@ const TimelineCard: React.FC<{ item: ContentItemSummary; projects: readonly Proj
         {/* Left: time + source tag + project */}
         <div className="tl-card-left">
           <span className="tl-card-time">{formatTime(item.publishedAt)}</span>
-          <span className="kh-type-mark"><SourceIcon size={14} aria-hidden="true" />{meta.label}</span>
+          <span className="kh-type-mark">{React.createElement(contentTypeIcon(meta.contentType), { size: 14, 'aria-hidden': true })}{meta.label}</span>
           {project != null && (
             <EntityChip projectId={project.id} name={project.name} fallbackLabel={project.name} />
           )}
@@ -254,13 +253,12 @@ function ApplicationActivityCard({ event, onSelect }: { event: ApplicationActivi
   const [expanded, setExpanded] = useState(false);
   const label = event.source === 'note-created' ? 'Note created' : event.source === 'note-edited' ? 'Note edited'
     : event.source === 'task-change' ? 'Task' : event.source.startsWith('publishing') ? 'Publishing' : 'Job';
-  const Icon = contentTypeIcon(event.targetType === 'task' ? 'task' : 'note');
   const url = activityLink(event);
   return <div className={`tl-card tl-card--application${expanded ? ' tl-card--expanded' : ''}`}>
     <div className="tl-card-main">
       <div className="tl-card-left">
         <span className="tl-card-time">{formatTime(event.occurredAt)}</span>
-        <span className="kh-type-mark"><Icon size={14} aria-hidden="true" />{label}</span>
+        <span className="kh-type-mark">{React.createElement(contentTypeIcon(event.targetType === 'task' ? 'task' : 'note'), { size: 14, 'aria-hidden': true })}{label}</span>
       </div>
       <div className="tl-card-body">
         <span className="tl-card-title">{event.title}</span>
@@ -388,8 +386,10 @@ export const TimelinePage: React.FC<{ excludeSources?: string[]; settingsOnly?: 
   }, [settingsOnly, groupsKey, excludedKey]);
 
   // Keep refs in sync so the background-sync effect can call loadPage
-  loadPageRef.current = loadPage;
-  pageRef.current = page;
+  React.useLayoutEffect(() => {
+    loadPageRef.current = loadPage;
+    pageRef.current = page;
+  }, [loadPage, page]);
 
   React.useEffect(() => { void loadPage(1); }, [loadPage]);
 

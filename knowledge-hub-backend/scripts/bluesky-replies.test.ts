@@ -3,7 +3,8 @@ import { test, type TestContext } from 'node:test';
 import { AtpAgent } from '@atproto/api';
 import { getFoundryClient } from '../src/ai/foundryClient.js';
 import { env } from '../src/config/env.js';
-import { activateBlueskyReplies, collectBlueskyReplies, decideBlueskyReply, editBlueskyReply, readBlueskyReply, selectBlueskyDiscoveryReplies, sendApprovedBlueskyReplies, setBlueskyReplyEditor } from '../src/publishing/blueskyReplies.js';
+import { activateBlueskyReplies, assertAutomaticBlueskyRepliesSucceeded, collectBlueskyReplies, decideBlueskyReply, editBlueskyReply, hasAutomaticBlueskyReplyWork, queueAutomaticBlueskyReplies, readBlueskyReply, selectBlueskyDiscoveryReplies, sendApprovedBlueskyReplies, setBlueskyReplyEditor } from '../src/publishing/blueskyReplies.js';
+import { reviewBlueskyReplyTics } from '../src/publishing/blueskyReplyReview.js';
 import { publishingFixture } from './publishing-fixture.js';
 
 async function setup(t: TestContext) {
@@ -121,4 +122,69 @@ test('an uncertain send is recorded and never retried automatically', async t =>
   const delivery = await db.query<{ status: string }>("SELECT status FROM publishing_deliveries WHERE identity=$1", [`bluesky-reply:${id}`]);
   assert.equal(delivery.rows[0]?.status, 'unconfirmed');
   assert.equal(post.mock.callCount(), 1);
+});
+
+test('automatic replies regenerate saved drafts, respect the reply switch and bypass only the feed pause', async t => {
+  const { db, id } = await setup(t);
+  const post = t.mock.method(AtpAgent.prototype, 'post', async () => ({ uri: 'at://did:plc:owner/app.bsky.feed.post/new', cid: 'new' }));
+  assert.equal(await hasAutomaticBlueskyReplyWork(db), true);
+  await queueAutomaticBlueskyReplies(db);
+  const queued = await readBlueskyReply(db, id);
+  assert.equal(queued.status, 'preparing');
+  assert.equal(queued.version, 2);
+  assert.equal(queued.autoReply, true);
+  const audit = await db.query<{ detail: { previousCopy: string } }>("SELECT detail FROM publishing_events WHERE event='bluesky-reply-auto-regeneration'");
+  assert.equal(audit.rows[0]?.detail.previousCopy, 'Draft');
+  await db.query("UPDATE bluesky_reply_drafts SET status='approved',copy='Quite. A reply' WHERE id=$1", [id]);
+  const startedAt = new Date(Date.now() - 1_000);
+  await sendApprovedBlueskyReplies(db, true);
+  assert.equal(post.mock.callCount(), 0);
+  await assert.rejects(assertAutomaticBlueskyRepliesSucceeded(db, startedAt), /disallowed opening/);
+  await db.query("UPDATE bluesky_reply_drafts SET copy='A better reply' WHERE id=$1", [id]);
+  await db.query(`INSERT INTO builtin_routine_settings(id,enabled,schedule) VALUES('bluesky-auto-replies',FALSE,'{}')`);
+  await sendApprovedBlueskyReplies(db, true);
+  assert.equal(post.mock.callCount(), 0);
+  await db.query("UPDATE builtin_routine_settings SET enabled=TRUE WHERE id='bluesky-auto-replies'");
+  await sendApprovedBlueskyReplies(db, true);
+  assert.equal(post.mock.callCount(), 1);
+  assert.equal((await readBlueskyReply(db, id)).status, 'sent');
+});
+
+test('automatic regeneration does not overwrite open editors or unresolved delivery', async t => {
+  const { db, id } = await setup(t);
+  const editor = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const registration = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+  await setBlueskyReplyEditor(db, id, 1, editor, registration, 'owner', true);
+  assert.equal(await hasAutomaticBlueskyReplyWork(db), false);
+  await queueAutomaticBlueskyReplies(db);
+  assert.equal(await hasAutomaticBlueskyReplyWork(db), false);
+  assert.equal((await readBlueskyReply(db, id)).status, 'draft');
+  await setBlueskyReplyEditor(db, id, 1, editor, registration, 'owner', false);
+  await db.query(`INSERT INTO publishing_deliveries(identity,destination,account,status)
+    VALUES($1,'bluesky','owner.test','unconfirmed')`, [`bluesky-reply:${id}`]);
+  await queueAutomaticBlueskyReplies(db);
+  assert.equal(await hasAutomaticBlueskyReplyWork(db), false);
+  const unchanged = await readBlueskyReply(db, id);
+  assert.equal(unchanged.status, 'draft');
+  assert.equal(unchanged.copy, 'Draft');
+  assert.equal(unchanged.version, 1);
+});
+
+test('weekly review only saves verified recurring phrases once', async t => {
+  const { db } = await setup(t);
+  for (let index = 0; index < 3; index++) {
+    const reply = (await db.query<{ id: string }>(`INSERT INTO bluesky_reply_drafts(
+      account_did,source_uri,source_cid,root_uri,root_cid,source_author_did,source_author_handle,source_text,source_created_at,kind,copy,status)
+      VALUES('did:plc:owner',$1,'cid','root','cid','did:plc:other','other.test','source',NOW(),'reply',$2,'sent') RETURNING id`,
+    [`at://test/${index}`, index < 2 ? 'Quite. Maybe it helps.' : 'Quite. This helps.'])).rows[0]!;
+    await db.query(`INSERT INTO publishing_deliveries(identity,destination,account,status,published_at,version)
+      VALUES($1,'bluesky','owner.test','sent',NOW(),1)`, [`bluesky-reply:${reply.id}`]);
+  }
+  t.mock.method(getFoundryClient('bluesky-replies'), 'chatBulk', async () => JSON.stringify({ phrases: ['Quite', 'Maybe', 'invented'] }));
+  assert.equal(await reviewBlueskyReplyTics(db), 1);
+  assert.equal(await reviewBlueskyReplyTics(db), 0);
+  const tics = await db.query<{ phrase: string }>('SELECT phrase FROM bluesky_reply_tics');
+  assert.deepEqual(tics.rows, [{ phrase: 'quite' }]);
+  const audits = await db.query("SELECT 1 FROM publishing_events WHERE event='bluesky-reply-language-reviewed'");
+  assert.equal(audits.rowCount, 2);
 });

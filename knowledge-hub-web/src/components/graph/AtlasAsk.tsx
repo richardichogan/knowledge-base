@@ -15,11 +15,18 @@ export function AtlasAsk({ data, selected, path, onPath, onSelect }: {
   const [state, setState] = useState<AthenaMarkState>('resting');
   const [answer, setAnswer] = useState<{ question: string; text: string } | null>(null);
   const [error, setError] = useState('');
+  const [previousData, setPreviousData] = useState(data);
+  if (previousData !== data) {
+    setPreviousData(data);
+    setState('resting');
+    setAnswer(null);
+    setError('');
+  }
   const run = useRef(0), timers = useRef<number[]>([]);
   const by = new Map(data.nodes.map(n => [n.id, n]));
   const cancel = (): void => { run.current++; timers.current.forEach(window.clearTimeout); timers.current = []; };
   useEffect(() => {
-    cancel(); setState('resting'); setAnswer(null); setError('');
+    cancel();
     return cancel;
   }, [data]);
 

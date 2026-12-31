@@ -73,10 +73,13 @@ async function directoryFixture(t: TestContext) {
     CREATE TABLE tasks(id UUID PRIMARY KEY,title TEXT,archived BOOLEAN,updated_at TIMESTAMPTZ DEFAULT NOW());
     CREATE TABLE use_cases(id UUID PRIMARY KEY,title TEXT,stage TEXT,updated_at TIMESTAMPTZ DEFAULT NOW());
     CREATE TABLE content_items(id UUID PRIMARY KEY,title TEXT,url TEXT,source TEXT,published_at TIMESTAMPTZ,indexed_at TIMESTAMPTZ);
+    CREATE TABLE athena_memories(id UUID PRIMARY KEY DEFAULT gen_random_uuid(),kind TEXT,content TEXT,scope_type TEXT,
+      scope_value TEXT,status TEXT,origin TEXT,created_at TIMESTAMPTZ DEFAULT NOW());
   `);
   for (const filename of ['064_note_list_metadata.sql', '082_note_links.sql', '085_people.sql', '085_people.sql', '093_company_people_relationships.sql', '195_chief_of_staff.sql']) {
     await db.exec(await readFile(new URL(`../src/db/migrations/${filename}`, import.meta.url), 'utf8'));
   }
+  await db.exec(await readFile(new URL('../src/db/migrations/283_existing_tool_guidance.sql', import.meta.url), 'utf8'));
   const pool = getDb();
   const run = async (sql: string, args?: unknown[]) => {
     const result = await db.query(sql, args);
@@ -101,6 +104,18 @@ async function directoryFixture(t: TestContext) {
   return { db, pool, query, connect, base: `${origin}/people`, companies: `${origin}/companies`,
     useCandidate: (enabled: boolean) => { candidateReads = enabled; } };
 }
+
+test('people tools read updated guidance from settings', async t => {
+  const { db, pool } = await directoryFixture(t);
+  const read = () => executeToolCall(pool, 'read_people', JSON.stringify({ search: 'nobody' }));
+  const initial = await read();
+  assert.ok(initial && typeof initial === 'object' && 'guidance' in initial);
+  assert.match(String(initial.guidance), /saved contact records/);
+  await db.query(`UPDATE athena_memories SET content=$1 WHERE scope_value='contacts-search-guidance'`, ['Updated directory guidance']);
+  const updated = await read();
+  assert.ok(updated && typeof updated === 'object' && 'guidance' in updated);
+  assert.equal(updated.guidance, 'Updated directory guidance');
+});
 
 test('directory reads preserve literal search, ordered identities, role projections and restricted turns', async t => {
   const { db, pool, query, connect, base, companies, useCandidate } = await directoryFixture(t);
@@ -200,7 +215,7 @@ test('directory reads preserve literal search, ordered identities, role projecti
   const dispatch = (args: string) => executeToolCall(pool, 'read_people', args);
   const searchStart = query.mock.callCount();
   assert.deepEqual(await dispatch(JSON.stringify({ search: ' Directory ' })), matches);
-  assert.equal(query.mock.callCount() - searchStart, 1);
+  assert.equal(query.mock.callCount() - searchStart, 3);
   assert.deepEqual(await baseline(JSON.stringify({ search: 'Directory' })), matches);
   const request = JSON.stringify({ personId: id });
   const detail = await baseline(request);
@@ -219,7 +234,7 @@ test('directory reads preserve literal search, ordered identities, role projecti
   assert.deepEqual(selected.relationships, detail.relationships);
   const detailCalls = query.mock.callCount();
   assert.deepEqual(await dispatch(request), detail);
-  assert.equal(query.mock.callCount() - detailCalls, 2);
+  assert.equal(query.mock.callCount() - detailCalls, 3);
   assert.deepEqual(await baseline(request), detail);
   for (const args of [{}, { search: ' ' }, { search: 3 }, { personId: false }, { search: '%_' },
     { search: 'x'.repeat(200) }, { search: 'no such name' }, { personId: '00000000-0000-4000-8000-000000000099' }]) {

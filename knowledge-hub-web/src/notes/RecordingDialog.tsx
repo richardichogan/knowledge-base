@@ -63,6 +63,8 @@ export function RecordingDialog({ noteId, title, onClose }: { noteId: string | n
     }
   }, [recording]);
 
+  // Load desktop recording devices and mark the dialog busy until they arrive.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, [load]);
 
   const chosenScreens = screens.filter(s => s.on);

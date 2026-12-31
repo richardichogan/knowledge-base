@@ -182,6 +182,7 @@ const InstructionRow: React.FC<{ m: AthenaMemory; run: MemoryAction; busy: boole
   };
   useEffect(() => {
     mounted.current = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- inspect retained browser drafts when this memory is mounted
     try { setHasDraft(readMemoryDraft(m.id) !== null); }
     catch (error) { onError(describeApiError(error)); }
     finally { setDraftCheckComplete(true); }
@@ -277,6 +278,11 @@ export const MemoryPage: React.FC<{ embedded?: boolean; category?: 'memory' | 'i
   const [profileDraft, setProfileDraft] = useState<string | null>(null);
   const [discardingProfile, setDiscardingProfile] = useState(false);
   const profileRevision = useRef<number | null>(null);
+  const [profileRevisionValue, setProfileRevisionValue] = useState<number | null>(null);
+  const setProfileRevision = (revision: number | null): void => {
+    profileRevision.current = revision;
+    setProfileRevisionValue(revision);
+  };
   const profileFocused = useRef(false);
   const restoredProfile = useRef<string | null>(null);
   const { data: projects = [] } = useProjects();
@@ -288,6 +294,7 @@ export const MemoryPage: React.FC<{ embedded?: boolean; category?: 'memory' | 'i
   useEffect(() => {
     try {
       const saved = readNewMemoryDraft(category);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- restore the retained draft when the memory category changes
       setAdding(saved !== null);
       setNewItem(saved ?? { content: '', scopeType: 'global', scopeValue: '' });
     } catch (error) { setActionError(describeApiError(error)); }
@@ -297,7 +304,8 @@ export const MemoryPage: React.FC<{ embedded?: boolean; category?: 'memory' | 'i
     restoredProfile.current = profile.id;
     try {
       const saved = readMemoryDraft(profile.id);
-      if (saved) { setProfileDraft(saved.content); profileRevision.current = saved.revision; }
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- restore the saved profile draft and its revision together
+      if (saved) { setProfileDraft(saved.content); setProfileRevision(saved.revision); }
     } catch (error) { setActionError(describeApiError(error)); }
   }, [profile]);
   const onEditingChange = useCallback((id: string, editing: boolean): void => {
@@ -543,7 +551,7 @@ export const MemoryPage: React.FC<{ embedded?: boolean; category?: 'memory' | 'i
                 void edits.acquire(profile.id, saved?.token).then(restored => {
                   if (restored) {
                     setProfileDraft(restored.content);
-                    profileRevision.current = restored.revision;
+                    setProfileRevision(restored.revision);
                     edits.retain(profile.id);
                   }
                   else if (!profileFocused.current) edits.release(profile.id);
@@ -552,7 +560,7 @@ export const MemoryPage: React.FC<{ embedded?: boolean; category?: 'memory' | 'i
             }}
             onBlur={() => { profileFocused.current = false; if (profileDraft === null) edits.release(profile.id); }}
             value={profileDraft ?? profile.content} onChange={(e) => {
-              if (profileDraft === null) profileRevision.current = profile.revision;
+              if (profileDraft === null) setProfileRevision(profile.revision);
               setProfileDraft(e.target.value);
               const lease = edits.leases[profile.id];
               if (!lease?.valid) return;
@@ -561,9 +569,9 @@ export const MemoryPage: React.FC<{ embedded?: boolean; category?: 'memory' | 'i
                 scopeValue: profile.scopeValue ?? '', revision: profileRevision.current ?? profile.revision, token: lease.token }); }
               catch (error) { setActionError(`The draft could not be preserved locally: ${describeApiError(error)}`); }
             }} />
-          {profileDraft !== null && profileRevision.current !== profile.revision && <p className="memory-notice" role="alert">The profile changed since this draft began. Copy your draft before cancelling and reopening the current profile.</p>}
+          {profileDraft !== null && profileRevisionValue !== profile.revision && <p className="memory-notice" role="alert">The profile changed since this draft began. Copy your draft before cancelling and reopening the current profile.</p>}
           <div className="memory-row">
-            <button type="button" className="kb-import-btn" disabled={busyIds.has(profile.id) || discardingProfile || edits.active || !edits.leases[profile.id]?.valid || profileDraft === null || profileDraft === profile.content || profileRevision.current !== profile.revision}
+            <button type="button" className="kb-import-btn" disabled={busyIds.has(profile.id) || discardingProfile || edits.active || !edits.leases[profile.id]?.valid || profileDraft === null || profileDraft === profile.content || profileRevisionValue !== profile.revision}
               onClick={() => { const lease = edits.leases[profile.id]; if (!lease?.valid) return;
                 let submitted: MemoryDraft | null = null;
                 void run(profile.id, async () => {
@@ -578,21 +586,21 @@ export const MemoryPage: React.FC<{ embedded?: boolean; category?: 'memory' | 'i
                       return;
                     }
                   } catch (error) { setActionError(`The profile was saved, but its local draft could not be removed: ${describeApiError(error)}`); return; }
-                  setProfileDraft(null); profileRevision.current = null; edits.release(profile.id);
+                  setProfileDraft(null); setProfileRevision(null); edits.release(profile.id);
                 }); }}>
               Save profile
             </button>
             {profileDraft !== null && <button type="button" className="kb-import-btn" disabled={busyIds.has(profile.id) || discardingProfile} onClick={() => {
               setDiscardingProfile(true);
               void edits.discard(profile.id).then(() => {
-                setProfileDraft(null); profileRevision.current = null; edits.release(profile.id);
+                setProfileDraft(null); setProfileRevision(null); edits.release(profile.id);
               }).catch((error: unknown) => { setActionError(describeApiError(error)); }).finally(() => { setDiscardingProfile(false); });
             }}>Cancel profile edit</button>}
             {profileDraft !== null && !edits.leases[profile.id]?.valid && <button type="button" className="kb-import-btn" disabled={discardingProfile} onClick={async () => {
               if (!await confirmDialog('Discard only this tab’s profile draft? Any shared draft remains available to restore.', { title: 'Discard local draft', confirmLabel: 'Discard local draft', tone: 'danger' })) return;
               try { removeMemoryDraft(profile.id); }
               catch (error) { setActionError(describeApiError(error)); return; }
-              setProfileDraft(null); profileRevision.current = null; edits.release(profile.id);
+              setProfileDraft(null); setProfileRevision(null); edits.release(profile.id);
             }}>Discard local copy</button>}
           </div>
         </section>

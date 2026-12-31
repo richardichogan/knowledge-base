@@ -16,6 +16,18 @@ type XNode = Record<string, unknown>;
 
 const MAX_PAGES = 30;
 const MAX_FILE_CHARS = 20_000_000;
+const HALF = 0.5;
+const HEX_PREFIX_LENGTH = 2;
+const HEX_RADIX = 16;
+const ITALIC_STYLE_BIT = 2;
+const ROUND_RECT_MIN_ARC = 40;
+const FULL_ROTATION_DEGREES = 360;
+const DEFAULT_FONT_SIZE = 12;
+const DEFAULT_DASH_LENGTH = 3;
+const DOTTED_DASH_MAX_LENGTH = 2;
+const MIN_BENT_PATH_POINTS = 3;
+const DATA_IMAGE_BASE64_GROUP = 2;
+const DATA_IMAGE_PAYLOAD_GROUP = 3;
 const ORTHOGONAL_STYLES = new Set(['orthogonalEdgeStyle', 'elbowEdgeStyle', 'entityRelationEdgeStyle', 'isometricEdgeStyle']);
 const NAMED_COLOURS: Record<string, string> = { white: '#ffffff', black: '#000000', red: '#ff0000', green: '#008000', blue: '#0000ff', yellow: '#ffff00', gray: '#808080', grey: '#808080' };
 const ARROW_DIRECTIONS: Record<string, NonNullable<DiagramNode['arrowDirection']>> = { east: 'right', west: 'left', north: 'up', south: 'down' };
@@ -68,7 +80,7 @@ function parseStyle(style: string): { tokens: Set<string>; values: Map<string, s
 
 const ENTITIES: Record<string, string> = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 const decodeEntities = (s: string): string => s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
-  if (e.startsWith('#x') || e.startsWith('#X')) return String.fromCodePoint(parseInt(e.slice(2), 16));
+  if (e.startsWith('#x') || e.startsWith('#X')) return String.fromCodePoint(parseInt(e.slice(HEX_PREFIX_LENGTH), HEX_RADIX));
   if (e.startsWith('#')) return String.fromCodePoint(parseInt(e.slice(1), 10));
   return ENTITIES[e.toLowerCase()] ?? m;
 });
@@ -108,7 +120,7 @@ function bold(label: string, fontStyle: number | undefined): string {
   return label.split('\n').map(line => {
     let l = line;
     if ((fontStyle & 1) === 1) l = wrap(l, '**');
-    if ((fontStyle & 2) === 2) l = wrap(l, '*');
+    if ((fontStyle & ITALIC_STYLE_BIT) === ITALIC_STYLE_BIT) l = wrap(l, '*');
     return l;
   }).join('\n');
 }
@@ -178,10 +190,10 @@ function dataImage(ref: string): ImportShape['image'] {
   const m = /^data:(image\/(?:png|svg\+xml))(;base64)?,(.*)$/is.exec(ref);
   if (!m) return undefined;
   const contentType = m[1]!.toLowerCase() as 'image/png' | 'image/svg+xml';
-  const payload = m[3]!;
+  const payload = m[DATA_IMAGE_PAYLOAD_GROUP]!;
   try {
     // draw.io drops ";base64" (";" separates styles), so decide by content.
-    const looksBase64 = m[2] !== undefined || /^[a-z0-9+/=\s]+$/i.test(payload);
+    const looksBase64 = m[DATA_IMAGE_BASE64_GROUP] !== undefined || /^[a-z0-9+/=\s]+$/i.test(payload);
     const bytes = looksBase64 ? Buffer.from(payload, 'base64') : Buffer.from(decodeURIComponent(payload), 'utf8');
     return bytes.length > 0 ? { bytes, contentType } : undefined;
   } catch { return undefined; }
@@ -191,8 +203,8 @@ interface Counter { add: (what: string) => void; notes: () => string[] }
 function counter(): Counter {
   const counts = new Map<string, number>();
   return {
-    add: (what) => { counts.set(what, (counts.get(what) ?? 0) + 1); },
-    notes: () => [...counts].map(([what, n]) => what.replace('{n}', n.toString()).replace(/\{s\}/g, n === 1 ? '' : 's').replace(/\{were\}/g, n === 1 ? 'was' : 'were')),
+    add: (what): void => { counts.set(what, (counts.get(what) ?? 0) + 1); },
+    notes: (): string[] => [...counts].map(([what, n]) => what.replace('{n}', n.toString()).replace(/\{s\}/g, n === 1 ? '' : 's').replace(/\{were\}/g, n === 1 ? 'was' : 'were')),
   };
 }
 
@@ -261,17 +273,17 @@ function pageFromModel(name: string, model: XNode): ImportedPage {
     } else if (tokens.has('line') || shapeName === 'line') {
       kind = 'line';
       const vertical = values.get('direction') === 'south' || values.get('direction') === 'north';
-      extra.lineStart = vertical ? { x: 0.5, y: 0 } : { x: 0, y: 0.5 };
-      extra.lineEnd = vertical ? { x: 0.5, y: 1 } : { x: 1, y: 0.5 };
+      extra.lineStart = vertical ? { x: HALF, y: 0 } : { x: 0, y: HALF };
+      extra.lineEnd = vertical ? { x: HALF, y: 1 } : { x: 1, y: HALF };
     } else if (shapeName === 'image' || tokens.has('image') || (imageRef !== undefined && shapeName === 'label')) {
       image = imageRef !== undefined ? dataImage(imageRef) : undefined;
       if (image !== undefined) kind = 'image';
       else { approx.add('{n} picture{s} or icon{s} linked from outside the file became labelled boxes.'); fallbackLabel = stencilName(imageRef ?? ''); }
     } else if (tokens.has('text') || (filled === 'none' && stroked === 'none' && shapeName === '')) kind = 'text';
     else if (shapeName.startsWith('mxgraph.')) { approx.add('{n} library stencil{s} (such as cloud icons) became labelled boxes.'); fallbackLabel = stencilName(shapeName); }
-    else if (APPROXIMATE_SHAPES[shapeName] !== undefined) approx.add(`{n} ${APPROXIMATE_SHAPES[shapeName]!}{s} {were} drawn as the nearest Athena shape.`);
-    if (kind === 'process' && (values.get('rounded') === '1' && (numberOf(values.get('arcSize')) ?? 0) >= 40 || shapeName === 'ellipse' || tokens.has('ellipse'))) kind = 'terminator';
-    if ((numberOf(values.get('rotation')) ?? 0) % 360 !== 0) approx.add('{n} rotated shape{s} {were} imported upright.');
+    else if (APPROXIMATE_SHAPES[shapeName] !== undefined) approx.add(`{n} ${APPROXIMATE_SHAPES[shapeName]}{s} {were} drawn as the nearest Athena shape.`);
+    if (kind === 'process' && (values.get('rounded') === '1' && (numberOf(values.get('arcSize')) ?? 0) >= ROUND_RECT_MIN_ARC || shapeName === 'ellipse' || tokens.has('ellipse'))) kind = 'terminator';
+    if ((numberOf(values.get('rotation')) ?? 0) % FULL_ROTATION_DEGREES !== 0) approx.add('{n} rotated shape{s} {were} imported upright.');
     if (c.label.includes('%') && /%[a-z]+%/i.test(c.label)) approx.add('{n} placeholder label{s} {were} imported as written.');
 
     const dashed = values.get('dashed') === '1';
@@ -288,9 +300,9 @@ function pageFromModel(name: string, model: XNode): ImportedPage {
       fill: kind === 'text' ? (filled ?? 'none') : (filled ?? '#ffffff'),
       stroke: kind === 'text' ? (stroked ?? 'none') : (stroked ?? '#000000'),
       textColor: colour(values.get('fontColor')) ?? '#000000',
-      fontSize: numberOf(values.get('fontSize')) ?? 12,
+      fontSize: numberOf(values.get('fontSize')) ?? DEFAULT_FONT_SIZE,
       ...(values.has('strokeWidth') ? { strokeWidth: numberOf(values.get('strokeWidth')) } : {}),
-      ...(dashed ? { strokeStyle: (pattern[0] ?? 3) <= 2 ? 'dotted' as const : 'dashed' as const } : {}),
+      ...(dashed ? { strokeStyle: (pattern[0] ?? DEFAULT_DASH_LENGTH) <= DOTTED_DASH_MAX_LENGTH ? 'dotted' as const : 'dashed' as const } : {}),
       ...(align === 'left' || align === 'center' || align === 'right' ? { textAlign: align } : {}),
       ...(vAlign === 'top' || vAlign === 'middle' || vAlign === 'bottom' ? { textVerticalAlign: vAlign } : {}),
     });
@@ -310,7 +322,7 @@ function pageFromModel(name: string, model: XNode): ImportedPage {
   const lines: ImportShape[] = [];
   const centre = (key: string): DiagramPoint | undefined => {
     const s = shapes.find(x => x.key === key);
-    return s === undefined ? undefined : { x: s.x + s.width / 2, y: s.y + s.height / 2 };
+    return s === undefined ? undefined : { x: s.x + s.width * HALF, y: s.y + s.height * HALF };
   };
   for (const c of cells) {
     if (!c.edge || inHiddenLayer(c) || c.geometry === null) continue;
@@ -329,14 +341,14 @@ function pageFromModel(name: string, model: XNode): ImportedPage {
       const b = target !== null ? centre(target) : c.geometry.targetPoint !== undefined ? shift(c.geometry.targetPoint) : undefined;
       if (a === undefined || b === undefined) { skipped.add('{n} connector{s} without both ends {were} left out.'); continue; }
       const path = [a, ...waypoints, b];
-      if (path.length > 2) approx.add('{n} unattached line{s} with bends {were} straightened.');
+      if (path.length >= MIN_BENT_PATH_POINTS) approx.add('{n} unattached line{s} with bends {were} straightened.');
       if ((values.get('endArrow') ?? 'classic') !== 'none' || (values.get('startArrow') ?? 'none') !== 'none') approx.add('Arrowheads were dropped from {n} unattached line{s} (Athena lines have none).');
       const x = Math.min(a.x, b.x); const y = Math.min(a.y, b.y);
       const w = Math.max(1, Math.abs(b.x - a.x)); const h = Math.max(1, Math.abs(b.y - a.y));
       lines.push({
         key: `${c.id}#line`, kind: 'line', label, x, y, width: w, height: h,
-        lineStart: { x: Math.abs(b.x - a.x) < 1 ? 0.5 : (a.x - x) / w, y: Math.abs(b.y - a.y) < 1 ? 0.5 : (a.y - y) / h },
-        lineEnd: { x: Math.abs(b.x - a.x) < 1 ? 0.5 : (b.x - x) / w, y: Math.abs(b.y - a.y) < 1 ? 0.5 : (b.y - y) / h },
+        lineStart: { x: Math.abs(b.x - a.x) < 1 ? HALF : (a.x - x) / w, y: Math.abs(b.y - a.y) < 1 ? HALF : (a.y - y) / h },
+        lineEnd: { x: Math.abs(b.x - a.x) < 1 ? HALF : (b.x - x) / w, y: Math.abs(b.y - a.y) < 1 ? HALF : (b.y - y) / h },
         stroke: stroke ?? '#000000', ...(strokeWidth !== undefined ? { strokeWidth } : {}),
         ...(dashed ? { strokeStyle: 'dashed' as const } : {}),
       });
@@ -345,8 +357,8 @@ function pageFromModel(name: string, model: XNode): ImportedPage {
     const port = (x: string | undefined, y: string | undefined): DiagramPort | undefined => {
       const px = numberOf(x); const py = numberOf(y);
       if (px === undefined || py === undefined) return undefined;
-      if (Math.abs(px - 0.5) >= Math.abs(py - 0.5)) return px >= 0.5 ? 'right' : 'left';
-      return py >= 0.5 ? 'bottom' : 'top';
+      if (Math.abs(px - HALF) >= Math.abs(py - HALF)) return px >= HALF ? 'right' : 'left';
+      return py >= HALF ? 'bottom' : 'top';
     };
     const end = values.get('endArrow') ?? 'classic';
     const start = values.get('startArrow') ?? 'none';

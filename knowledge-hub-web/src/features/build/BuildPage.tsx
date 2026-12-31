@@ -4,7 +4,7 @@
  * to a GitHub cloud coding agent (Copilot or Claude) and follow the PRs
  * through to merge.
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { confirmDialog } from '../../services/appDialogs';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
@@ -256,12 +256,20 @@ const SpecDetail: React.FC<{ specId: string; repos: string[]; onDeleted: () => v
 
   const [draft, setDraft] = useState<{ title: string; repo: string; baseBranch: string; specMarkdown: string; expectedSpecMarkdown: string } | null>(null);
   const [reviewPending, setReviewPending] = useState(false);
+  const [previousSpecId, setPreviousSpecId] = useState(specId);
+  if (previousSpecId !== specId) {
+    setPreviousSpecId(specId);
+    setDraft(null);
+    setError(null);
+  }
   const dirty = spec !== undefined && draft !== null
     && (draft.title !== spec.title || draft.repo !== spec.repo || draft.baseBranch !== spec.baseBranch || draft.specMarkdown !== spec.specMarkdown);
   const draftDirtyRef = useRef(dirty);
   const reviewPendingRef = useRef(reviewPending);
-  draftDirtyRef.current = dirty;
-  reviewPendingRef.current = reviewPending;
+  useLayoutEffect(() => {
+    draftDirtyRef.current = dirty;
+    reviewPendingRef.current = reviewPending;
+  }, [dirty, reviewPending]);
   useEffect(() => {
     onProtectionChange(dirty || reviewPending);
     return () => { onProtectionChange(false); };
@@ -294,7 +302,6 @@ const SpecDetail: React.FC<{ specId: string; repos: string[]; onDeleted: () => v
     window.addEventListener('beforeunload', warn);
     return () => { window.removeEventListener('beforeunload', warn); };
   }, []);
-  useEffect(() => { setDraft(null); setError(null); }, [specId]);
 
   const applySpec = (s: BuildSpecWithTasks): void => {
     qc.setQueryData(['build-spec', specId], s);
@@ -499,7 +506,7 @@ export const BuildPage: React.FC = () => {
   const selectedId = params.get('spec');
   const [protectedDraft, setProtectedDraft] = useState(false);
   const protectedDraftRef = useRef(protectedDraft);
-  protectedDraftRef.current = protectedDraft;
+  useLayoutEffect(() => { protectedDraftRef.current = protectedDraft; }, [protectedDraft]);
   const specsQuery = useQuery({
     queryKey: ['build-specs'],
     queryFn: async () => unwrap(await api.listBuildSpecs()),

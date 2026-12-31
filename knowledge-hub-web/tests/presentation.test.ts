@@ -937,7 +937,7 @@ test('desktop speech selects the available panel, restores earlier handlers and 
     plugins: [{ name: 'command-hook-fixture', setup(builder) {
       builder.onResolve({ filter: /^react$/ }, () => ({ path: 'react', namespace: 'fixture' }));
       builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents:
-        'export const cleanups = []; export const useRef = value => ({ current: value }); export const useEffect = effect => { cleanups.push(effect()); };' }));
+        'export const cleanups = []; export const useRef = value => ({ current: value }); export const useLayoutEffect = effect => { effect(); }; export const useEffect = effect => { cleanups.push(effect()); };' }));
     } }],
   });
   const module = { exports: {} };

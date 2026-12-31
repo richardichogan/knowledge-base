@@ -7,7 +7,7 @@
  * allowed to take a page down.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 export function readStored(key: string): string | null {
   try {
@@ -128,6 +128,19 @@ export interface PaneWidthOptions {
   max: number | ((windowWidth: number) => number);
 }
 
+function clampPaneWidth(value: number, options: PaneWidthOptions): number {
+  const { min, max: maxOpt } = options;
+  const viewport = typeof window === 'undefined' ? min : window.innerWidth;
+  const max = typeof maxOpt === 'function' ? maxOpt(viewport) : maxOpt;
+  return Math.min(Math.max(value, min), Math.max(max, min));
+}
+
+function storedPaneWidth(key: string, fallback: number, options: PaneWidthOptions): number {
+  const raw = readStored(key);
+  const parsed = raw === null ? Number.NaN : Number.parseInt(raw, 10);
+  return clampPaneWidth(Number.isFinite(parsed) ? parsed : fallback, options);
+}
+
 /**
  * A pane width the user can drag, remembered per layout profile.
  *
@@ -144,42 +157,24 @@ export function usePersistedPaneWidth(
   const profile = useLayoutProfile();
   const key = `kh_pane_${paneId}_${profile}`;
 
-  // Callers usually pass `options` as an inline object literal — a new object
-  // every render. Keep the latest in a ref so `clamp` (and the re-read effect
-  // below) stay stable; depending on the object itself re-ran the effect and
-  // set state on every render.
   const optionsRef = useRef(options);
-  optionsRef.current = options;
-
-  const clamp = useCallback((value: number) => {
-    const { min, max: maxOpt } = optionsRef.current;
-    const viewport = typeof window === 'undefined' ? min : window.innerWidth;
-    const max = typeof maxOpt === 'function' ? maxOpt(viewport) : maxOpt;
-    return Math.min(Math.max(value, min), Math.max(max, min));
-  }, []);
+  useLayoutEffect(() => { optionsRef.current = options; }, [options]);
 
   const fallback = profile === 'wide' ? options.wide : options.compact;
-  const [width, setWidth] = useState<number>(() => {
-    const raw = readStored(key);
-    const parsed = raw === null ? Number.NaN : Number.parseInt(raw, 10);
-    return clamp(Number.isFinite(parsed) ? parsed : fallback);
-  });
-
-  // Re-read on profile change so each posture recalls its own width rather
-  // than inheriting whatever the other one was last dragged to.
-  useEffect(() => {
-    const raw = readStored(key);
-    const parsed = raw === null ? Number.NaN : Number.parseInt(raw, 10);
-    setWidth(clamp(Number.isFinite(parsed) ? parsed : fallback));
-  }, [key, fallback, clamp]);
+  const [width, setWidth] = useState<number>(() => storedPaneWidth(key, fallback, options));
+  const [previous, setPrevious] = useState({ key, fallback });
+  if (previous.key !== key || previous.fallback !== fallback) {
+    setPrevious({ key, fallback });
+    setWidth(storedPaneWidth(key, fallback, options));
+  }
 
   const set = useCallback(
     (next: number) => {
-      const clamped = clamp(next);
+      const clamped = clampPaneWidth(next, optionsRef.current);
       setWidth(clamped);
       writeStored(key, String(clamped));
     },
-    [key, clamp],
+    [key],
   );
 
   return [width, set];

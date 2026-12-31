@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { athenaMarkState, type AthenaMotionPhase } from './athenaMotion';
 
 export const ATHENA_MOODS = ['resting', 'listening', 'thinking', 'answering', 'happy', 'curious', 'unsure', 'sorry', 'excited'] as const;
@@ -11,9 +11,22 @@ export function resolveAthenaMood(phase: AthenaMotionPhase, emotion: AthenaEmoti
   return emotion?.context === context && now >= emotion.startsAt && now < emotion.endsAt ? emotion.mood : 'resting';
 }
 
+function subscribeClock(notify: () => void): () => void {
+  window.addEventListener('focus', notify);
+  document.addEventListener('visibilitychange', notify);
+  return () => {
+    window.removeEventListener('focus', notify);
+    document.removeEventListener('visibilitychange', notify);
+  };
+}
+
 export function useAthenaMood(phase: AthenaMotionPhase, context: string) {
   const [emotion, setEmotion] = useState<AthenaEmotionEvent | null>(null);
   const [now, setNow] = useState(Date.now);
+  const active = useSyncExternalStore(subscribeClock, () => {
+    const time = Date.now();
+    return emotion?.context === context && time >= emotion.startsAt && time < emotion.endsAt;
+  }, () => false);
   const emote = useCallback((mood: AthenaEmotion, delay = 0): void => {
     const time = Date.now();
     setNow(time);
@@ -30,5 +43,6 @@ export function useAthenaMood(phase: AthenaMotionPhase, context: string) {
     }, Math.max(0, next - time));
     return () => { window.clearTimeout(timer); };
   }, [emotion, context, now]);
-  return { mood: resolveAthenaMood(phase, emotion, context, Date.now()), emote, clearEmotion };
+  const mood = phase === 'idle' && emotion && active ? emotion.mood : athenaMarkState(phase);
+  return { mood, emote, clearEmotion };
 }

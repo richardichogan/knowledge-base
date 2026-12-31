@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Extension, Mark, Node, mergeAttributes, type Editor } from '@tiptap/core';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { history, undo, redo } from '@tiptap/pm/history';
@@ -69,7 +69,7 @@ export function ScriptRichEditor({ id, value, disabled, maxLength, bullets = fal
   onChange: (value: string) => void; onSelection: (passage: ScriptPassage | null) => void; onError: (message: string) => void;
 }): React.ReactElement {
   const callbacks = useRef({ onChange, onSelection, onError, maxLength });
-  callbacks.current = { onChange, onSelection, onError, maxLength };
+  useLayoutEffect(() => { callbacks.current = { onChange, onSelection, onError, maxLength }; }, [onChange, onSelection, onError, maxLength]);
   const [selected, setSelected] = useState(false);
   const [colour, setColour] = useState<string | null>(null);
   const [blockStyle, setBlockStyle] = useState('0');
@@ -85,6 +85,8 @@ export function ScriptRichEditor({ id, value, disabled, maxLength, bullets = fal
   }, []);
   const editor = useEditor({
     extensions: [DocumentNode.extend({ content: bullets ? 'bulletList' : '(paragraph|heading)+' }),
+      // The ref is read by transaction callbacks after editor creation, not while rendering.
+      // eslint-disable-next-line react-hooks/refs
       Paragraph, Heading, TextNode, HardBreak, Colour, Cue, BulletList, ListItem, Extension.create({
       name: 'scriptEditing',
       addProseMirrorPlugins() {
@@ -150,6 +152,8 @@ export function ScriptRichEditor({ id, value, disabled, maxLength, bullets = fal
   useEffect(() => {
     if (!editor || scriptRichText(editor.getJSON()) === scriptRichText(initialContent)) return;
     editor.commands.setContent(initialContent, { emitUpdate: false });
+    // Reconcile controls and the parent selection after an external document replacement.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     updateSelection(editor);
     callbacks.current.onSelection(null);
     setSelected(false); setColour(null);

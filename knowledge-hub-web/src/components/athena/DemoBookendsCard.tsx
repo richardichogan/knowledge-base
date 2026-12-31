@@ -55,6 +55,8 @@ function DemoPage({ bookends, page }: { bookends: DemoBookends; page: Page }): R
       const render = createVisualRenderer(stage, status, root);
       render.setBrand(brand);
       render({ scene, revealed: 0, error: null, presentationTitle: '', page: 0, total: 0, animate: false });
+      // The imperative renderer has succeeded; clear any previous rendering error.
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- report the outcome of rendering into the shadow root
       setError('');
       return () => { render.dispose(); shadow.replaceChildren(); };
     } catch (err) {

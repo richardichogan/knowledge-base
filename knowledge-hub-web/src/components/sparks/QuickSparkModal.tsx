@@ -34,15 +34,21 @@ export const QuickSparkModal: React.FC<QuickSparkModalProps> = ({ open, onClose 
   const [attachType, setAttachType] = useState<string>('');
   const [error, setError]         = useState<string | null>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
-
-  // Focus the textarea when the modal opens
-  useEffect(() => {
+  const [previousOpen, setPreviousOpen] = useState(false);
+  if (previousOpen !== open) {
+    setPreviousOpen(open);
     if (open) {
       setBody('');
       setTagIds([]);
       setAttachId('');
       setAttachType('');
       setError(null);
+    }
+  }
+
+  // Focus the textarea when the modal opens
+  useEffect(() => {
+    if (open) {
       setTimeout(() => textRef.current?.focus(), 50);
     }
   }, [open]);

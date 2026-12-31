@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useProjects } from '../../hooks/useProjects';
 import { ProjectOptions } from '../../components/ProjectOptions';
 import { api, type CanvasFullApi, type CanvasSummaryApi } from '../../services/api';
@@ -24,7 +24,7 @@ export function DiagramMetadata({ canvas, onSaved, onSaveReady, expanded = true,
   const blocked = useRef(false);
   const conflicted = useRef(false);
   const callbacks = useRef({ onSaved });
-  callbacks.current = { onSaved };
+  useLayoutEffect(() => { callbacks.current = { onSaved }; }, [onSaved]);
   const live = useRef(draft);
   const update = (patch: Partial<DiagramMetadataDraft>): void => {
     live.current = { ...live.current, ...patch };
@@ -103,7 +103,7 @@ export function DiagramMetadata({ canvas, onSaved, onSaveReady, expanded = true,
   }, [title, description, project, usedIn, tagIds, changed, error, disabled, save]);
   useEffect(() => { onSaveReady?.(save); return () => { onSaveReady?.(null); }; }, [onSaveReady, save]);
   const saveOnExit = useRef(save);
-  saveOnExit.current = save;
+  useLayoutEffect(() => { saveOnExit.current = save; }, [save]);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; void saveOnExit.current(); };

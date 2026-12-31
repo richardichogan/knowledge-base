@@ -2,7 +2,7 @@
  * UseCaseDetailPanel — the side-panel body for one use case: edit it, see where it came
  * from, draft its spec, hand it off, track PRs and close it.
  */
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { setUseCaseChatBridge } from '../../utils/activeBlockNoteEditor';
 import { Close, DocumentAdd, Launch, Send, TrashCan } from '@carbon/icons-react';
@@ -34,7 +34,7 @@ const BlurField: React.FC<{
   const [draft, setDraft] = useState(value);
   const base = useRef(value);
   const draftRef = useRef(draft);
-  draftRef.current = draft;
+  useLayoutEffect(() => { draftRef.current = draft; }, [draft]);
   useEffect(() => {
     if (draftRef.current === base.current || draftRef.current === value) {
       base.current = value; setDraft(value);
@@ -91,8 +91,9 @@ const Detail: React.FC<{ useCase: UseCaseDetail; onClosed: () => void }> = ({ us
   const [view, setView] = useState<DocumentViewMode>('md');
   const [reviewPending, setReviewPending] = useState(false);
   const pendingRef = useRef(false);
-  pendingRef.current = reviewPending || linkUrl.trim() !== '' || update.isPending || draft.isPending
+  const pending = reviewPending || linkUrl.trim() !== '' || update.isPending || draft.isPending
     || removeSource.isPending || addLink.isPending || removeLink.isPending || del.isPending;
+  useLayoutEffect(() => { pendingRef.current = pending; }, [pending]);
   useEffect(() => setUseCaseChatBridge(useCase.id, async () => {
     if (dirtyFields.current.size > 0 || pendingRef.current) {
       throw new Error('Save or cancel the pending use case edits before asking Athena to edit this use case.');

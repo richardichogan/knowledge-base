@@ -54,7 +54,11 @@ const ScreenCard: React.FC<{
   const shown = useScreenImage(screen, screen.annotated);
   const original = useScreenImage(screen, false);
   const [name, setName] = useState(screen.name);
-  useEffect(() => { setName(screen.name); }, [screen.name]);
+  const [previousName, setPreviousName] = useState(screen.name);
+  if (previousName !== screen.name) {
+    setPreviousName(screen.name);
+    setName(screen.name);
+  }
 
   return (
     <li className={`ai-screen${screen.inJourney ? '' : ' ai-screen--out'}`}>

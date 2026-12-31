@@ -45,8 +45,20 @@ export interface ImportedImage { assetId: string; bytes: Buffer; contentType: 'i
 export interface ImportedPage { name: string; document: DiagramDocument; images: ImportedImage[]; notes: string[] }
 
 const COLOR_RE = /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})|transparent|none)$/i;
+// Imported text may contain control characters, except for tabs and line breaks.
+// eslint-disable-next-line no-control-regex
 const CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
 const MARGIN = 80;
+const COORDINATE_PRECISION = 100;
+const HALF = 0.5;
+const IMAGE_NAME_MAX_LENGTH = 60;
+const DEFAULT_NODE_WIDTH = 120;
+const DEFAULT_NODE_HEIGHT = 60;
+const DEFAULT_NODE_FONT_SIZE = 12;
+const DEFAULT_EDGE_FONT_SIZE = 11;
+const MIN_STROKE_WIDTH = 0.5;
+const MAX_STROKE_WIDTH = 6;
+const DEFAULT_STROKE_WIDTH = 1.5;
 const PARENT_KINDS: ReadonlySet<DiagramKind> = new Set(['container', 'swimlane']);
 
 export const importColour = (value: string | undefined, fallback: string): string => {
@@ -57,14 +69,14 @@ export const importColour = (value: string | undefined, fallback: string): strin
 const clamp = (v: number | undefined, min: number, max: number, fallback: number): number =>
   v === undefined || !Number.isFinite(v) ? fallback : Math.min(max, Math.max(min, v));
 
-const round = (v: number): number => Math.round(v * 100) / 100;
+const round = (v: number): number => Math.round(v * COORDINATE_PRECISION) / COORDINATE_PRECISION;
 
 export const importText = (text: string, max: number): string => text.replace(CONTROL_RE, '').slice(0, max);
 
 /** The side of a box a line leaving towards `toward` most likely starts from. */
 export function sideToward(box: { x: number; y: number; width: number; height: number }, toward: DiagramPoint): DiagramPort {
-  const dx = toward.x - (box.x + box.width / 2);
-  const dy = toward.y - (box.y + box.height / 2);
+  const dx = toward.x - (box.x + box.width * HALF);
+  const dy = toward.y - (box.y + box.height * HALF);
   // Scale by the box shape so a wide box prefers its long sides only when the point really is above or below.
   if (Math.abs(dx) * box.height >= Math.abs(dy) * box.width) return dx >= 0 ? 'right' : 'left';
   return dy >= 0 ? 'bottom' : 'top';
@@ -97,30 +109,30 @@ export function buildImportedPage(name: string, shapes: ImportShape[], edges: Im
     let assetId: string | null = null;
     if (s.kind === 'image' && s.image !== undefined) {
       assetId = randomUUID();
-      images.push({ assetId, bytes: s.image.bytes, contentType: s.image.contentType, name: `${(s.label.trim() || 'image').slice(0, 60)}.${s.image.contentType === 'image/png' ? 'png' : 'svg'}` });
+      images.push({ assetId, bytes: s.image.bytes, contentType: s.image.contentType, name: `${(s.label.trim() || 'image').slice(0, IMAGE_NAME_MAX_LENGTH)}.${s.image.contentType === 'image/png' ? 'png' : 'svg'}` });
     }
     const kind: DiagramKind = s.kind === 'image' && assetId === null ? 'process' : s.kind;
     const node: DiagramNode = {
       id, kind, label: importText(s.label, DIAGRAM_LIMITS.maxNodeLabelChars),
       x: at(s.x, dx), y: at(s.y, dy),
-      width: round(clamp(s.width, DIAGRAM_LIMITS.minNodeSize, DIAGRAM_LIMITS.maxNodeSize, 120)),
-      height: round(clamp(s.height, DIAGRAM_LIMITS.minNodeSize, DIAGRAM_LIMITS.maxNodeSize, 60)),
+      width: round(clamp(s.width, DIAGRAM_LIMITS.minNodeSize, DIAGRAM_LIMITS.maxNodeSize, DEFAULT_NODE_WIDTH)),
+      height: round(clamp(s.height, DIAGRAM_LIMITS.minNodeSize, DIAGRAM_LIMITS.maxNodeSize, DEFAULT_NODE_HEIGHT)),
       parentId: parent,
       fill: importColour(s.fill, bare ? 'none' : '#ffffff'),
       stroke: importColour(s.stroke, bare && kind !== 'line' ? 'none' : '#161616'),
       textColor: importColour(s.textColor, '#161616'),
-      fontSize: Math.round(clamp(s.fontSize, DIAGRAM_LIMITS.minFontSize, DIAGRAM_LIMITS.maxFontSize, 12)),
+      fontSize: Math.round(clamp(s.fontSize, DIAGRAM_LIMITS.minFontSize, DIAGRAM_LIMITS.maxFontSize, DEFAULT_NODE_FONT_SIZE)),
       assetId,
     };
     if (s.description !== undefined && s.description.trim() !== '') node.description = importText(s.description.trim(), DIAGRAM_LIMITS.maxDescriptionChars);
-    if (s.strokeWidth !== undefined) node.strokeWidth = clamp(s.strokeWidth, 0.5, 6, 1.5);
+    if (s.strokeWidth !== undefined) node.strokeWidth = clamp(s.strokeWidth, MIN_STROKE_WIDTH, MAX_STROKE_WIDTH, DEFAULT_STROKE_WIDTH);
     if (s.strokeStyle !== undefined && s.strokeStyle !== 'solid') node.strokeStyle = s.strokeStyle;
     if (s.textAlign !== undefined) node.textAlign = s.textAlign;
     if (s.textVerticalAlign !== undefined) node.textVerticalAlign = s.textVerticalAlign;
     if (kind === 'arrow' && s.arrowDirection !== undefined) node.arrowDirection = s.arrowDirection;
     if (kind === 'line') {
-      node.lineStart = { x: clamp(s.lineStart?.x, 0, 1, 0), y: clamp(s.lineStart?.y, 0, 1, 0.5) };
-      node.lineEnd = { x: clamp(s.lineEnd?.x, 0, 1, 1), y: clamp(s.lineEnd?.y, 0, 1, 0.5) };
+      node.lineStart = { x: clamp(s.lineStart?.x, 0, 1, 0), y: clamp(s.lineStart?.y, 0, 1, HALF) };
+      node.lineEnd = { x: clamp(s.lineEnd?.x, 0, 1, 1), y: clamp(s.lineEnd?.y, 0, 1, HALF) };
     }
     // Imported shapes look as drawn: no automatic role icon or header.
     if (DIAGRAM_ICON_KINDS.includes(kind)) { node.icon = null; node.header = ''; }
@@ -136,7 +148,7 @@ export function buildImportedPage(name: string, shapes: ImportShape[], edges: Im
     if (source === undefined || target === undefined || source.kind === 'line' || target.kind === 'line') { loose += 1; continue; }
     if (out.length >= DIAGRAM_LIMITS.maxEdges) { notes.push(`Only the first ${DIAGRAM_LIMITS.maxEdges.toString()} connectors were imported.`); break; }
     const waypoints = e.waypoints.slice(0, DIAGRAM_LIMITS.maxWaypointsPerEdge).map(p => ({ x: at(p.x, dx), y: at(p.y, dy) }));
-    const centre = (n: DiagramNode): DiagramPoint => ({ x: n.x + n.width / 2, y: n.y + n.height / 2 });
+    const centre = (n: DiagramNode): DiagramPoint => ({ x: n.x + n.width * HALF, y: n.y + n.height * HALF });
     const edge: DiagramEdge = {
       id: randomUUID(), sourceId: source.id, targetId: target.id,
       sourcePort: e.sourcePort ?? sideToward(source, waypoints[0] ?? centre(target)),
@@ -144,8 +156,8 @@ export function buildImportedPage(name: string, shapes: ImportShape[], edges: Im
       route: e.route, waypoints, label: importText(e.label, DIAGRAM_LIMITS.maxEdgeLabelChars),
       stroke: importColour(e.stroke, '#161616'), dashed: e.dashed, arrows: e.arrows,
     };
-    if (e.strokeWidth !== undefined) edge.strokeWidth = clamp(e.strokeWidth, 0.5, 6, 1.5);
-    if (e.fontSize !== undefined) edge.fontSize = Math.round(clamp(e.fontSize, DIAGRAM_LIMITS.minFontSize, DIAGRAM_LIMITS.maxFontSize, 11));
+    if (e.strokeWidth !== undefined) edge.strokeWidth = clamp(e.strokeWidth, MIN_STROKE_WIDTH, MAX_STROKE_WIDTH, DEFAULT_STROKE_WIDTH);
+    if (e.fontSize !== undefined) edge.fontSize = Math.round(clamp(e.fontSize, DIAGRAM_LIMITS.minFontSize, DIAGRAM_LIMITS.maxFontSize, DEFAULT_EDGE_FONT_SIZE));
     if (e.description !== undefined && e.description.trim() !== '') edge.description = importText(e.description.trim(), DIAGRAM_LIMITS.maxDescriptionChars);
     out.push(edge);
   }

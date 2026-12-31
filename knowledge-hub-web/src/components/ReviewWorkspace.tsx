@@ -23,7 +23,7 @@ export function ReviewWorkspace({ storageKey, label, list, detail, context, athe
   const [listWidth, setListWidth] = usePersistedPaneWidth(`${storageKey}-list`, { compact: 390, wide: 560, min: 240, max: 760 });
   const { setAthenaContext } = useAthenaContext();
   const latestContext = useRef(context);
-  latestContext.current = context;
+  useLayoutEffect(() => { latestContext.current = context; }, [context]);
   const contextKey = JSON.stringify(context);
   const selectionKey = `${context.type}:${context.id ?? context.title}`;
   useLayoutEffect(() => {

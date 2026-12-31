@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { DesktopCommand } from '../types/desktop';
 
 type Handler = () => Promise<void>;
@@ -6,7 +6,7 @@ interface Registration { invoke: Handler; available: () => boolean }
 const handlers = new Map<DesktopCommand, Set<Registration>>();
 export function useDesktopCommand(command: DesktopCommand, handler: Handler, available: () => boolean = () => true): void {
   const current = useRef({ handler, available });
-  current.current = { handler, available };
+  useLayoutEffect(() => { current.current = { handler, available }; }, [handler, available]);
   useEffect(() => {
     const registration = { invoke: (): Promise<void> => current.current.handler(), available: () => current.current.available() };
     const entries = handlers.get(command) ?? new Set<Registration>();

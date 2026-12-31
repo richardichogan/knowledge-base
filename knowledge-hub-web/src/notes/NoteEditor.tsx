@@ -3,7 +3,7 @@
  * bottom toolbar, right metadata panel, and GitHub push modal.
  */
 
-import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useCreateBlockNote } from '@blocknote/react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -230,7 +230,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
   const [contentType, setContentType] = useState<ContentType>(doc.contentType);
   // Saves return the note without its manifest; it never changes after import, so keep the one this note opened with.
   const [demoManifest, setDemoManifest] = useState(doc.demoManifest ?? null);
-  useEffect(() => { if (doc.demoManifest) setDemoManifest(doc.demoManifest); }, [doc.demoManifest]);
+  if (doc.demoManifest && doc.demoManifest !== demoManifest) setDemoManifest(doc.demoManifest);
   const [documentView, setDocumentView] = useState<DocumentViewMode>('md');
   const [reviewPending, setReviewPending] = useState(false);
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
@@ -267,7 +267,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
   const { data: projects = [] } = useProjects();
   const [notification, setNotification] = useState<{ kind: 'success' | 'error'; msg: string } | null>(null);
   const passageRequest = useSyncExternalStore(subscribePassageNavigation, passageNavigationSnapshot);
-  const passageError = useCallback((msg: string) => { setNotification({ kind: 'error', msg }); }, []);
+  const passageError = useCallback((msg: string) => { setNotification({ kind: 'error', msg }); }, [setNotification]);
   const [githubPath, setGithubPath] = useState<string | undefined>(doc.githubPath);
   const [publication, setPublication] = useState<GitHubPublication | null>(null);
   const [githubBusy, setGithubBusy] = useState(false);
@@ -275,6 +275,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
   const [githubReview, setGithubReview] = useState<{ sha: string | null; markdown: string | null; think: string } | null>(null);
 
   const savedDocRef = useRef<NoteDocument>(doc);
+  const [savedTitle, setSavedTitle] = useState(doc.title);
   const contentTypeRef = useRef<ContentType>(doc.contentType);
   const projectIdRef = useRef(doc.projectId ?? '');
   const githubPathRef = useRef<string | undefined>(doc.githubPath);
@@ -283,10 +284,12 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
   const workSaveNote = useRef<() => Promise<boolean>>(async () => false);
   const work = useWorkContent(doc.id, workEnabled, () => workSaveNote.current());
   const workPendingRef = useRef(false);
-  workPendingRef.current = workEnabled && (work.dirty || work.busy || work.recoveryConflict);
   const reloadWork = work.reload;
   const workMetadataSave = useRef(work.saveMetadata);
-  workMetadataSave.current = work.saveMetadata;
+  useLayoutEffect(() => {
+    workPendingRef.current = workEnabled && (work.dirty || work.busy || work.recoveryConflict);
+    workMetadataSave.current = work.saveMetadata;
+  }, [workEnabled, work.dirty, work.busy, work.recoveryConflict, work.saveMetadata]);
 
   useEffect(() => { contentTypeRef.current = contentType; }, [contentType]);
   useEffect(() => { projectIdRef.current = projectId; }, [projectId]);
@@ -309,6 +312,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
     }
   }, [doc.id]);
   useEffect(() => {
+    // Refresh external GitHub publication status on mount and on the polling interval.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void refreshPublication(true);
     let ticks = 0;
     const timer = setInterval(() => { ticks++; void refreshPublication(ticks % 4 === 0); }, 15_000);
@@ -419,6 +424,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
   const conflictRef = useRef(false);
   const [saveConflict, setSaveConflict] = useState(false);
   const mountedRef = useRef(true);
+  const acceptSavedDocument = useCallback((saved: NoteDocument): void => {
+    savedDocRef.current = saved;
+    if (mountedRef.current) setSavedTitle(saved.title);
+  }, []);
   const [draftIdentity] = useState(() => noteDraftIdentity.get());
   const recoverySnapshot = useSyncExternalStore(noteDraftIdentity.subscribe, noteDraftIdentity.snapshot);
   const [draftEpoch] = useState<string | null>(() => {
@@ -563,6 +572,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
     ed.updateBlock(block, isActive ? { type: 'paragraph' } : { type: 'heading', props: { level } });
     ed.focus();
     updateToolbarState();
+    // Editor commands must synchronously mark the recovery draft dirty.
+    // eslint-disable-next-line react-hooks/immutability
     isDirtyRef.current = true;
   }, [updateToolbarState]);
 
@@ -573,6 +584,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
     ed.updateBlock(block, isActive ? { type: 'paragraph' } : { type });
     ed.focus();
     updateToolbarState();
+    // Editor commands must synchronously mark the recovery draft dirty.
+    // eslint-disable-next-line react-hooks/immutability
     isDirtyRef.current = true;
   }, [updateToolbarState]);
 
@@ -581,6 +594,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
     ed.toggleStyles({ [style]: true });
     ed.focus();
     updateToolbarState();
+    // Editor commands must synchronously mark the recovery draft dirty.
+    // eslint-disable-next-line react-hooks/immutability
     isDirtyRef.current = true;
   }, [updateToolbarState]);
 
@@ -655,6 +670,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
     }
     persistDraft();
     const submittedLocal = localDraftRef.current;
+    // A concurrent edit can set this mutable flag again while the save is in flight.
+    // eslint-disable-next-line react-hooks/immutability
     isDirtyRef.current = false;
     let failure = 'Save failed - your draft is retained; will retry';
     const author = athenaChangePendingRef.current ? 'athena' as const : undefined;
@@ -662,7 +679,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
     const submitted = liveDocument();
     if (detachedBody !== undefined) submitted.contentJson = detachedBody;
     const saving = saveNote(submitted, true, author).then(saved => {
-      savedDocRef.current = saved;
+      acceptSavedDocument(saved);
       void queryClient.invalidateQueries({ queryKey: ['note-backlinks'] });
       void queryClient.invalidateQueries({ queryKey: ['unlinked-mentions'] });
       void queryClient.invalidateQueries({ queryKey: ['entity-link'] });
@@ -711,7 +728,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
     }
     return ok;
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  workSaveNote.current = doSave;
+  useLayoutEffect(() => { workSaveNote.current = doSave; }, [doSave]);
 
   useEffect(() => {
     let active = true;
@@ -735,7 +752,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
         try {
           const blocks = JSON.parse(accepted.contentJson) as PartialBlock[];
           editorRef.current.replaceBlocks(editorRef.current.document, blocks.length ? blocks : [{ type: 'paragraph', content: '' }]);
-          savedDocRef.current = accepted;
+          acceptSavedDocument(accepted);
           restoredBodyRef.current = JSON.stringify(editorRef.current.document);
           contentTypeRef.current = accepted.contentType; setContentType(accepted.contentType);
           projectIdRef.current = accepted.projectId ?? ''; setProjectId(projectIdRef.current);
@@ -785,7 +802,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
         console.error('[Think] Could not confirm note editor closure:', error);
       });
     };
-  }, [doc.id, doSave, draftId, draftIdentity]);
+  }, [doc.id, doSave, draftId, draftIdentity, acceptSavedDocument]);
 
   // A background Athena task saved edits on the server: show them, unless he's typing.
   useEffect(() => setNoteReloadBridge(doc.id, async () => {
@@ -808,13 +825,13 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
     try {
       const blocks = JSON.parse(accepted.contentJson) as PartialBlock[];
       editorRef.current.replaceBlocks(editorRef.current.document, blocks.length ? blocks : [{ type: 'paragraph', content: '' }]);
-      savedDocRef.current = accepted;
+      acceptSavedDocument(accepted);
       restoredBodyRef.current = JSON.stringify(editorRef.current.document);
       isDirtyRef.current = false;
       onSavedRef.current(accepted);
       setHistoryRefresh(value => value + 1);
     } finally { suppressChangesRef.current = false; }
-  }), [doc.id, draftIdentity]);
+  }), [doc.id, draftIdentity, acceptSavedDocument]);
 
   useEffect(() => {
     if (!workEnabled) return;
@@ -834,7 +851,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
             try {
               const blocks = JSON.parse(accepted.contentJson) as PartialBlock[];
               editorRef.current.replaceBlocks(editorRef.current.document, blocks.length ? blocks : [{ type: 'paragraph', content: '' }]);
-              savedDocRef.current = accepted;
+              acceptSavedDocument(accepted);
               restoredBodyRef.current = JSON.stringify(editorRef.current.document);
               isDirtyRef.current = false;
               onSavedRef.current(accepted);
@@ -852,7 +869,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
         }
       };
     });
-  }, [doc.id, doSave, workEnabled, reloadWork]);
+  }, [doc.id, doSave, workEnabled, reloadWork, acceptSavedDocument]);
 
   useEffect(() => {
     onSaveReady?.(async () => {
@@ -864,6 +881,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
 
   useEffect(() => {
     if (!passageRequest || passageRequest.noteId !== doc.id) return;
+    // A passage can only be focused after returning the editor to Write view.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (showingHtml) { setDocumentView('md'); return; }
     const frame = window.requestAnimationFrame(() => {
       const target = editorScrollRef.current?.querySelector<HTMLElement>(
@@ -889,7 +908,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
       const blocks = JSON.parse(doc.contentJson) as PartialBlock[];
       editorRef.current.replaceBlocks(editorRef.current.document, blocks.length ? blocks : [{ type: 'paragraph', content: '' }]);
       restoredBodyRef.current = JSON.stringify(editorRef.current.document);
-      savedDocRef.current = doc;
+      acceptSavedDocument(doc);
+      // Keep metadata controls in step with the accepted external revision.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       contentTypeRef.current = doc.contentType; setContentType(doc.contentType);
       projectIdRef.current = doc.projectId ?? ''; setProjectId(projectIdRef.current);
       setHistoryRefresh(value => value + 1);
@@ -898,7 +919,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
       conflictRef.current = true; setSaveConflict(true);
       setNotification({ kind: 'error', msg: 'The saved document could not be refreshed. Your open writing is retained.' });
     } finally { suppressChangesRef.current = false; }
-  }, [doc]);
+  }, [doc, acceptSavedDocument]);
 
   const runExclusive = useCallback(async (work: () => Promise<void>, allowReviewedConflict = false): Promise<void> => {
     if (!presenceReadyRef.current) throw new NoteActionNotReady('The note editor has not yet been registered. No changes were applied.');
@@ -946,7 +967,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
       suppressChangesRef.current = true;
       try {
         editor.replaceBlocks(editor.document, JSON.parse(accepted.contentJson) as PartialBlock[]);
-        savedDocRef.current = { ...savedDocRef.current, ...accepted };
+        acceptSavedDocument({ ...savedDocRef.current, ...accepted });
         restoredBodyRef.current = JSON.stringify(editor.document);
         onSavedRef.current(savedDocRef.current);
       } finally { suppressChangesRef.current = false; }
@@ -969,7 +990,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
       if (protect) {
         const result = await api.checkpointNote(doc.id, serialise(liveDocument()), savedDocRef.current.revision ?? 0);
         if (!result.success) throw new Error(result.error.message);
-        savedDocRef.current = fromApiNote(result.data);
+        acceptSavedDocument(fromApiNote(result.data));
         if (isDirtyRef.current) persistDraft();
         if (mountedRef.current) onSavedRef.current(savedDocRef.current);
       }
@@ -980,7 +1001,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
       persistDraft();
     });
     if (!await doSave()) throw new Error('Athena changes are in the open draft, but the save was not confirmed. Resolve the save error in the note; do not reapply the changes.');
-  }), [doc.id, liveDocument, runExclusive, persistDraft, doSave]);
+  }), [doc.id, liveDocument, runExclusive, persistDraft, doSave, acceptSavedDocument]);
 
   const restoreVersion = useCallback(async (versionId: string): Promise<void> => {
     await runExclusive(async () => {
@@ -997,13 +1018,13 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
         restoredBodyRef.current = JSON.stringify(editorRef.current.document);
         contentTypeRef.current = restored.contentType;
         setContentType(restored.contentType);
-        savedDocRef.current = restored;
+        acceptSavedDocument(restored);
         isDirtyRef.current = false;
         onSavedRef.current(restored);
         setNotification({ kind: 'success', msg: 'Restored writing. Your previous writing is in History.' });
       } finally { suppressChangesRef.current = false; }
     });
-  }, [doc.id, liveDocument, runExclusive]);
+  }, [doc.id, liveDocument, runExclusive, acceptSavedDocument]);
 
   const recoverLocalWriting = useCallback(async (draft: NoteDraft, expectedRaw: string, reviewedRevision: number): Promise<void> => {
     await runExclusive(async () => {
@@ -1024,7 +1045,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
         editorRef.current.replaceBlocks(editorRef.current.document, blocks.length ? blocks : [{ type: 'paragraph', content: '' }]);
         restoredBodyRef.current = JSON.stringify(editorRef.current.document);
         contentTypeRef.current = restored.contentType; setContentType(restored.contentType);
-        savedDocRef.current = restored; isDirtyRef.current = false;
+        acceptSavedDocument(restored); isDirtyRef.current = false;
         conflictRef.current = false; setSaveConflict(false);
         onSavedRef.current(restored);
         if (!removeNoteDraftIfUnchanged(localStorage, draft, expectedRaw)) throw new Error('Server writing was restored, but the local copy changed and was retained for review.');
@@ -1032,7 +1053,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
         setNotification({ kind: 'success', msg: 'Local writing restored; previous saved writing is in History.' });
       } finally { suppressChangesRef.current = false; }
     }, true);
-  }, [doc.id, draftIdentity, draftEpoch, liveDocument, runExclusive]);
+  }, [doc.id, draftIdentity, draftEpoch, liveDocument, runExclusive, acceptSavedDocument]);
 
   const [creatingDiagram, setCreatingDiagram] = useState(false);
   async function createDiagram(): Promise<void> {
@@ -1261,6 +1282,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
+    // The ref guards asynchronous work after this editor unmounts.
+    // eslint-disable-next-line react-hooks/immutability
     mountedRef.current = true;
     return () => { if (isDirtyRef.current) persistDraft(); mountedRef.current = false; void doSave(); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1322,7 +1345,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
             const blocks = JSON.parse(accepted.contentJson) as PartialBlock[];
             editorRef.current.replaceBlocks(editorRef.current.document, blocks.length ? blocks : [{ type: 'paragraph', content: '' }]);
             restoredBodyRef.current = JSON.stringify(editorRef.current.document);
-            savedDocRef.current = accepted;
+            acceptSavedDocument(accepted);
             isDirtyRef.current = false;
             onSavedRef.current(accepted);
           } finally { suppressChangesRef.current = false; }
@@ -1339,7 +1362,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
   }
 
   const headingTitle = extractTitle(editor.document);
-  const publicationTitle = headingTitle === UNTITLED_DOCUMENT ? savedDocRef.current.title : headingTitle;
+  const publicationTitle = headingTitle === UNTITLED_DOCUMENT ? savedTitle : headingTitle;
   const defaultCommitMsg = `Add note: ${publicationTitle}`;
   const defaultFilePath = publication?.path ?? `content/notes/${noteFilename(publicationTitle)}`;
 
@@ -1358,6 +1381,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
     ...(designPanelLabel !== undefined && { designPanelLabel }),
     writingBusy: historyBusy || externalBusy || !presenceReady, doc, onShowEditor, contentType,
     onContentTypeChange: value => {
+      // Metadata changes must be marked dirty before the immediate save.
+      // eslint-disable-next-line react-hooks/immutability
       setContentType(value); contentTypeRef.current = value; isDirtyRef.current = true;
       if (value === 'use-case') applyUseCaseTemplate();
       if (value === 'deliverable-brief') {
@@ -1382,6 +1407,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ doc, onSaved, onDelete, 
       persistDraft(); void doSave();
     },
     projectId, projects, onProjectChange: value => {
+      // Save uses these refs immediately, before the next render.
+      // eslint-disable-next-line react-hooks/immutability
       setProjectId(value); projectIdRef.current = value; isDirtyRef.current = true; void doSave();
     },
     taxonomyTagIds, appliedTags,

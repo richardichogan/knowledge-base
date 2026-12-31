@@ -28,6 +28,7 @@ export function useTodayBrief() {
   const [storageError, setStorageError] = useState(visit.storageError);
   useEffect(() => {
     try { localStorage.setItem(TODAY_VISIT_KEY, now.toISOString()); }
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- expose a failed browser visit-marker write
     catch { setStorageError(true); }
   }, [now]);
   const tasks = useQuery({

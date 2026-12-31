@@ -30,13 +30,13 @@ export const NoteFilters: React.FC<{
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [openTypeGroups, setOpenTypeGroups] = useState<Set<string>>(new Set());
   const selectedParentId = tree.find(parent => parent.children?.some(child => child.id === selectedTagId))?.id;
-  useEffect(() => {
-    if (selectedParentId) setExpanded(current => new Set(current).add(selectedParentId));
-  }, [selectedParentId]);
   const selectedTypeGroup = CONTENT_TYPE_GROUPS.find(group => group.options.some(option => option.id === selectedContentType))?.label;
-  useEffect(() => {
-    if (selectedTypeGroup) setOpenTypeGroups(current => new Set(current).add(selectedTypeGroup));
-  }, [selectedTypeGroup]);
+  const [previousSelection, setPreviousSelection] = useState<{ parent: string | undefined; group: string | undefined } | null>(null);
+  if (!previousSelection || previousSelection.parent !== selectedParentId || previousSelection.group !== selectedTypeGroup) {
+    if (selectedParentId && previousSelection?.parent !== selectedParentId) setExpanded(current => new Set(current).add(selectedParentId));
+    if (selectedTypeGroup && previousSelection?.group !== selectedTypeGroup) setOpenTypeGroups(current => new Set(current).add(selectedTypeGroup));
+    setPreviousSelection({ parent: selectedParentId, group: selectedTypeGroup });
+  }
   const treeId = useId();
   const nothingSelected = selectedTagId === null && selectedContentType === null;
   const selectedTag = tree.flatMap(parent => [parent, ...(parent.children ?? [])]).find(tag => tag.id === selectedTagId);

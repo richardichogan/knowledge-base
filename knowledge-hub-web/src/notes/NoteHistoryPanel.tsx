@@ -35,9 +35,7 @@ export function NoteHistoryPanel({ noteId, refresh, onRestore }: {
     retry: false,
   });
   useEffect(() => { void history.refetch(); }, [refresh, history.refetch]);
-  useEffect(() => {
-    if (selected && history.data && !history.data.some(item => item.id === selected)) setSelected(null);
-  }, [history.data, selected]);
+  if (selected && history.data && !history.data.some(item => item.id === selected)) setSelected(null);
   async function restore(): Promise<void> {
     if (!selected || restoring || previewFailed) return;
     if (!await confirmDialog('Restore this checkpoint\'s title, content type and body? Your current writing will be preserved as a checkpoint. Workstream, tags, links and GitHub settings will stay unchanged.', {

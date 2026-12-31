@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Copy, Checkmark, Launch, Renew, Send } from '@carbon/icons-react';
 import { api, type SocialDraft } from '../../services/api';
@@ -33,11 +33,10 @@ export const LinkedInDraftModal: React.FC<{ itemId: string; title: string; initi
   const available = availability.data;
   const formatAvailable = !availability.isError && available?.includes(format === 'linkedin' ? 'linkedin' : 'bluesky') === true;
   const completedInEditor = format === 'linkedin' ? linkedinUrl !== null : blueskyUrl !== null;
-  useEffect(() => {
-    if (!available || formatAvailable || completedInEditor) return;
-    if (available.includes('linkedin')) setFormat('linkedin');
-    else if (available.includes('bluesky')) setFormat('short');
-  }, [available, formatAvailable, completedInEditor]);
+  if (available && !formatAvailable && !completedInEditor) {
+    const fallback = available.includes('linkedin') ? 'linkedin' : available.includes('bluesky') ? 'short' : format;
+    if (fallback !== format) setFormat(fallback);
+  }
   const draft = useQuery({
     queryKey: ['discover-linkedin-draft', itemId, format],
     queryFn: async () => {
@@ -51,7 +50,12 @@ export const LinkedInDraftModal: React.FC<{ itemId: string; title: string; initi
     enabled: formatAvailable,
   });
   const post = edits[format] ?? draft.data?.post ?? '';
-  useEffect(() => { setCopied(false); setCopyError(null); }, [draft.data, draft.dataUpdatedAt, format, edits]);
+  const [copySource, setCopySource] = useState({ data: draft.data, updatedAt: draft.dataUpdatedAt, format, edits });
+  if (copySource.data !== draft.data || copySource.updatedAt !== draft.dataUpdatedAt || copySource.format !== format || copySource.edits !== edits) {
+    setCopySource({ data: draft.data, updatedAt: draft.dataUpdatedAt, format, edits });
+    setCopied(false);
+    setCopyError(null);
+  }
   const length = socialLength(post, draft.data?.sourceUrl ?? null);
   const tooLong = format === 'short' && length > SHORT_POST_LIMIT;
   const postedUrl = blueskyUrl ?? draft.data?.blueskyPostUrl ?? null;

@@ -108,8 +108,11 @@ export const KnowledgeHealthPage: React.FC = () => {
   const facets = query.data?.usage.available === true ? query.data.usage.data.facets : { features: [], personas: [], deployments: [] };
   useEffect(() => {
     if (focusDetails && !query.isFetching && query.data && query.data.filters.feature === (applied.feature || null)) {
-      document.getElementById('health-detail-data')?.focus();
-      setFocusDetails(false);
+      const frame = window.requestAnimationFrame(() => {
+        document.getElementById('health-detail-data')?.focus();
+        setFocusDetails(false);
+      });
+      return () => { window.cancelAnimationFrame(frame); };
     }
   }, [focusDetails, query.isFetching, query.data, applied.feature]);
   const quality = query.data?.retrievalQuality;

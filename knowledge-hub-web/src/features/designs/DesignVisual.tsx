@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { announceAthenaJob } from '../../services/jobUpdates';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../services/api';
@@ -115,6 +115,7 @@ export const DesignVisual: React.FC<{
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
     if (restored.error) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Reflect the actual outcome of retaining this draft in session storage.
     try { sessionStorage.setItem(key, JSON.stringify(draft)); setDraftError(null); }
     catch (error) { console.error('[Design] Could not retain visual draft.', error); setDraftError('This feedback draft could not be retained locally. Send it to the queue before leaving.'); }
   }, [draft, key, restored.error]);
@@ -133,7 +134,12 @@ export const DesignVisual: React.FC<{
   const [frameReady, setFrameReady] = useState(false);
   const composer = useRef<HTMLTextAreaElement>(null);
   const [focusComposer, setFocusComposer] = useState(0);
-  useEffect(() => { setFrameHeight(null); setFrameReady(false); }, [artifact?.id]);
+  const [previousArtifactId, setPreviousArtifactId] = useState(artifact?.id);
+  if (previousArtifactId !== artifact?.id) {
+    setPreviousArtifactId(artifact?.id);
+    setFrameHeight(null);
+    setFrameReady(false);
+  }
   useEffect(() => { if (focusComposer) composer.current?.focus(); }, [focusComposer]);
   const ack = useCallback((elementId: string, status: string, choice: string | null, message?: string): void => {
     frame.current?.contentWindow?.postMessage({ channel: 'athena-design-ack', token, elementId, status, choice, ...(message ? { message } : {}) }, '*');
@@ -178,7 +184,7 @@ export const DesignVisual: React.FC<{
     onError: (failure, value) => { ack(value.decisionId, 'error', value.choice, describeApiError(failure)); },
   });
   const answerRef = useRef(answer.mutate);
-  answerRef.current = answer.mutate;
+  useLayoutEffect(() => { answerRef.current = answer.mutate; }, [answer.mutate]);
   const comment = useMutation({
     mutationFn: async (value: VisualComment) => {
       requireAccount();
@@ -189,7 +195,7 @@ export const DesignVisual: React.FC<{
     onError: (failure, value) => { ack(value.ref, 'error', null, describeApiError(failure)); },
   });
   const commentRef = useRef(comment.mutate);
-  commentRef.current = comment.mutate;
+  useLayoutEffect(() => { commentRef.current = comment.mutate; }, [comment.mutate]);
   useEffect(() => {
     const receive = (event: MessageEvent<unknown>): void => {
       if (event.source !== frame.current?.contentWindow || event.origin !== 'null' || !artifact) return;

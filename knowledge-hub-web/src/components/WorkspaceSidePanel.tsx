@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useLayoutEffect, useState } from 'react';
+import React, { useCallback, useId, useLayoutEffect, useState } from 'react';
 import { SidePanelOpen } from '@carbon/icons-react';
 import { PaneResizer } from './PaneResizer';
 import { useMediaQuery } from '../hooks/useMediaQuery';
@@ -20,6 +20,11 @@ export function useResponsivePanelState(
   const overlay = narrow || constrained;
   const [storedCollapsed, setStoredCollapsed] = usePersistedBoolean(storageKey, defaultCollapsed);
   const [compactOpen, setCompactOpen] = useState(false);
+  const [previousOverlay, setPreviousOverlay] = useState(overlay);
+  if (previousOverlay !== overlay) {
+    setPreviousOverlay(overlay);
+    if (!overlay) setCompactOpen(false);
+  }
 
   useLayoutEffect(() => {
     let host = panelRef.current?.parentElement;
@@ -32,10 +37,6 @@ export function useResponsivePanelState(
     observer.observe(container);
     return () => { observer.disconnect(); };
   }, [panelRef, panelWidth]);
-
-  useEffect(() => {
-    if (!overlay) setCompactOpen(false);
-  }, [overlay]);
 
   const setCollapsed = useCallback<React.Dispatch<React.SetStateAction<boolean>>>((next) => {
     if (overlay) {

@@ -35,6 +35,7 @@ import { listSparks, updateSpark as saveSpark } from '../services/sparkService.j
 import { directoryReader, type DirectoryReader } from '../services/directory.js';
 import { attachNoteDocument, detachNoteDocument } from '../services/noteDocuments.js';
 import { toolException } from './chatFailures.js';
+import { promptGuidance } from './operationalGuidance.js';
 
 export const ASSET_WRITE_TOOLS = [
   'add_discover_source', 'update_discover_source', 'set_discover_item_state', 'update_spark',
@@ -61,15 +62,15 @@ async function readPeople(db: Pool, args: Record<string, unknown>, reader: Direc
     return {
       people: people.map(person => ({ ...person, url: url(person.id) })),
       totalMatches,
-      ...(totalMatches > PEOPLE_PAGE ? { note: `Showing the first ${PEOPLE_PAGE} of ${totalMatches} matches; narrow the search.` } : {}),
-      guidance: 'Read one contact with personId for notes, email topics and workstream roles; manage_person_agenda reads and changes their "To raise" list and keep-in-touch cadence. These are saved contact records, not evidence of current activity.',
+      ...(totalMatches > PEOPLE_PAGE ? { note: await promptGuidance('contacts-search-limit-guidance', { shown: PEOPLE_PAGE, total: totalMatches }, db) } : {}),
+      guidance: await promptGuidance('contacts-search-guidance', {}, db),
     };
   }
   const { person, relationships } = await reader.detail(db, id);
   return {
     person: { ...person, url: url(person.id) },
     relationships,
-    guidance: 'Email counts and topics describe the source period only. Do not invent job titles or relationships that are not recorded here.',
+    guidance: await promptGuidance('contact-details-guidance', {}, db),
   };
 }
 
@@ -85,6 +86,9 @@ const MAX_PROJECT_ID_CHARS = 60;
 const PERCENTAGE_MAX = 100;
 const MAX_LANE_DESCRIPTION_CHARS = 2_000;
 const MAX_GOVERNANCE_FINDINGS = 10;
+const HALF = 0.5;
+const MIN_ALIGN_SHAPES = 2;
+const MIN_DISTRIBUTE_SHAPES = 3;
 
 /** Diagram colour names → saved (light-theme) fill and border, as the editor's swatches use. */
 export const DIAGRAM_COLOURS: Record<string, { fill: string; stroke: string }> = {
@@ -515,7 +519,7 @@ export async function executeAssetTool(db: Pool, name: AssetToolName, args: Reco
             nextOffset: s.body.length > offset + pageChars ? offset + pageChars : null })) };
       }
       case 'read_people': return await readPeople(db, args, directory);
-      case 'search_diagram_library': return await searchDiagramLibrary(args);
+      case 'search_diagram_library': return await searchDiagramLibrary(db, args);
       case 'update_spark': return await updateSpark(db, args, sessionId);
       case 'create_project': return await createProject(db, args);
       case 'update_project': return await updateProject(db, args);
@@ -542,7 +546,7 @@ export async function executeAssetTool(db: Pool, name: AssetToolName, args: Reco
           : { success: false, error: 'That document was not attached to this note; nothing changed.', documents };
       }
       case 'create_diagram': return await createDiagram(db, args);
-      case 'update_diagram': return await updateDiagram(args);
+      case 'update_diagram': return await updateDiagram(db, args);
       case 'set_diagram_projects': return await setDiagramProjects(db, args);
       case 'create_mind_map': return await createMindMap(db, args);
       case 'import_diagram_file': return await importDiagramFromLibrary(db, args);
@@ -1001,14 +1005,14 @@ export function addToAiFlow(doc: DiagramDocument, lanes: LaneSpec[], nodes: Node
 }
 
 /** Advisory governance gaps for the tool result. */
-function governanceSummary(doc: DiagramDocument): Record<string, unknown> {
+async function governanceSummary(db: Pool, doc: DiagramDocument): Promise<Record<string, unknown>> {
   const findings = checkAiFlow(doc);
   const count = (s: string): number => findings.filter((f) => f.severity === s).length;
   return {
     high: count('high'), warnings: count('warning'), info: count('info'),
     top: findings.slice(0, MAX_GOVERNANCE_FINDINGS).map((f) => `${f.severity}: ${f.message}`),
     ...(findings.length > MAX_GOVERNANCE_FINDINGS ? { more: findings.length - MAX_GOVERNANCE_FINDINGS } : {}),
-    note: 'Advisory checks for governance details not recorded on the diagram. Tell the user about the high ones and ask for the missing details; do not invent controls to clear them.',
+    note: await promptGuidance('diagram-governance-guidance', {}, db),
   };
 }
 
@@ -1137,7 +1141,7 @@ export async function resolveLibraryRefs(canvasId: string, args: Record<string, 
   return { args: out, problems };
 }
 
-async function searchDiagramLibrary(args: Record<string, unknown>): Promise<unknown> {
+async function searchDiagramLibrary(db: Pool, args: Record<string, unknown>): Promise<unknown> {
   const query = str(args['query']) ?? '';
   const kind = oneOf(args['kind'], ['icon', 'shape', 'template', 'all'] as const) ?? 'all';
   const { listLibraryItems, searchIcons, withoutDocument } = await import('../services/diagramLibrary.js');
@@ -1146,8 +1150,7 @@ async function searchDiagramLibrary(args: Record<string, unknown>): Promise<unkn
   return {
     icons: icons.map(i => ({ icon: i.id, name: i.name, family: i.family, category: i.category })),
     items: items.slice(0, LIBRARY_SEARCH_LIMIT).map(withoutDocument),
-    note: icons.length === 0 && items.length === 0 ? 'Nothing matched. Try fewer or broader words.'
-      : 'Icons go in a shape\'s icon; shapes and templates go in update_diagram insertItems or create_diagram template.',
+    note: await promptGuidance(icons.length === 0 && items.length === 0 ? 'diagram-library-empty-guidance' : 'diagram-library-results-guidance', {}, db),
   };
 }
 
@@ -1201,7 +1204,7 @@ async function createDiagram(db: Pool, args: Record<string, unknown>): Promise<u
     success: true, diagram: { id: canvas.id, title, revision: saved.revision, shapes: doc.nodes.length, connectors: doc.edges.length, ...(aiFlow ? { type: 'ai-flow', lanes: lanes.length } : {}) },
     url: `${env.FRONTEND_BASE_URL}/think?mapId=${canvas.id}`,
     ...(problems.length > 0 ? { problems } : {}),
-    ...(aiFlow ? { governance: governanceSummary(doc) } : {}),
+    ...(aiFlow ? { governance: await governanceSummary(db, doc) } : {}),
   };
 }
 
@@ -1265,9 +1268,9 @@ function alignShapes(doc: DiagramDocument, shapes: DiagramNode[], mode: typeof A
   const bottom = Math.max(...shapes.map(n => n.y + n.height));
   for (const n of shapes) {
     const dx = mode === 'left' ? left - n.x : mode === 'right' ? right - (n.x + n.width)
-      : mode === 'center' ? (left + right) / 2 - (n.x + n.width / 2) : 0;
+      : mode === 'center' ? (left + right) * HALF - (n.x + n.width * HALF) : 0;
     const dy = mode === 'top' ? top - n.y : mode === 'bottom' ? bottom - (n.y + n.height)
-      : mode === 'middle' ? (top + bottom) / 2 - (n.y + n.height / 2) : 0;
+      : mode === 'middle' ? (top + bottom) * HALF - (n.y + n.height * HALF) : 0;
     shiftShapes(doc, withNested(doc, n.id), dx, dy);
   }
 }
@@ -1323,7 +1326,7 @@ export function applyDiagramUpdate(current: DiagramDocument, args: Record<string
     doc.pages = doc.pages!.filter(p => p.id !== page.id);
     // Shapes without a pageId lived on the old first page.
     if (firstBefore === page.id) doc.nodes = doc.nodes.map(n => n.pageId === undefined ? { ...n, pageId: doc.pages![0]!.id } : n);
-    doc.nodes = doc.nodes.map(n => { if (n.linkPageId !== page.id) return n; const { linkPageId: _gone, ...rest } = n; return rest; });
+    doc.nodes = doc.nodes.map(n => { if (n.linkPageId !== page.id) return n; const rest = { ...n }; delete rest.linkPageId; return rest; });
   }
   const addLayers = (Array.isArray(args['addLayers']) ? args['addLayers'] as unknown[] : []).flatMap(l => str(record(l)['name']) ?? []);
   if (addLayers.length > 0) {
@@ -1470,7 +1473,7 @@ export function applyDiagramUpdate(current: DiagramDocument, args: Record<string
   for (const a of Array.isArray(args['align']) ? args['align'] as unknown[] : []) {
     const mode = oneOf(record(a)['mode'], ALIGN_MODES);
     const shapes = outermostShapes(doc, record(a)['nodes'], problems);
-    if (mode === undefined || shapes.length < 2) { problems.push('Align needs a mode and at least two separate shapes.'); continue; }
+    if (mode === undefined || shapes.length < MIN_ALIGN_SHAPES) { problems.push('Align needs a mode and at least two separate shapes.'); continue; }
     const locked = shapes.find(s => isLocked(doc, s));
     if (locked !== undefined) { problems.push(lockedProblem(locked)); continue; }
     alignShapes(doc, shapes, mode);
@@ -1478,7 +1481,7 @@ export function applyDiagramUpdate(current: DiagramDocument, args: Record<string
   for (const d of Array.isArray(args['distribute']) ? args['distribute'] as unknown[] : []) {
     const axis = oneOf(record(d)['axis'], ['horizontal', 'vertical'] as const);
     const shapes = outermostShapes(doc, record(d)['nodes'], problems);
-    if (axis === undefined || shapes.length < 3) { problems.push('Distribute needs an axis and at least three separate shapes.'); continue; }
+    if (axis === undefined || shapes.length < MIN_DISTRIBUTE_SHAPES) { problems.push('Distribute needs an axis and at least three separate shapes.'); continue; }
     const locked = shapes.find(s => isLocked(doc, s));
     if (locked !== undefined) { problems.push(lockedProblem(locked)); continue; }
     distributeShapes(doc, shapes, axis);
@@ -1535,7 +1538,7 @@ export async function planDiagramUpdate(args: Record<string, unknown>): Promise<
   return { id, revision: current.revision, before: current.document, doc };
 }
 
-async function updateDiagram(args: Record<string, unknown>): Promise<unknown> {
+async function updateDiagram(db: Pool, args: Record<string, unknown>): Promise<unknown> {
   const plan = await planDiagramUpdate(args);
   if ('error' in plan) return plan;
   const { id, revision, doc } = plan;
@@ -1548,7 +1551,7 @@ async function updateDiagram(args: Record<string, unknown>): Promise<unknown> {
     success: true, diagram: { id, shapes: saved.document.nodes.length, connectors: saved.document.edges.length, revision: saved.revision },
     url: `${env.FRONTEND_BASE_URL}/think?mapId=${id}`,
     note: 'Saved to the database. The open editor reconciles the saved revision after the turn; pending local edits remain protected by conflict handling. This result does not verify editor visibility or visual quality.',
-    ...(saved.document.diagramType === 'ai-flow' ? { governance: governanceSummary(saved.document) } : {}),
+    ...(saved.document.diagramType === 'ai-flow' ? { governance: await governanceSummary(db, saved.document) } : {}),
   };
 }
 
@@ -1571,7 +1574,7 @@ async function importDiagramFromLibrary(db: Pool, args: Record<string, unknown>)
   return {
     success: true,
     diagrams: diagrams.map(d => ({ ...d, url: `${env.FRONTEND_BASE_URL}/think?mapId=${d.id}` })),
-    note: 'A new diagram was created (each file page is a page of it); the original file is unchanged. Report the approximations listed in notes.',
+    note: await promptGuidance('diagram-import-result-guidance', {}, db),
   };
 }
 

@@ -44,24 +44,27 @@ export const TaskEditor: React.FC<TaskEditorProps & { inline?: boolean; actionsT
     // The full-screen phone editor puts the error above the fold; bring it into view.
     if (error != null && window.matchMedia('(max-width: 640px)').matches) errorRef.current?.scrollIntoView({ block: 'nearest' });
   }, [error]);
-  const [title,       setTitle]       = useState('');
-  const [body,        setBody]        = useState('');
-  const [status,      setStatus]      = useState<TaskStatus>(defaultStatus);
-  const [projectId,   setProjectId]   = useState(defaultProjectId);
-  const [priority,    setPriority]    = useState<TaskPriority>('normal');
-  const [startDate,   setStartDate]   = useState('');
-  const [endDate,     setEndDate]     = useState('');
-  const [dueDate,     setDueDate]     = useState('');
-  const [linkedTagIds, setLinkedTagIds] = useState<string[]>([]);
-  const [recurringCadence, setRecurringCadence] = useState<string>('none');
-  const [waitingOn, setWaitingOn] = useState('');
-  const [checklist, setChecklist] = useState<ChecklistItem[]>([]);
+  const [title,       setTitle]       = useState(initial?.title ?? '');
+  const [body,        setBody]        = useState(initial?.body ?? '');
+  const [status,      setStatus]      = useState<TaskStatus>(initial?.status ?? defaultStatus);
+  const [projectId,   setProjectId]   = useState(initial?.projectId ?? defaultProjectId);
+  const [priority,    setPriority]    = useState<TaskPriority>(initial?.priority ?? 'normal');
+  const [startDate,   setStartDate]   = useState(initial?.startDate ?? '');
+  const [endDate,     setEndDate]     = useState(initial?.endDate ?? '');
+  const [dueDate,     setDueDate]     = useState(initial?.dueDate ?? '');
+  const [linkedTagIds, setLinkedTagIds] = useState<string[]>(initial?.taxonomyTagIds?.length ? initial.taxonomyTagIds : initial?.linkedTagId ? [initial.linkedTagId] : []);
+  const [recurringCadence, setRecurringCadence] = useState<string>(initial?.recurringCadence ?? 'none');
+  const [waitingOn, setWaitingOn] = useState(initial?.waitingOn ?? '');
+  const [checklist, setChecklist] = useState<ChecklistItem[]>(initial?.checklist ?? []);
   const [statusChangeNote, setStatusChangeNote] = useState('');
   const statusChanged = inline && initial != null && status !== initial.status;
   const canSave = !saving && Boolean(title.trim()) && (!statusChanged || Boolean(statusChangeNote.trim()));
   const statusOptions = initial?.status === 'inbox' ? [{ id: 'inbox' as const, label: 'Inbox' }, ...COLUMNS] : COLUMNS;
 
-  React.useEffect(() => {
+  const [previousInputs, setPreviousInputs] = useState({ initial, open, defaultStatus, defaultProjectId });
+  if (previousInputs.initial !== initial || previousInputs.open !== open || previousInputs.defaultStatus !== defaultStatus
+    || previousInputs.defaultProjectId !== defaultProjectId) {
+    setPreviousInputs({ initial, open, defaultStatus, defaultProjectId });
     setTitle(initial?.title ?? '');
     setBody(initial?.body ?? '');
     setStatus(initial?.status ?? defaultStatus);
@@ -75,7 +78,7 @@ export const TaskEditor: React.FC<TaskEditorProps & { inline?: boolean; actionsT
     setWaitingOn(initial?.waitingOn ?? '');
     setChecklist(initial?.checklist ?? []);
     setStatusChangeNote('');
-  }, [initial, open, defaultStatus, defaultProjectId]);
+  }
 
   const submit = (): void => {
     if (!canSave) return;

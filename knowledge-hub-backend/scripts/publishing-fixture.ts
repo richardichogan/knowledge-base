@@ -29,9 +29,16 @@ export async function publishingFixture(): Promise<{ pg: PGlite; db: Pool; close
   await addPublishingSchema(pg);
   // Publishing prompt wording is seeded guidance; load it so model calls see the shipped prompts.
   await pg.exec('ALTER TABLE athena_memories ADD COLUMN IF NOT EXISTS origin TEXT');
+  await pg.exec(`ALTER TABLE athena_memories ADD COLUMN IF NOT EXISTS source_session_id UUID;
+    ALTER TABLE athena_memories ADD COLUMN IF NOT EXISTS source_excerpt TEXT;
+    ALTER TABLE athena_memories ADD COLUMN IF NOT EXISTS last_applied_at TIMESTAMPTZ;
+    ALTER TABLE athena_memories ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+    ALTER TABLE athena_memories ADD COLUMN IF NOT EXISTS revision INTEGER NOT NULL DEFAULT 1;
+    CREATE TABLE IF NOT EXISTS builtin_routine_settings(id TEXT PRIMARY KEY,enabled BOOLEAN NOT NULL,schedule JSONB NOT NULL,revision INTEGER NOT NULL DEFAULT 1);`);
   await pg.exec(readFileSync(new URL('../src/db/migrations/220_publishing_creative_prompt_guidance.sql', import.meta.url), 'utf8'));
   await pg.exec(readFileSync(new URL('../src/db/migrations/223_editorial_rewrites_and_headlines.sql', import.meta.url), 'utf8'));
   await pg.exec(readFileSync(new URL('../src/db/migrations/279_publishing_editorial_tasks.sql', import.meta.url), 'utf8'));
+  await pg.exec(readFileSync(new URL('../src/db/migrations/282_bluesky_automatic_replies.sql', import.meta.url), 'utf8'));
   let queue = Promise.resolve();
   async function acquire(): Promise<() => void> {
     const previous = queue;

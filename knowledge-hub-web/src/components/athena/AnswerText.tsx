@@ -7,7 +7,7 @@ export function AnswerText({ html, arrivalAt, onComplete }: {
 }): React.ReactElement {
   const root = useRef<HTMLDivElement>(null);
   const complete = useRef(onComplete);
-  complete.current = onComplete;
+  useLayoutEffect(() => { complete.current = onComplete; }, [onComplete]);
 
   useLayoutEffect(() => {
     const element = root.current;

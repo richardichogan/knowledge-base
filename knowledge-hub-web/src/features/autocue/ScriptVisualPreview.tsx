@@ -20,6 +20,12 @@ export function ScriptVisualPreview({ section, ask, proposed = false, presentati
   const [step, setStep] = useState(-1);
   const [playing, setPlaying] = useState(false);
   const raw = section.props?.scriptVisuals;
+  const [previousRaw, setPreviousRaw] = useState(raw);
+  if (previousRaw !== raw) {
+    setPreviousRaw(raw);
+    setStep(-1);
+    setPlaying(false);
+  }
   let plan: ReturnType<typeof parseScriptVisuals> | null = null;
   let error: string | null = null;
   try { if (raw) plan = parseScriptVisuals(raw); }
@@ -28,7 +34,6 @@ export function ScriptVisualPreview({ section, ask, proposed = false, presentati
   const frames = plan?.scenes.flatMap(scene => visualBuildSteps(scene.items).map(revealed => ({ scene, revealed }))) ?? [];
   const current = step < 0 && plan?.scenes[0]
     ? { scene: plan.scenes[0], revealed: plan.scenes[0].items.length } : frames[Math.max(0, step)] ?? null;
-  useEffect(() => { setStep(-1); setPlaying(false); }, [raw]);
   useEffect(() => {
     const host = frame.current;
     if (!host) return;

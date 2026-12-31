@@ -153,7 +153,7 @@ export const NotesPage: React.FC = () => {
     return () => document.removeEventListener('mousedown', close);
   }, [moreMenuOpen]);
   const [importHasOpened, setImportHasOpened] = useState(false);
-  useEffect(() => { if (importModalOpen) setImportHasOpened(true); }, [importModalOpen]);
+  const openImport = (): void => { setImportHasOpened(true); setImportModalOpen(true); };
   const [sparkModalOpen,   setSparkModalOpen]   = useState(false);
   const [canvasError, setCanvasError] = useState<string | null>(null);
   const [listCollapsed, setListCollapsedNow] = usePersistedBoolean('kh_think_list_collapsed', false);
@@ -260,6 +260,8 @@ export const NotesPage: React.FC = () => {
     const location = readThinkLocation(searchParams);
     const designId = searchParams.get('design');
     if (designId) {
+      // Apply external URL navigation to the existing Think shell.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setSelectedDesign(designId); setSelectedEpisode(null); setMode('notes'); setMobilePane('editor');
       return;
     }
@@ -780,7 +782,7 @@ export const NotesPage: React.FC = () => {
     if (useCaseId !== null) {
       setAthenaContext({ type: 'use-case', id: useCaseId, title: useCaseQuery.data?.title ?? 'Use case',
         detail: useCaseQuery.data ? `Think use case and saved sources:\n${JSON.stringify(useCaseQuery.data)}`
-          : `Use case content has not been retrieved.${useCaseQuery.error ? ` Retrieval failed: ${describeApiError(useCaseQuery.error)}` : ''} Use saved-content retrieval before answering.` });
+          : `Use case content has not been retrieved.${useCaseQuery.error ? ` Retrieval failed: ${describeApiError(useCaseQuery.error)}` : ''}` });
       return () => { setAthenaContext(null); };
     }
     if (parentOpen) return undefined;
@@ -942,7 +944,7 @@ export const NotesPage: React.FC = () => {
                 <ul className="kb-menu" role="menu">
                   <li role="menuitem">
                     <button type="button" className="kb-menu__item" title="Import a Markdown or text file as a note"
-                      onClick={() => { setMoreMenuOpen(false); setImportModalOpen(true); }}>
+                      onClick={() => { setMoreMenuOpen(false); openImport(); }}>
                       <DocumentImport size={16} /> Import
                     </button>
                   </li>
@@ -1208,7 +1210,7 @@ export const NotesPage: React.FC = () => {
             : selectedEpisode ? <PodcastEpisodeParent key={selectedEpisode} id={selectedEpisode} actionsSlot={docActionsSlot}
               workspaceBusy={loadingNoteId !== null} onOpenNote={id => { void handleSelectNote(id); }} onOpenMap={openMap}
               onPresent={presentHandler} onStopPresenting={stopPresentingHandler} onSaveReady={registerPresentationSave} /> : openDoc !== null ? (
-              <NoteEditor key={openDoc.id} doc={openDoc} externalBusy={loadingNoteId !== null} onSaved={handleNoteSaved} onDelete={(id) => { void handleDeleteNote(id); }} actionsSlot={docActionsSlot} onShowEditor={showEditor} onMapNote={(id) => { void mapNote(id); }} onOpenMap={openMap} onImport={() => { setImportModalOpen(true); }} onDemoPackageImported={(doc) => { void handleImported(doc); }} onRecovery={() => { setRecoveryOpen(true); }}
+              <NoteEditor key={openDoc.id} doc={openDoc} externalBusy={loadingNoteId !== null} onSaved={handleNoteSaved} onDelete={(id) => { void handleDeleteNote(id); }} actionsSlot={docActionsSlot} onShowEditor={showEditor} onMapNote={(id) => { void mapNote(id); }} onOpenMap={openMap} onImport={openImport} onDemoPackageImported={(doc) => { void handleImported(doc); }} onRecovery={() => { setRecoveryOpen(true); }}
                 onPresent={presentHandler} onPlayback={playbackHandler} onOpenDemo={openDemoHandler} onOpenVisuals={openVisualsHandler} onStopPresenting={stopPresentingHandler} onSaveReady={registerPresentationSave}
                 onCreateDiagram={async (id) => { if (!await handleCreateCanvas('diagram', id)) throw new Error('Could not create the linked diagram. Please retry.'); }} />
             ) : (

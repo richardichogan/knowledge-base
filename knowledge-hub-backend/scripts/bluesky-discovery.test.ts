@@ -10,7 +10,7 @@ import { mockFoundry } from './fixtures/mockFoundry.js';
 
 async function setup(t: TestContext) {
   const fixture = await publishingFixture();
-  await fixture.pg.exec(`CREATE TABLE builtin_routine_settings (id text PRIMARY KEY, enabled boolean, revision integer);
+  await fixture.pg.exec(`CREATE TABLE IF NOT EXISTS builtin_routine_settings (id text PRIMARY KEY, enabled boolean, revision integer);
     CREATE TABLE discovery_sources (title text, group_name text, is_active boolean);`);
   const previousEnvironment = env.NODE_ENV;
   const previousIdentifier = env.BLUESKY_IDENTIFIER;

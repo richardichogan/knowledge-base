@@ -3,7 +3,7 @@
  * on this PC (Athena Desktop). Shows the diff against the file as it is now and
  * writes it only when Apply is clicked; nothing is written otherwise.
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { LocalFileWrite } from '../../types';
 import { desktopErrorMessage, getDesktop } from '../../types/desktop';
 import { diffLines, type DiffLine } from '../../utils/lineDiff';
@@ -39,20 +39,13 @@ const FileWrite: React.FC<{ write: LocalFileWrite }> = ({ write }) => {
   const [current, setCurrent] = useState<string | null>(null);
   const [error, setError] = useState('');
 
-  const load = useCallback(async (): Promise<string | null> => {
-    if (desktop === null) return null;
-    const text = await desktop.readText(write.path);
-    setCurrent(text);
-    return text;
-  }, [desktop, write.path]);
-
   useEffect(() => {
     if (desktop === null) return;
-    load().then(() => { setStatus('pending'); }).catch((err: unknown) => {
+    desktop.readText(write.path).then((text) => { setCurrent(text); setStatus('pending'); }).catch((err: unknown) => {
       setError(desktopErrorMessage(err));
       setStatus('failed');
     });
-  }, [desktop, load]);
+  }, [desktop, write.path]);
 
   const diff = useMemo(() => (current === null ? null : foldDiff(diffLines(current, write.content))), [current, write.content]);
   const unchanged = current !== null && current === write.content;

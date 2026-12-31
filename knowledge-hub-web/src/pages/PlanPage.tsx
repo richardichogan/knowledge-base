@@ -52,6 +52,7 @@ export const PlanPage: React.FC = () => {
   const [preferenceError, setPreferenceError] = useState<unknown>(restored.error);
   useEffect(() => {
     try { localStorage.setItem(PLAN_PREFERENCES_KEY, JSON.stringify(preferences)); }
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- report failure to persist the selected filters
     catch (error) { console.warn('[Plan] Could not remember current filters.', error); setPreferenceError(error); }
   }, [preferences]);
   const { view, project: filterProject, tag: filterTag } = preferences;
@@ -68,6 +69,7 @@ export const PlanPage: React.FC = () => {
   const [linkedDraft, setLinkedDraft] = useState<string | null>(null);
   useEffect(() => {
     // "New task" from the command palette needs a task view; TasksPage then opens its Add task form.
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- open the task view before consuming a new-task deep link
     if (searchParams.get('newTask') === '1' && (view === 'use-cases' || view === 'drafts')) updatePreferences({ view: DEFAULT_PLAN_PREFERENCES.view });
     const linked = searchParams.get('view');
     if (linked !== 'use-cases' && linked !== 'drafts') return;

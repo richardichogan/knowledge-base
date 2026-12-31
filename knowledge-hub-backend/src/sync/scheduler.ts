@@ -16,7 +16,8 @@ import { runKnowledgeNightlyReviewJob } from '../jobs/knowledgeNightlyReviewJob.
 import { runNoteReindexJob } from '../jobs/noteReindexJob.js';
 import { collectBlueskyEngagement } from '../publishing/blueskyEngagement.js';
 import { discoverAndFollowBluesky } from '../publishing/blueskyDiscovery.js';
-import { activateBlueskyReplies, collectBlueskyReplies, prepareBlueskyReplies, sendApprovedBlueskyReplies } from '../publishing/blueskyReplies.js';
+import { activateBlueskyReplies, assertAutomaticBlueskyRepliesSucceeded, collectBlueskyReplies, hasAutomaticBlueskyReplyWork, prepareBlueskyReplies, queueAutomaticBlueskyReplies, sendApprovedBlueskyReplies } from '../publishing/blueskyReplies.js';
+import { reviewBlueskyReplyTics } from '../publishing/blueskyReplyReview.js';
 import { briefingDue, generateMorningBriefing, workHour } from '../ai/morningBriefing.js';
 import { tickBuildRunner } from '../build/buildRunner.js';
 import { archiveCompletedTasks } from '../services/taskArchiveService.js';
@@ -63,6 +64,7 @@ let lastBlueskyDiscoveryDay = '';
 let lastBlueskyReplyScanAt = 0;
 let blueskyRepliesChecking = false;
 let blueskyRepliesWorking = false;
+let lastAutomaticRepliesAt = 0;
 
 export function connectionCheckDue(now: number, lastRun: number): boolean {
   return now - lastRun >= CONNECTION_CHECK_INTERVAL_MS;
@@ -137,7 +139,29 @@ export function startSyncScheduler(): void {
     if (started && !env.isDevelopment) void tickPodcastCampaigns(db).catch((error: unknown) => console.error('[Podcast] Scheduler failed:', error));
     if (started && !env.isDevelopment && !blueskyRepliesWorking) {
       blueskyRepliesWorking = true;
-      void prepareBlueskyReplies(db).then(() => sendApprovedBlueskyReplies(db))
+      void (async (): Promise<void> => {
+        const setting = (await listBuiltinRoutines(db, false)).find(item => item.id === 'bluesky-auto-replies');
+        if (!setting || setting.schedule.kind !== 'interval') throw new Error('Automatic reply settings are unavailable.');
+        const due = setting.enabled && Date.now() - lastAutomaticRepliesAt >= setting.schedule.minutes * MS_PER_MINUTE;
+        let ranAutomatic = false;
+        if (due) {
+          lastAutomaticRepliesAt = Date.now();
+          if (await hasAutomaticBlueskyReplyWork(db)) {
+            const startedAt = new Date();
+            const period = String(Math.floor(startedAt.getTime() / (setting.schedule.minutes * MS_PER_MINUTE)));
+            ranAutomatic = await runClaimedJob(db, setting.id, period, async () => {
+              await queueAutomaticBlueskyReplies(db);
+              await prepareBlueskyReplies(db);
+              await sendApprovedBlueskyReplies(db, true);
+              await assertAutomaticBlueskyRepliesSucceeded(db, startedAt);
+            }, setting.revision);
+          }
+        }
+        if (!ranAutomatic) {
+          await prepareBlueskyReplies(db);
+          await sendApprovedBlueskyReplies(db);
+        }
+      })()
         .catch((error: unknown) => console.error('[Bluesky replies] Worker failed:', error))
         .finally(() => { blueskyRepliesWorking = false; });
     }
@@ -162,7 +186,8 @@ export function startSyncScheduler(): void {
         const previous = routineRevisions.get(setting.id);
         if (previous !== undefined && previous !== setting.revision) {
           if (setting.id === 'archive-tasks') lastArchiveDay = '';
-          if (setting.id === 'memory-review' || setting.id === 'agent-lesson-review') lastReviewWeeks.delete(setting.id);
+          if (setting.id === 'memory-review' || setting.id === 'agent-lesson-review' || setting.id === 'bluesky-reply-tic-review') lastReviewWeeks.delete(setting.id);
+          if (setting.id === 'bluesky-auto-replies') lastAutomaticRepliesAt = 0;
           if (setting.id === 'knowledge-nightly-review') lastKnowledgeReviewDay = '';
           if (setting.id === 'bluesky-engagement') lastEngagementDay = '';
           if (setting.id === 'bluesky-discovery') lastBlueskyDiscoveryDay = '';
@@ -214,6 +239,7 @@ export function startSyncScheduler(): void {
       for (const [id, run] of [
         ['memory-review', (): Promise<number> => runWeeklyMemoryReview(db)],
         ['agent-lesson-review', (): Promise<number> => runAgentLessonReview(db)],
+        ['bluesky-reply-tic-review', (): Promise<number> => reviewBlueskyReplyTics(db)],
       ] as const) {
         const setting = routine(id);
         const schedule = setting.schedule;

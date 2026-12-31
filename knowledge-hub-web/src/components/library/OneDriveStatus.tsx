@@ -20,19 +20,31 @@ function ago(iso: string | null): string {
   return hours < 24 ? `${hours.toString()}h ago` : `${Math.round(hours / 24).toString()}d ago`;
 }
 
+function redirectNotice(params: URLSearchParams): { kind: 'ok' | 'error'; text: string } | null {
+  const result = params.get('onedrive');
+  if (result === null) return null;
+  return result === 'connected'
+    ? { kind: 'ok', text: `OneDrive connected as ${params.get('account') ?? 'you'} — first sync started.` }
+    : { kind: 'error', text: `OneDrive connection failed: ${params.get('reason') ?? 'unknown error'}` };
+}
+
 export const OneDriveStatus: React.FC = () => {
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
-  const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(() => redirectNotice(params));
   const [startingSync, setStartingSync] = useState(false);
+  const redirect = params.toString();
+  const [previousRedirect, setPreviousRedirect] = useState(redirect);
+  if (redirect !== previousRedirect) {
+    setPreviousRedirect(redirect);
+    const next = redirectNotice(params);
+    if (next) setNotice(next);
+  }
 
   // Result of the sign-in redirect (?onedrive=connected|error).
   useEffect(() => {
     const result = params.get('onedrive');
     if (result === null) return;
-    setNotice(result === 'connected'
-      ? { kind: 'ok', text: `OneDrive connected as ${params.get('account') ?? 'you'} — first sync started.` }
-      : { kind: 'error', text: `OneDrive connection failed: ${params.get('reason') ?? 'unknown error'}` });
     ['onedrive', 'account', 'reason'].forEach((k) => { params.delete(k); });
     setParams(params, { replace: true });
   }, [params, setParams]);

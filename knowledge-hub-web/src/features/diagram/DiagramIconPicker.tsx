@@ -14,8 +14,6 @@ export function DiagramIconPicker({ onPick }: { onPick: (file: File) => void }):
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
-    setError(null);
-    setBusy(true);
     void fetch('/diagram-icons/catalog.json', { signal: controller.signal })
       .then(async (r) => {
         if (!r.ok) throw new Error(`Icon catalog returned HTTP ${r.status}`);
@@ -50,7 +48,7 @@ export function DiagramIconPicker({ onPick }: { onPick: (file: File) => void }):
   const matches = icons.filter((icon) => (family === '' || icon.family === family)
     && `${icon.name} ${icon.family}`.toLowerCase().includes(query.toLowerCase()));
   return <div className="dg-icons">
-    <button type="button" aria-expanded={open} onClick={() => { setOpen(!open); }}>Microsoft icons</button>
+    <button type="button" aria-expanded={open} onClick={() => { if (!open) { setError(null); setBusy(true); } setOpen(!open); }}>Microsoft icons</button>
     {open && <section className="dg-icons__panel" aria-label="Microsoft architecture icons">
       <div className="dg-icons__heading"><strong>Microsoft icons</strong><button type="button" aria-label="Close icon picker" onClick={() => { setOpen(false); }}>Close</button></div>
       <label>Search icons<input value={query} onChange={(e) => { setQuery(e.target.value); }} autoFocus placeholder="Foundry, storage, Power Apps..." /></label>
@@ -58,7 +56,7 @@ export function DiagramIconPicker({ onPick }: { onPick: (file: File) => void }):
         <option value="">All families</option>
         {[...new Set(icons.map((icon) => icon.family))].map((name) => <option key={name}>{name}</option>)}
       </select></label>
-      {error !== null && <p role="alert">{error} <button type="button" onClick={() => { setAttempt(attempt + 1); }}>Retry</button></p>}
+      {error !== null && <p role="alert">{error} <button type="button" onClick={() => { setError(null); setBusy(true); setAttempt(attempt + 1); }}>Retry</button></p>}
       {busy && <p role="status">Loading icons...</p>}
       <div className="dg-icons__grid">{matches.map((icon) => <button key={icon.path} type="button" disabled={busy} title={`${icon.name} (${icon.family})`} onClick={() => { void pick(icon); }}>
         <img src={icon.path} alt="" /><span>{icon.name}</span>

@@ -23,7 +23,7 @@ function elapsed(seconds: number): string {
 }
 
 export const BackgroundTaskCard: React.FC<BackgroundTaskCardProps> = ({ activity, startedAt, stopping, specialistName, subordinate = false, onCancel }) => {
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = window.setInterval(() => { setNow(Date.now()); }, 1000);
     return () => { window.clearInterval(timer); };

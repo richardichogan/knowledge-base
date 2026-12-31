@@ -19,6 +19,12 @@ import './noteList.scss';
 import { DealStageBadge, useDealStages } from './DealStage';
 import { api } from '../services/api';
 import { describeApiError, requireApiData } from '../services/apiError';
+import { CONTENT_TYPE_OPTIONS } from './constants';
+
+const CONTENT_ICONS = Object.fromEntries(
+  [...CONTENT_TYPE_OPTIONS.map(option => option.id), 'code', 'task', 'chat'].map(type => [type, contentTypeIcon(type)]),
+);
+const DEFAULT_CONTENT_ICON = contentTypeIcon('');
 
 const SORT_LABELS: Record<NoteSortKey, string> = {
   modified: 'Modified',
@@ -207,10 +213,13 @@ export const NoteList: React.FC<NoteListProps> = ({
   const sortedNotes = onQueryChange === undefined ? [...filteredNotes].sort(compareNotes) : filteredNotes;
   const dateBuckets = bucketed ? noteDateBuckets(sortedNotes, sortKey, bucketDate) : [];
   const selectedBucket = dateBuckets.find(bucket => bucket.notes.some(note => note.id === selectedId))?.key;
-  useEffect(() => {
-    if (selectedBucket) setCollapsedBuckets(current => current.includes(selectedBucket)
-      ? current.filter(key => key !== selectedBucket) : current);
-  }, [selectedId, selectedBucket]);
+  const [previousSelection, setPreviousSelection] = useState<{ id: string | null; bucket: string | undefined } | null>(null);
+  if (!previousSelection || previousSelection.id !== selectedId || previousSelection.bucket !== selectedBucket) {
+    setPreviousSelection({ id: selectedId, bucket: selectedBucket });
+    if (selectedBucket && collapsedBuckets.includes(selectedBucket)) {
+      setCollapsedBuckets(collapsedBuckets.filter(key => key !== selectedBucket));
+    }
+  }
 
   const renderNote = (note: ThinkListItem): React.ReactElement => (
     <NoteCard key={note.id} note={note} selectedId={selectedId} onSelect={onSelect} onDelete={onDelete}
@@ -400,7 +409,7 @@ const NoteCard: React.FC<{
     if (isActive) cardRef.current?.scrollIntoView({ block: 'nearest' });
   }, [isActive]);
 
-  const TypeIcon = contentTypeIcon(note.contentType);
+  const TypeIcon = CONTENT_ICONS[note.contentType] ?? DEFAULT_CONTENT_ICON;
   const { data: dealStages } = useDealStages(note.contentType === 'deal-desk');
   const preview = note.body ?? '';
   const snippet = preview.replace(/[#*_`>[\]\n]+/g, ' ').trim().slice(0, 120);

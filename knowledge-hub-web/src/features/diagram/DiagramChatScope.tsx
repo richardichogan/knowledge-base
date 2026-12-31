@@ -15,7 +15,11 @@ const DiagramChatContext = createContext<Scope | null>(null);
 export function useDiagramChatScope(): Scope | null { return useContext(DiagramChatContext); }
 
 export function DiagramChatProvider({ children, popup = false }: { children: React.ReactNode; popup?: boolean }): React.ReactElement {
-  const [host] = useState(() => document.createElement('div'));
+  const [host] = useState(() => {
+    const element = document.createElement('div');
+    element.className = 'dg-chat-host';
+    return element;
+  });
   const [chat, setChat] = useState<{ targets: ChatTarget[]; last: ChatTarget | null }>({ targets: [], last: null });
   const [open, setOpen] = useState(false);
   const { registerAthenaLauncher } = useAthenaContext();
@@ -35,7 +39,6 @@ export function DiagramChatProvider({ children, popup = false }: { children: Rea
   const activeElement = active?.element;
   const last = chat.last;
   useLayoutEffect(() => {
-    host.className = 'dg-chat-host';
     if (activeElement) {
       if (host.parentElement !== activeElement) activeElement.appendChild(host);
     }

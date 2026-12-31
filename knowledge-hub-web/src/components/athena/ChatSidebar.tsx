@@ -97,7 +97,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
   // names are matched locally so results appear instantly while it runs.
   useEffect(() => {
     const q = query.trim();
-    if (q.length < 2) { setServerMatches(null); setServerSessions([]); return undefined; }
+    if (q.length < 2) return undefined;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void api.searchChatSessions(q).then((r) => {
@@ -225,7 +225,11 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
           placeholder="Search chats and messages"
           aria-label="Search chats and messages"
           value={query}
-          onChange={(e) => { setQuery(e.target.value); }}
+          onChange={(e) => {
+            const value = e.target.value;
+            setQuery(value);
+            if (value.trim().length < 2) { setServerMatches(null); setServerSessions([]); }
+          }}
         />
       </label>
 

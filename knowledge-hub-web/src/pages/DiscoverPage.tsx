@@ -380,7 +380,11 @@ export const DiscoverPage: React.FC = () => {
   });
   const [preferenceError, setPreferenceError] = useState<unknown>(restored.error);
   const [activeTab, setActiveTab] = useState<ActiveTab>(linkedWatchlist ? 'watchlists' : restored.view.tab);
-  useEffect(() => { if (linkedWatchlist) setActiveTab('watchlists'); }, [linkedWatchlist]);
+  const [previousWatchlist, setPreviousWatchlist] = useState(linkedWatchlist);
+  if (previousWatchlist !== linkedWatchlist) {
+    setPreviousWatchlist(linkedWatchlist);
+    if (linkedWatchlist) setActiveTab('watchlists');
+  }
   usePageTitle({ view: STATE_TABS.find((tab) => tab.key === activeTab)?.label });
   const [updatingIds, setUpdatingIds] = useState<Set<string>>(new Set());
   const updatingIdsRef = useRef(new Set<string>());
@@ -393,7 +397,12 @@ export const DiscoverPage: React.FC = () => {
   const selectItem = (id: string, selected: boolean): void => {
     setSelectedIds(previous => { const next = new Set(previous); if (selected) next.add(id); else next.delete(id); return next; });
   };
-  useEffect(() => { setSelectedIds(new Set()); setBatchMessage(''); }, [activeTab, page]);
+  const [selectionSource, setSelectionSource] = useState({ activeTab, page });
+  if (selectionSource.activeTab !== activeTab || selectionSource.page !== page) {
+    setSelectionSource({ activeTab, page });
+    setSelectedIds(new Set());
+    setBatchMessage('');
+  }
   // Opened from a link to one article (Today's posting picks): that article is the one shown behind its dialog,
   // not whichever happens to be first in the list.
   const [linkedItemId] = useState(() => new URLSearchParams(window.location.search).get('socialDraft'));
@@ -437,6 +446,7 @@ export const DiscoverPage: React.FC = () => {
     try {
       const preferences: DiscoverPreferences = { ...DEFAULT_DISCOVER_VIEW, tab: activeTab };
       localStorage.setItem(DISCOVER_PREFERENCES_KEY, JSON.stringify(parseWorkspaceView(preferences)));
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- report failure to persist the selected view
     } catch (error) { console.warn('[Discover] View could not be remembered.', error); setPreferenceError(error); }
   }, [activeTab]);
 
@@ -688,7 +698,7 @@ export const DiscoverPage: React.FC = () => {
         </div>}
         <ReviewWorkspace storageKey="discover" label="Discovery" athenaEnabled={!publishingOpen}
         context={exploreLive ? { type: 'discover item', title: exploreLive.title, id: exploreLive.id,
-          detail: `Discover view: ${activeTabDef?.label ?? 'Discover'}. Page ${page}, ${total} matching articles.${showBriefing ? ` Current briefing: ${JSON.stringify({ assessed: briefing.assessed, relevantCount: briefing.relevantCount, standoutIds: briefing.standouts.map(item => item.id), busiest: briefing.busiest, quiet: briefing.quiet, fallback: briefing.fallback })}.` : ''} Selected saved article and assessment (not necessarily full source text):\n${JSON.stringify(exploreLive)}\nUse saved-content retrieval for the full source. Respect contentBasis and evidence limitations.` }
+          detail: `Discover view: ${activeTabDef?.label ?? 'Discover'}. Page ${page}, ${total} matching articles.${showBriefing ? ` Current briefing: ${JSON.stringify({ assessed: briefing.assessed, relevantCount: briefing.relevantCount, standoutIds: briefing.standouts.map(item => item.id), busiest: briefing.busiest, quiet: briefing.quiet, fallback: briefing.fallback })}.` : ''} Selected saved article and assessment (not necessarily full source text):\n${JSON.stringify(exploreLive)}` }
           : { type: 'discover', title: activeTabDef?.label ?? 'Discover', detail: 'No article selected in this view.' }}
         detail={exploreLive ? <DiscoverExplore key={exploreLive.id} embedded item={exploreLive}
           tagNames={(exploreLive.taxonomyTagIds ?? []).map(id => flatTags.find(tag => tag.id === id)?.name).filter((name): name is string => name !== undefined)}

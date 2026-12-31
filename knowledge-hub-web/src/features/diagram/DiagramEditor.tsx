@@ -28,6 +28,7 @@ import {
   Bot, Policy, ArrangeVertical, Help, Locked, Unlocked, Map as MapIcon, MagicWand, Pen, Notebook,
 } from '@carbon/icons-react';
 import { api } from '../../services/api';
+import { requiredPromptGuidance } from '../../services/promptGuidance';
 import { confirmDialog } from '../../services/appDialogs';
 import { setDiagramChatBridge } from '../../utils/activeBlockNoteEditor';
 import { clearActiveDiagram, setActiveDiagram } from './activeDiagram';
@@ -315,6 +316,7 @@ const DiagramEditorBody: React.FC<DiagramEditorProps> = ({ canvasId, onDeleted, 
 
   useEffect(() => {
     let alive = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Reset the previous diagram and recovery choice before the new request resolves.
     setLoad({ status: 'loading' });
     setRecovered(null);
     setDrafts([]);
@@ -486,12 +488,13 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     else setTabRequest((r) => ({ id, seq: (r?.seq ?? 0) + 1 }));
   }, [canvasPopup, chatScope]);
   const [athenaPrompt, setAthenaPrompt] = useState<{ prompt: string; sequence: number } | undefined>(undefined);
+  const athenaPromptRequest = useRef(0);
   const [notesHidden, setNotesHidden] = useState(false);
   const [keyFilter, setKeyFilter] = useState<string | null>(null);
   const [exportFootnotes, setExportFootnotes] = useState(true);
   const [exportLegend, setExportLegend] = useState(true);
   const [presenting, setPresenting] = useState<{ index: number; steps: PresentationStep[]; restore: Viewport } | null>(null);
-  const [, setHistoryTick] = useState(0);
+  const [historyAvailability, setHistoryAvailability] = useState({ canUndo: false, canRedo: false });
 
   const rootRef = useRef<HTMLDivElement>(null);
   useAnchoredPopovers(rootRef, menu ? '.dg-popover' : null);
@@ -571,7 +574,11 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
   });
   const drilldownIds = new Set(drilldowns.data?.map(item => item.nodeId) ?? []);
   const [title, setTitle] = useState(savedTitle);
-  useEffect(() => { setTitle(savedTitle); }, [savedTitle]);
+  const [previousTitle, setPreviousTitle] = useState(savedTitle);
+  if (previousTitle !== savedTitle) {
+    setPreviousTitle(savedTitle);
+    setTitle(savedTitle);
+  }
 
   async function renameDiagram(): Promise<void> {
     const t = title.trim();
@@ -662,19 +669,20 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
   }, [canvasId, draftId, draftIdentity, recovered]);
   const currentPageName = (fullDoc.pages ?? []).find(p => p.id === pageId)?.name;
   const currentPageNote = currentPageName === undefined ? ''
-    : `The user is viewing page "${currentPageName}" (id ${pageId ?? ''}) of ${(fullDoc.pages ?? []).length.toString()}; target that page unless asked otherwise. `;
+    : `Current diagram page: "${currentPageName}" (id ${pageId ?? ''}) of ${(fullDoc.pages ?? []).length.toString()}. `;
+  const canvasProject = canvas?.project;
   const athenaContext = useMemo<AthenaPageContext>(() => ({
     type: 'canvas', id: `map:${canvasId}`, title: savedTitle,
     conversationId: parentContext?.conversationId ?? parentContext?.id ?? `map:${canvasId}`,
     ...(parentContext?.designId ? { designId: parentContext.designId, designTab: parentContext.designTab } : {}),
     revision: savedRevision, saveState: saveStatus,
     selectedIds: { nodes: [...sel.nodes], edges: [...sel.edges] },
-    detail: `${parentContext ? `Inside ${parentContext.title} (${parentContext.id}). Parent context: ${parentContext.detail ?? ''}\n` : ''}Editable diagram. Read its saved shapes and connectors, provided separately. ${currentPageNote}${saveStatus === 'saved' ? 'All editor changes are saved.' : 'Editor changes are not yet saved; do not assume they are in the saved structure.'}`,
+    detail: `${parentContext ? `Inside ${parentContext.title} (${parentContext.id}). Parent context: ${parentContext.detail ?? ''}\n` : ''}Editable diagram. ${currentPageNote}${saveStatus === 'saved' ? 'All editor changes are saved.' : 'Editor changes are not yet saved.'}`,
     ...(sel.nodes.length === 1 ? { selectedId: sel.nodes[0]! } : sel.edges.length === 1 ? { selectedId: sel.edges[0]! } : {}),
-    ...(canvas?.project != null ? { projectId: canvas.project } : parentContext?.projectId != null ? { projectId: parentContext.projectId } : {}),
-  }), [canvasId, savedTitle, savedRevision, saveStatus, sel.nodes, sel.edges, canvas?.project, parentContext, currentPageNote]);
+    ...(canvasProject != null ? { projectId: canvasProject } : parentContext?.projectId != null ? { projectId: parentContext.projectId } : {}),
+  }), [canvasId, savedTitle, savedRevision, saveStatus, sel.nodes, sel.edges, canvasProject, parentContext, currentPageNote]);
 
-  const flush = useCallback((): void => {
+  const flush = useCallback(function flush(): void {
     const s = save.current;
     if (s.timer !== null) { window.clearTimeout(s.timer); s.timer = null; }
     if (s.discard || s.inflight !== null || s.blocked !== null) return;
@@ -718,7 +726,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     setSaveStatus((st) => (st === 'saving' ? st : 'pending'));
     if (s.timer !== null) window.clearTimeout(s.timer);
     s.timer = window.setTimeout(flush, delay);
-  }, [flush, persistDraft]);
+  }, [flush, persistDraft, setSaveStatus]);
 
   useEffect(() => {
     if (recovered) { persistDraft(); flush(); }
@@ -860,7 +868,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
       : mergePageView(fullRef.current, docRef.current, before, pageIdRef.current, activeLayerRef.current);
     h.past = [...h.past, beforeFull].slice(-HISTORY_LIMIT);
     h.future = [];
-    setHistoryTick((t) => t + 1);
+    setHistoryAvailability({ canUndo: h.past.length > 0, canRedo: h.future.length > 0 });
     setDoc(pruneFootnotes(next));
     markDirty(SAVE_DELAY_MS);
   }, [markDirty, setDoc]);
@@ -872,7 +880,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     const h = history.current;
     h.past = [...h.past, before].slice(-HISTORY_LIMIT);
     h.future = [];
-    setHistoryTick((t) => t + 1);
+    setHistoryAvailability({ canUndo: h.past.length > 0, canRedo: h.future.length > 0 });
     setFull(pruneFootnotes(next));
     markDirty(SAVE_DELAY_MS);
   }, [markDirty, setFull]);
@@ -920,12 +928,12 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     else { h.future = h.future.slice(0, -1); h.past = [...h.past, cur]; }
     const next = { ...snapshot, viewport: cur.viewport, grid: cur.grid,
       snapToGrid: gridSnapEnabled(cur), snapToShapes: shapeSnapEnabled(cur) };
-    setHistoryTick((t) => t + 1);
+    setHistoryAvailability({ canUndo: h.past.length > 0, canRedo: h.future.length > 0 });
     setFull(next);
     pruneSelection(docRef.current);
     setEditing(null);
     markDirty(SAVE_DELAY_MS);
-  }, [markDirty, pruneSelection, setFull]);
+  }, [markDirty, pruneSelection, setFull, setEditing]);
 
   // ── Viewport ───────────────────────────────────────────────────────────────
 
@@ -1034,6 +1042,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
   // ── Assets: blobs → object URLs (revoked on cleanup) ───────────────────────
 
   const [assets, setAssets] = useState<Record<string, AssetState>>({});
+  const [versionAssets, setVersionAssets] = useState<Map<string, Blob>>(() => new Map());
   const blobsRef = useRef(new Map<string, Blob>());
   const urlsRef = useRef(new Map<string, string>());
   const requestedRef = useRef(new Set<string>());
@@ -1044,6 +1053,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
 
   const registerBlob = useCallback((assetId: string, blob: Blob): string => {
     blobsRef.current.set(assetId, blob);
+    setVersionAssets(current => new Map(current).set(assetId, blob));
     requestedRef.current.add(assetId);
     failedRef.current.delete(assetId);
     const old = urlsRef.current.get(assetId);
@@ -1531,11 +1541,27 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     const label = (node?.label ?? edge?.label ?? '').trim();
     const description = (node?.description ?? edge?.description ?? '').trim();
     const what = node !== undefined ? `the “${label || 'unlabelled'}” shape` : `the “${label || 'unlabelled'}” connector`;
-    const prompt = `Tell me about ${what} in this diagram${description === '' ? '' : ` (described as: ${description})`}. What does it connect to, what might be missing, and how could it be explained better?`;
+    const request = ++athenaPromptRequest.current;
     setSel(node !== undefined ? { nodes: [targetId], edges: [] } : { nodes: [], edges: [targetId] });
     requestTab('athena');
-    setAthenaPrompt((p) => ({ prompt, sequence: (p?.sequence ?? 0) + 1 }));
-  }, [setSel, requestTab]);
+    void requiredPromptGuidance('diagram-ask-about-element', { what, description: description === '' ? '' : ` (described as: ${description})` })
+      .then(prompt => {
+        if (!aliveRef.current || request !== athenaPromptRequest.current) return;
+        const selection = selRef.current;
+        const selected = node !== undefined
+          ? selection.nodes.length === 1 && selection.nodes[0] === targetId && selection.edges.length === 0
+          : selection.edges.length === 1 && selection.edges[0] === targetId && selection.nodes.length === 0;
+        if (!selected) {
+          notify('info', 'The selection changed before the Athena question was ready. Select the item and try again.', { key: 'ask-athena' });
+          return;
+        }
+        setAthenaPrompt((p) => ({ prompt, sequence: (p?.sequence ?? 0) + 1 }));
+      })
+      .catch((error: unknown) => {
+        if (aliveRef.current && request === athenaPromptRequest.current)
+          notify('error', `Couldn’t prepare the Athena question: ${describeError(error).message}`, { key: 'ask-athena' });
+      });
+  }, [setSel, requestTab, notify]);
 
   function selectFootnoteTarget(targetId: string): void {
     const cur = docRef.current;
@@ -2501,8 +2527,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
     return { left: tl.x, top: tl.y, width: Math.max(80, n.width * z), height: Math.max(32, n.height * z), fontSize };
   })();
 
-  const canUndo = history.current.past.length > 0;
-  const canRedo = history.current.future.length > 0;
+  const { canUndo, canRedo } = historyAvailability;
   const allStrokes = new Set(selectedNodes.map((n) => n.stroke));
   const allText = new Set(selectedNodes.map((n) => n.textColor));
   const fontSizes = selectedNodes.map((n) => n.fontSize);
@@ -2694,7 +2719,7 @@ const DiagramSurface: React.FC<SurfaceProps> = ({ canvasId, initial, recovered, 
             <IconBtn label="Named versions" pressed={menu === 'versions'} onClick={() => { setMenu(menu === 'versions' ? null : 'versions'); }}><RecentlyViewed size={16} /></IconBtn>
             {menu === 'versions' && (
               <div className="dg-popover dg-popover--end dg-popover--wide" role="dialog" aria-label="Named versions">
-                <DiagramVersions canvasId={canvasId} doc={fullDoc} assets={blobsRef.current} flush={saveNow}
+                <DiagramVersions canvasId={canvasId} doc={fullDoc} assets={versionAssets} flush={saveNow}
                   notify={(message) => { notify('info', message, { key: 'versions' }); }}
                   onRestore={(version) => {
                     const cur = docRef.current;
@@ -4080,7 +4105,7 @@ function LabelEditor({ initial, box, limit, multiline, onCommit, onCancel, onDra
   const done = useRef(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   const latest = useRef({ value, onCommit, onCancel });
-  latest.current = { value, onCommit, onCancel };
+  useLayoutEffect(() => { latest.current = { value, onCommit, onCancel }; }, [value, onCommit, onCancel]);
   // Focus inside Athena's right-click menu (spelling suggestions, Paste…) is not leaving the
   // label: the menu acts on this field and hands focus back, so stay open until the user
   // clicks or focuses somewhere else.

@@ -4,7 +4,7 @@
  *   area / topic → coloured dot
  *   group → neutral outline
  */
-import type { CSSProperties, FC, MouseEvent, ReactNode } from 'react';
+import { createElement, type CSSProperties, type FC, type MouseEvent, type ReactNode } from 'react';
 import { identityIcon } from './icons';
 import { useIdentity, type Identity } from './useIdentity';
 
@@ -32,15 +32,14 @@ function chipTitle(identity: Identity): string {
 }
 
 export const IdentityChip: FC<ChipProps> = ({ identity, size = 'sm', compact = false, active = false, onClick, onRemove, removeTitle, suffix, className }) => {
-  const Icon = identity.kind === 'project' ? identityIcon(identity.icon) : null;
   const style = identity.hex !== null ? ({ '--kh-id': identity.hex } as CSSProperties) : undefined;
   const classes = [
     'kh-chip', `kh-chip--${identity.kind}`, `kh-chip--${size}`,
     compact ? 'kh-chip--compact' : '', active ? 'kh-chip--active' : '',
     onClick ? 'kh-chip--clickable' : '', className ?? '',
   ].filter(Boolean).join(' ');
-  const mark = Icon !== null
-    ? <Icon size={size === 'md' ? 14 : 12} className="kh-chip__icon" aria-hidden="true" />
+  const mark = identity.kind === 'project'
+    ? createElement(identityIcon(identity.icon), { size: size === 'md' ? 14 : 12, className: 'kh-chip__icon', 'aria-hidden': true })
     : identity.kind === 'group' ? null : <span className="kh-chip__dot" aria-hidden="true" />;
   const body = (
     <>
@@ -84,8 +83,7 @@ export const IdentityMark: FC<{ identity: Identity | undefined; size?: 12 | 14 |
   if (identity === undefined || identity.kind === 'group') return <span className="kh-mark kh-mark--none" aria-hidden="true" />;
   const style = { '--kh-id': identity.hex ?? undefined } as CSSProperties;
   if (identity.kind === 'project') {
-    const Icon = identityIcon(identity.icon);
-    return <span className="kh-mark kh-mark--icon" style={style} aria-hidden="true"><Icon size={size} /></span>;
+    return <span className="kh-mark kh-mark--icon" style={style} aria-hidden="true">{createElement(identityIcon(identity.icon), { size })}</span>;
   }
   return <span className="kh-mark kh-mark--dot" style={style} aria-hidden="true" />;
 };

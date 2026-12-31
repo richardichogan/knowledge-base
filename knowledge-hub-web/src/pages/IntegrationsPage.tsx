@@ -33,12 +33,10 @@ function McpEndpointSettings({ id, endpoint }: { id: string; endpoint: string })
   const [message, setMessage] = useState<string | null>(null);
   const qc = useQueryClient();
   const inputId = `mcp-endpoint-${id}`;
-  useEffect(() => {
-    if (endpoint !== base && value === base) {
-      setValue(endpoint);
-      setBase(endpoint);
-    }
-  }, [endpoint, base, value]);
+  if (endpoint !== base && value === base) {
+    setValue(endpoint);
+    setBase(endpoint);
+  }
   async function save(event: React.FormEvent): Promise<void> {
     event.preventDefault();
     if (busy) return;

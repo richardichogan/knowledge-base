@@ -70,6 +70,11 @@ export const AppShell: React.FC = () => {
   const mobileRef = useRef<HTMLButtonElement>(null);
   const narrow = useMediaQuery('(max-width: 1100px)');
   const location = useLocation();
+  const [menuLocation, setMenuLocation] = useState({ pathname: location.pathname, search: location.search, narrow });
+  if (menuLocation.pathname !== location.pathname || menuLocation.search !== location.search || menuLocation.narrow !== narrow) {
+    setMenuLocation({ pathname: location.pathname, search: location.search, narrow });
+    setMenu(null);
+  }
   useWorkspaceContinuity();
   const { data: pendingTags = [] } = usePendingTags();
   const { pageContext, hasEmbeddedAthena, launchAthena, floatOverride } = useAthenaContext();
@@ -96,7 +101,6 @@ export const AppShell: React.FC = () => {
     setMenu(null);
     if (restoreFocus) (narrow ? mobileRef : toolsRef).current?.focus();
   }, [narrow]);
-  useEffect(() => { setMenu(null); }, [location.pathname, location.search, narrow]);
   useEffect(() => {
     const handler = (event: KeyboardEvent): void => {
       if ((event.metaKey || event.ctrlKey) && event.key === 'k') {

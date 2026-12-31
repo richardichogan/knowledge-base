@@ -141,7 +141,9 @@ const ProjectModal: React.FC<ProjectModalProps> = ({ open, initial, groups, offe
   const offeringOptions = offerings.filter((offering) => offering.id !== initial?.id);
 
   // Reset when modal reopens for a new project
-  React.useEffect(() => {
+  const [previousForm, setPreviousForm] = useState({ open, initial });
+  if (previousForm.open !== open || previousForm.initial !== initial) {
+    setPreviousForm({ open, initial });
     if (open) {
       setName(initial?.name ?? '');
       setDesc(initial?.description ?? '');
@@ -170,7 +172,7 @@ const ProjectModal: React.FC<ProjectModalProps> = ({ open, initial, groups, offe
       setOfferingRelation(initial?.offeringLink?.relation ?? 'sells');
       setErr(null);
     }
-  }, [open, initial]);
+  }
 
   const handleSave = async (): Promise<void> => {
     if (!name.trim()) { setErr('Name is required'); return; }
@@ -668,8 +670,8 @@ export const ProjectsPage: React.FC = () => {
       <ReviewWorkspace storageKey="projects" label="Workstreams"
         context={selectedProject ? {
           type: 'project', id: selectedProject.id, projectId: selectedProject.id, title: selectedProject.name,
-          detail: `Selected workstream's current saved properties and references:\n${JSON.stringify(selectedProject)}\nThe main record includes dated direction/progress reviews, changes, waiting work, open commitments, questions/risks/issues, review packets and supporting evidence. Use read_project_progress_reviews for saved review history and reviewId for the full assessment, captured evidence and rationale. generate_project_progress_review appends a last-seven-days review only when requested; it does not change tasks/goals/deliverables. Use get_project_details with includeWork=true for current bounded work; use packetId to retrieve a full review packet and saved-content retrieval for linked documents. Use update_project to change the work type only when requested. Do not infer progress, require a finish date for BAU/aspirations, or treat repository links as read source content.`,
-        } : { type: 'project', title: 'Workstreams', detail: 'No workstream selected. Do not infer workstream details.' }}
+          detail: `Selected workstream's current saved properties and references:\n${JSON.stringify(selectedProject)}`,
+        } : { type: 'project', title: 'Workstreams', detail: 'No workstream selected.' }}
         list={<>
           <h2>Workstreams</h2>
           {loading && <p className="proj-loading" role="status">Loading workstreams...</p>}

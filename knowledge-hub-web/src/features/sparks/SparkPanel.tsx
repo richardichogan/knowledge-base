@@ -91,16 +91,16 @@ export const SparkPanel: React.FC<{ onDevelop: (prompt: string) => void }> = ({ 
   }
 
   // Themes that were new (or grew) when the page opened keep their badge for this visit; mark them seen.
-  const newIds = useRef<Set<string> | null>(null);
+  const [newIds, setNewIds] = useState<Set<string> | null>(null);
+  if (!isLoading && newIds === null) {
+    setNewIds(new Set(themes.filter(t => !t.surfaced && t.status !== 'dismissed').map(t => t.id)));
+  }
   useEffect(() => {
-    if (isLoading || newIds.current !== null) return;
-    const unseen = themes.filter((t) => !t.surfaced && t.status !== 'dismissed');
-    newIds.current = new Set(unseen.map((t) => t.id));
-    if (unseen.length === 0) return;
-    void Promise.all(unseen.map((t) => api.updateSparkCluster(t.id, { surfaced: true })))
+    if (newIds === null || newIds.size === 0) return;
+    void Promise.all([...newIds].map((id) => api.updateSparkCluster(id, { surfaced: true })))
       .then(() => { void queryClient.invalidateQueries({ queryKey: ['unsurfaced-count'] }); })
       .catch((error: unknown) => { console.warn('[Sparks] Could not mark new themes as seen:', error); });
-  }, [themes, isLoading, queryClient]);
+  }, [newIds, queryClient]);
 
   const needle = debounced.toLowerCase();
   const counts = useMemo(() => {
@@ -156,7 +156,7 @@ export const SparkPanel: React.FC<{ onDevelop: (prompt: string) => void }> = ({ 
           ) : (
             <div className="spark-panel__themes">
               {visible.map((t) => (
-                <SparkThemeCard key={t.id} theme={t} themes={themes} isNew={newIds.current?.has(t.id) ?? false} onDevelop={onDevelop}
+                <SparkThemeCard key={t.id} theme={t} themes={themes} isNew={newIds?.has(t.id) ?? false} onDevelop={onDevelop}
                   canDrop={draggedId !== null && !move.isPending && t.status !== 'dismissed'} onDropSpark={event => { dropSpark(event, t); }} />
               ))}
             </div>

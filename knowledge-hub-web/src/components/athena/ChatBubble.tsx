@@ -10,7 +10,8 @@ interface ChatBubbleProps {
 }
 
 export const ChatBubble: React.FC<ChatBubbleProps> = ({ role, arrivalAt, thinking = false, children }) => {
-  // Unrelated renders must not restart a completed answer's entrance.
+  // Unrelated renders must not restart a completed answer's entrance; the clock is read once per arrival.
+  // eslint-disable-next-line react-hooks/purity
   const delay = useMemo(() => arrivalAt == null ? 0 : Math.min(0, arrivalAt - Date.now()), [arrivalAt]);
   const style: React.CSSProperties & { '--ai-arrival-delay': string } = { '--ai-arrival-delay': `${delay}ms` };
   const bubble = useRef<HTMLDivElement>(null);

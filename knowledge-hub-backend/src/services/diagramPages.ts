@@ -64,7 +64,9 @@ export function pageDocument(doc: DiagramDocument, pageId: string | null): Diagr
 /** One page as a standalone single-page document, without page or layer assignments. */
 export function singlePage(doc: DiagramDocument, pageId: string): DiagramDocument {
   const page = pageDocument(doc, pageId);
-  const { pages: _pages, layers: _layers, ...rest } = page;
+  const rest = { ...page };
+  delete rest.pages;
+  delete rest.layers;
   return { ...rest, nodes: page.nodes.map(({ pageId: _p, layerId: _l, linkPageId: _k, ...node }) => node) };
 }
 
